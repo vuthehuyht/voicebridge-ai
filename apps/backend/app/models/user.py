@@ -14,6 +14,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.models.base import Base, TimestampMixin
 
 if TYPE_CHECKING:
+    from app.models.plan import CreditLedger, Subscription
     from app.models.room import Room
     from app.models.vocabulary import CustomVocabulary
     from app.models.wallet import PaymentTransaction, PromoRedemption, Wallet
@@ -73,6 +74,21 @@ class User(Base, TimestampMixin):
     promo_redemptions: Mapped[list["PromoRedemption"]] = relationship(
         "PromoRedemption",
         back_populates="user",
+        lazy="raise",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+    )
+    subscription: Mapped["Subscription | None"] = relationship(
+        "Subscription",
+        back_populates="host",
+        uselist=False,
+        lazy="raise",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+    )
+    credit_ledgers: Mapped[list["CreditLedger"]] = relationship(
+        "CreditLedger",
+        back_populates="host",
         lazy="raise",
         cascade="all, delete-orphan",
         passive_deletes=True,

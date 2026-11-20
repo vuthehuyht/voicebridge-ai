@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 from sqlalchemy import (
     JSON,
     Boolean,
+    CheckConstraint,
     DateTime,
     ForeignKey,
     Integer,
@@ -25,13 +26,20 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.models.base import Base, TimestampMixin
 
 if TYPE_CHECKING:
+    from app.models.plan import CreditPack, Plan
     from app.models.user import User
 
 
 class Wallet(Base, TimestampMixin):
-    """Host prepaid balance wallet with auto-degrade and auto top-up settings."""
+    """Host 3-bucket credit wallet (Promo -> Plan -> Top-up) with auto-degrade & auto top-up."""
 
     __tablename__ = "wallets"
+    __table_args__ = (
+        CheckConstraint(
+            "promo_credits >= 0 AND plan_credits >= 0 AND topup_credits >= 0",
+            name="ck_wallets_non_negative_buckets",
+        ),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(
         PG_UUID(as_uuid=True),
@@ -45,24 +53,66 @@ class Wallet(Base, TimestampMixin):
         index=True,
         nullable=False,
     )
-    # All wallet amounts are denominated in Credits (1 USD = 100 Credits at purchase time).
-    balance: Mapped[Decimal] = mapped_column(
-        Numeric(12, 4),
-        default=Decimal("0.0000"),
+    # Bucket 1: Promotional / Welcome credits (deducted first, expires at promo_expires_at).
+    promo_credits: Mapped[Decimal] = mapped_column(
+        Numeric(12, 2),
+        default=Decimal("0.00"),
+        nullable=False,
+    )
+    promo_expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+    # Bucket 2: Monthly plan credits (deducted second, resets at end of billing cycle).
+    plan_credits: Mapped[Decimal] = mapped_column(
+        Numeric(12, 2),
+        default=Decimal("0.00"),
+        nullable=False,
+    )
+    plan_credits_expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+    # Bucket 3: Purchased top-up credits (deducted last, never expires).
+    topup_credits: Mapped[Decimal] = mapped_column(
+        Numeric(12, 2),
+        default=Decimal("0.00"),
         nullable=False,
     )
     auto_degrade_tts: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     auto_topup_enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
-    auto_topup_threshold: Mapped[Decimal | None] = mapped_column(Numeric(12, 4), nullable=True)
-    auto_topup_amount: Mapped[Decimal | None] = mapped_column(Numeric(12, 4), nullable=True)
+    auto_topup_pack_id: Mapped[uuid.UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey("credit_packs.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    auto_topup_threshold_credits: Mapped[Decimal | None] = mapped_column(
+        Numeric(12, 2), nullable=True
+    )
     default_payment_method_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
 
     # Relationships
     host: Mapped["User"] = relationship("User", back_populates="wallet", lazy="selectin")
+    auto_topup_pack: Mapped["CreditPack | None"] = relationship(
+        "CreditPack", foreign_keys=[auto_topup_pack_id], lazy="selectin"
+    )
+
+    @property
+    def total_credits(self) -> Decimal:
+        """Compute total spendable credits across all 3 buckets without drift."""
+        promo = self.promo_credits if self.promo_credits is not None else Decimal("0.00")
+        plan = self.plan_credits if self.plan_credits is not None else Decimal("0.00")
+        topup = self.topup_credits if self.topup_credits is not None else Decimal("0.00")
+        return Decimal(promo) + Decimal(plan) + Decimal(topup)
+
+    @property
+    def balance(self) -> Decimal:
+        """Backward-compatible alias for total_credits."""
+        return self.total_credits
 
 
 class PaymentTransaction(Base):
-    """Financial ledger transactions (Top-up, Auto Top-up, Promo Credit, Session Usage)."""
+    """Financial ledger transactions (Subscription, Top-up, Auto Top-up, Promo Credit, Refund)."""
 
     __tablename__ = "payment_transactions"
 
@@ -87,6 +137,23 @@ class PaymentTransaction(Base):
     provider: Mapped[str] = mapped_column(String(32), nullable=False)
     # Signed Credit delta applied to the wallet (positive = credit, negative = deduction).
     amount: Mapped[Decimal] = mapped_column(Numeric(12, 4), nullable=False)
+    credits_granted: Mapped[Decimal] = mapped_column(
+        Numeric(12, 2), default=Decimal("0.00"), nullable=False
+    )
+    bonus_credits: Mapped[Decimal] = mapped_column(
+        Numeric(12, 2), default=Decimal("0.00"), nullable=False
+    )
+    bucket: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    plan_id: Mapped[uuid.UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey("plans.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    credit_pack_id: Mapped[uuid.UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey("credit_packs.id", ondelete="SET NULL"),
+        nullable=True,
+    )
     status: Mapped[str] = mapped_column(String(32), default="PENDING", index=True, nullable=False)
     metadata_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
     created_at: Mapped[datetime] = mapped_column(
@@ -99,6 +166,10 @@ class PaymentTransaction(Base):
     # Relationships
     host: Mapped["User"] = relationship(
         "User", back_populates="payment_transactions", lazy="selectin"
+    )
+    plan: Mapped["Plan | None"] = relationship("Plan", foreign_keys=[plan_id], lazy="raise")
+    credit_pack: Mapped["CreditPack | None"] = relationship(
+        "CreditPack", foreign_keys=[credit_pack_id], lazy="raise"
     )
 
 

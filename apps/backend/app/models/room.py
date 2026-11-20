@@ -6,9 +6,10 @@ Maps to PostgreSQL tables 'rooms', 'room_transcripts', and 'usage_ledger'.
 import uuid
 from datetime import UTC, datetime
 from decimal import Decimal
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import JSON, DateTime, ForeignKey, Integer, Numeric, String
+from sqlalchemy import JSON, Boolean, DateTime, ForeignKey, Integer, Numeric, String
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -16,6 +17,8 @@ from app.models.base import Base, TimestampMixin
 
 if TYPE_CHECKING:
     from app.models.user import User
+
+JSONB_TYPE = JSON().with_variant(JSONB(), "postgresql")
 
 
 class Room(Base, TimestampMixin):
@@ -30,9 +33,35 @@ class Room(Base, TimestampMixin):
         index=True,
         nullable=False,
     )
+    room_code: Mapped[str | None] = mapped_column(
+        String(16), unique=True, index=True, nullable=True
+    )
     title: Mapped[str] = mapped_column(String(255), nullable=False)
+    mode: Mapped[str] = mapped_column(String(16), default="BROADCAST", nullable=False)
     source_language: Mapped[str] = mapped_column(String(16), default="vi-VN", nullable=False)
     target_languages: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
+    max_listeners: Mapped[int] = mapped_column(Integer, default=2, nullable=False)
+    vocabulary_id: Mapped[uuid.UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey("custom_vocabularies.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    allow_listener_download: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    scheduled_start_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    branding_config: Mapped[dict[str, Any]] = mapped_column(
+        JSONB_TYPE, default=dict, nullable=False
+    )
+    tts_voice_config: Mapped[dict[str, Any]] = mapped_column(
+        JSONB_TYPE, default=dict, nullable=False
+    )
+    profanity_filter_enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    speaker_ids: Mapped[list[str]] = mapped_column(JSONB_TYPE, default=list, nullable=False)
+    total_credits_used: Mapped[Decimal] = mapped_column(
+        Numeric(12, 2), default=Decimal("0.00"), nullable=False
+    )
+    total_duration_sec: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     status: Mapped[str] = mapped_column(String(32), default="IDLE", index=True, nullable=False)
     host_token_hash: Mapped[str] = mapped_column(String(128), nullable=False)
     listener_passcode: Mapped[str | None] = mapped_column(String(64), nullable=True)
@@ -83,13 +112,14 @@ class RoomTranscript(Base, TimestampMixin):
         default=Decimal("0.0000"),
         nullable=False,
     )
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     # Relationships
     room: Mapped["Room"] = relationship("Room", back_populates="transcripts", lazy="selectin")
 
 
 class UsageLedger(Base):
-    """10-second micro-billing cost breakdown audit ledger."""
+    """Per-second micro-billing cost and credit breakdown audit ledger."""
 
     __tablename__ = "usage_ledger"
 
@@ -107,6 +137,10 @@ class UsageLedger(Base):
     interval_index: Mapped[int] = mapped_column(Integer, nullable=False)
     start_time: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     end_time: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    duration_seconds: Mapped[Decimal] = mapped_column(
+        Numeric(8, 2), default=Decimal("0.00"), nullable=False
+    )
+    listener_seconds: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     audio_seconds: Mapped[Decimal] = mapped_column(Numeric(8, 2), nullable=False)
     stt_cost: Mapped[Decimal] = mapped_column(
         Numeric(10, 6), default=Decimal("0.000000"), nullable=False
@@ -124,6 +158,12 @@ class UsageLedger(Base):
         Numeric(10, 6), default=Decimal("0.000000"), nullable=False
     )
     total_cost: Mapped[Decimal] = mapped_column(Numeric(10, 6), nullable=False)
+    credits_deducted: Mapped[Decimal] = mapped_column(
+        Numeric(12, 2), default=Decimal("0.00"), nullable=False
+    )
+    deducted_breakdown: Mapped[dict[str, Any]] = mapped_column(
+        JSONB_TYPE, default=dict, nullable=False
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         default=lambda: datetime.now(UTC),

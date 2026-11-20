@@ -49,3 +49,53 @@ async def test_room_lifecycle_and_usage_ledger(db_session: AsyncSession) -> None
     assert len(fetched_room.transcripts) == 1
     assert len(fetched_room.usage_ledgers) == 1
     assert fetched_room.transcripts[0].summary_status == "READY"
+
+
+async def test_room_ep03_tier_fields_and_usage_ledger_credit_columns(
+    db_session: AsyncSession,
+) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    user = User(id="host-room-ep03", email="room_ep03@example.com")
+    now = datetime.now(UTC)
+    room = Room(
+        id="rm-ep03-1",
+        host_id=user.id,
+        room_code="123-456",
+        title="Enterprise Townhall",
+        mode="BROADCAST",
+        max_listeners=1000,
+        allow_listener_download=True,
+        scheduled_start_at=now + timedelta(hours=2),
+        branding_config={"primaryColor": "#4f46e5"},
+        tts_voice_config={"vi-VN": "vi-VN-HoaiMyNeural"},
+        profanity_filter_enabled=True,
+        speaker_ids=[user.id, "cohost-1"],
+        total_credits_used=Decimal("42.50"),
+        total_duration_sec=180,
+        host_token_hash="hash-ep03",
+    )
+    transcript = RoomTranscript(
+        room_id=room.id,
+        expires_at=now + timedelta(days=90),
+    )
+    ledger = UsageLedger(
+        room_id=room.id,
+        interval_index=1,
+        start_time=now,
+        end_time=now + timedelta(seconds=15),
+        duration_seconds=Decimal("15.00"),
+        listener_seconds=150,
+        audio_seconds=Decimal("12.40"),
+        total_cost=Decimal("0.015000"),
+        credits_deducted=Decimal("3.25"),
+        deducted_breakdown={"promo": "3.25", "plan": "0.00", "topup": "0.00"},
+    )
+    db_session.add_all([user, room, transcript, ledger])
+    await db_session.flush()
+
+    assert room.room_code == "123-456"
+    assert room.total_credits_used == Decimal("42.50")
+    assert transcript.expires_at is not None
+    assert ledger.credits_deducted == Decimal("3.25")
+    assert ledger.listener_seconds == 150

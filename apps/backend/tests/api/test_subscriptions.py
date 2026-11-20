@@ -1,0 +1,75 @@
+"""Integration tests for /api/v1/subscriptions/* endpoints."""
+
+from datetime import UTC, datetime, timedelta
+
+from httpx import AsyncClient
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.repositories.plan_repository import PlanRepository
+
+
+async def _register_and_login(
+    async_client: AsyncClient,
+    *,
+    email: str,
+) -> tuple[str, str]:
+    reg = await async_client.post(
+        "/api/v1/auth/register",
+        json={
+            "email": email,
+            "password": "Password123!",
+            "confirmPassword": "Password123!",
+            "fullName": "Sub Host",
+        },
+    )
+    assert reg.status_code == 201
+    confirm = await async_client.post(
+        "/api/v1/auth/confirm",
+        json={"email": email, "otpCode": "123456"},
+    )
+    assert confirm.status_code == 200
+    login_resp = await async_client.post(
+        "/api/v1/auth/login",
+        json={"email": email, "password": "Password123!"},
+    )
+    assert login_resp.status_code == 200
+    data = login_resp.json()
+    return str(data["tokens"]["accessToken"]), str(data["user"]["id"])
+
+
+async def test_subscriptions_me_and_cancel_flow(
+    async_client: AsyncClient,
+    db_session: AsyncSession,
+) -> None:
+    token, user_id = await _register_and_login(async_client, email="sub_flow@example.com")
+    headers = {"Authorization": f"Bearer {token}"}
+
+    # Newly confirmed host starts on FREE plan
+    me_resp = await async_client.get("/api/v1/subscriptions/me", headers=headers)
+    assert me_resp.status_code == 200
+    me_body = me_resp.json()
+    assert me_body["planCode"] == "FREE"
+    assert me_body["status"] == "ACTIVE"
+    assert me_body["entitlements"]["allowedRoomModes"] == ["1_ON_1"]
+
+    # Cancelling FREE returns 400
+    cancel_free = await async_client.post("/api/v1/subscriptions/cancel", headers=headers)
+    assert cancel_free.status_code == 400
+
+    # Switch host to PRO and cancel at period end
+    plan_repo = PlanRepository(session=db_session)
+    pro_plan = await plan_repo.get_plan_by_code("PRO")
+    sub = await plan_repo.get_subscription_by_host_id(user_id)
+    assert pro_plan is not None and sub is not None
+    sub.plan_id = pro_plan.id
+    sub.payment_provider = "STRIPE"
+    sub.current_period_start = datetime.now(UTC)
+    sub.current_period_end = datetime.now(UTC) + timedelta(days=30)
+    await db_session.commit()
+
+    cancel_pro = await async_client.post("/api/v1/subscriptions/cancel", headers=headers)
+    assert cancel_pro.status_code == 200
+    cancel_body = cancel_pro.json()
+    assert cancel_body["planCode"] == "PRO"
+    assert cancel_body["cancelAtPeriodEnd"] is True
+    assert cancel_body["scheduledPlanCode"] == "FREE"

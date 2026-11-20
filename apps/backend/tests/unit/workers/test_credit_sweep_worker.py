@@ -1,0 +1,352 @@
+"""Unit tests for CreditSweepWorker (app.workers.credit_sweep_worker)."""
+
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+
+import fakeredis.aioredis
+from tests.conftest import TestSessionFactory
+
+from app.integrations.ses import MockSesClient
+from app.models.plan import Subscription
+from app.models.user import User
+from app.models.wallet import Wallet
+from app.repositories.plan_repository import PlanRepository
+from app.repositories.wallet_repository import WalletRepository
+from app.services.notification_service import NotificationService
+from app.workers.credit_sweep_worker import SWEEP_LOCK_KEY, CreditSweepWorker
+
+
+async def test_credit_sweep_expires_promo_and_subscriptions_preserving_topup() -> None:
+    now = datetime(2026, 12, 1, 12, 0, tzinfo=UTC)
+    fake_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    ses = MockSesClient()
+    notif = NotificationService(ses_client=ses, redis_client=fake_redis)
+
+    async with TestSessionFactory() as session:
+        plan_repo = PlanRepository(session=session)
+        pro = await plan_repo.get_plan_by_code("PRO")
+        free = await plan_repo.get_plan_by_code("FREE")
+        assert pro is not None and free is not None
+
+        # 1. Host with expired promo_credits + preserved topup_credits
+        u_promo = User(id="sw-promo", email="sw_promo@example.com")
+        w_promo = Wallet(
+            host_id=u_promo.id,
+            promo_credits=Decimal("150.00"),
+            promo_expires_at=now - timedelta(minutes=5),
+            topup_credits=Decimal("500.00"),
+        )
+        # 2. Host with expired cancel_at_period_end PRO subscription
+        u_sub = User(id="sw-sub", email="sw_sub@example.com")
+        w_sub = Wallet(
+            host_id=u_sub.id,
+            plan_credits=Decimal("400.00"),
+            plan_credits_expires_at=now - timedelta(minutes=1),
+            topup_credits=Decimal("300.00"),
+        )
+        s_sub = Subscription(
+            host_id=u_sub.id,
+            plan_id=pro.id,
+            status="ACTIVE",
+            payment_provider="STRIPE",
+            current_period_end=now - timedelta(minutes=1),
+            cancel_at_period_end=True,
+            scheduled_plan_id=free.id,
+        )
+        # 3. Host in Stripe PAST_DUE within 3-day Grace Period (2 days elapsed -> stays PRO)
+        u_grace_ok = User(id="sw-grace-ok", email="sw_grace_ok@example.com")
+        w_grace_ok = Wallet(host_id=u_grace_ok.id, plan_credits=Decimal("900.00"))
+        s_grace_ok = Subscription(
+            host_id=u_grace_ok.id,
+            plan_id=pro.id,
+            status="PAST_DUE",
+            payment_provider="STRIPE",
+            past_due_since=now - timedelta(days=2),
+        )
+        # 4. Host in Stripe PAST_DUE past 3-day Grace Period (3d + 1m -> downgraded to FREE)
+        u_grace_over = User(id="sw-grace-over", email="sw_grace_over@example.com")
+        w_grace_over = Wallet(
+            host_id=u_grace_over.id,
+            plan_credits=Decimal("700.00"),
+            topup_credits=Decimal("250.00"),
+        )
+        s_grace_over = Subscription(
+            host_id=u_grace_over.id,
+            plan_id=pro.id,
+            status="PAST_DUE",
+            payment_provider="STRIPE",
+            past_due_since=now - timedelta(days=3, minutes=1),
+        )
+        session.add_all(
+            [
+                u_promo,
+                w_promo,
+                u_sub,
+                w_sub,
+                s_sub,
+                u_grace_ok,
+                w_grace_ok,
+                s_grace_ok,
+                u_grace_over,
+                w_grace_over,
+                s_grace_over,
+            ]
+        )
+        await session.commit()
+
+    # Pre-seed entitlements cache to verify invalidation
+    await fake_redis.set("host:sw-sub:entitlements", '{"planCode":"PRO","entitlements":{}}')
+    await fake_redis.set("host:sw-grace-over:entitlements", '{"planCode":"PRO","entitlements":{}}')
+
+    worker = CreditSweepWorker(
+        session_factory=TestSessionFactory,
+        redis_client=fake_redis,
+        notification_service=notif,
+    )
+    summary = await worker.run_sweep_once(now=now)
+    assert summary.skipped_lock_held is False
+    assert summary.expired_promos == 1
+    assert summary.expired_subscriptions == 1
+    assert summary.past_due_downgraded == 1
+
+    # Verify DB state and ledger records
+    async with TestSessionFactory() as verify_session:
+        w_repo = WalletRepository(session=verify_session)
+        p_repo = PlanRepository(session=verify_session)
+
+        wp = await w_repo.get_by_host_id("sw-promo")
+        assert wp is not None
+        assert wp.promo_credits == Decimal("0.00")
+        assert wp.topup_credits == Decimal("500.00")
+        promo_ledger = await p_repo.list_credit_ledger("sw-promo")
+        assert len(promo_ledger) == 1
+        assert promo_ledger[0].event_type == "CREDIT_EXPIRED"
+        assert promo_ledger[0].credits_delta == Decimal("-150.00")
+
+        ws = await w_repo.get_by_host_id("sw-sub")
+        ss = await p_repo.get_subscription_by_host_id("sw-sub")
+        assert ws is not None and ss is not None
+        assert ws.plan_credits == Decimal("0.00")
+        assert ws.topup_credits == Decimal("300.00")
+        assert ss.plan.code == "FREE"
+
+        s_ok = await p_repo.get_subscription_by_host_id("sw-grace-ok")
+        w_ok = await w_repo.get_by_host_id("sw-grace-ok")
+        assert s_ok is not None and w_ok is not None
+        assert s_ok.plan.code == "PRO"
+        assert w_ok.plan_credits == Decimal("900.00")
+
+        s_over = await p_repo.get_subscription_by_host_id("sw-grace-over")
+        w_over = await w_repo.get_by_host_id("sw-grace-over")
+        assert s_over is not None and w_over is not None
+        assert s_over.plan.code == "FREE"
+        assert w_over.plan_credits == Decimal("0.00")
+        assert w_over.topup_credits == Decimal("250.00")
+
+    assert await fake_redis.get("host:sw-sub:entitlements") is None
+    assert await fake_redis.get("host:sw-grace-over:entitlements") is None
+    await fake_redis.aclose()
+
+
+async def test_credit_sweep_reminders_deduplicate_and_respect_distributed_lock() -> None:
+    now = datetime(2026, 12, 1, 12, 0, tzinfo=UTC)
+    fake_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    ses = MockSesClient()
+    notif = NotificationService(ses_client=ses, redis_client=fake_redis)
+
+    async with TestSessionFactory() as session:
+        plan_repo = PlanRepository(session=session)
+        pro = await plan_repo.get_plan_by_code("PRO")
+        assert pro is not None
+
+        u_vqr = User(id="sw-vqr-rem", email="vqr_rem@example.com")
+        w_vqr = Wallet(
+            host_id=u_vqr.id,
+            promo_credits=Decimal("80.00"),
+            promo_expires_at=now + timedelta(days=2),
+        )
+        s_vqr = Subscription(
+            host_id=u_vqr.id,
+            plan_id=pro.id,
+            status="ACTIVE",
+            payment_provider="VIETQR",
+            current_period_end=now + timedelta(days=3),
+            cancel_at_period_end=False,
+        )
+        session.add_all([u_vqr, w_vqr, s_vqr])
+        await session.commit()
+
+    worker = CreditSweepWorker(
+        session_factory=TestSessionFactory,
+        redis_client=fake_redis,
+        notification_service=notif,
+    )
+
+    first = await worker.run_sweep_once(now=now)
+    assert first.skipped_lock_held is False
+    assert first.vietqr_reminders_sent == 1
+    assert first.promo_reminders_sent == 1
+    assert len(ses.sent_emails) == 2
+    # Lock MUST be released after sweep completes so next run actually executes dedup logic.
+    assert await fake_redis.get(SWEEP_LOCK_KEY) is None
+
+    # Second sweep in the same window runs (not lock-skipped) and sends zero duplicates
+    second = await worker.run_sweep_once(now=now + timedelta(hours=1))
+    assert second.skipped_lock_held is False
+    assert second.vietqr_reminders_sent == 0
+    assert second.promo_reminders_sent == 0
+    assert len(ses.sent_emails) == 2
+
+    # Distributed lock prevents concurrent ECS tasks from running simultaneously,
+    # and _release_lock with a foreign owner_id never deletes another task's lock.
+    await fake_redis.set(SWEEP_LOCK_KEY, "other-ecs-task", ex=60)
+    locked = await worker.run_sweep_once(now=now, use_lock=True)
+    assert locked.skipped_lock_held is True
+    await worker._release_lock("wrong-owner-id")
+    assert await fake_redis.get(SWEEP_LOCK_KEY) == "other-ecs-task"
+    await fake_redis.aclose()
+
+
+async def test_credit_sweep_vietqr_milestones_t7_t3_t1_and_skips_deleted_and_cancelled() -> None:
+    base = datetime(2026, 12, 1, 12, 0, tzinfo=UTC)
+    period_end = base + timedelta(days=7)
+    fake_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    ses = MockSesClient()
+    notif = NotificationService(ses_client=ses, redis_client=fake_redis)
+
+    async with TestSessionFactory() as session:
+        plan_repo = PlanRepository(session=session)
+        pro = await plan_repo.get_plan_by_code("PRO")
+        assert pro is not None
+
+        u_active = User(id="sw-m-active", email="milestone@example.com", status="ACTIVE")
+        s_active = Subscription(
+            host_id=u_active.id,
+            plan_id=pro.id,
+            status="ACTIVE",
+            payment_provider="VIETQR",
+            current_period_end=period_end,
+            cancel_at_period_end=False,
+        )
+        u_deleted = User(id="sw-m-del", email="deleted@anonymized.invalid", status="DELETED")
+        s_deleted = Subscription(
+            host_id=u_deleted.id,
+            plan_id=pro.id,
+            status="ACTIVE",
+            payment_provider="VIETQR",
+            current_period_end=period_end,
+            cancel_at_period_end=False,
+        )
+        u_canceling = User(id="sw-m-canceling", email="canceling@example.com", status="ACTIVE")
+        s_canceling = Subscription(
+            host_id=u_canceling.id,
+            plan_id=pro.id,
+            status="ACTIVE",
+            payment_provider="VIETQR",
+            current_period_end=period_end,
+            cancel_at_period_end=True,
+        )
+        session.add_all([u_active, s_active, u_deleted, s_deleted, u_canceling, s_canceling])
+        await session.commit()
+
+    worker = CreditSweepWorker(
+        session_factory=TestSessionFactory,
+        redis_client=fake_redis,
+        notification_service=notif,
+    )
+
+    # T-7 reminder sent only to active non-canceling host
+    s7 = await worker.run_sweep_once(now=base)
+    assert s7.skipped_lock_held is False
+    assert s7.vietqr_reminders_sent == 1
+
+    # T-3 reminder triggers a new milestone email
+    s3 = await worker.run_sweep_once(now=period_end - timedelta(days=3))
+    assert s3.skipped_lock_held is False
+    assert s3.vietqr_reminders_sent == 1
+
+    # T-1 reminder triggers the final milestone email
+    s1 = await worker.run_sweep_once(now=period_end - timedelta(hours=12))
+    assert s1.skipped_lock_held is False
+    assert s1.vietqr_reminders_sent == 1
+
+    assert [e.to_email for e in ses.sent_emails] == [
+        "milestone@example.com",
+        "milestone@example.com",
+        "milestone@example.com",
+    ]
+    await fake_redis.aclose()
+
+
+async def test_credit_sweep_continues_when_one_ses_email_fails_and_handles_vietqr_expiry() -> None:
+    from app.core.exceptions import BadGatewayException
+    from app.integrations.ses import SesClient
+
+    class _PartialFailingSes(SesClient):
+        def __init__(self) -> None:
+            self.sent_to: list[str] = []
+
+        async def send_email(
+            self,
+            *,
+            to_email: str,
+            subject: str,
+            html_body: str,
+            text_body: str,
+        ) -> str:
+            if to_email == "bounce@example.com":
+                raise BadGatewayException("SES rejected recipient")
+            self.sent_to.append(to_email)
+            return "ok-msg-id"
+
+    now = datetime(2026, 12, 10, 12, 0, tzinfo=UTC)
+    fake_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    partial_ses = _PartialFailingSes()
+    notif = NotificationService(ses_client=partial_ses, redis_client=fake_redis)
+
+    async with TestSessionFactory() as session:
+        plan_repo = PlanRepository(session=session)
+        pro = await plan_repo.get_plan_by_code("PRO")
+        assert pro is not None
+
+        # Expired VIETQR subscription (must downgrade even with cancel_at_period_end=False)
+        u_vqr_exp = User(id="sw-vqr-exp-1", email="vqr_exp_1@example.com")
+        w_vqr_exp = Wallet(host_id=u_vqr_exp.id, plan_credits=Decimal("500.00"))
+        s_vqr_exp = Subscription(
+            host_id=u_vqr_exp.id,
+            plan_id=pro.id,
+            status="ACTIVE",
+            payment_provider="VIETQR",
+            current_period_end=now - timedelta(minutes=1),
+            cancel_at_period_end=False,
+        )
+        # Two VietQR hosts due for T-1 reminder: first bounces, second must still receive email
+        u_bounce = User(id="sw-vqr-bounce", email="bounce@example.com")
+        s_bounce = Subscription(
+            host_id=u_bounce.id,
+            plan_id=pro.id,
+            status="ACTIVE",
+            payment_provider="VIETQR",
+            current_period_end=now + timedelta(hours=12),
+        )
+        u_ok = User(id="sw-vqr-ok", email="healthy@example.com")
+        s_ok = Subscription(
+            host_id=u_ok.id,
+            plan_id=pro.id,
+            status="ACTIVE",
+            payment_provider="VIETQR",
+            current_period_end=now + timedelta(days=6),
+        )
+        session.add_all([u_vqr_exp, w_vqr_exp, s_vqr_exp, u_bounce, s_bounce, u_ok, s_ok])
+        await session.commit()
+
+    worker = CreditSweepWorker(
+        session_factory=TestSessionFactory,
+        redis_client=fake_redis,
+        notification_service=notif,
+    )
+    summary = await worker.run_sweep_once(now=now)
+    assert summary.expired_subscriptions == 1
+    assert summary.vietqr_reminders_sent == 1
+    assert partial_ses.sent_to == ["healthy@example.com"]
+    await fake_redis.aclose()

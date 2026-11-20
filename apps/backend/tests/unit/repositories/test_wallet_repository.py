@@ -1,5 +1,6 @@
-"""Unit tests for WalletRepository (app.repositories.wallet_repository)."""
+"""Unit tests for 3-bucket WalletRepository (app.repositories.wallet_repository)."""
 
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 import pytest
@@ -11,31 +12,73 @@ from app.models.wallet import PaymentTransaction, PromoCode, PromoRedemption, Wa
 from app.repositories.wallet_repository import WalletRepository
 
 
-async def test_wallet_repository_balance_atomic_updates(db_session: AsyncSession) -> None:
+async def test_wallet_repository_three_bucket_deduction_order(db_session: AsyncSession) -> None:
     repo = WalletRepository(session=db_session)
     host_id = "wallet-host-101"
 
-    # Seed User & Wallet
     user = User(id=host_id, email="wallet101@example.com")
-    wallet = Wallet(host_id=host_id, balance=Decimal("10.0000"))
+    wallet = Wallet(
+        host_id=host_id,
+        promo_credits=Decimal("50.00"),
+        plan_credits=Decimal("100.00"),
+        topup_credits=Decimal("200.00"),
+    )
     db_session.add_all([user, wallet])
     await db_session.flush()
 
-    # Credit (Deposit)
-    updated = await repo.update_balance_atomic(host_id=host_id, amount_delta=Decimal("5.5000"))
-    assert updated.balance == Decimal("15.5000")
+    # Deduct 180 Cr -> drains 50 Promo, 100 Plan, and 30 Top-up
+    updated, breakdown = await repo.deduct_credits_atomic(host_id=host_id, amount=Decimal("180.00"))
+    assert breakdown == {
+        "promo": Decimal("50.00"),
+        "plan": Decimal("100.00"),
+        "topup": Decimal("30.00"),
+    }
+    assert updated.promo_credits == Decimal("0.00")
+    assert updated.plan_credits == Decimal("0.00")
+    assert updated.topup_credits == Decimal("170.00")
+    assert updated.total_credits == Decimal("170.00")
 
-    # Debit (Usage)
-    updated = await repo.update_balance_atomic(host_id=host_id, amount_delta=Decimal("-3.2500"))
-    assert updated.balance == Decimal("12.2500")
-
-    # Overdraft rejected when allow_negative=False
+    # Overdraft rejected without mutating remaining balance
     with pytest.raises(PaymentRequiredException, match="Insufficient credits"):
-        await repo.update_balance_atomic(host_id=host_id, amount_delta=Decimal("-20.0000"))
+        await repo.deduct_credits_atomic(host_id=host_id, amount=Decimal("200.00"))
+
+    # Credit TOPUP bucket
+    credited = await repo.credit_bucket_atomic(
+        host_id=host_id, bucket="TOPUP", amount=Decimal("30.00")
+    )
+    assert credited.topup_credits == Decimal("200.00")
 
     # Non-existent host raises NotFoundException
     with pytest.raises(NotFoundException):
-        await repo.update_balance_atomic(host_id="unknown-host", amount_delta=Decimal("1.0000"))
+        await repo.credit_bucket_atomic(
+            host_id="unknown-host", bucket="TOPUP", amount=Decimal("10.00")
+        )
+
+
+async def test_wallet_repository_promo_expiry_queries(db_session: AsyncSession) -> None:
+    repo = WalletRepository(session=db_session)
+    now = datetime.now(UTC)
+
+    u_expired = User(id="host-promo-exp", email="pexp@example.com")
+    u_soon = User(id="host-promo-soon", email="psoon@example.com")
+    w_expired = Wallet(
+        host_id=u_expired.id,
+        promo_credits=Decimal("100.00"),
+        promo_expires_at=now - timedelta(minutes=10),
+    )
+    w_soon = Wallet(
+        host_id=u_soon.id,
+        promo_credits=Decimal("50.00"),
+        promo_expires_at=now + timedelta(days=2),
+    )
+    db_session.add_all([u_expired, u_soon, w_expired, w_soon])
+    await db_session.flush()
+
+    expired = await repo.list_wallets_with_expired_promo(now)
+    assert [w.host_id for w in expired] == [u_expired.id]
+
+    expiring = await repo.list_wallets_with_expiring_promo(now, within_days=3)
+    assert [w.host_id for w in expiring] == [u_soon.id]
 
 
 async def test_wallet_repository_transactions_and_promo(db_session: AsyncSession) -> None:
@@ -43,32 +86,30 @@ async def test_wallet_repository_transactions_and_promo(db_session: AsyncSession
     host_id = "wallet-host-102"
 
     user = User(id=host_id, email="wallet102@example.com")
-    wallet = Wallet(host_id=host_id, balance=Decimal("0.0000"))
+    wallet = Wallet(host_id=host_id)
     db_session.add_all([user, wallet])
     await db_session.flush()
 
-    # 1. Create Transaction
     tx = PaymentTransaction(
         host_id=host_id,
         transaction_id="stripe_ch_9999",
         type="TOP_UP",
         provider="STRIPE",
         amount=Decimal("50.0000"),
+        credits_granted=Decimal("50.00"),
+        bucket="TOPUP",
         status="SUCCEEDED",
     )
     saved_tx = await repo.create_transaction(tx)
     assert saved_tx.id is not None
 
-    # Fetch by provider ID
     fetched_tx = await repo.get_transaction_by_provider_id("stripe_ch_9999")
     assert fetched_tx is not None
-    assert fetched_tx.amount == Decimal("50.0000")
+    assert fetched_tx.credits_granted == Decimal("50.00")
 
-    # List transactions
     tx_list = await repo.list_transactions(host_id=host_id)
     assert len(tx_list) == 1
 
-    # 2. Promo Code lookup and redemption
     promo = PromoCode(
         code="PROMO50",
         credit_amount=Decimal("5.0000"),
@@ -90,3 +131,85 @@ async def test_wallet_repository_transactions_and_promo(db_session: AsyncSession
     )
     recorded_redemption = await repo.record_promo_redemption(redemption)
     assert recorded_redemption.id is not None
+
+
+async def test_wallet_repository_stacking_promo_handles_naive_and_aware_datetimes(
+    db_session: AsyncSession,
+) -> None:
+    repo = WalletRepository(session=db_session)
+    host_id = "wallet-host-promo-stack"
+    user = User(id=host_id, email="promo_stack@example.com")
+    # Simulate naive datetime returned by SQLite for an existing promo expiry
+    earlier = datetime.now(UTC) + timedelta(days=10)
+    wallet = Wallet(
+        host_id=host_id,
+        promo_credits=Decimal("200.00"),
+        promo_expires_at=earlier.replace(tzinfo=None),
+    )
+    db_session.add_all([user, wallet])
+    await db_session.flush()
+
+    later = datetime.now(UTC) + timedelta(days=30)
+    updated = await repo.credit_bucket_atomic(
+        host_id=host_id,
+        bucket="PROMO",
+        amount=Decimal("50.00"),
+        expires_at=later,
+    )
+    assert updated.promo_credits == Decimal("250.00")
+    assert updated.promo_expires_at is not None
+    assert updated.promo_expires_at.replace(tzinfo=UTC) >= earlier
+
+
+async def test_wallet_repository_for_update_refreshes_stale_identity_and_clears_zero_promo_expiry(
+    db_session: AsyncSession,
+) -> None:
+    from sqlalchemy import update as sa_update
+
+    repo = WalletRepository(session=db_session)
+    host_id = "wallet-host-stale-refresh"
+    now = datetime.now(UTC)
+
+    user = User(id=host_id, email="stale@example.com")
+    wallet = Wallet(
+        host_id=host_id,
+        promo_credits=Decimal("50.00"),
+        promo_expires_at=now + timedelta(days=25),
+        topup_credits=Decimal("10.00"),
+    )
+    db_session.add_all([user, wallet])
+    await db_session.flush()
+
+    # Simulate an out-of-band SQL update while the old ORM instance is cached in identity_map
+    await db_session.execute(
+        sa_update(Wallet)
+        .where(Wallet.host_id == host_id)
+        .values(topup_credits=Decimal("90.00"))
+        .execution_options(synchronize_session=False)
+    )
+    refreshed = await repo.get_by_host_id(host_id, for_update=True)
+    assert refreshed is not None
+    assert refreshed.topup_credits == Decimal("90.00")
+
+    # Draining promo_credits to 0.00 clears promo_expires_at so a future short promo sets its own
+    drained, _ = await repo.deduct_credits_atomic(host_id=host_id, amount=Decimal("50.00"))
+    assert drained.promo_credits == Decimal("0.00")
+    assert drained.promo_expires_at is None
+
+    short_exp = now + timedelta(days=7)
+    recredited = await repo.credit_bucket_atomic(
+        host_id=host_id,
+        bucket="PROMO",
+        amount=Decimal("25.00"),
+        expires_at=short_exp,
+    )
+    assert recredited.promo_expires_at is not None
+    assert recredited.promo_expires_at.replace(tzinfo=UTC) == short_exp
+
+    # Sub-cent amount that quantizes to 0.00 must be rejected
+    with pytest.raises(ValueError, match="strictly positive"):
+        await repo.credit_bucket_atomic(
+            host_id=host_id,
+            bucket="TOPUP",
+            amount=Decimal("0.001"),
+        )

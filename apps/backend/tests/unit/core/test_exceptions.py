@@ -124,3 +124,31 @@ async def test_too_many_requests_exception_response(async_client: AsyncClient) -
     payload = response.json()
     assert payload["error"]["code"] == "RATE_LIMIT_EXCEEDED"
     assert payload["error"]["details"] == {"retryAfter": 60}
+
+
+def test_upgrade_required_and_custom_validation_error_code_responses() -> None:
+    from app.core.exceptions import (
+        UpgradeRequiredException,
+        ValidationException,
+        build_app_error_response,
+    )
+
+    upgrade_exc = UpgradeRequiredException(
+        message="Upgrade to BUSINESS required",
+        feature="allowAutoTopup",
+        required_plan="BUSINESS",
+        current_plan="PRO",
+    )
+    upgrade_resp = build_app_error_response(upgrade_exc)
+    assert upgrade_resp.status_code == 403
+    assert b"UPGRADE_REQUIRED" in upgrade_resp.body
+    assert b"BUSINESS" in upgrade_resp.body
+
+    val_exc = ValidationException(
+        "Disposable email blocked",
+        error_code="DISPOSABLE_EMAIL_BLOCKED",
+        details={"domain": "mailinator.com"},
+    )
+    val_resp = build_app_error_response(val_exc)
+    assert val_resp.status_code == 422
+    assert b"DISPOSABLE_EMAIL_BLOCKED" in val_resp.body

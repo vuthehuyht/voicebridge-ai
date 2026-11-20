@@ -139,3 +139,21 @@ def test_non_local_settings_reject_insecure_defaults() -> None:
             prod_settings.security.effective_email_hash_pepper
             == "explicit-prod-email-hash-pepper-at-least-32-chars!!"
         )
+
+
+def test_ses_anti_abuse_and_credit_sweep_config_properties() -> None:
+    settings = Settings(
+        env="test",
+        ses_sender_email="alerts@example.com",
+        register_ip_max_attempts=3,
+        register_ip_window_seconds=7200,
+        credit_sweep_enabled=False,
+        credit_sweep_interval_seconds=1800,
+        credit_sweep_lock_ttl_seconds=1200,
+    )
+    assert settings.ses.sender_email == "alerts@example.com"
+    assert settings.anti_abuse.register_ip_max_attempts == 3
+    assert settings.anti_abuse.register_ip_window_seconds == 7200
+    assert settings.credit_sweep.enabled is False
+    assert settings.credit_sweep.interval_seconds == 1800
+    assert settings.credit_sweep.lock_ttl_seconds == 1200

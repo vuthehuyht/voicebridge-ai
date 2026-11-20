@@ -237,3 +237,48 @@ async def test_delete_account_happy_path_and_tolerates_redis_and_s3_errors(
     user2 = await user_repo.get_by_id(user_id2)
     assert user2 is not None
     assert user2.status == "DELETED"
+
+
+async def test_user_service_get_me_returns_three_buckets_subscription_and_entitlements(
+    db_session: AsyncSession,
+) -> None:
+    from decimal import Decimal
+
+    from app.models.plan import Subscription
+    from app.models.user import User, UserProfile
+    from app.models.wallet import Wallet
+    from app.repositories.plan_repository import PlanRepository
+
+    user_repo = UserRepository(session=db_session)
+    plan_repo = PlanRepository(session=db_session)
+    pro_plan = await plan_repo.get_plan_by_code("PRO")
+    assert pro_plan is not None
+
+    user = User(id="usr-me-ep03", email="me_ep03@example.com")
+    profile = UserProfile(user_id=user.id, full_name="Pro Host")
+    await user_repo.create_user_with_profile(user, profile)
+    db_session.add(
+        Wallet(
+            host_id=user.id,
+            promo_credits=Decimal("50.00"),
+            plan_credits=Decimal("1800.00"),
+            topup_credits=Decimal("100.00"),
+        )
+    )
+    await plan_repo.create_subscription(
+        Subscription(host_id=user.id, plan_id=pro_plan.id, status="ACTIVE")
+    )
+    await db_session.flush()
+
+    service = UserService(user_repo=user_repo, plan_repo=plan_repo)
+    me = await service.get_me(user.id)
+    assert me.wallet is not None
+    assert me.wallet.promo_credits == Decimal("50.00")
+    assert me.wallet.plan_credits == Decimal("1800.00")
+    assert me.wallet.topup_credits == Decimal("100.00")
+    assert me.wallet.total_credits == Decimal("1950.00")
+    assert me.wallet.balance == Decimal("1950.00")
+    assert me.subscription is not None
+    assert me.subscription.plan_code == "PRO"
+    assert me.entitlements is not None
+    assert me.entitlements.allow_tts is True

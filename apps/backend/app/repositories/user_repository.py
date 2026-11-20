@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.core.config import get_settings
+from app.models.plan import Subscription
 from app.models.user import DeletedAccountRecord, User, UserProfile
 from app.repositories.base import BaseRepository
 
@@ -41,16 +42,22 @@ class UserRepository(BaseRepository[User]):
         *,
         include_profile: bool = False,
         include_wallet: bool = False,
+        include_subscription: bool = False,
         for_update: bool = False,
     ) -> User | None:
-        """Fetch a user by primary key, optionally eager-loading UserProfile and Wallet."""
+        """Fetch a user by primary key, optionally eager-loading Profile, Wallet, Subscription."""
         stmt = select(User).where(User.id == entity_id)
         if for_update:
-            stmt = stmt.with_for_update()
+            stmt = stmt.with_for_update().execution_options(populate_existing=True)
         if include_profile:
             stmt = stmt.options(selectinload(User.profile))
         if include_wallet:
             stmt = stmt.options(selectinload(User.wallet))
+        if include_subscription:
+            stmt = stmt.options(
+                selectinload(User.subscription).selectinload(Subscription.plan),
+                selectinload(User.subscription).selectinload(Subscription.scheduled_plan),
+            )
         result = await self.session.execute(stmt)
         return result.scalar_one_or_none()
 

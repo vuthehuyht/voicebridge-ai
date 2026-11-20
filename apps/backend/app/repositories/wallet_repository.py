@@ -1,63 +1,192 @@
 """Wallet and PaymentTransaction Async Repository.
 
-Provides data access methods for Wallet balance, Transactions, and Promo Codes.
+Provides 3-bucket atomic credit operations (Promo -> Plan -> Top-up),
+payment transaction persistence, promo code claiming, and expiry queries.
 """
 
 from collections.abc import Sequence
-from datetime import datetime
-from decimal import Decimal
+from datetime import UTC, datetime, timedelta
+from decimal import ROUND_HALF_UP, Decimal
+from typing import Literal
 
-from sqlalchemy import or_, select, update
+from sqlalchemy import and_, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
 from app.core.exceptions import NotFoundException, PaymentRequiredException
 from app.models.wallet import PaymentTransaction, PromoCode, PromoRedemption, Wallet
 from app.repositories.base import BaseRepository
 
+CreditBucket = Literal["PROMO", "PLAN", "TOPUP"]
+ZERO_CREDITS = Decimal("0.00")
+TWO_DP = Decimal("0.01")
+
+
+def _ensure_utc(dt: datetime) -> datetime:
+    """Normalize naive datetimes (e.g. from SQLite) to UTC-aware before comparison."""
+    return dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
+
 
 class WalletRepository(BaseRepository[Wallet]):
-    """Repository handling Wallet, Transaction, and Promo Code database queries."""
+    """Repository handling 3-bucket Wallet, Transaction, and Promo Code database queries."""
 
     def __init__(self, session: AsyncSession) -> None:
         super().__init__(session=session, model_cls=Wallet)
 
-    async def get_by_host_id(self, host_id: str) -> Wallet | None:
+    async def get_by_host_id(
+        self,
+        host_id: str,
+        *,
+        for_update: bool = False,
+    ) -> Wallet | None:
         """Fetch host wallet record by host user ID."""
         stmt = select(Wallet).where(Wallet.host_id == host_id)
+        if for_update:
+            # populate_existing ensures SQLAlchemy refreshes stale identity-map values after lock.
+            stmt = stmt.with_for_update().execution_options(populate_existing=True)
         result = await self.session.execute(stmt)
         return result.scalar_one_or_none()
 
-    async def update_balance_atomic(
+    async def deduct_credits_atomic(
         self,
         host_id: str,
-        amount_delta: Decimal,
-        allow_negative: bool = False,
-    ) -> Wallet:
-        """Atomically increment/decrement wallet balance in a single SQL operation.
+        amount: Decimal,
+    ) -> tuple[Wallet, dict[str, Decimal]]:
+        """Atomically deduct credits strictly in order: Promo -> Plan -> Top-up.
 
-        Enforces non-negative balance in the SQL WHERE predicate so concurrent deductions
-        cannot race past a read-before-write check.
+        Uses SELECT ... FOR UPDATE to serialize concurrent deductions across multiple rooms.
         """
-        stmt = update(Wallet).where(Wallet.host_id == host_id)
-        if not allow_negative and amount_delta < Decimal("0.0000"):
-            stmt = stmt.where(Wallet.balance + amount_delta >= Decimal("0.0000"))
+        if amount < ZERO_CREDITS:
+            raise ValueError("Deduction amount must be non-negative")
 
-        stmt = stmt.values(balance=Wallet.balance + amount_delta).returning(Wallet)
-        result = await self.session.execute(stmt)
-        updated_wallet = result.scalar_one_or_none()
-        if updated_wallet is not None:
-            await self.session.flush()
-            return updated_wallet
-
-        # Distinguish missing wallet from insufficient balance only when UPDATE matched 0 rows.
-        wallet = await self.get_by_host_id(host_id)
-        if not wallet:
+        normalized_amount = amount.quantize(TWO_DP, rounding=ROUND_HALF_UP)
+        wallet = await self.get_by_host_id(host_id, for_update=True)
+        if wallet is None:
             raise NotFoundException("Host wallet not found")
 
-        required = abs(amount_delta)
-        raise PaymentRequiredException(
-            f"Insufficient credits: current balance is {wallet.balance} Cr, required {required} Cr"
+        if normalized_amount == ZERO_CREDITS:
+            return wallet, {"promo": ZERO_CREDITS, "plan": ZERO_CREDITS, "topup": ZERO_CREDITS}
+
+        if wallet.total_credits < normalized_amount:
+            raise PaymentRequiredException(
+                f"Insufficient credits: current balance is {wallet.total_credits} Cr, "
+                f"required {normalized_amount} Cr"
+            )
+
+        remaining = normalized_amount
+        promo_deduct = min(wallet.promo_credits, remaining)
+        remaining -= promo_deduct
+
+        plan_deduct = min(wallet.plan_credits, remaining)
+        remaining -= plan_deduct
+
+        topup_deduct = min(wallet.topup_credits, remaining)
+
+        wallet.promo_credits = wallet.promo_credits - promo_deduct
+        if wallet.promo_credits == ZERO_CREDITS:
+            wallet.promo_expires_at = None
+        wallet.plan_credits = wallet.plan_credits - plan_deduct
+        wallet.topup_credits = wallet.topup_credits - topup_deduct
+
+        await self.session.flush()
+        await self.session.refresh(wallet)
+
+        breakdown = {
+            "promo": promo_deduct,
+            "plan": plan_deduct,
+            "topup": topup_deduct,
+        }
+        return wallet, breakdown
+
+    async def credit_bucket_atomic(
+        self,
+        host_id: str,
+        bucket: CreditBucket,
+        amount: Decimal,
+        *,
+        expires_at: datetime | None = None,
+    ) -> Wallet:
+        """Atomically credit a specific bucket (PROMO, PLAN, or TOPUP)."""
+        normalized_amount = amount.quantize(TWO_DP, rounding=ROUND_HALF_UP)
+        if normalized_amount <= ZERO_CREDITS:
+            raise ValueError("Credit amount must be strictly positive")
+
+        wallet = await self.get_by_host_id(host_id, for_update=True)
+        if wallet is None:
+            raise NotFoundException("Host wallet not found")
+
+        normalized_expires = _ensure_utc(expires_at) if expires_at is not None else None
+
+        if bucket == "PROMO":
+            had_existing_promo = wallet.promo_credits > ZERO_CREDITS
+            wallet.promo_credits = wallet.promo_credits + normalized_amount
+            if normalized_expires is not None:
+                if not had_existing_promo or wallet.promo_expires_at is None:
+                    wallet.promo_expires_at = normalized_expires
+                else:
+                    existing_exp = _ensure_utc(wallet.promo_expires_at)
+                    # Keep the later expiration date when stacking active promotional credits.
+                    if normalized_expires > existing_exp:
+                        wallet.promo_expires_at = normalized_expires
+        elif bucket == "PLAN":
+            wallet.plan_credits = wallet.plan_credits + normalized_amount
+            if normalized_expires is not None:
+                wallet.plan_credits_expires_at = normalized_expires
+        elif bucket == "TOPUP":
+            wallet.topup_credits = wallet.topup_credits + normalized_amount
+        else:
+            raise ValueError(f"Unsupported credit bucket: {bucket}")
+
+        await self.session.flush()
+        await self.session.refresh(wallet)
+        return wallet
+
+    async def list_wallets_with_expired_promo(self, now: datetime) -> Sequence[Wallet]:
+        """Find wallets holding non-zero promo_credits whose promo_expires_at has passed."""
+        stmt = select(Wallet).where(
+            and_(
+                Wallet.promo_credits > ZERO_CREDITS,
+                Wallet.promo_expires_at.is_not(None),
+                Wallet.promo_expires_at <= now,
+            )
         )
+        result = await self.session.execute(stmt)
+        return result.scalars().all()
+
+    async def list_host_ids_with_expired_promo(self, now: datetime) -> list[str]:
+        """Return host IDs with expired promo_credits without populating the ORM identity map."""
+        stmt = select(Wallet.host_id).where(
+            and_(
+                Wallet.promo_credits > ZERO_CREDITS,
+                Wallet.promo_expires_at.is_not(None),
+                Wallet.promo_expires_at <= now,
+            )
+        )
+        result = await self.session.execute(stmt)
+        return list(result.scalars().all())
+
+    async def list_wallets_with_expiring_promo(
+        self,
+        now: datetime,
+        *,
+        within_days: int = 3,
+    ) -> Sequence[Wallet]:
+        """Find wallets with promo_credits expiring within within_days for T-3 reminders."""
+        upper_bound = now + timedelta(days=within_days)
+        stmt = (
+            select(Wallet)
+            .where(
+                and_(
+                    Wallet.promo_credits > ZERO_CREDITS,
+                    Wallet.promo_expires_at.is_not(None),
+                    Wallet.promo_expires_at > now,
+                    Wallet.promo_expires_at <= upper_bound,
+                )
+            )
+            .options(selectinload(Wallet.host))
+        )
+        result = await self.session.execute(stmt)
+        return result.scalars().all()
 
     async def create_transaction(self, tx: PaymentTransaction) -> PaymentTransaction:
         """Persist a payment or micro-billing transaction record."""

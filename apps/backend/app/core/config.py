@@ -120,6 +120,27 @@ class SecurityConfig(BaseModel):
         return self.email_hash_pepper or self.jwt_secret_key
 
 
+class SesConfig(BaseModel):
+    """Amazon SES transactional email notification settings."""
+
+    sender_email: str = "no-reply@ws-translation.local"
+
+
+class AntiAbuseConfig(BaseModel):
+    """Registration anti-abuse controls for FREE accounts (FR-101.4)."""
+
+    register_ip_max_attempts: int = 5
+    register_ip_window_seconds: int = 86400
+
+
+class CreditSweepConfig(BaseModel):
+    """Background hourly credit/subscription expiry & reminder sweep settings."""
+
+    enabled: bool = True
+    interval_seconds: int = 3600
+    lock_ttl_seconds: int = 3300
+
+
 # -----------------------------------------------------------------------------
 # Root Settings Class with Dynamic Fallback & Backward Compatibility
 # -----------------------------------------------------------------------------
@@ -168,6 +189,18 @@ class Settings(BaseSettings):
     jwt_algorithm: str = "HS256"
     email_hash_pepper: str | None = None
     cookie_secure: bool | None = None
+
+    # SES Notifications
+    ses_sender_email: str = "no-reply@ws-translation.local"
+
+    # Anti-Abuse (FR-101.4)
+    register_ip_max_attempts: int = 5
+    register_ip_window_seconds: int = 86400
+
+    # Credit & Subscription Sweep Worker
+    credit_sweep_enabled: bool = True
+    credit_sweep_interval_seconds: int = 3600
+    credit_sweep_lock_ttl_seconds: int = 3300
 
     @model_validator(mode="after")
     def _validate_non_local_security_settings(self) -> "Settings":
@@ -262,6 +295,25 @@ class Settings(BaseSettings):
     @property
     def ai(self) -> AIServicesConfig:
         return AIServicesConfig()
+
+    @property
+    def ses(self) -> SesConfig:
+        return SesConfig(sender_email=self.ses_sender_email)
+
+    @property
+    def anti_abuse(self) -> AntiAbuseConfig:
+        return AntiAbuseConfig(
+            register_ip_max_attempts=self.register_ip_max_attempts,
+            register_ip_window_seconds=self.register_ip_window_seconds,
+        )
+
+    @property
+    def credit_sweep(self) -> CreditSweepConfig:
+        return CreditSweepConfig(
+            enabled=self.credit_sweep_enabled,
+            interval_seconds=self.credit_sweep_interval_seconds,
+            lock_ttl_seconds=self.credit_sweep_lock_ttl_seconds,
+        )
 
 
 @lru_cache

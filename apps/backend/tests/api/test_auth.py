@@ -874,3 +874,78 @@ async def test_reset_password_blocks_suspended_account(
         json={"email": email, "otpCode": "123456", "newPassword": "NewPassword2@"},
     )
     assert resp.status_code == 422
+
+
+async def test_auth_register_blocks_disposable_email_and_rate_limits_ip(
+    async_client: AsyncClient,
+) -> None:
+    # Disposable email rejected with 422 DISPOSABLE_EMAIL_BLOCKED
+    bad_resp = await async_client.post(
+        "/api/v1/auth/register",
+        json={
+            "email": "burner@mailinator.com",
+            "password": "Password123!",
+            "confirmPassword": "Password123!",
+            "fullName": "Burner User",
+        },
+        headers={"X-Forwarded-For": "198.51.100.7"},
+    )
+    assert bad_resp.status_code == 422
+    assert bad_resp.json()["error"]["code"] == "DISPOSABLE_EMAIL_BLOCKED"
+
+    # 5 valid registrations from the same IP succeed; the 6th is rate-limited (429)
+    for idx in range(5):
+        resp = await async_client.post(
+            "/api/v1/auth/register",
+            json={
+                "email": f"ip.limit.{idx}@example.com",
+                "password": "Password123!",
+                "confirmPassword": "Password123!",
+                "fullName": f"IP User {idx}",
+            },
+            headers={"X-Forwarded-For": "198.51.100.99"},
+        )
+        assert resp.status_code == 201
+
+    blocked = await async_client.post(
+        "/api/v1/auth/register",
+        json={
+            "email": "ip.limit.overflow@example.com",
+            "password": "Password123!",
+            "confirmPassword": "Password123!",
+            "fullName": "Overflow User",
+        },
+        headers={"X-Forwarded-For": "198.51.100.99"},
+    )
+    assert blocked.status_code == 429
+    assert blocked.json()["error"]["code"] == "RATE_LIMIT_EXCEEDED"
+
+
+async def test_auth_register_ip_rate_limit_ignores_spoofed_leftmost_xff(
+    async_client: AsyncClient,
+) -> None:
+    # Attacker varies leftmost X-Forwarded-For while ALB appends the real client IP on the right.
+    for idx in range(5):
+        resp = await async_client.post(
+            "/api/v1/auth/register",
+            json={
+                "email": f"spoof.{idx}@example.com",
+                "password": "Password123!",
+                "confirmPassword": "Password123!",
+                "fullName": f"Spoof {idx}",
+            },
+            headers={"X-Forwarded-For": f"10.0.0.{idx}, 198.51.100.200"},
+        )
+        assert resp.status_code == 201
+
+    blocked = await async_client.post(
+        "/api/v1/auth/register",
+        json={
+            "email": "spoof.overflow@example.com",
+            "password": "Password123!",
+            "confirmPassword": "Password123!",
+            "fullName": "Spoof Overflow",
+        },
+        headers={"X-Forwarded-For": "10.0.0.99, 198.51.100.200"},
+    )
+    assert blocked.status_code == 429

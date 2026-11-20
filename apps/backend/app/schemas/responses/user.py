@@ -1,15 +1,26 @@
 """User Profile, Wallet Summary, Avatar, and Security Response Schemas."""
 
+from datetime import datetime
 from decimal import Decimal
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.schemas.entitlements import PlanEntitlements
+from app.schemas.responses.plan import SubscriptionSummaryResponse
+
 
 class WalletSummaryResponse(BaseModel):
-    """Embedded wallet balance & settings summary returned in GET /users/me."""
+    """Embedded 3-bucket wallet balance & settings summary returned in GET /users/me."""
 
+    # Keep `balance` equal to `totalCredits` for backward compatibility with existing FE callers.
     balance: Decimal
+    total_credits: Decimal = Field(..., alias="totalCredits")
+    promo_credits: Decimal = Field(default=Decimal("0.00"), alias="promoCredits")
+    promo_expires_at: datetime | None = Field(default=None, alias="promoExpiresAt")
+    plan_credits: Decimal = Field(default=Decimal("0.00"), alias="planCredits")
+    plan_credits_expires_at: datetime | None = Field(default=None, alias="planCreditsExpiresAt")
+    topup_credits: Decimal = Field(default=Decimal("0.00"), alias="topupCredits")
     auto_degrade_tts: bool = Field(default=True, alias="autoDegradeTts")
     auto_topup_enabled: bool = Field(default=False, alias="autoTopupEnabled")
 
@@ -17,7 +28,7 @@ class WalletSummaryResponse(BaseModel):
 
 
 class UserMeResponse(BaseModel):
-    """Complete authenticated Host profile joined across users, user_profiles, and wallets."""
+    """Complete authenticated Host profile joined across users, profiles, wallets, and plans."""
 
     id: str
     email: str
@@ -37,6 +48,8 @@ class UserMeResponse(BaseModel):
     company_address: str | None = Field(default=None, alias="companyAddress")
     preferences: dict[str, Any] = Field(default_factory=dict)
     wallet: WalletSummaryResponse | None = None
+    subscription: SubscriptionSummaryResponse | None = None
+    entitlements: PlanEntitlements | None = None
 
     model_config = ConfigDict(populate_by_name=True)
 

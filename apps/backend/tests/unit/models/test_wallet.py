@@ -16,7 +16,8 @@ async def test_wallet_and_payment_transactions(db_session: AsyncSession) -> None
     user = User(id=user_id, email="wallet_host@example.com")
     wallet = Wallet(
         host_id=user_id,
-        balance=Decimal("25.5000"),
+        promo_credits=Decimal("5.50"),
+        topup_credits=Decimal("20.00"),
         auto_degrade_tts=True,
         auto_topup_enabled=False,
     )
@@ -26,6 +27,8 @@ async def test_wallet_and_payment_transactions(db_session: AsyncSession) -> None
         type="TOP_UP",
         provider="STRIPE",
         amount=Decimal("20.0000"),
+        credits_granted=Decimal("20.00"),
+        bucket="TOPUP",
         status="SUCCEEDED",
         metadata_json={"brand": "Visa", "last4": "4242"},
     )
@@ -34,7 +37,8 @@ async def test_wallet_and_payment_transactions(db_session: AsyncSession) -> None
 
     stmt = select(Wallet).where(Wallet.host_id == user_id)
     fetched_wallet = (await db_session.execute(stmt)).scalar_one()
-    assert fetched_wallet.balance == Decimal("25.5000")
+    assert fetched_wallet.balance == Decimal("25.50")
+    assert fetched_wallet.total_credits == Decimal("25.50")
     assert fetched_wallet.auto_degrade_tts is True
 
     tx_stmt = select(PaymentTransaction).where(PaymentTransaction.host_id == user_id)

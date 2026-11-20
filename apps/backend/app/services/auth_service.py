@@ -8,7 +8,7 @@ import math
 import time
 import uuid
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 import jwt
@@ -27,8 +27,10 @@ from app.core.exceptions import (
     ValidationException,
 )
 from app.integrations.cognito import CognitoClient, get_cognito_client
+from app.models.plan import CreditLedger, Subscription
 from app.models.user import User, UserProfile
 from app.models.wallet import PaymentTransaction, Wallet
+from app.repositories.plan_repository import PlanRepository
 from app.repositories.user_repository import UserRepository, hash_email
 from app.repositories.wallet_repository import WalletRepository
 from app.schemas.requests import (
@@ -51,8 +53,10 @@ from app.schemas.responses import (
     UserProfileResponse,
 )
 from app.services import token_blocklist
+from app.services.anti_abuse_service import AntiAbuseService
 
-WELCOME_BONUS_AMOUNT = Decimal("200.0000")  # Credits
+WELCOME_BONUS_AMOUNT = Decimal("200.00")  # Promo Credits (30-day expiry)
+WELCOME_BONUS_EXPIRY_DAYS = 30
 RESEND_OTP_COOLDOWN_SECONDS = 60
 FORGOT_PASSWORD_MAX_ATTEMPTS = 3
 FORGOT_PASSWORD_WINDOW_SECONDS = 900
@@ -86,15 +90,26 @@ class AuthService:
         wallet_repo: WalletRepository,
         cognito_client: CognitoClient | None = None,
         redis_client: aioredis.Redis | None = None,
+        plan_repo: PlanRepository | None = None,
+        anti_abuse: AntiAbuseService | None = None,
     ) -> None:
         self.user_repo = user_repo
         self.wallet_repo = wallet_repo
         self.cognito = cognito_client or get_cognito_client()
         self.redis = redis_client
+        self.plan_repo = plan_repo or PlanRepository(session=user_repo.session)
+        self.anti_abuse = anti_abuse or AntiAbuseService(redis_client=redis_client)
 
-    async def register(self, request: RegisterRequest) -> RegisterResponse:
-        """Register a new user in Cognito and reject duplicate or cooldown-locked emails."""
+    async def register(
+        self,
+        request: RegisterRequest,
+        *,
+        client_ip: str | None = None,
+    ) -> RegisterResponse:
+        """Register a new user in Cognito with anti-abuse checks and duplicate/cooldown guards."""
         normalized_email = request.email.strip().lower()
+
+        await self.anti_abuse.check_email_allowed(normalized_email)
 
         existing_user = await self.user_repo.get_by_email(normalized_email)
         if existing_user and existing_user.status == "ACTIVE":
@@ -124,11 +139,19 @@ class AuthService:
                     },
                 )
 
-        await self.cognito.sign_up(
-            email=normalized_email,
-            password=request.password,
-            full_name=request.full_name,
-        )
+        ip_slot = await self.anti_abuse.acquire_register_ip_slot(client_ip)
+        try:
+            await self.cognito.sign_up(
+                email=normalized_email,
+                password=request.password,
+                full_name=request.full_name,
+            )
+        except (TooManyRequestsException, ConflictException):
+            # Preserve the consumed IP slot when Cognito throttles or rejects duplicate sign-ups.
+            raise
+        except Exception:
+            await self.anti_abuse.release_register_ip_slot(client_ip, ip_slot)
+            raise
 
         # Note: Per TASK-AUTH-01 / FR-101.1, PostgreSQL persistence of users and wallets
         # is deferred until OTP is successfully confirmed in TASK-AUTH-02.
@@ -182,12 +205,42 @@ class AuthService:
             await self.user_repo.update(user)
 
         # Re-registered emails that previously deleted their account do not receive
-        # new-account welcome benefits (welcome credit bonus).
+        # new-account welcome benefits (200 Cr Promo Welcome Bonus).
         prior_deleted_record = await self.user_repo.get_deleted_account_by_email_hash(
             hash_email(normalized_email)
         )
         eligible_for_welcome_bonus = prior_deleted_record is None
-        initial_balance = WELCOME_BONUS_AMOUNT if eligible_for_welcome_bonus else Decimal("0.0000")
+        now = datetime.now(UTC)
+        initial_promo = WELCOME_BONUS_AMOUNT if eligible_for_welcome_bonus else Decimal("0.00")
+        promo_expires_at = (
+            now + timedelta(days=WELCOME_BONUS_EXPIRY_DAYS)
+            if eligible_for_welcome_bonus
+            else None
+        )
+
+        # Ensure host receives the default FREE subscription idempotently.
+        free_plan = await self.plan_repo.get_plan_by_code("FREE")
+        if free_plan is None:
+            await self.plan_repo.seed_default_catalog()
+            free_plan = await self.plan_repo.get_plan_by_code("FREE")
+        if free_plan is not None:
+            existing_sub = await self.plan_repo.get_subscription_by_host_id(
+                user_sub, include_plan=False
+            )
+            if existing_sub is None:
+                try:
+                    async with session.begin_nested():
+                        await self.plan_repo.create_subscription(
+                            Subscription(
+                                host_id=user_sub,
+                                plan_id=free_plan.id,
+                                status="ACTIVE",
+                                payment_provider="SYSTEM",
+                                cancel_at_period_end=False,
+                            )
+                        )
+                except IntegrityError:
+                    pass
 
         wallet = await self.wallet_repo.get_by_host_id(user_sub)
         if not wallet:
@@ -195,7 +248,10 @@ class AuthService:
                 async with session.begin_nested():
                     wallet = Wallet(
                         host_id=user_sub,
-                        balance=initial_balance,
+                        promo_credits=initial_promo,
+                        promo_expires_at=promo_expires_at,
+                        plan_credits=Decimal("0.00"),
+                        topup_credits=Decimal("0.00"),
                         auto_degrade_tts=True,
                         auto_topup_enabled=False,
                     )
@@ -203,7 +259,8 @@ class AuthService:
             except IntegrityError:
                 wallet = await self.wallet_repo.get_by_host_id(user_sub)
 
-        assert wallet is not None  # Guaranteed after insert or concurrent lookup
+        if wallet is None:
+            raise RuntimeError(f"Failed to initialize or retrieve wallet for user {user_sub}")
 
         if eligible_for_welcome_bonus:
             welcome_tx_id = f"welcome_{user_sub}"
@@ -217,11 +274,29 @@ class AuthService:
                             type="PROMO_CREDIT",
                             provider="SYSTEM",
                             amount=WELCOME_BONUS_AMOUNT,
+                            credits_granted=WELCOME_BONUS_AMOUNT,
+                            bonus_credits=Decimal("0.00"),
+                            bucket="PROMO",
                             status="SUCCEEDED",
                             metadata_json={"reason": "welcome_bonus"},
-                            completed_at=datetime.now(UTC),
+                            completed_at=now,
                         )
                         await self.wallet_repo.create_transaction(welcome_tx)
+                        await self.plan_repo.record_credit_ledger(
+                            CreditLedger(
+                                host_id=user_sub,
+                                event_type="GRANT_PROMO",
+                                reference_id=welcome_tx_id,
+                                description="Welcome Bonus (200 Cr, valid for 30 days)",
+                                credits_delta=WELCOME_BONUS_AMOUNT,
+                                bucket_breakdown={
+                                    "promo": f"{WELCOME_BONUS_AMOUNT:.2f}",
+                                    "plan": "0.00",
+                                    "topup": "0.00",
+                                },
+                                balance_after=wallet.total_credits,
+                            )
+                        )
                 except IntegrityError:
                     pass
 

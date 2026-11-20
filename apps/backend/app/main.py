@@ -1,9 +1,11 @@
 """FastAPI Backend Application Entrypoint.
 
 Configures application lifecycle, CORS, RFC 7807 exception handlers,
-and registers REST API and WebSocket routes.
+background workers, and registers REST API and WebSocket routes.
 """
 
+import asyncio
+import contextlib
 import logging
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
@@ -11,26 +13,45 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api.deps import close_redis_connection
+from app.api.deps import close_redis_connection, get_redis
 from app.api.v1.auth import router as auth_router
 from app.api.v1.health import router as health_router
+from app.api.v1.plans import router as plans_router
+from app.api.v1.subscriptions import router as subscriptions_router
 from app.api.v1.users import router as users_router
 from app.core.config import get_settings
-from app.core.db import close_db_connections
+from app.core.db import close_db_connections, get_session_factory
 from app.core.exceptions import register_exception_handlers
+from app.workers.credit_sweep_worker import CreditSweepWorker
 
 logger = logging.getLogger(__name__)
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
-    """Manage application lifespan startup and teardown routines."""
+    """Manage application lifespan startup, background workers, and teardown routines."""
     settings = get_settings()
     logger.info("Starting up %s in '%s' environment", settings.app_name, settings.env)
-    yield
-    logger.info("Shutting down %s, disposing database and Redis pools...", settings.app_name)
-    await close_redis_connection()
-    await close_db_connections()
+
+    sweep_task: asyncio.Task[None] | None = None
+    if settings.env != "test" and settings.credit_sweep.enabled:
+        redis_client = await get_redis()
+        worker = CreditSweepWorker(
+            session_factory=get_session_factory(),
+            redis_client=redis_client,
+        )
+        sweep_task = asyncio.create_task(worker.run_forever(), name="credit-sweep-worker")
+
+    try:
+        yield
+    finally:
+        if sweep_task is not None:
+            sweep_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await sweep_task
+        logger.info("Shutting down %s, disposing database and Redis pools...", settings.app_name)
+        await close_redis_connection()
+        await close_db_connections()
 
 
 def create_app() -> FastAPI:
@@ -58,6 +79,8 @@ def create_app() -> FastAPI:
     application.include_router(health_router, prefix="/api/v1")
     application.include_router(auth_router, prefix="/api/v1")
     application.include_router(users_router, prefix="/api/v1")
+    application.include_router(plans_router, prefix="/api/v1")
+    application.include_router(subscriptions_router, prefix="/api/v1")
 
     return application
 
