@@ -187,21 +187,15 @@ export function DashboardHeader({
                   <span>Cài đặt</span>
                 </Link>
 
-                <button
-                  type="button"
+                <Link
+                  href="/dashboard/billing"
                   role="menuitem"
-                  disabled
-                  title="Trang thanh toán & gói Credit đang được phát triển"
-                  className="flex w-full cursor-not-allowed items-center justify-between rounded-lg px-3 py-2 text-xs font-medium text-muted-foreground/70"
+                  onClick={() => setIsMenuOpen(false)}
+                  className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-xs font-medium text-foreground transition-colors hover:bg-muted"
                 >
-                  <span className="inline-flex items-center gap-2">
-                    <CreditCard className="h-3.5 w-3.5" />
-                    <span>Thanh toán &amp; gói Credit</span>
-                  </span>
-                  <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
-                    Sắp ra mắt
-                  </span>
-                </button>
+                  <CreditCard className="h-3.5 w-3.5 text-muted-foreground" />
+                  <span>Thanh toán &amp; gói Credit</span>
+                </Link>
               </div>
 
               <div className="border-t border-border/80 pt-1">

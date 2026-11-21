@@ -1,17 +1,27 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { Check, ChevronDown, Coins, HelpCircle, Minus, Sparkles } from "lucide-react";
 import { ProductPageShell } from "@/components/products/product-page-shell";
-import { cn } from "@/lib/utils";
+import { type PlanItem, listPlans } from "@/lib/plan-api";
+import {
+  type ComparisonCellValue,
+  type PlanComparisonGroup,
+  buildComparisonGroupsFromPlans,
+  sortPlansByOrder,
+  summarizePlanFeatures,
+} from "@/lib/plan-display";
+import { cn, formatCredits, parseDecimalNumber } from "@/lib/utils";
 
 const PLANS = [
   {
     code: "FREE",
     name: "Free",
+    priceNum: 0,
     price: "$0",
     credits: "200 Cr dùng thử (1 lần)",
     bonus: "+0% Top-up",
+    highlight: false,
     features: [
       "Chế độ 1-on-1 (1 ngôn ngữ, 2 người)",
       "Phụ đề realtime (Text-only)",
@@ -22,6 +32,7 @@ const PLANS = [
   {
     code: "PRO",
     name: "Pro",
+    priceNum: 19,
     price: "$19/tháng",
     credits: "1.800 Cr / tháng",
     bonus: "+5% Top-up",
@@ -36,9 +47,11 @@ const PLANS = [
   {
     code: "BUSINESS",
     name: "Business",
+    priceNum: 59,
     price: "$59/tháng",
     credits: "6.000 Cr / tháng",
     bonus: "+10% Top-up",
+    highlight: false,
     features: [
       "Broadcast 6 ngôn ngữ, 300 người, 3 phòng song song",
       "Chọn giọng Nam/Nữ + 3 Co-Host + Custom Logo",
@@ -49,9 +62,11 @@ const PLANS = [
   {
     code: "ENTERPRISE",
     name: "Enterprise",
+    priceNum: 199,
     price: "$199/tháng",
     credits: "21.000 Cr / tháng",
     bonus: "+15% Top-up",
+    highlight: false,
     features: [
       "Broadcast 10 ngôn ngữ, 1.000 người, 10 phòng song song",
       "Full White-label + 10 Co-Host Speakers",
@@ -67,12 +82,7 @@ const TOPUP_PACKS = [
   { code: "PACK_L", name: "Scale Pack", price: "$100", credits: "10.000 Cr" },
 ];
 
-type CellValue = boolean | string;
-
-const COMPARISON_GROUPS: {
-  group: string;
-  rows: { label: string; values: [CellValue, CellValue, CellValue, CellValue] }[];
-}[] = [
+const STATIC_COMPARISON_GROUPS: PlanComparisonGroup[] = [
   {
     group: "Phòng & điều khiển",
     rows: [
@@ -133,7 +143,7 @@ const FAQS = [
   },
 ];
 
-function renderMatrixCell(val: CellValue) {
+function renderMatrixCell(val: ComparisonCellValue) {
   if (typeof val === "boolean") {
     return val ? (
       <Check className="mx-auto h-4 w-4 text-emerald-600" aria-label="Có hỗ trợ" />
@@ -149,6 +159,47 @@ export default function PricingCreditsProductPage() {
   const [listeners, setListeners] = useState(50);
   const [withTts, setWithTts] = useState(true);
   const [openFaqIndex, setOpenFaqIndex] = useState<number | null>(0);
+  const [apiPlans, setApiPlans] = useState<PlanItem[] | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    void listPlans()
+      .then((resp) => {
+        if (!cancelled && resp.plans.length > 0) {
+          setApiPlans(sortPlansByOrder(resp.plans));
+        }
+      })
+      .catch(() => {
+        // Gracefully retain static fallback catalog when API is offline.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const displayedPlans = apiPlans
+    ? apiPlans.map((plan) => {
+        const priceNum = parseDecimalNumber(plan.priceUsd);
+        const monthlyCreditsNum = parseDecimalNumber(plan.monthlyCredits);
+        return {
+          code: plan.code,
+          name: plan.name,
+          priceNum,
+          price: priceNum > 0 ? `$${priceNum}/tháng` : "$0",
+          credits:
+            monthlyCreditsNum > 0
+              ? `${formatCredits(monthlyCreditsNum)} / tháng`
+              : "200 Cr dùng thử (1 lần)",
+          bonus: `+${plan.topupBonusPct}% Top-up`,
+          highlight: plan.code === "PRO",
+          features: summarizePlanFeatures(plan),
+        };
+      })
+    : PLANS;
+
+  const comparisonGroups = apiPlans
+    ? buildComparisonGroupsFromPlans(apiPlans)
+    : STATIC_COMPARISON_GROUPS;
 
   // Per-minute estimate based on retail rates (STT 5.5 + MT ~2.8/lang + TTS ~3.2/lang + Listeners 0.5/100)
   const sttPerMin = 5.5;
@@ -156,7 +207,9 @@ export default function PricingCreditsProductPage() {
   const ttsPerMin = withTts ? targetLangs * 3.2 : 0;
   const listenerPerMin = (listeners / 100) * 0.5;
   const burnRatePerMin = sttPerMin + mtPerMin + ttsPerMin + listenerPerMin;
-  const proMinutes = Math.floor(1800 / burnRatePerMin);
+  const proApiPlan = apiPlans?.find((p) => p.code === "PRO");
+  const proPlanMonthly = parseDecimalNumber(proApiPlan?.monthlyCredits, 1800);
+  const proMinutes = Math.floor(proPlanMonthly / burnRatePerMin);
 
   return (
     <ProductPageShell
@@ -165,7 +218,7 @@ export default function PricingCreditsProductPage() {
       subtitle="Quy đổi đơn giản 1 USD = 100 Credits. Luôn ưu tiên trừ Credit sắp hết hạn trước (Khuyến mãi -> Gói tháng -> Nạp thêm không hết hạn) và chỉ tính đúng thời lượng sử dụng thực tế."
     >
       <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-4">
-        {PLANS.map((plan) => (
+        {displayedPlans.map((plan) => (
           <div
             key={plan.code}
             className={cn(
@@ -265,7 +318,7 @@ export default function PricingCreditsProductPage() {
             </div>
             <div>
               <p className="text-[11px] text-muted-foreground">
-                Thời lượng với gói PRO (1.800 Cr)
+                Thời lượng với gói {proApiPlan?.name ?? "PRO"} ({formatCredits(proPlanMonthly)})
               </p>
               <p className="text-xl font-bold text-emerald-700">~{proMinutes} phút</p>
             </div>
@@ -306,7 +359,7 @@ export default function PricingCreditsProductPage() {
       <div className="overflow-hidden rounded-2xl border border-border bg-card shadow-sm">
         <div className="border-b border-border px-6 py-5">
           <h2 className="text-base font-bold text-foreground">
-            So sánh chi tiết tính năng giữa 4 gói
+            So sánh chi tiết tính năng giữa {displayedPlans.length} gói
           </h2>
           <p className="mt-1 text-xs text-muted-foreground">
             Toàn bộ giới hạn và tính năng được mở khóa tự động ngay khi nâng gói.
@@ -318,18 +371,25 @@ export default function PricingCreditsProductPage() {
             <thead>
               <tr className="border-b border-border bg-slate-50/80 text-xs font-bold text-foreground">
                 <th className="px-6 py-3.5">Tính năng</th>
-                <th className="px-4 py-3.5 text-center">Free ($0)</th>
-                <th className="px-4 py-3.5 text-center text-indigo-700">Pro ($19)</th>
-                <th className="px-4 py-3.5 text-center">Business ($59)</th>
-                <th className="px-4 py-3.5 text-center">Enterprise ($199)</th>
+                {displayedPlans.map((plan) => (
+                  <th
+                    key={plan.code}
+                    className={cn(
+                      "px-4 py-3.5 text-center",
+                      plan.highlight && "text-indigo-700"
+                    )}
+                  >
+                    {plan.name} (${plan.priceNum})
+                  </th>
+                ))}
               </tr>
             </thead>
             <tbody>
-              {COMPARISON_GROUPS.map((section) => (
+              {comparisonGroups.map((section) => (
                 <React.Fragment key={section.group}>
                   <tr className="border-b border-border bg-muted/40">
                     <td
-                      colSpan={5}
+                      colSpan={displayedPlans.length + 1}
                       className="px-6 py-2.5 text-[11px] font-bold uppercase tracking-wider text-muted-foreground"
                     >
                       {section.group}
@@ -348,7 +408,7 @@ export default function PricingCreditsProductPage() {
                           key={`${row.label}-${idx}`}
                           className={cn(
                             "px-4 py-3 text-center",
-                            idx === 1 && "bg-indigo-50/30"
+                            displayedPlans[idx]?.highlight && "bg-indigo-50/30"
                           )}
                         >
                           {renderMatrixCell(val)}

@@ -1,9 +1,11 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import dynamic from "next/dynamic";
+import { useRouter } from "next/navigation";
+import { RefreshCw } from "lucide-react";
 import type { CreateRoomFormPayload } from "@/components/dashboard/create-room-card";
-import { formatCredits } from "@/lib/utils";
+import type { WalletBuckets } from "@/components/dashboard/wallet-card";
 import { useDashboardSession } from "@/components/dashboard/dashboard-session-context";
 import {
   CreateRoomCardSkeleton,
@@ -11,6 +13,16 @@ import {
   WalletCardSkeleton,
 } from "@/components/dashboard/dashboard-skeleton";
 import type { RecentRoomItem } from "@/components/dashboard/recent-rooms-list";
+import { ApiError } from "@/lib/api-client";
+import {
+  DEFAULT_FREE_ENTITLEMENTS,
+  type CreditPackItem,
+  type PlanEntitlements,
+  listCreditPacks,
+} from "@/lib/plan-api";
+import { sortCreditPacksByOrder } from "@/lib/plan-display";
+import { getMe } from "@/lib/user-api";
+import { formatCredits, parseDecimalNumber } from "@/lib/utils";
 
 const WalletCard = dynamic(
   () => import("@/components/dashboard/wallet-card").then((mod) => mod.WalletCard),
@@ -54,24 +66,119 @@ const INITIAL_PREVIEW_ROOMS: RecentRoomItem[] = [
   },
 ];
 
+const EMPTY_BUCKETS: WalletBuckets = {
+  promoCredits: 0,
+  promoExpiresAt: null,
+  planCredits: 0,
+  planCreditsExpiresAt: null,
+  topupCredits: 0,
+};
+
 export default function DashboardPage() {
+  const router = useRouter();
   const session = useDashboardSession();
   const displayName =
     session?.user.fullName?.trim() || session?.user.email || "Host";
 
-  const [balance, setBalance] = useState<number>(200);
-  const [autoTopUp, setAutoTopUp] = useState<boolean>(true);
+  // Fail-closed defaults (0 Cr, FREE entitlements) until GET /api/v1/users/me resolves.
+  const [balance, setBalance] = useState<number>(0);
+  const [buckets, setBuckets] = useState<WalletBuckets>(EMPTY_BUCKETS);
+  const [planCode, setPlanCode] = useState<string>("FREE");
+  const [planName, setPlanName] = useState<string>("Free");
+  const [topupBonusPct, setTopupBonusPct] = useState<number>(0);
+  const [entitlements, setEntitlements] = useState<PlanEntitlements>(
+    DEFAULT_FREE_ENTITLEMENTS
+  );
+  const [creditPacks, setCreditPacks] = useState<CreditPackItem[] | undefined>(undefined);
+  const [autoTopUp, setAutoTopUp] = useState<boolean>(false);
+  const [isAccountLoading, setIsAccountLoading] = useState<boolean>(
+    Boolean(session?.tokens.accessToken)
+  );
+  const [accountError, setAccountError] = useState<string | null>(null);
+  const [reloadNonce, setReloadNonce] = useState<number>(0);
   const [rooms, setRooms] = useState<RecentRoomItem[]>(INITIAL_PREVIEW_ROOMS);
   const [notice, setNotice] = useState<string | null>(null);
+
+  const handleRetryAccount = useCallback(() => {
+    setReloadNonce((prev) => prev + 1);
+  }, []);
+
+  useEffect(() => {
+    if (!session?.tokens.accessToken) {
+      setIsAccountLoading(false);
+      return;
+    }
+
+    let cancelled = false;
+    const loadAccountSnapshot = async () => {
+      setIsAccountLoading(true);
+      setAccountError(null);
+      try {
+        const [me, packsResp] = await Promise.all([
+          getMe(),
+          listCreditPacks().catch(() => null),
+        ]);
+        if (cancelled) {
+          return;
+        }
+        if (me.wallet) {
+          setBalance(
+            parseDecimalNumber(me.wallet.totalCredits ?? me.wallet.balance, 0)
+          );
+          setBuckets({
+            promoCredits: parseDecimalNumber(me.wallet.promoCredits, 0),
+            promoExpiresAt: me.wallet.promoExpiresAt ?? null,
+            planCredits: parseDecimalNumber(me.wallet.planCredits, 0),
+            planCreditsExpiresAt: me.wallet.planCreditsExpiresAt ?? null,
+            topupCredits: parseDecimalNumber(me.wallet.topupCredits, 0),
+          });
+          setAutoTopUp(me.wallet.autoTopupEnabled);
+        }
+        if (me.subscription) {
+          setPlanCode(me.subscription.planCode);
+          setPlanName(me.subscription.planName);
+        }
+        if (me.entitlements) {
+          setEntitlements(me.entitlements);
+        }
+        if (packsResp) {
+          setTopupBonusPct(packsResp.topupBonusPct);
+          setCreditPacks(sortCreditPacksByOrder(packsResp.packs));
+        }
+      } catch (error) {
+        if (cancelled) {
+          return;
+        }
+        setAccountError(
+          error instanceof ApiError
+            ? error.message
+            : "Không thể đồng bộ thông tin ví Credit và gói dịch vụ. Quyền tạo phòng đang tạm giới hạn ở mức Free."
+        );
+      } finally {
+        if (!cancelled) {
+          setIsAccountLoading(false);
+        }
+      }
+    };
+
+    void loadAccountSnapshot();
+    return () => {
+      cancelled = true;
+    };
+  }, [session?.tokens.accessToken, reloadNonce]);
 
   const handleTopUpConfirm = (
     credits: number,
     method: "stripe" | "vietqr"
   ) => {
     setBalance((prev) => prev + credits);
+    setBuckets((prev) => ({
+      ...prev,
+      topupCredits: prev.topupCredits + credits,
+    }));
     const providerLabel = method === "stripe" ? "Stripe" : "VietQR";
     setNotice(
-      `Đã ghi nhận yêu cầu nạp +${formatCredits(credits)} qua ${providerLabel} (UI preview, sẽ kết nối Wallet API ở task tiếp theo).`
+      `Đã ghi nhận yêu cầu nạp +${formatCredits(credits)} qua ${providerLabel} (cổng thanh toán sẽ kích hoạt ở EP03-S2/S3).`
     );
   };
 
@@ -127,21 +234,35 @@ export default function DashboardPage() {
             Xin chào, {displayName}
           </h1>
           <p className="mt-1 text-sm text-muted-foreground">
-            Quản lý số dư ví, khởi tạo phòng dịch trực tiếp và xem lại lịch sử
-            biên bản AI.
+            Quản lý số dư ví Credit 3 ngăn, khởi tạo phòng dịch trực tiếp và xem lại
+            lịch sử biên bản AI.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 self-start">
-          <div className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-xs font-semibold text-amber-700">
-            <span>UI Preview (Dữ liệu mẫu)</span>
-          </div>
           <div className="inline-flex items-center gap-2 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-1.5 text-xs font-semibold text-emerald-700">
             <span className="h-2 w-2 animate-pulse rounded-full bg-emerald-500" />
             <span>AWS Realtime Pipeline · &lt; 500ms</span>
           </div>
         </div>
       </div>
+
+      {accountError && (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-destructive/30 bg-destructive/10 px-4 py-3 text-xs font-medium text-destructive"
+        >
+          <span>{accountError}</span>
+          <button
+            type="button"
+            onClick={handleRetryAccount}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-destructive/30 bg-background px-3 py-1.5 text-xs font-semibold text-destructive hover:bg-destructive/5"
+          >
+            <RefreshCw className="h-3.5 w-3.5" />
+            <span>Thử lại</span>
+          </button>
+        </div>
+      )}
 
       {notice && (
         <div
@@ -161,23 +282,38 @@ export default function DashboardPage() {
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
         <div className="lg:col-span-4">
-          <WalletCard
-            balance={balance}
-            autoTopUp={autoTopUp}
-            onToggleAutoTopUp={handleToggleAutoTopUp}
-            onTopUpConfirm={handleTopUpConfirm}
-            onViewBilling={() =>
-              setNotice("Màn hình lịch sử giao dịch & hóa đơn đang được phát triển.")
-            }
-          />
+          {isAccountLoading ? (
+            <WalletCardSkeleton />
+          ) : (
+            <WalletCard
+              balance={balance}
+              buckets={buckets}
+              planCode={planCode}
+              planName={planName}
+              topupBonusPct={topupBonusPct}
+              creditPacks={creditPacks}
+              allowBroadcast={entitlements.allowedRoomModes.includes("BROADCAST")}
+              allowAutoTopup={entitlements.allowAutoTopup}
+              autoTopUp={autoTopUp}
+              onToggleAutoTopUp={handleToggleAutoTopUp}
+              onTopUpConfirm={handleTopUpConfirm}
+              onViewBilling={() => router.push("/dashboard/billing")}
+            />
+          )}
         </div>
 
         <div className="lg:col-span-8">
-          <CreateRoomCard
-            initialSourceLang={session?.user.defaultSourceLang}
-            initialTargetLangs={session?.user.defaultTargetLangs}
-            onCreateRoom={handleCreateRoom}
-          />
+          {isAccountLoading ? (
+            <CreateRoomCardSkeleton />
+          ) : (
+            <CreateRoomCard
+              initialSourceLang={session?.user.defaultSourceLang}
+              initialTargetLangs={session?.user.defaultTargetLangs}
+              planCode={planCode}
+              entitlements={entitlements}
+              onCreateRoom={handleCreateRoom}
+            />
+          )}
         </div>
       </div>
 
