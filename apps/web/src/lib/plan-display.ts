@@ -1,4 +1,11 @@
-import type { CreditPackItem, PlanItem } from "./plan-api";
+import {
+  AI_SUMMARY_LEVEL,
+  ANALYTICS_LEVEL,
+  BRANDING_LEVEL,
+  ROOM_MODE,
+  type CreditPackItem,
+  type PlanItem,
+} from "./plan-api";
 
 export type ComparisonCellValue = boolean | string;
 
@@ -23,7 +30,7 @@ export function sortCreditPacksByOrder(packs: CreditPackItem[]): CreditPackItem[
 /** Builds Vietnamese feature bullet points directly from a plan's DB entitlements. */
 export function summarizePlanFeatures(plan: PlanItem): string[] {
   const ent = plan.entitlements;
-  const modes = ent.allowedRoomModes.includes("BROADCAST")
+  const modes = ent.allowedRoomModes.includes(ROOM_MODE.BROADCAST)
     ? "1-on-1 & Broadcast"
     : "Chỉ 1-on-1";
 
@@ -34,9 +41,9 @@ export function summarizePlanFeatures(plan: PlanItem): string[] {
     `Lưu biên bản ${ent.transcriptRetentionDays} ngày${ent.exportFormats.length > 0 ? ` (${ent.exportFormats.map((f) => `.${f}`).join(", ")})` : ""}`,
   ];
 
-  if (ent.aiSummaryLevel !== "NONE") {
+  if (ent.aiSummaryLevel !== AI_SUMMARY_LEVEL.NONE) {
     features.push(
-      ent.aiSummaryLevel === "MULTILINGUAL"
+      ent.aiSummaryLevel === AI_SUMMARY_LEVEL.MULTILINGUAL
         ? "AI Summary đa ngôn ngữ (25 Cr)"
         : "AI Summary ngôn ngữ gốc (15 Cr)"
     );
@@ -52,10 +59,10 @@ export function summarizePlanFeatures(plan: PlanItem): string[] {
 }
 
 function formatBrandingLevel(level: PlanItem["entitlements"]["brandingLevel"]): ComparisonCellValue {
-  if (level === "WHITE_LABEL") {
+  if (level === BRANDING_LEVEL.WHITE_LABEL) {
     return "Full White-label";
   }
-  if (level === "CUSTOM_LOGO") {
+  if (level === BRANDING_LEVEL.CUSTOM_LOGO) {
     return "Custom Logo/Màu";
   }
   return false;
@@ -79,20 +86,20 @@ function formatExportFormats(formats: string[]): string {
 }
 
 function formatAiSummaryLevel(level: PlanItem["entitlements"]["aiSummaryLevel"]): ComparisonCellValue {
-  if (level === "MULTILINGUAL") {
+  if (level === AI_SUMMARY_LEVEL.MULTILINGUAL) {
     return "Đa ngôn ngữ (25 Cr)";
   }
-  if (level === "SOURCE_ONLY") {
+  if (level === AI_SUMMARY_LEVEL.SOURCE_ONLY) {
     return "Ngôn ngữ gốc (15 Cr)";
   }
   return false;
 }
 
 function formatAnalyticsLevel(level: PlanItem["entitlements"]["analyticsLevel"]): string {
-  if (level === "DETAILED_PDF") {
+  if (level === ANALYTICS_LEVEL.DETAILED_PDF) {
     return "Chi tiết + PDF";
   }
-  if (level === "DETAILED_CSV") {
+  if (level === ANALYTICS_LEVEL.DETAILED_CSV) {
     return "Chi tiết + CSV";
   }
   return "Cơ bản";
@@ -108,7 +115,7 @@ export function buildComparisonGroupsFromPlans(plans: PlanItem[]): PlanCompariso
         {
           label: "Chế độ phòng",
           values: ordered.map((p) =>
-            p.entitlements.allowedRoomModes.includes("BROADCAST")
+            p.entitlements.allowedRoomModes.includes(ROOM_MODE.BROADCAST)
               ? "1-on-1 & Broadcast"
               : "1-on-1"
           ),

@@ -2,7 +2,7 @@
 
 import React, { useEffect, useRef, useState } from "react";
 import { AlertTriangle, Crown, Lock, Plus, X } from "lucide-react";
-import type { CreditPackItem } from "@/lib/plan-api";
+import { CREDIT_PACK_CODE, PLAN_CODE, type CreditPackItem } from "@/lib/plan-api";
 import { sortCreditPacksByOrder } from "@/lib/plan-display";
 import { cn, formatCredits, parseDecimalNumber } from "@/lib/utils";
 
@@ -31,9 +31,9 @@ interface WalletCardProps {
 
 // Fallback packs used before /api/v1/credit-packs finishes loading.
 const FALLBACK_TOP_UP_PACKAGES = [
-  { code: "PACK_S", name: "Starter Pack", baseCredits: 1000, bonusCredits: 0, totalCredits: 1000, priceUsd: 10 },
-  { code: "PACK_M", name: "Growth Pack", baseCredits: 3000, bonusCredits: 0, totalCredits: 3000, priceUsd: 30 },
-  { code: "PACK_L", name: "Scale Pack", baseCredits: 10000, bonusCredits: 0, totalCredits: 10000, priceUsd: 100 },
+  { code: CREDIT_PACK_CODE.PACK_S, name: "Starter Pack", baseCredits: 1000, bonusCredits: 0, totalCredits: 1000, priceUsd: 10 },
+  { code: CREDIT_PACK_CODE.PACK_M, name: "Growth Pack", baseCredits: 3000, bonusCredits: 0, totalCredits: 3000, priceUsd: 30 },
+  { code: CREDIT_PACK_CODE.PACK_L, name: "Scale Pack", baseCredits: 10000, bonusCredits: 0, totalCredits: 10000, priceUsd: 100 },
 ] as const;
 
 const USD_TO_VND_RATE = 25500;
@@ -56,7 +56,7 @@ function formatShortDate(iso?: string | null): string | null {
 export function WalletCard({
   balance,
   buckets,
-  planCode = "FREE",
+  planCode = PLAN_CODE.FREE,
   planName = "Free",
   topupBonusPct = 0,
   creditPacks,
@@ -108,7 +108,7 @@ export function WalletCard({
     triggerButtonRef.current?.focus();
   };
 
-  const supportsBroadcast = allowBroadcast ?? planCode !== "FREE";
+  const supportsBroadcast = allowBroadcast ?? planCode !== PLAN_CODE.FREE;
   const estimatedRatePerMinute = supportsBroadcast
     ? BROADCAST_CREDITS_PER_MINUTE
     : ONE_ON_ONE_CREDITS_PER_MINUTE;
@@ -268,7 +268,7 @@ export function WalletCard({
                   {!allowAutoTopup && (
                     <span className="inline-flex items-center gap-0.5 rounded bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-700">
                       <Lock className="h-2.5 w-2.5" />
-                      BUSINESS+
+                      {PLAN_CODE.BUSINESS}+
                     </span>
                   )}
                 </div>
@@ -313,7 +313,7 @@ export function WalletCard({
             onClick={onViewBilling}
             className="shrink-0 font-semibold text-primary hover:underline"
           >
-            {planCode === "FREE" ? "Nâng gói & Billing →" : "Quản lý gói & ví →"}
+            {planCode === PLAN_CODE.FREE ? "Nâng gói & Billing →" : "Quản lý gói & ví →"}
           </button>
         </div>
       </section>

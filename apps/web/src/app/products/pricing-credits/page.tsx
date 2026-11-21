@@ -3,7 +3,12 @@
 import React, { useEffect, useState } from "react";
 import { Check, ChevronDown, Coins, HelpCircle, Minus, Sparkles } from "lucide-react";
 import { ProductPageShell } from "@/components/products/product-page-shell";
-import { type PlanItem, listPlans } from "@/lib/plan-api";
+import {
+  CREDIT_PACK_CODE,
+  PLAN_CODE,
+  type PlanItem,
+  listPlans,
+} from "@/lib/plan-api";
 import {
   type ComparisonCellValue,
   type PlanComparisonGroup,
@@ -15,7 +20,7 @@ import { cn, formatCredits, parseDecimalNumber } from "@/lib/utils";
 
 const PLANS = [
   {
-    code: "FREE",
+    code: PLAN_CODE.FREE,
     name: "Free",
     priceNum: 0,
     price: "$0",
@@ -30,7 +35,7 @@ const PLANS = [
     ],
   },
   {
-    code: "PRO",
+    code: PLAN_CODE.PRO,
     name: "Pro",
     priceNum: 19,
     price: "$19/tháng",
@@ -45,7 +50,7 @@ const PLANS = [
     ],
   },
   {
-    code: "BUSINESS",
+    code: PLAN_CODE.BUSINESS,
     name: "Business",
     priceNum: 59,
     price: "$59/tháng",
@@ -60,7 +65,7 @@ const PLANS = [
     ],
   },
   {
-    code: "ENTERPRISE",
+    code: PLAN_CODE.ENTERPRISE,
     name: "Enterprise",
     priceNum: 199,
     price: "$199/tháng",
@@ -77,9 +82,9 @@ const PLANS = [
 ];
 
 const TOPUP_PACKS = [
-  { code: "PACK_S", name: "Starter Pack", price: "$10", credits: "1.000 Cr" },
-  { code: "PACK_M", name: "Growth Pack", price: "$30", credits: "3.000 Cr" },
-  { code: "PACK_L", name: "Scale Pack", price: "$100", credits: "10.000 Cr" },
+  { code: CREDIT_PACK_CODE.PACK_S, name: "Starter Pack", price: "$10", credits: "1.000 Cr" },
+  { code: CREDIT_PACK_CODE.PACK_M, name: "Growth Pack", price: "$30", credits: "3.000 Cr" },
+  { code: CREDIT_PACK_CODE.PACK_L, name: "Scale Pack", price: "$100", credits: "10.000 Cr" },
 ];
 
 const STATIC_COMPARISON_GROUPS: PlanComparisonGroup[] = [
@@ -191,7 +196,7 @@ export default function PricingCreditsProductPage() {
               ? `${formatCredits(monthlyCreditsNum)} / tháng`
               : "200 Cr dùng thử (1 lần)",
           bonus: `+${plan.topupBonusPct}% Top-up`,
-          highlight: plan.code === "PRO",
+          highlight: plan.code === PLAN_CODE.PRO,
           features: summarizePlanFeatures(plan),
         };
       })
@@ -207,7 +212,7 @@ export default function PricingCreditsProductPage() {
   const ttsPerMin = withTts ? targetLangs * 3.2 : 0;
   const listenerPerMin = (listeners / 100) * 0.5;
   const burnRatePerMin = sttPerMin + mtPerMin + ttsPerMin + listenerPerMin;
-  const proApiPlan = apiPlans?.find((p) => p.code === "PRO");
+  const proApiPlan = apiPlans?.find((p) => p.code === PLAN_CODE.PRO);
   const proPlanMonthly = parseDecimalNumber(proApiPlan?.monthlyCredits, 1800);
   const proMinutes = Math.floor(proPlanMonthly / burnRatePerMin);
 
@@ -318,7 +323,7 @@ export default function PricingCreditsProductPage() {
             </div>
             <div>
               <p className="text-[11px] text-muted-foreground">
-                Thời lượng với gói {proApiPlan?.name ?? "PRO"} ({formatCredits(proPlanMonthly)})
+                Thời lượng với gói {proApiPlan?.name ?? PLAN_CODE.PRO} ({formatCredits(proPlanMonthly)})
               </p>
               <p className="text-xl font-bold text-emerald-700">~{proMinutes} phút</p>
             </div>

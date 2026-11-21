@@ -1,9 +1,54 @@
 import { apiRequest } from "./api-client";
 
-export type RoomModeEntitlement = "1_ON_1" | "BROADCAST";
-export type BrandingLevel = "NONE" | "CUSTOM_LOGO" | "WHITE_LABEL";
-export type AiSummaryLevel = "NONE" | "SOURCE_ONLY" | "MULTILINGUAL";
-export type AnalyticsLevel = "BASIC" | "DETAILED_CSV" | "DETAILED_PDF";
+export const PLAN_CODE = {
+  FREE: "FREE",
+  PRO: "PRO",
+  BUSINESS: "BUSINESS",
+  ENTERPRISE: "ENTERPRISE",
+} as const;
+export type PlanCode = (typeof PLAN_CODE)[keyof typeof PLAN_CODE];
+
+export const CREDIT_PACK_CODE = {
+  PACK_S: "PACK_S",
+  PACK_M: "PACK_M",
+  PACK_L: "PACK_L",
+} as const;
+export type CreditPackCode = (typeof CREDIT_PACK_CODE)[keyof typeof CREDIT_PACK_CODE];
+
+export const SUBSCRIPTION_STATUS = {
+  ACTIVE: "ACTIVE",
+  PAST_DUE: "PAST_DUE",
+  CANCELLED: "CANCELLED",
+} as const;
+export type SubscriptionStatus =
+  (typeof SUBSCRIPTION_STATUS)[keyof typeof SUBSCRIPTION_STATUS];
+
+export const ROOM_MODE = {
+  ONE_ON_1: "1_ON_1",
+  BROADCAST: "BROADCAST",
+} as const;
+export type RoomModeEntitlement = (typeof ROOM_MODE)[keyof typeof ROOM_MODE];
+
+export const BRANDING_LEVEL = {
+  NONE: "NONE",
+  CUSTOM_LOGO: "CUSTOM_LOGO",
+  WHITE_LABEL: "WHITE_LABEL",
+} as const;
+export type BrandingLevel = (typeof BRANDING_LEVEL)[keyof typeof BRANDING_LEVEL];
+
+export const AI_SUMMARY_LEVEL = {
+  NONE: "NONE",
+  SOURCE_ONLY: "SOURCE_ONLY",
+  MULTILINGUAL: "MULTILINGUAL",
+} as const;
+export type AiSummaryLevel = (typeof AI_SUMMARY_LEVEL)[keyof typeof AI_SUMMARY_LEVEL];
+
+export const ANALYTICS_LEVEL = {
+  BASIC: "BASIC",
+  DETAILED_CSV: "DETAILED_CSV",
+  DETAILED_PDF: "DETAILED_PDF",
+} as const;
+export type AnalyticsLevel = (typeof ANALYTICS_LEVEL)[keyof typeof ANALYTICS_LEVEL];
 
 export interface PlanEntitlements {
   allowedRoomModes: RoomModeEntitlement[];
@@ -78,7 +123,7 @@ export interface SubscriptionDetail extends SubscriptionSummary {
 }
 
 export const DEFAULT_FREE_ENTITLEMENTS: PlanEntitlements = {
-  allowedRoomModes: ["1_ON_1"],
+  allowedRoomModes: [ROOM_MODE.ONE_ON_1],
   maxTargetLangs: 1,
   maxListeners: 2,
   maxConcurrentRooms: 1,
@@ -86,7 +131,7 @@ export const DEFAULT_FREE_ENTITLEMENTS: PlanEntitlements = {
   allowRoomPasscode: false,
   allowScheduledRooms: false,
   maxSpeakersPerRoom: 1,
-  brandingLevel: "NONE",
+  brandingLevel: BRANDING_LEVEL.NONE,
   allowTts: false,
   allowTtsVoiceSelection: false,
   allowProfanityFilter: false,
@@ -95,8 +140,8 @@ export const DEFAULT_FREE_ENTITLEMENTS: PlanEntitlements = {
   transcriptRetentionDays: 7,
   exportFormats: [],
   allowListenerDownload: false,
-  aiSummaryLevel: "NONE",
-  analyticsLevel: "BASIC",
+  aiSummaryLevel: AI_SUMMARY_LEVEL.NONE,
+  analyticsLevel: ANALYTICS_LEVEL.BASIC,
   allowAutoDegradeTts: false,
   allowAutoTopup: false,
   allowVatInvoice: false,

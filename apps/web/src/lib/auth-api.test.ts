@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "./api-client";
 import {
+  AUTH_ERROR_CODE,
   confirmRegistration,
   forgotPassword,
   loginHost,
@@ -220,8 +221,16 @@ describe("auth-api", () => {
     await expect(forgotPassword({ email: "host@example.com" })).rejects.toMatchObject({
       name: "ApiError",
       status: 429,
-      code: "RATE_LIMIT_EXCEEDED",
+      code: AUTH_ERROR_CODE.RATE_LIMIT_EXCEEDED,
       details: { retryAfter: 600 },
+    });
+  });
+
+  it("exports canonical auth error code constants", () => {
+    expect(AUTH_ERROR_CODE).toEqual({
+      DISPOSABLE_EMAIL_BLOCKED: "DISPOSABLE_EMAIL_BLOCKED",
+      RATE_LIMIT_EXCEEDED: "RATE_LIMIT_EXCEEDED",
+      ACCOUNT_RE_REGISTRATION_COOLDOWN: "ACCOUNT_RE_REGISTRATION_COOLDOWN",
     });
   });
 

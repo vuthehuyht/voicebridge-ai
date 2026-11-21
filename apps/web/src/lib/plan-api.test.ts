@@ -1,7 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { saveAuthSession } from "./auth-storage";
 import {
+  AI_SUMMARY_LEVEL,
+  ANALYTICS_LEVEL,
+  BRANDING_LEVEL,
+  CREDIT_PACK_CODE,
   DEFAULT_FREE_ENTITLEMENTS,
+  PLAN_CODE,
+  ROOM_MODE,
+  SUBSCRIPTION_STATUS,
   cancelMySubscription,
   getMySubscription,
   listCreditPacks,
@@ -147,5 +154,43 @@ describe("plan-api", () => {
     expect((fetchSpy.mock.calls[0][1]?.headers as Headers).get("Authorization")).toBe(
       "Bearer plan-access-token"
     );
+  });
+
+  it("exports canonical plan, credit pack, subscription, and entitlement constants", () => {
+    expect(PLAN_CODE).toEqual({
+      FREE: "FREE",
+      PRO: "PRO",
+      BUSINESS: "BUSINESS",
+      ENTERPRISE: "ENTERPRISE",
+    });
+    expect(CREDIT_PACK_CODE).toEqual({
+      PACK_S: "PACK_S",
+      PACK_M: "PACK_M",
+      PACK_L: "PACK_L",
+    });
+    expect(SUBSCRIPTION_STATUS).toEqual({
+      ACTIVE: "ACTIVE",
+      PAST_DUE: "PAST_DUE",
+      CANCELLED: "CANCELLED",
+    });
+    expect(ROOM_MODE).toEqual({
+      ONE_ON_1: "1_ON_1",
+      BROADCAST: "BROADCAST",
+    });
+    expect(BRANDING_LEVEL).toEqual({
+      NONE: "NONE",
+      CUSTOM_LOGO: "CUSTOM_LOGO",
+      WHITE_LABEL: "WHITE_LABEL",
+    });
+    expect(AI_SUMMARY_LEVEL).toEqual({
+      NONE: "NONE",
+      SOURCE_ONLY: "SOURCE_ONLY",
+      MULTILINGUAL: "MULTILINGUAL",
+    });
+    expect(ANALYTICS_LEVEL).toEqual({
+      BASIC: "BASIC",
+      DETAILED_CSV: "DETAILED_CSV",
+      DETAILED_PDF: "DETAILED_PDF",
+    });
   });
 });

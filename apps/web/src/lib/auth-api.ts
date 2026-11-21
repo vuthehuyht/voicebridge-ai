@@ -1,5 +1,12 @@
 import { apiRequest } from "./api-client";
 
+export const AUTH_ERROR_CODE = {
+  DISPOSABLE_EMAIL_BLOCKED: "DISPOSABLE_EMAIL_BLOCKED",
+  RATE_LIMIT_EXCEEDED: "RATE_LIMIT_EXCEEDED",
+  ACCOUNT_RE_REGISTRATION_COOLDOWN: "ACCOUNT_RE_REGISTRATION_COOLDOWN",
+} as const;
+export type AuthErrorCode = (typeof AUTH_ERROR_CODE)[keyof typeof AUTH_ERROR_CODE];
+
 export interface RegisterHostPayload {
   fullName: string;
   email: string;

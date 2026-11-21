@@ -14,6 +14,8 @@ import {
 } from "lucide-react";
 import { ApiError } from "@/lib/api-client";
 import {
+  PLAN_CODE,
+  SUBSCRIPTION_STATUS,
   type CreditPackListResponse,
   type PlanItem,
   type SubscriptionDetail,
@@ -48,10 +50,10 @@ function formatDate(iso?: string | null): string | null {
 }
 
 function getStatusBadgeClass(status: string): string {
-  if (status === "PAST_DUE") {
+  if (status === SUBSCRIPTION_STATUS.PAST_DUE) {
     return "bg-amber-100 text-amber-800";
   }
-  if (status === "CANCELLED") {
+  if (status === SUBSCRIPTION_STATUS.CANCELLED) {
     return "bg-destructive/10 text-destructive";
   }
   return "bg-emerald-50 text-emerald-700";
@@ -217,9 +219,10 @@ export default function BillingPage() {
 
   const canCancelSubscription =
     subscription !== null &&
-    subscription.planCode !== "FREE" &&
+    subscription.planCode !== PLAN_CODE.FREE &&
     !subscription.cancelAtPeriodEnd &&
-    (subscription.status === "ACTIVE" || subscription.status === "PAST_DUE");
+    (subscription.status === SUBSCRIPTION_STATUS.ACTIVE ||
+      subscription.status === SUBSCRIPTION_STATUS.PAST_DUE);
 
   return (
     <div className="space-y-6">
@@ -304,7 +307,7 @@ export default function BillingPage() {
         </div>
       )}
 
-      {subscription?.status === "PAST_DUE" && (
+      {subscription?.status === SUBSCRIPTION_STATUS.PAST_DUE && (
         <div
           role="alert"
           className="flex items-start gap-3 rounded-xl border border-amber-300 bg-amber-50 p-4 text-xs text-amber-900"
@@ -362,7 +365,7 @@ export default function BillingPage() {
                       className="text-xs font-semibold text-amber-700"
                     >
                       Đã lên lịch hủy gia hạn — sẽ chuyển về gói{" "}
-                      {subscription.scheduledPlanCode ?? "FREE"}{" "}
+                      {subscription.scheduledPlanCode ?? PLAN_CODE.FREE}{" "}
                       {periodEndFormatted
                         ? `sau ngày ${periodEndFormatted}`
                         : "vào cuối chu kỳ hiện tại"}
@@ -398,13 +401,13 @@ export default function BillingPage() {
                 const isDowngrade =
                   subscription !== null &&
                   !isCurrent &&
-                  plan.code !== "FREE" &&
+                  plan.code !== PLAN_CODE.FREE &&
                   currentPlanSortOrder > 0 &&
                   plan.sortOrder < currentPlanSortOrder;
 
                 const ctaLabel = isCurrent
                   ? "Gói hiện tại"
-                  : plan.code === "FREE"
+                  : plan.code === PLAN_CODE.FREE
                     ? "Mặc định"
                     : isDowngrade
                       ? `Hạ xuống ${plan.name}`
@@ -457,7 +460,7 @@ export default function BillingPage() {
 
                     <button
                       type="button"
-                      disabled={isCurrent || plan.code === "FREE"}
+                      disabled={isCurrent || plan.code === PLAN_CODE.FREE}
                       onClick={() => {
                         setErrorMessage(null);
                         setStatusMessage(
@@ -470,7 +473,7 @@ export default function BillingPage() {
                         "mt-5 h-10 w-full rounded-lg text-xs font-semibold transition-all",
                         isCurrent
                           ? "cursor-default bg-indigo-50 text-indigo-700"
-                          : plan.code === "FREE"
+                          : plan.code === PLAN_CODE.FREE
                             ? "cursor-not-allowed border border-border bg-muted text-muted-foreground"
                             : isDowngrade
                               ? "border border-indigo-200 bg-background text-indigo-700 hover:bg-indigo-50"

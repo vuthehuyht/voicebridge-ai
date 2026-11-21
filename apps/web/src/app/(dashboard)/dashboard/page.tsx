@@ -16,6 +16,8 @@ import type { RecentRoomItem } from "@/components/dashboard/recent-rooms-list";
 import { ApiError } from "@/lib/api-client";
 import {
   DEFAULT_FREE_ENTITLEMENTS,
+  PLAN_CODE,
+  ROOM_MODE,
   type CreditPackItem,
   type PlanEntitlements,
   listCreditPacks,
@@ -83,7 +85,7 @@ export default function DashboardPage() {
   // Fail-closed defaults (0 Cr, FREE entitlements) until GET /api/v1/users/me resolves.
   const [balance, setBalance] = useState<number>(0);
   const [buckets, setBuckets] = useState<WalletBuckets>(EMPTY_BUCKETS);
-  const [planCode, setPlanCode] = useState<string>("FREE");
+  const [planCode, setPlanCode] = useState<string>(PLAN_CODE.FREE);
   const [planName, setPlanName] = useState<string>("Free");
   const [topupBonusPct, setTopupBonusPct] = useState<number>(0);
   const [entitlements, setEntitlements] = useState<PlanEntitlements>(
@@ -205,7 +207,7 @@ export default function DashboardPage() {
       id: `rm-${randomCode}`,
       code: `RM-${randomCode}`,
       title: payload.title || `Phiên dịch mới #${randomCode}`,
-      mode: payload.mode === "BROADCAST" ? "Broadcast" : "1-on-1",
+      mode: payload.mode === ROOM_MODE.BROADCAST ? "Broadcast" : "1-on-1",
       langs: `${sourceShort} -> ${targetPreview}${extraCount}`,
       status: "LIVE",
       duration: "00m 00s",
@@ -292,7 +294,7 @@ export default function DashboardPage() {
               planName={planName}
               topupBonusPct={topupBonusPct}
               creditPacks={creditPacks}
-              allowBroadcast={entitlements.allowedRoomModes.includes("BROADCAST")}
+              allowBroadcast={entitlements.allowedRoomModes.includes(ROOM_MODE.BROADCAST)}
               allowAutoTopup={entitlements.allowAutoTopup}
               autoTopUp={autoTopUp}
               onToggleAutoTopUp={handleToggleAutoTopUp}

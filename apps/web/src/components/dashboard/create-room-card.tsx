@@ -2,10 +2,16 @@
 
 import React, { useEffect, useState } from "react";
 import { Check, Lock, Play } from "lucide-react";
-import { DEFAULT_FREE_ENTITLEMENTS, type PlanEntitlements } from "@/lib/plan-api";
+import {
+  DEFAULT_FREE_ENTITLEMENTS,
+  PLAN_CODE,
+  ROOM_MODE,
+  type PlanEntitlements,
+  type RoomModeEntitlement,
+} from "@/lib/plan-api";
 import { cn } from "@/lib/utils";
 
-export type RoomMode = "BROADCAST" | "1_ON_1";
+export type RoomMode = RoomModeEntitlement;
 
 export interface CreateRoomFormPayload {
   title: string;
@@ -55,14 +61,16 @@ export function CreateRoomCard({
 }: CreateRoomCardProps) {
   // Fail-closed to FREE entitlements until GET /api/v1/users/me confirms a higher tier.
   const effectiveEntitlements = entitlements ?? DEFAULT_FREE_ENTITLEMENTS;
-  const allowBroadcast = effectiveEntitlements.allowedRoomModes.includes("BROADCAST");
+  const allowBroadcast = effectiveEntitlements.allowedRoomModes.includes(ROOM_MODE.BROADCAST);
   const maxTargetLanguages = effectiveEntitlements.maxTargetLangs;
   const allowListenerDownload = effectiveEntitlements.allowListenerDownload;
   const maxListeners = effectiveEntitlements.maxListeners;
   const maxDurationMinutes = effectiveEntitlements.maxRoomDurationMinutes;
 
   const [title, setTitle] = useState("");
-  const [mode, setMode] = useState<RoomMode>(allowBroadcast ? "BROADCAST" : "1_ON_1");
+  const [mode, setMode] = useState<RoomMode>(
+    allowBroadcast ? ROOM_MODE.BROADCAST : ROOM_MODE.ONE_ON_1
+  );
   const [sourceLang, setSourceLang] = useState(
     initialSourceLang && SOURCE_LANGUAGES.some((l) => l.code === initialSourceLang)
       ? initialSourceLang
@@ -92,8 +100,8 @@ export function CreateRoomCard({
 
   // Sync form controls whenever entitlements hydrate from GET /api/v1/users/me.
   useEffect(() => {
-    if (!allowBroadcast && mode === "BROADCAST") {
-      setMode("1_ON_1");
+    if (!allowBroadcast && mode === ROOM_MODE.BROADCAST) {
+      setMode(ROOM_MODE.ONE_ON_1);
     }
   }, [allowBroadcast, mode]);
 
@@ -162,7 +170,7 @@ export function CreateRoomCard({
               nghe.
               {maxDurationMinutes !== null && (
                 <span className="ml-1 font-medium text-amber-700">
-                  (Gói {planCode ?? "FREE"}: tối đa {maxDurationMinutes} phút/phòng)
+                  (Gói {planCode ?? PLAN_CODE.FREE}: tối đa {maxDurationMinutes} phút/phòng)
                 </span>
               )}
             </p>
@@ -220,13 +228,13 @@ export function CreateRoomCard({
             <button
               type="button"
               disabled={!allowBroadcast}
-              onClick={() => allowBroadcast && setMode("BROADCAST")}
-              aria-pressed={mode === "BROADCAST"}
+              onClick={() => allowBroadcast && setMode(ROOM_MODE.BROADCAST)}
+              aria-pressed={mode === ROOM_MODE.BROADCAST}
               className={cn(
                 "flex items-start gap-3 rounded-xl p-3.5 text-left transition-all",
                 !allowBroadcast
                   ? "cursor-not-allowed border border-border bg-muted/60 opacity-70"
-                  : mode === "BROADCAST"
+                  : mode === ROOM_MODE.BROADCAST
                     ? "border-2 border-indigo-600 bg-indigo-50/50"
                     : "border border-border bg-background hover:border-slate-300"
               )}
@@ -234,7 +242,7 @@ export function CreateRoomCard({
               <span
                 className={cn(
                   "mt-0.5 flex h-4 w-4 shrink-0 rounded-full bg-white",
-                  mode === "BROADCAST"
+                  mode === ROOM_MODE.BROADCAST
                     ? "border-4 border-indigo-600"
                     : "border border-slate-300"
                 )}
@@ -247,25 +255,25 @@ export function CreateRoomCard({
                   {!allowBroadcast && (
                     <span className="inline-flex shrink-0 items-center gap-0.5 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">
                       <Lock className="h-2.5 w-2.5" />
-                      PRO+
+                      {PLAN_CODE.PRO}+
                     </span>
                   )}
                 </div>
                 <p className="mt-0.5 text-[11px] text-muted-foreground">
                   {allowBroadcast
                     ? `1 Host nói · Tối đa ${maxListeners.toLocaleString("vi-VN")} người nghe qua QR · ~15 Cr/phút`
-                    : "1 Host nói · 100 – 1.000 người nghe qua QR · Mở khóa từ gói PRO"}
+                    : `1 Host nói · 100 – 1.000 người nghe qua QR · Mở khóa từ gói ${PLAN_CODE.PRO}`}
                 </p>
               </div>
             </button>
 
             <button
               type="button"
-              onClick={() => setMode("1_ON_1")}
-              aria-pressed={mode === "1_ON_1"}
+              onClick={() => setMode(ROOM_MODE.ONE_ON_1)}
+              aria-pressed={mode === ROOM_MODE.ONE_ON_1}
               className={cn(
                 "flex items-start gap-3 rounded-xl p-3.5 text-left transition-all",
-                mode === "1_ON_1"
+                mode === ROOM_MODE.ONE_ON_1
                   ? "border-2 border-indigo-600 bg-indigo-50/50"
                   : "border border-border bg-background hover:border-slate-300"
               )}
@@ -273,7 +281,7 @@ export function CreateRoomCard({
               <span
                 className={cn(
                   "mt-0.5 flex h-4 w-4 shrink-0 rounded-full bg-white",
-                  mode === "1_ON_1"
+                  mode === ROOM_MODE.ONE_ON_1
                     ? "border-4 border-indigo-600"
                     : "border border-slate-300"
                 )}
@@ -346,7 +354,7 @@ export function CreateRoomCard({
             {!allowListenerDownload && (
               <span className="inline-flex items-center gap-0.5 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">
                 <Lock className="h-2.5 w-2.5" />
-                BUSINESS+
+                {PLAN_CODE.BUSINESS}+
               </span>
             )}
           </label>
