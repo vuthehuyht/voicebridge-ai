@@ -126,6 +126,8 @@ async def test_live_stripe_client_handles_success_4xx_5xx_and_transport_errors()
             )
         if request.url.path == "/v1/payment_methods/pm_bad":
             return httpx.Response(400, json={"error": {"message": "No such payment_method"}})
+        if request.url.path == "/v1/subscriptions/sub_ok":
+            return httpx.Response(200, json={"id": "sub_ok", "cancel_at_period_end": True})
         if request.url.path == "/v1/subscriptions/sub_err":
             return httpx.Response(502, json={"error": {"message": "Upstream error"}})
         raise httpx.ConnectError("Network down", request=request)
@@ -144,6 +146,8 @@ async def test_live_stripe_client_handles_success_4xx_5xx_and_transport_errors()
 
         with pytest.raises(BadRequestException, match="No such payment_method"):
             await client.retrieve_payment_method("pm_bad")
+
+        await client.set_subscription_cancel_at_period_end("sub_ok", cancel_at_period_end=True)
 
         with pytest.raises(ServiceUnavailableException):
             await client.cancel_subscription("sub_err")

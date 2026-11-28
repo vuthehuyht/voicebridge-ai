@@ -166,6 +166,8 @@ export default function BillingPage() {
   // Session breakdown modal state
   const [breakdownData, setBreakdownData] = useState<SessionBreakdownResponse | null>(null);
   const [isLoadingBreakdown, setIsLoadingBreakdown] = useState(false);
+  const [isDownloadingBreakdownCsv, setIsDownloadingBreakdownCsv] = useState(false);
+  const [breakdownError, setBreakdownError] = useState<string | null>(null);
 
   const cancelTriggerRef = useRef<HTMLButtonElement | null>(null);
   const keepPlanButtonRef = useRef<HTMLButtonElement | null>(null);
@@ -635,6 +637,7 @@ export default function BillingPage() {
 
   const handleOpenBreakdown = async (roomId: string) => {
     setIsLoadingBreakdown(true);
+    setBreakdownError(null);
     setErrorMessage(null);
     try {
       const data = await getSessionBreakdown(roomId);
@@ -649,7 +652,8 @@ export default function BillingPage() {
   };
 
   const handleDownloadBreakdownCsv = async (roomId: string) => {
-    setErrorMessage(null);
+    setIsDownloadingBreakdownCsv(true);
+    setBreakdownError(null);
     try {
       const blob = await downloadSessionBreakdownCsv(roomId);
       const blobUrl = URL.createObjectURL(blob);
@@ -661,9 +665,11 @@ export default function BillingPage() {
       anchor.remove();
       URL.revokeObjectURL(blobUrl);
     } catch (error) {
-      setErrorMessage(
+      setBreakdownError(
         error instanceof ApiError ? error.message : "Không thể tải file CSV đối soát phiên."
       );
+    } finally {
+      setIsDownloadingBreakdownCsv(false);
     }
   };
 
@@ -1622,13 +1628,27 @@ export default function BillingPage() {
               </div>
             )}
 
+            {breakdownError && (
+              <div
+                role="alert"
+                className="mt-4 rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs font-medium text-destructive"
+              >
+                {breakdownError}
+              </div>
+            )}
+
             <div className="mt-4 flex justify-end">
               <button
                 type="button"
+                disabled={isDownloadingBreakdownCsv}
                 onClick={() => void handleDownloadBreakdownCsv(breakdownData.roomId)}
-                className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-border px-3.5 text-xs font-semibold text-foreground hover:bg-muted"
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-border px-3.5 text-xs font-semibold text-foreground hover:bg-muted disabled:opacity-60"
               >
-                <Download className="h-3.5 w-3.5" />
+                {isDownloadingBreakdownCsv ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Download className="h-3.5 w-3.5" />
+                )}
                 <span>Xuất CSV</span>
               </button>
             </div>

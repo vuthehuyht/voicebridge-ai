@@ -82,9 +82,13 @@ async def test_auto_topup_charges_and_credits_topup_bucket_with_bonus() -> None:
     assert charged_again is False
 
     async with TestSessionFactory() as verify_session:
-        wallet = await WalletRepository(session=verify_session).get_by_host_id("host_auto_ok")
+        wallet_repo = WalletRepository(session=verify_session)
+        wallet = await wallet_repo.get_by_host_id("host_auto_ok")
         assert wallet is not None
         assert wallet.topup_credits == Decimal("1300.00")
+
+        txs = await wallet_repo.list_transactions("host_auto_ok")
+        assert any(tx.type == "AUTO_TOP_UP" and tx.status == "SUCCEEDED" for tx in txs)
 
         ledgers = await PlanRepository(session=verify_session).list_credit_ledger("host_auto_ok")
         assert any(row.event_type == "GRANT_AUTO_TOPUP" for row in ledgers)

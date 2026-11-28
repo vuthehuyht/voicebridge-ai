@@ -189,3 +189,12 @@ def test_forgot_password_response_defaults() -> None:
     assert res.email == "host@example.com"
     assert "password reset code" in res.message.lower()
 
+
+
+def test_logout_request_accepts_global_sign_out_and_legacy_global() -> None:
+    from app.schemas.requests.auth import LogoutRequest
+
+    assert LogoutRequest.model_validate({"globalSignOut": True}).global_sign_out is True
+    assert LogoutRequest.model_validate({"global": True}).global_sign_out is True
+    assert LogoutRequest.model_validate({"global_sign_out": True}).global_sign_out is True
+    assert LogoutRequest.model_validate({}).global_sign_out is False

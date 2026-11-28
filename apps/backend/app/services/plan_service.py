@@ -133,6 +133,29 @@ class PlanService:
 
     async def cancel_subscription(self, host_id: str) -> SubscriptionResponse:
         """Schedule cancellation at end of current billing period (retains plan until expiry)."""
+        # Read without FOR UPDATE before calling Stripe so DB row locks are never held across HTTP.
+        snapshot = await self.plan_repo.get_subscription_by_host_id(host_id, include_plan=True)
+        if snapshot is None or snapshot.plan is None or snapshot.plan.code == "FREE":
+            raise BadRequestException("Cannot cancel the FREE plan")
+        if snapshot.status not in ("ACTIVE", "PAST_DUE"):
+            raise BadRequestException("Subscription is already cancelled")
+
+        free_plan = await self.plan_repo.get_plan_by_code("FREE")
+        if free_plan is None:
+            raise NotFoundException("Default FREE plan is not configured")
+
+        if (
+            (not snapshot.cancel_at_period_end or snapshot.scheduled_plan_id != free_plan.id)
+            and snapshot.payment_provider == "STRIPE"
+            and snapshot.external_subscription_id
+        ):
+            # Propagate idempotent cancel_at_period_end=true to Stripe before locking DB row.
+            stripe = self._stripe_override or get_stripe_client()
+            await stripe.set_subscription_cancel_at_period_end(
+                snapshot.external_subscription_id,
+                cancel_at_period_end=True,
+            )
+
         subscription = await self.plan_repo.get_subscription_by_host_id(
             host_id, include_plan=True, for_update=True
         )
@@ -141,21 +164,7 @@ class PlanService:
         if subscription.status not in ("ACTIVE", "PAST_DUE"):
             raise BadRequestException("Subscription is already cancelled")
 
-        free_plan = await self.plan_repo.get_plan_by_code("FREE")
-        if free_plan is None:
-            raise NotFoundException("Default FREE plan is not configured")
-
         if not subscription.cancel_at_period_end or subscription.scheduled_plan_id != free_plan.id:
-            # Propagate cancellation to Stripe so the card is not renewed at cycle end.
-            if (
-                subscription.payment_provider == "STRIPE"
-                and subscription.external_subscription_id
-            ):
-                stripe = self._stripe_override or get_stripe_client()
-                await stripe.set_subscription_cancel_at_period_end(
-                    subscription.external_subscription_id,
-                    cancel_at_period_end=True,
-                )
             subscription.cancel_at_period_end = True
             subscription.scheduled_plan_id = free_plan.id
             subscription.scheduled_plan = free_plan

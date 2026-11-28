@@ -275,13 +275,66 @@ function mockBillingFetches(options?: MockBillingOptions) {
                 balanceAfter: "2050.00",
                 createdAt: "2026-11-01T00:00:00Z",
               },
+              {
+                id: "led-2",
+                eventType: "ROOM_USAGE",
+                referenceId: "room-bd-1",
+                description: "Session Q4 Townhall",
+                creditsDelta: "-2.60",
+                bucketBreakdown: { promo: "2.60", plan: "0.00", topup: "0.00" },
+                balanceAfter: "2047.40",
+                createdAt: "2026-11-02T00:00:00Z",
+              },
             ],
-            total: 1,
+            total: 2,
             page: 1,
             limit: 25,
           }),
           { status: 200, headers: { "Content-Type": "application/json" } }
         )
+      );
+    }
+    if (url.endsWith("/api/v1/wallets/me/sessions/room-bd-1/breakdown")) {
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            roomId: "room-bd-1",
+            roomTitle: "Q4 Townhall",
+            totalAudioSeconds: "15.00",
+            totalListenerSeconds: 150,
+            totalTranslatedChars: 200,
+            totalTtsChars: 100,
+            sttCredits: "1.38",
+            mtCredits: "0.70",
+            ttsCredits: "0.40",
+            listenerCredits: "0.12",
+            totalCredits: "2.60",
+            bucketBreakdown: { promo: "2.60", plan: "0.00", topup: "0.00" },
+            intervals: [
+              {
+                intervalIndex: 1,
+                startTime: "2026-11-02T00:00:00Z",
+                endTime: "2026-11-02T00:00:15Z",
+                durationSeconds: "15.00",
+                audioSeconds: "15.00",
+                listenerSeconds: 150,
+                mtCharacterCount: 200,
+                ttsCharacterCount: 100,
+                creditsDeducted: "2.60",
+                deductedBreakdown: { promo: "2.60", plan: "0.00", topup: "0.00" },
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        )
+      );
+    }
+    if (url.endsWith("/api/v1/wallets/me/sessions/room-bd-1/breakdown?format=csv")) {
+      return Promise.resolve(
+        new Response("interval_index,credits_deducted\n1,2.60\n", {
+          status: 200,
+          headers: { "Content-Type": "text/csv; charset=utf-8" },
+        })
       );
     }
     if (url.endsWith("/api/v1/users/me")) {
@@ -468,8 +521,14 @@ describe("Billing Page (/dashboard/billing)", () => {
     expect(await screen.findByText("PACK_S")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /pdf/i })).toBeInTheDocument();
 
-    // Switch to Usage History tab
+    // Switch to Usage History tab and open Session Breakdown modal (intervals + CSV button)
     fireEvent.click(screen.getByRole("tab", { name: /lịch sử sử dụng/i }));
     expect(await screen.findByText("Monthly plan credits (PRO)")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /đối soát/i }));
+    const modal = await screen.findByRole("dialog", { name: /bảng kê đối soát phiên dịch/i });
+    expect(within(modal).getByText(/Q4 Townhall/i)).toBeInTheDocument();
+    expect(within(modal).getByText("200 / 100")).toBeInTheDocument();
+    expect(within(modal).getByRole("button", { name: /xuất csv/i })).toBeInTheDocument();
   });
 });

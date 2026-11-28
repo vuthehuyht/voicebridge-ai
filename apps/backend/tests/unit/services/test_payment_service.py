@@ -205,9 +205,26 @@ async def test_webhook_defers_unpaid_checkout_and_cancels_superseded_subscriptio
             },
         }
     ).encode()
+    # Seed leftover plan_credits to verify CREDIT_EXPIRED reconciliation row on upgrade
+    wallet_repo = WalletRepository(session=db_session)
+    host_wallet = await wallet_repo.get_by_host_id(host.id, for_update=True)
+    assert host_wallet is not None
+    host_wallet.plan_credits = Decimal("400.00")
+    await db_session.commit()
+
     paid_res = await svc.handle_stripe_webhook(paid_payload, None)
     assert paid_res.processed is True
     assert "sub_old_pro" in stripe.cancelled_subscriptions
+
+    ledgers = await PlanRepository(session=db_session).list_credit_ledger(host.id)
+    assert any(
+        row.event_type == "CREDIT_EXPIRED" and row.credits_delta == Decimal("-400.00")
+        for row in ledgers
+    )
+    assert any(
+        row.event_type == "GRANT_PLAN" and row.credits_delta == Decimal("6000.00")
+        for row in ledgers
+    )
     await redis.aclose()
 
 

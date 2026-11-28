@@ -681,7 +681,6 @@ class PaymentService:
         old_plan_credits = Decimal(wallet.plan_credits)
         if old_plan_credits > ZERO_CREDITS:
             wallet.plan_credits = ZERO_CREDITS
-            await self.wallet_repo.session.flush()
             await self.plan_repo.record_credit_ledger(
                 CreditLedger(
                     host_id=host_id,
@@ -873,13 +872,11 @@ class PaymentService:
         user: User,
         req: UpdateAutoTopupRequest,
     ) -> WalletDetailResponse:
-        """Configure Auto Top-up threshold and credit pack (requires BUSINESS+ and saved card)."""
+        """Configure Auto Top-up threshold, credit pack, and optional default card (BUSINESS+)."""
         await self.entitlement_guard.require_feature(user.id, "allowAutoTopup")
 
-        wallet = await self.wallet_repo.get_by_host_id(user.id, for_update=True)
-        if wallet is None:
-            raise NotFoundException("Host wallet not found")
-
+        # Validate Stripe paymentMethodId ownership BEFORE acquiring wallet FOR UPDATE lock.
+        verified_pm_id: str | None = None
         if req.payment_method_id is not None:
             full_user = await self.user_repo.get_by_id(
                 user.id, include_profile=True, include_wallet=True
@@ -896,7 +893,14 @@ class PaymentService:
             pm = await self.stripe_client.retrieve_payment_method(req.payment_method_id)
             if pm.customer_id != customer_id:
                 raise ForbiddenException("Payment method does not belong to your account")
-            wallet.default_payment_method_id = pm.id
+            verified_pm_id = pm.id
+
+        wallet = await self.wallet_repo.get_by_host_id(user.id, for_update=True)
+        if wallet is None:
+            raise NotFoundException("Host wallet not found")
+
+        if verified_pm_id is not None:
+            wallet.default_payment_method_id = verified_pm_id
 
         if req.enabled:
             if not wallet.default_payment_method_id:

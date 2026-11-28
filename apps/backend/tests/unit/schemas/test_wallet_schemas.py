@@ -31,10 +31,14 @@ def test_wallet_request_schemas_normalize_and_validate() -> None:
     assert settings.auto_degrade_tts is False
 
     auto = UpdateAutoTopupRequest(
-        enabled=True, thresholdCredits=Decimal("250.00"), packCode="pack_s"
+        enabled=True,
+        thresholdCredits=Decimal("250.00"),
+        packCode="pack_s",
+        paymentMethodId="pm_card_visa",
     )
     assert auto.pack_code == "PACK_S"
     assert auto.threshold_credits == Decimal("250.00")
+    assert auto.payment_method_id == "pm_card_visa"
 
 
 def test_wallet_request_schemas_reject_invalid_values() -> None:

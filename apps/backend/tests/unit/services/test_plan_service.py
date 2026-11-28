@@ -124,3 +124,37 @@ async def test_plan_service_get_my_subscription_normalizes_cancelled_to_clean_fr
     assert resp.payment_provider == "SYSTEM"
     assert resp.current_period_end is None
     assert resp.entitlements.allow_tts is False
+
+
+async def test_plan_service_cancel_propagates_to_stripe_once(
+    db_session: AsyncSession,
+) -> None:
+    from app.integrations.stripe import MockStripeClient
+
+    plan_repo = PlanRepository(session=db_session)
+    stripe_mock = MockStripeClient()
+    service = PlanService(plan_repo=plan_repo, stripe_client=stripe_mock)
+    pro_plan = await plan_repo.get_plan_by_code("PRO")
+    assert pro_plan is not None
+
+    user = User(id="host-ps-stripe", email="ps_stripe@example.com")
+    db_session.add(user)
+    await db_session.flush()
+    await plan_repo.create_subscription(
+        Subscription(
+            host_id=user.id,
+            plan_id=pro_plan.id,
+            status="ACTIVE",
+            payment_provider="STRIPE",
+            external_subscription_id="sub_unit_cancel_1",
+            current_period_start=datetime.now(UTC),
+            current_period_end=datetime.now(UTC) + timedelta(days=30),
+        )
+    )
+
+    await service.cancel_subscription(user.id)
+    assert stripe_mock.cancel_at_period_end_updates == [("sub_unit_cancel_1", True)]
+
+    # Second call is idempotent and does not call Stripe again
+    await service.cancel_subscription(user.id)
+    assert stripe_mock.cancel_at_period_end_updates == [("sub_unit_cancel_1", True)]
