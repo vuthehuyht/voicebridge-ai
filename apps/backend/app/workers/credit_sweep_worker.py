@@ -29,10 +29,12 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import get_settings
 from app.models.plan import CreditLedger, Plan, Subscription
+from app.models.wallet import Wallet
 from app.repositories.plan_repository import PlanRepository
 from app.repositories.wallet_repository import ZERO_CREDITS, WalletRepository
 from app.services.entitlement_guard import EntitlementGuard
 from app.services.notification_service import NotificationEvent, NotificationService
+from app.services.wallet_service import WalletService
 
 logger = logging.getLogger(__name__)
 
@@ -135,7 +137,7 @@ class CreditSweepWorker:
         wallet_repo: WalletRepository,
         plan_repo: PlanRepository,
         reason: str,
-    ) -> None:
+    ) -> Wallet | None:
         """Downgrade a FOR UPDATE-locked subscription to FREE and reset plan_credits to 0."""
         wallet = await wallet_repo.get_by_host_id(sub.host_id, for_update=True)
         if wallet is not None and wallet.plan_credits > ZERO_CREDITS:
@@ -173,6 +175,7 @@ class CreditSweepWorker:
         sub.scheduled_plan = None
 
         await plan_repo.session.flush()
+        return wallet
 
     async def run_sweep_once(
         self,
@@ -200,6 +203,12 @@ class CreditSweepWorker:
                 plan_repo = PlanRepository(session=session)
                 wallet_repo = WalletRepository(session=session)
                 guard = EntitlementGuard(plan_repo=plan_repo, redis_client=self.redis)
+                wallet_svc = WalletService(
+                    wallet_repo=wallet_repo,
+                    plan_repo=plan_repo,
+                    entitlement_guard=guard,
+                    redis_client=self.redis,
+                )
 
                 # Discover candidate host IDs as scalars so no stale ORM rows enter identity_map.
                 expired_promo_host_ids = await wallet_repo.list_host_ids_with_expired_promo(
@@ -250,6 +259,7 @@ class CreditSweepWorker:
                             )
                         )
                         await session.commit()
+                        await wallet_svc.sync_wallet_to_redis_if_active(locked.host_id, locked)
                         summary.expired_promos += 1
                     except Exception as exc:
                         await session.rollback()
@@ -288,7 +298,7 @@ class CreditSweepWorker:
                                 await session.rollback()
                                 continue
                             old_code = locked_sub.plan.code
-                            await self._downgrade_subscription_to_free(
+                            downgraded_wallet = await self._downgrade_subscription_to_free(
                                 sub=locked_sub,
                                 free_plan=free_target,
                                 wallet_repo=wallet_repo,
@@ -296,6 +306,10 @@ class CreditSweepWorker:
                                 reason=f"Subscription cycle ended ({old_code} -> FREE)",
                             )
                             await session.commit()
+                            if downgraded_wallet is not None:
+                                await wallet_svc.sync_wallet_to_redis_if_active(
+                                    host_id, downgraded_wallet
+                                )
                             invalidated_host_ids.add(host_id)
                             summary.expired_subscriptions += 1
                         except Exception as exc:
@@ -324,7 +338,7 @@ class CreditSweepWorker:
                             if free_target is None:
                                 await session.rollback()
                                 continue
-                            await self._downgrade_subscription_to_free(
+                            downgraded_wallet = await self._downgrade_subscription_to_free(
                                 sub=locked_sub,
                                 free_plan=free_target,
                                 wallet_repo=wallet_repo,
@@ -335,6 +349,10 @@ class CreditSweepWorker:
                                 ),
                             )
                             await session.commit()
+                            if downgraded_wallet is not None:
+                                await wallet_svc.sync_wallet_to_redis_if_active(
+                                    host_id, downgraded_wallet
+                                )
                             invalidated_host_ids.add(host_id)
                             summary.past_due_downgraded += 1
                         except Exception as exc:

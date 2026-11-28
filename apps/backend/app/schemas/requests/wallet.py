@@ -81,6 +81,9 @@ class UpdateAutoTopupRequest(BaseModel):
         le=Decimal("100000.00"),
     )
     pack_code: str | None = Field(default=None, alias="packCode", min_length=2, max_length=32)
+    payment_method_id: str | None = Field(
+        default=None, alias="paymentMethodId", min_length=3, max_length=128
+    )
 
     model_config = ConfigDict(populate_by_name=True)
 

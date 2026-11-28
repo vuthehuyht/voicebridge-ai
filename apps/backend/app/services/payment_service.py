@@ -676,6 +676,27 @@ class PaymentService:
         if wallet is None:
             raise NotFoundException("Host wallet not found")
 
+        # Record expiration of leftover plan_credits before granting the new cycle allocation
+        # so SUM(credits_delta) on credit_ledger always reconciles with balance_after.
+        old_plan_credits = Decimal(wallet.plan_credits)
+        if old_plan_credits > ZERO_CREDITS:
+            wallet.plan_credits = ZERO_CREDITS
+            await self.plan_repo.record_credit_ledger(
+                CreditLedger(
+                    host_id=host_id,
+                    event_type="CREDIT_EXPIRED",
+                    reference_id=f"{reference_id}_reset",
+                    description=f"Previous cycle plan credits reset before {plan_code}",
+                    credits_delta=-old_plan_credits,
+                    bucket_breakdown={
+                        "promo": "0.00",
+                        "plan": f"-{old_plan_credits:.2f}",
+                        "topup": "0.00",
+                    },
+                    balance_after=wallet.total_credits,
+                )
+            )
+
         # Reset monthly plan bucket to the new cycle's full allocation (preserving promo & topup).
         wallet.plan_credits = monthly_credits.quantize(TWO_DP, rounding=ROUND_HALF_UP)
         wallet.plan_credits_expires_at = period_end
@@ -851,12 +872,35 @@ class PaymentService:
         user: User,
         req: UpdateAutoTopupRequest,
     ) -> WalletDetailResponse:
-        """Configure Auto Top-up threshold and credit pack (requires BUSINESS+ and saved card)."""
+        """Configure Auto Top-up threshold, credit pack, and optional default card (BUSINESS+)."""
         await self.entitlement_guard.require_feature(user.id, "allowAutoTopup")
+
+        # Validate Stripe paymentMethodId ownership BEFORE acquiring wallet FOR UPDATE lock.
+        verified_pm_id: str | None = None
+        if req.payment_method_id is not None:
+            full_user = await self.user_repo.get_by_id(
+                user.id, include_profile=True, include_wallet=True
+            )
+            customer_id = (
+                full_user.profile.stripe_customer_id
+                if full_user and full_user.profile
+                else None
+            )
+            if not customer_id:
+                raise BadRequestException(
+                    "No Stripe customer profile found. Please save a card first."
+                )
+            pm = await self.stripe_client.retrieve_payment_method(req.payment_method_id)
+            if pm.customer_id != customer_id:
+                raise ForbiddenException("Payment method does not belong to your account")
+            verified_pm_id = pm.id
 
         wallet = await self.wallet_repo.get_by_host_id(user.id, for_update=True)
         if wallet is None:
             raise NotFoundException("Host wallet not found")
+
+        if verified_pm_id is not None:
+            wallet.default_payment_method_id = verified_pm_id
 
         if req.enabled:
             if not wallet.default_payment_method_id:

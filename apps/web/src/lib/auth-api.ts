@@ -166,7 +166,7 @@ export function logoutHost(options: LogoutHostOptions): Promise<void> {
   return apiRequest<void>("/api/v1/auth/logout", {
     method: "POST",
     headers: { Authorization: `Bearer ${options.accessToken}` },
-    body: JSON.stringify({ global: options.global ?? false }),
+    body: JSON.stringify({ globalSignOut: options.global ?? false }),
     // Refreshing here would hide whether the server-side session was really revoked.
     skipAuthRefresh: true,
   });

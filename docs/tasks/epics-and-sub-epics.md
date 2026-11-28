@@ -1,9 +1,9 @@
 # Phân rã Epic & Sub-Epic Theo Tính năng Chính (Feature Epics & Sub-Epics Breakdown)
 
 - **Mã tài liệu**: `DOC-06-EPICS`
-- **Phiên bản**: `1.4` (Đồng bộ tiến độ User Profile/Settings/Avatar/Change Password, Public Marketing/Pricing Pages & Dashboard UX — 9 Epics / 41 Sub-Epics)
-- **Ngày cập nhật**: `2026-11-20`
-- **Đồng bộ theo commit mới nhất**: `c8aec70` (`feat(profile): implement user profile, avatar upload, settings, and change password (#25)`)
+- **Phiên bản**: `1.5` (Đồng bộ tiến độ EPIC-03 Plans/3-Bucket Wallet/Stripe/Auto Top-up/History/PDF & Spec Alignment — 9 Epics / 41 Sub-Epics)
+- **Ngày cập nhật**: `2026-11-28`
+- **Đồng bộ theo commit mới nhất**: `260e58c` (`feat(billing): complete EPIC-03 plans, 3-bucket wallet, Stripe payments, and auto top-up (#28)`)
 - **Tài liệu liên quan**:
   - [01-business-requirements-and-billing.md](file:///D:/code/ws-translation-realtime/docs/specs/01-business-requirements-and-billing.md)
   - [02-functional-specifications.md](file:///D:/code/ws-translation-realtime/docs/specs/02-functional-specifications.md)
@@ -72,13 +72,13 @@ flowchart TD
 
 ### EPIC-01: Nền tảng Hạ tầng, Cơ sở dữ liệu & CI/CD (Platform Foundation, DB & IaC)
 
-- **Mục tiêu**: Xây dựng bộ khung Monorepo (`apps/web`, `apps/backend`), Clean Architecture trên FastAPI, lược đồ PostgreSQL 16 (10 bảng + Alembic), Terraform đa môi trường và CI/CD tự động.
+- **Mục tiêu**: Xây dựng bộ khung Monorepo (`apps/web`, `apps/backend`), Clean Architecture trên FastAPI, lược đồ PostgreSQL 16 (15 bảng + Alembic `0001`..`0005`), Terraform đa môi trường và CI/CD tự động.
 - **Trạng thái tổng thể**: `IN_PROGRESS` (Core BE/FE/DB/CI đã xong; còn pipeline CD push ECR & Rolling Deploy ECS).
 
 | Mã Sub-Epic | Tên Sub-Epic | Ưu tiên | Scope & Deliverables chính | Tasks liên quan | Trạng thái |
 | :--- | :--- | :---: | :--- | :--- | :---: |
 | **EP01-S1** | Backend Core & Clean Architecture | `P0` | FastAPI factory (`app/main.py`), Pydantic Settings (`core/config.py`), RFC 7807 exception handlers (`core/exceptions.py`), Security/JWT helpers (`core/security.py`), `integrations/s3.py` (`AwsS3Client` + `MockS3Client`), `GET /api/v1/health`. | Nền tảng BE | `DONE` |
-| **EP01-S2** | PostgreSQL 16 Schema & Repositories | `P0` | 11 ORM models, Alembic migrations `0001_initial_schema`, `0002_add_profile_phone_bio` & `0003_add_deleted_account_records`, Async Repository layer (`UserRepository`, `WalletRepository`, `RoomRepository`). | `TASK-DB-01..03` | `DONE` |
+| **EP01-S2** | PostgreSQL 16 Schema & Repositories | `P0` | 15 ORM models (`users`, `user_profiles`, `deleted_account_records`, `plans`, `subscriptions`, `credit_packs`, `credit_ledger`, `wallets`, `payment_transactions`, `custom_vocabularies`, `promo_codes`, `promo_redemptions`, `rooms`, `room_transcripts`, `usage_ledger`), Alembic migrations `0001`..`0005`, Async Repository layer (`UserRepository`, `PlanRepository`, `WalletRepository`, `RoomRepository`). | `TASK-DB-01..03` | `DONE` |
 | **EP01-S3** | Frontend Next.js 15 Foundation & Public Pages | `P0` | Next.js 15 App Router (`output: "standalone"`), TailwindCSS, API Client (`lib/api-client.ts`, `lib/api-base.ts`), Vitest + Testing Library setup, cụm trang công khai Landing/Pricing/Products/Legal (`/`, `/pricing`, `/products/*`, `/privacy`, `/terms`) & `SiteFooter`. | Nền tảng FE | `DONE` |
 | **EP01-S4** | Terraform IaC & GitHub Actions CI/CD | `P0` | Terraform modules (`vpc`, `alb`, `ecs`, `ecr`, `rds`, `elasticache`, `cognito`, `appsync`, `s3_cloudfront` [đã bật CORS PUT], `iam`, `security`, `waf`, `dev_box_ec2`) cho `local`/`dev`/`prod`; CI workflows (`backend-ci`, `frontend-ci`, `infra-ci`, `pr-check`). **Còn lại**: CD push ECR & ECS Deploy (OIDC). | Hạ tầng & CI/CD | `IN_PROGRESS` |
 
@@ -91,11 +91,11 @@ flowchart TD
 
 | Mã Sub-Epic | Tên Sub-Epic | Ưu tiên | Scope & Deliverables chính | Tasks liên quan | Trạng thái |
 | :--- | :--- | :---: | :--- | :--- | :---: |
-| **EP02-S1** | Đăng ký Host, Xác thực OTP & Welcome Bonus | `P0` | `POST /auth/register` (`409 Conflict` khi trùng email active, confirm password & ASCII password validation; **Anti-abuse block disposable email & IP rate-limit bổ sung ở `EP03-S0`**), `POST /auth/confirm` (ACID khởi tạo `users`, `user_profiles`, `wallets` tặng `200 Cr` Welcome Bonus — nâng cấp lên `FREE` + `200 Cr` Promo 3 ngăn ở `EP03-S0`), `POST /auth/resend-otp`, UI `/register` & `/verify-otp`. | `TASK-AUTH-01..03`, `TASK-UI-01` | `DONE` *(Anti-abuse & 3 ngăn Credit bổ sung ở `EP03-S0`)* |
+| **EP02-S1** | Đăng ký Host, Xác thực OTP & Welcome Bonus | `P0` | `POST /auth/register` (`409 Conflict` khi trùng email active, confirm password & ASCII password validation, Anti-abuse block disposable email & IP rate-limit), `POST /auth/confirm` (ACID khởi tạo `users`, `user_profiles`, `subscriptions` gói `FREE`, `wallets` 3 ngăn tặng `200 Cr` Promo), `POST /auth/resend-otp`, UI `/register` & `/verify-otp`. | `TASK-AUTH-01..03`, `TASK-UI-01` | `DONE` |
 | **EP02-S2** | Đăng nhập, Silent Refresh & Logout/Revoke | `P0` | `POST /auth/login` (HttpOnly cookie `ws_refresh_token` & `ws_remember_me`), `POST /auth/refresh` (cookie-only), `POST /auth/logout` (`204`, `RevokeToken`/`GlobalSignOut` + Redis Blocklist), Cognito JWKS RS256, UI `/login` & Account Menu trên `DashboardHeader`. | `TASK-AUTH-04, 07, 08`, `TASK-UI-02` | `DONE` |
 | **EP02-S3** | Quên mật khẩu & Đặt lại mật khẩu (OTP) | `P0` | `POST /auth/forgot-password` (anti-enumeration, 3 lần/15p), `POST /auth/reset-password` (5 lần sai OTP, `GlobalSignOut`), UI `/forgot-password` & `/reset-password`. | `TASK-AUTH-09..10`, `TASK-UI-03` | `DONE` |
 | **EP02-S4** | Đăng nhập Social SSO (Google & Apple) | `P1` | Cognito Hosted UI / OAuth2 callback cho Google & Apple SSO, xử lý `privaterelay.appleid.com`, khởi tạo `FREE` + `200 Cr` Welcome Bonus cho user SSO mới, nối `SocialSsoButtons` *(UI nút đã có)*. | `TASK-AUTH-05..06` | `TODO` |
-| **EP02-S5** | Hồ sơ Cá nhân, VAT, Avatar S3, Đổi mật khẩu & Xóa tài khoản (`FR-107`) | `P0` *(Profile)* / `P1` *(VAT/GDPR)* | `GET /users/me`, `PATCH /users/me/{profile,preferences}`, `PUT /users/me/billing-info`, `POST /users/me/avatar/{upload-url,confirm}`, `POST /users/me/change-password`, `DELETE /users/me` (GDPR: xóa Cognito + thu hồi phiên Redis + ẩn danh PII giữ sổ cái + cooldown đăng ký lại 7 ngày & không cấp quyền lợi tài khoản mới qua `deleted_account_records`); UI `/dashboard/profile` (kèm Danger Zone) & `/dashboard/settings`. *(Mở rộng `entitlements` + 3 ngăn Credit trong `GET /users/me` sẽ nối khi triển khai `EP03-S0`.)* | `TASK-AUTH-11`, `TASK-PROF-01..06`, `TASK-UI-04` | `DONE` |
+| **EP02-S5** | Hồ sơ Cá nhân, VAT, Avatar S3, Đổi mật khẩu & Xóa tài khoản (`FR-107`) | `P0` *(Profile)* / `P1` *(VAT/GDPR)* | `GET /users/me` (kèm `subscription`, `entitlements` & 3 ngăn Credit), `PATCH /users/me/{profile,preferences}`, `PUT /users/me/billing-info`, `POST /users/me/avatar/{upload-url,confirm}`, `POST /users/me/change-password`, `DELETE /users/me` (GDPR: xóa Cognito + thu hồi phiên Redis + ẩn danh PII giữ sổ cái + cooldown đăng ký lại 7 ngày & không cấp quyền lợi tài khoản mới qua `deleted_account_records`); UI `/dashboard/profile` (kèm Danger Zone) & `/dashboard/settings`. | `TASK-AUTH-11`, `TASK-PROF-01..06`, `TASK-UI-04` | `DONE` |
 
 ---
 
@@ -194,7 +194,7 @@ flowchart TD
 | :--- | :--- | :---: | :--- | :--- | :---: |
 | **EP09-S1** | Zero-Downtime `SIGTERM` Handover & Crash Replay Failover | `P2` | Xử lý `SIGTERM` (`DRAINING` -> đợi `isFinal` -> `PREPARE_HANDOVER` -> Make-Before-Break 0ms); Crash Replay Failover `< 500ms` (mất ACK 300ms -> reconnect -> replay Redis Stream & Client Ring Buffer 5s). | `TASK-OPS-01..02` | `TODO` |
 | **EP09-S2** | Deep Health Check & CloudWatch Observability | `P1` *(Health)* / `P2` *(Alarms)* | Nâng cấp `GET /api/v1/health` kiểm tra PostgreSQL + Redis (`503` khi lỗi); CloudWatch Custom Metrics (`ActiveRoomsCount`, `Stt/Mt/Tts/E2E Latency P95`, `BillingDeductionErrorsCount`) + Alarm `E2E P95 > 1500ms` bắn SNS/Slack. | `TASK-OPS-03..04` | `TODO` |
-| **EP09-S3** | Admin Foundation (`require_admin`, `admin_audit_logs`, `pricing_configs`) & Executive Dashboard (`ADM-01`) | `P1` | Migration `0005_admin_portal` (`pricing_configs`, `admin_audit_logs` append-only); middleware `require_admin` & helper ghi Audit Log bắt buộc `reason`; `GET /admin/stats/overview` (Doanh thu Stripe/VietQR, COGS, Gross Margin % cảnh báo `< 55%`, phòng live). | `TASK-OPS-08..09` (`FR-604`) | `TODO` |
+| **EP09-S3** | Admin Foundation (`require_admin`, `admin_audit_logs`, `pricing_configs`) & Executive Dashboard (`ADM-01`) | `P1` | Migration `0006_admin_portal` (`pricing_configs`, `admin_audit_logs` append-only); middleware `require_admin` & helper ghi Audit Log bắt buộc `reason`; `GET /admin/stats/overview` (Doanh thu Stripe/VietQR, COGS, Gross Margin % cảnh báo `< 55%`, phòng live). | `TASK-OPS-08..09` (`FR-604`) | `TODO` |
 | **EP09-S4** | Admin Quản lý Host 360°, Ví Thủ công, Anti-Abuse & Gói/Bảng Giá Động (`ADM-02`, `ADM-03`) | `P1` *(Host/Pricing)* / `P2` *(B2B)* | APIs `GET /admin/hosts/*`, `POST /admin/hosts/{id}/{status,subscription}`, `POST /admin/wallets/{id}/adjust` (3 ngăn), `GET/PUT /admin/anti-abuse/domains`, `GET/PUT /admin/{plans,credit-packs,pricing}` (kèm tỷ giá VND + invalidate Redis cache). | `TASK-OPS-05, 07, 10` (`FR-605`, `FR-606`) | `TODO` |
 | **EP09-S5** | Admin Đối soát VietQR Thủ công, Hoàn tiền & Chiến dịch Promo (`ADM-04`, `ADM-05`) | `P1` *(VietQR Reconcile/Promo)* / `P2` *(Refund)* | APIs `GET /admin/transactions`, `POST /admin/transactions/{txId}/reconcile` (khớp tay sao kê VietQR idempotent), `POST /admin/transactions/{txId}/refund` (Stripe/VietQR + trừ ngược Credit), CRUD `/admin/promos` kèm thống kê hiệu quả. | `TASK-OPS-06, 11`, `TASK-PAY-07` (`FR-607`, `FR-608`) | `TODO` |
 | **EP09-S6** | Admin Live Rooms Force End, AI Kill-switch, Audit Logs & 6 Màn hình UI `/admin/*` (`ADM-06`) | `P2` | APIs `GET /admin/rooms/live`, `POST /admin/rooms/{id}/force-end`, `GET/PUT /admin/ai-providers/killswitch` (hạ nhanh AWS/Azure Speech `vi-VN` sang `Text-only`), `GET /admin/audit-logs`; triển khai 6 màn hình `SCR-ADM-01..06` trong `apps/web/src/app/(admin)/admin/*` với `AdminGuard` & Confirm Reason Modal. | `TASK-OPS-12..13`, `TASK-UI-12..13` (`FR-609`) | `TODO` |

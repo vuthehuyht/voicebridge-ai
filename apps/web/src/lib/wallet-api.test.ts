@@ -5,6 +5,7 @@ import {
   createPaymentMethodSetupIntent,
   createWalletTopupCheckout,
   deletePaymentMethod,
+  downloadSessionBreakdownCsv,
   downloadTransactionReceipt,
   getMyWallet,
   getSessionBreakdown,
@@ -57,6 +58,14 @@ describe("wallet-api", () => {
           })
         );
       }
+      if (url.includes("/breakdown?format=csv")) {
+        return Promise.resolve(
+          new Response("interval_index,credits_deducted\n1,2.60\n", {
+            status: 200,
+            headers: { "Content-Type": "text/csv; charset=utf-8" },
+          })
+        );
+      }
       if (url.includes("/payment-methods/pm_1")) {
         return Promise.resolve(new Response(null, { status: 204 }));
       }
@@ -81,9 +90,11 @@ describe("wallet-api", () => {
     await updateAutoTopup({ enabled: true, thresholdCredits: "500.00", packCode: "PACK_S" });
     await deletePaymentMethod("pm_1");
     const pdfBlob = await downloadTransactionReceipt("tx-1", { vat: true });
+    const csvBlob = await downloadSessionBreakdownCsv("room-123");
 
     expect(pdfBlob.size).toBe(8);
     expect(pdfBlob.type).toBe("application/pdf");
+    expect(csvBlob.size).toBeGreaterThan(0);
     const urls = fetchSpy.mock.calls.map(([u]) => String(u));
     expect(urls.some((u) => u.endsWith("/api/v1/wallets/me"))).toBe(true);
     expect(urls.some((u) => u.endsWith("/api/v1/wallets/me/settings"))).toBe(true);
