@@ -50,6 +50,12 @@ def test_nested_domain_properties() -> None:
     assert settings.ai.translate_default_target == "vi"
     assert settings.ai.polly_neural_engine == "neural"
 
+    # Audio Ingest (FR-302)
+    assert settings.audio_ingest.stream_maxlen == 100
+    assert settings.audio_ingest.ack_interval_ms == 500
+    assert settings.audio_ingest.silence_auto_pause_seconds == 900
+    assert settings.audio_ingest.max_frame_bytes == 16384
+
 
 def test_custom_environment_variable_override() -> None:
     with mock.patch.dict(

@@ -16,6 +16,7 @@ import {
   Square,
   Users,
 } from "lucide-react";
+import { HostMicPanel } from "@/components/rooms/host-mic-panel";
 import { RoomShareQrModal } from "@/components/rooms/room-share-qr-modal";
 import { ApiError } from "@/lib/api-client";
 import {
@@ -338,6 +339,16 @@ export default function HostRoomControlPage() {
           </div>
         </div>
       </section>
+
+      {/* Microphone Capture, VAD & Binary WS Ingest Panel (EPIC-05) */}
+      <HostMicPanel
+        roomId={room.roomId}
+        roomStatus={room.status}
+        onAutoPaused={(message) => {
+          setRoom((prev) => (prev ? { ...prev, status: "PAUSED" } : prev));
+          setStatusMessage(message);
+        }}
+      />
 
       {/* Hot-Config Section */}
       <section className="rounded-2xl border border-border bg-card p-6 shadow-sm">

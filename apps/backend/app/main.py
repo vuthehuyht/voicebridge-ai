@@ -27,6 +27,7 @@ from app.core.db import close_db_connections, get_session_factory
 from app.core.exceptions import register_exception_handlers
 from app.integrations.stripe import close_stripe_client
 from app.workers.credit_sweep_worker import CreditSweepWorker
+from app.ws.router import router as ws_router
 
 logger = logging.getLogger(__name__)
 
@@ -89,6 +90,9 @@ def create_app() -> FastAPI:
     application.include_router(subscriptions_router, prefix="/api/v1")
     application.include_router(wallets_router, prefix="/api/v1")
     application.include_router(webhooks_router, prefix="/api/v1")
+
+    # WebSocket Routers
+    application.include_router(ws_router)
 
     return application
 

@@ -38,3 +38,15 @@ export function getApiBaseUrl(): string {
   }
   return "http://localhost:8000";
 }
+
+export function getWsBaseUrl(): string {
+  const apiBase = getApiBaseUrl();
+  if (apiBase) {
+    return apiBase.replace(/^http:\/\//i, "ws://").replace(/^https:\/\//i, "wss://");
+  }
+  if (typeof window !== "undefined") {
+    const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
+    return `${protocol}//${window.location.host}`;
+  }
+  return "ws://localhost:8000";
+}

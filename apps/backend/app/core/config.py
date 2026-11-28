@@ -159,6 +159,16 @@ class StripeConfig(BaseModel):
         return bool(self.secret_key and self.secret_key.strip())
 
 
+class AudioIngestConfig(BaseModel):
+    """WebSocket binary audio ingest, Redis ring buffer, ACK, and auto-pause settings (FR-302)."""
+
+    stream_maxlen: int = 100
+    ack_interval_ms: int = 500
+    silence_auto_pause_seconds: int = 900
+    max_frame_bytes: int = 16384
+    state_ttl_seconds: int = 3600
+
+
 # -----------------------------------------------------------------------------
 # Root Settings Class with Dynamic Fallback & Backward Compatibility
 # -----------------------------------------------------------------------------
@@ -226,6 +236,12 @@ class Settings(BaseSettings):
     stripe_api_base_url: str = "https://api.stripe.com"
     frontend_base_url: str = "http://localhost:3000"
     stripe_webhook_tolerance_seconds: int = 300
+
+    # WebSocket Binary Audio Ingest (FR-302)
+    audio_ingest_stream_maxlen: int = 100
+    audio_ingest_ack_interval_ms: int = 500
+    audio_ingest_silence_auto_pause_seconds: int = 900
+    audio_ingest_max_frame_bytes: int = 16384
 
     @model_validator(mode="after")
     def _validate_non_local_security_settings(self) -> "Settings":
@@ -348,6 +364,15 @@ class Settings(BaseSettings):
             api_base_url=self.stripe_api_base_url,
             frontend_base_url=self.frontend_base_url,
             webhook_tolerance_seconds=self.stripe_webhook_tolerance_seconds,
+        )
+
+    @property
+    def audio_ingest(self) -> AudioIngestConfig:
+        return AudioIngestConfig(
+            stream_maxlen=self.audio_ingest_stream_maxlen,
+            ack_interval_ms=self.audio_ingest_ack_interval_ms,
+            silence_auto_pause_seconds=self.audio_ingest_silence_auto_pause_seconds,
+            max_frame_bytes=self.audio_ingest_max_frame_bytes,
         )
 
 

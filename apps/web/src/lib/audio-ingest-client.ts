@@ -1,0 +1,347 @@
+/**
+ * WebSocket binary audio ingest client with 5-second local ring buffer,
+ * STREAM_ACK sequence sync & pruning, async token refresh on reconnect,
+ * auto-pause handling, and automatic replay on transient drops (FR-301..302).
+ */
+
+import { getWsBaseUrl } from "./api-base";
+import { AUDIO_CODEC_PCM_16KHZ, packAudioFrame } from "./audio-protocol";
+import { ClientAudioRingBuffer } from "./audio-ring-buffer";
+
+export type IngestConnectionState =
+  | "DISCONNECTED"
+  | "CONNECTING"
+  | "CONNECTED"
+  | "RECONNECTING"
+  | "AUTO_PAUSED"
+  | "ERROR";
+
+export interface StreamAckPayload {
+  lastReceivedSeq: number;
+  lastCommittedSeq: number;
+}
+
+export interface AudioIngestClientCallbacks {
+  onStateChange?: (state: IngestConnectionState) => void;
+  onAck?: (ack: StreamAckPayload, bufferedFrames: number) => void;
+  onAutoPaused?: (message: string) => void;
+  onError?: (message: string) => void;
+}
+
+export interface AudioIngestClientOptions {
+  roomId: string;
+  token?: string;
+  getToken?: () => Promise<string | null>;
+  wsBaseUrl?: string;
+  maxReconnectAttempts?: number;
+  reconnectBaseDelayMs?: number;
+  ringBufferMaxFrames?: number;
+  webSocketFactory?: (url: string) => WebSocket;
+  callbacks?: AudioIngestClientCallbacks;
+}
+
+const NON_RETRYABLE_CLOSE_CODES = new Set([4400, 4401, 4403, 4404, 4408, 4409]);
+const WS_READY_STATE_CONNECTING = 0;
+const WS_READY_STATE_OPEN = 1;
+
+export class AudioIngestClient {
+  private readonly roomId: string;
+  private readonly staticToken: string | undefined;
+  private readonly getToken?: () => Promise<string | null>;
+  private readonly wsBaseUrl: string;
+  private readonly maxReconnectAttempts: number;
+  private readonly reconnectBaseDelayMs: number;
+  private readonly webSocketFactory: (url: string) => WebSocket;
+  private readonly callbacks: AudioIngestClientCallbacks;
+
+  readonly ringBuffer: ClientAudioRingBuffer;
+
+  private ws: WebSocket | null = null;
+  private state: IngestConnectionState = "DISCONNECTED";
+  private seqCounter = 0;
+  private lastReceivedSeq = 0;
+  private lastCommittedSeq = 0;
+  private reconnectAttempts = 0;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private manualDisconnect = false;
+  private connectGeneration = 0;
+
+  constructor(options: AudioIngestClientOptions) {
+    if (!options.token && !options.getToken) {
+      throw new Error("AudioIngestClient requires either `token` or `getToken`");
+    }
+    this.roomId = options.roomId;
+    this.staticToken = options.token;
+    this.getToken = options.getToken;
+    this.wsBaseUrl = (options.wsBaseUrl ?? getWsBaseUrl()).replace(/\/+$/, "");
+    this.maxReconnectAttempts = options.maxReconnectAttempts ?? 5;
+    this.reconnectBaseDelayMs = options.reconnectBaseDelayMs ?? 300;
+    this.webSocketFactory = options.webSocketFactory ?? ((url) => new WebSocket(url));
+    this.callbacks = options.callbacks ?? {};
+    this.ringBuffer = new ClientAudioRingBuffer(options.ringBufferMaxFrames);
+  }
+
+  get connectionState(): IngestConnectionState {
+    return this.state;
+  }
+
+  get stats(): {
+    seqSent: number;
+    lastReceivedSeq: number;
+    lastCommittedSeq: number;
+    bufferedFrames: number;
+  } {
+    return {
+      seqSent: this.seqCounter,
+      lastReceivedSeq: this.lastReceivedSeq,
+      lastCommittedSeq: this.lastCommittedSeq,
+      bufferedFrames: this.ringBuffer.size,
+    };
+  }
+
+  connect(): void {
+    if (
+      this.ws &&
+      (this.ws.readyState === WS_READY_STATE_OPEN ||
+        this.ws.readyState === WS_READY_STATE_CONNECTING)
+    ) {
+      return;
+    }
+    this.manualDisconnect = false;
+    this.clearReconnectTimer();
+    this.setState(this.reconnectAttempts > 0 ? "RECONNECTING" : "CONNECTING");
+
+    const generation = ++this.connectGeneration;
+    if (this.getToken) {
+      void this.resolveTokenAndOpen(generation);
+      return;
+    }
+    if (this.staticToken) {
+      this.openSocket(this.staticToken, generation);
+    }
+  }
+
+  private async resolveTokenAndOpen(generation: number): Promise<void> {
+    let resolvedToken: string | null = null;
+    try {
+      resolvedToken = this.getToken ? await this.getToken() : (this.staticToken ?? null);
+    } catch {
+      resolvedToken = null;
+    }
+    if (this.manualDisconnect || generation !== this.connectGeneration) {
+      return;
+    }
+    if (!resolvedToken) {
+      this.setState("ERROR");
+      this.callbacks.onError?.("Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.");
+      return;
+    }
+    this.openSocket(resolvedToken, generation);
+  }
+
+  private openSocket(token: string, generation: number): void {
+    if (this.manualDisconnect || generation !== this.connectGeneration) {
+      return;
+    }
+    const params = new URLSearchParams({
+      token,
+      lastCommittedSeq: String(this.lastCommittedSeq),
+    });
+    const url = `${this.wsBaseUrl}/ws/v1/rooms/${encodeURIComponent(this.roomId)}/ingest?${params.toString()}`;
+    const socket = this.webSocketFactory(url);
+    socket.binaryType = "arraybuffer";
+    this.ws = socket;
+
+    socket.onopen = () => {
+      if (this.ws !== socket) {
+        return;
+      }
+      this.reconnectAttempts = 0;
+      this.setState("CONNECTED");
+      this.replayUnacknowledgedFrames(socket);
+    };
+
+    socket.onmessage = (event: MessageEvent) => {
+      if (this.ws !== socket || typeof event.data !== "string") {
+        return;
+      }
+      this.handleServerMessage(event.data);
+    };
+
+    socket.onerror = () => {
+      if (this.ws !== socket) {
+        return;
+      }
+      this.callbacks.onError?.("Lỗi kết nối WebSocket truyền âm thanh.");
+    };
+
+    socket.onclose = (event: CloseEvent) => {
+      if (this.ws !== socket) {
+        return;
+      }
+      this.ws = null;
+      if (this.manualDisconnect || this.state === "AUTO_PAUSED") {
+        if (this.state !== "AUTO_PAUSED") {
+          this.setState("DISCONNECTED");
+        }
+        return;
+      }
+      if (NON_RETRYABLE_CLOSE_CODES.has(event.code)) {
+        this.setState("ERROR");
+        this.callbacks.onError?.(event.reason || `Kết nối âm thanh bị đóng (${event.code}).`);
+        return;
+      }
+      this.scheduleReconnect();
+    };
+  }
+
+  disconnect(): void {
+    this.manualDisconnect = true;
+    this.connectGeneration += 1;
+    this.clearReconnectTimer();
+    if (this.ws) {
+      const socket = this.ws;
+      this.ws = null;
+      if (
+        socket.readyState === WS_READY_STATE_OPEN ||
+        socket.readyState === WS_READY_STATE_CONNECTING
+      ) {
+        socket.close(1000, "Host stopped audio capture");
+      }
+    }
+    this.setState("DISCONNECTED");
+  }
+
+  /**
+   * Pack one 100ms PCM frame with 16-byte header, store in the 5s ring buffer,
+   * and transmit immediately if WebSocket is open.
+   */
+  sendAudioFrame(
+    pcmPayload: Uint8Array,
+    isSpeech: boolean,
+    options?: { timestampMs?: number; endOfTurn?: boolean; codec?: number }
+  ): number {
+    this.seqCounter += 1;
+    const seqId = this.seqCounter;
+    const timestampMs = options?.timestampMs ?? Date.now();
+    const packet = packAudioFrame({
+      seqId,
+      timestampMs,
+      codec: options?.codec ?? AUDIO_CODEC_PCM_16KHZ,
+      isSpeech,
+      endOfTurn: options?.endOfTurn ?? false,
+      audioPayload: pcmPayload,
+    });
+
+    this.ringBuffer.push({
+      seqId,
+      timestampMs,
+      isSpeech,
+      packet,
+    });
+
+    if (this.ws && this.ws.readyState === WS_READY_STATE_OPEN) {
+      this.ws.send(packet);
+    }
+    return seqId;
+  }
+
+  sendEndOfSpeech(): void {
+    if (this.ws && this.ws.readyState === WS_READY_STATE_OPEN) {
+      this.ws.send(JSON.stringify({ type: "END_OF_SPEECH" }));
+    }
+  }
+
+  sendPing(): void {
+    if (this.ws && this.ws.readyState === WS_READY_STATE_OPEN) {
+      this.ws.send(JSON.stringify({ type: "PING" }));
+    }
+  }
+
+  private replayUnacknowledgedFrames(socket: WebSocket): void {
+    const pending = this.ringBuffer.getUnacknowledged(this.lastCommittedSeq);
+    for (const frame of pending) {
+      if (socket.readyState !== WS_READY_STATE_OPEN) {
+        break;
+      }
+      socket.send(frame.packet);
+    }
+  }
+
+  private handleServerMessage(raw: string): void {
+    let parsed: Record<string, unknown>;
+    try {
+      parsed = JSON.parse(raw) as Record<string, unknown>;
+    } catch {
+      return;
+    }
+
+    const eventType = String(parsed.event ?? "");
+    if (eventType === "STREAM_ACK") {
+      const received = Number(parsed.lastReceivedSeq ?? 0);
+      const committed = Number(parsed.lastCommittedSeq ?? 0);
+      if (Number.isFinite(received)) {
+        this.lastReceivedSeq = Math.max(this.lastReceivedSeq, received);
+        // Ensure new client instances (after Pause/Resume, mic toggle, or page reload)
+        // never emit seq_id <= server's persisted last_received_seq.
+        this.seqCounter = Math.max(this.seqCounter, this.lastReceivedSeq);
+      }
+      if (Number.isFinite(committed)) {
+        this.lastCommittedSeq = Math.max(this.lastCommittedSeq, committed);
+        this.ringBuffer.acknowledge(this.lastCommittedSeq);
+      }
+      this.callbacks.onAck?.(
+        {
+          lastReceivedSeq: this.lastReceivedSeq,
+          lastCommittedSeq: this.lastCommittedSeq,
+        },
+        this.ringBuffer.size
+      );
+      return;
+    }
+
+    if (eventType === "ROOM_AUTO_PAUSED") {
+      const message = String(
+        parsed.message ?? "Phòng họp đã tự động tạm dừng do im lặng quá 15 phút."
+      );
+      this.manualDisconnect = true;
+      this.clearReconnectTimer();
+      this.setState("AUTO_PAUSED");
+      this.callbacks.onAutoPaused?.(message);
+      return;
+    }
+
+    if (eventType === "ERROR") {
+      this.callbacks.onError?.(String(parsed.message ?? "Lỗi giao thức truyền âm thanh."));
+    }
+  }
+
+  private scheduleReconnect(): void {
+    if (this.reconnectAttempts >= this.maxReconnectAttempts) {
+      this.setState("ERROR");
+      this.callbacks.onError?.("Không thể kết nối lại luồng âm thanh sau nhiều lần thử.");
+      return;
+    }
+    this.reconnectAttempts += 1;
+    const delayMs = this.reconnectBaseDelayMs * 2 ** (this.reconnectAttempts - 1);
+    this.setState("RECONNECTING");
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      this.connect();
+    }, delayMs);
+  }
+
+  private clearReconnectTimer(): void {
+    if (this.reconnectTimer !== null) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+  }
+
+  private setState(next: IngestConnectionState): void {
+    if (this.state !== next) {
+      this.state = next;
+      this.callbacks.onStateChange?.(next);
+    }
+  }
+}

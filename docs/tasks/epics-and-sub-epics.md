@@ -28,7 +28,7 @@ Quy ước trạng thái & mức độ ưu tiên:
 | **EPIC-02** | Xác thực, Tài khoản, Hồ sơ & Quyền riêng tư Host | 5 | `MOD-01` (`FR-101`..`FR-105`, `FR-107`), `SCR-01` | `IN_PROGRESS` (4/5 Done) |
 | **EPIC-03** | Gói Dịch vụ, Ví Credit 3 Ngăn, Thanh toán & Lịch sử | 6 | `MOD-05` (`FR-501`..`FR-503`, `FR-508`..`FR-509`), `SCR-02`, `SCR-06` | `IN_PROGRESS` (5/6 Done; còn VietQR `EP03-S3`) |
 | **EPIC-04** | Từ điển Chuyên ngành, Vòng đời Phòng & Tính năng Theo Gói | 5 | `MOD-02` (`FR-201`..`FR-208`), `FR-106`, `SCR-02` | `IN_PROGRESS` (3/5 Done; `EP04-S2..S4` Done) |
-| **EPIC-05** | Thu âm Client & Tầng Ingest WebSocket Nhị phân | 3 | `MOD-03` (`FR-301`..`FR-302`), `SCR-03` | `IN_PROGRESS` (1/3 In Progress) |
+| **EPIC-05** | Thu âm Client & Tầng Ingest WebSocket Nhị phân | 3 | `MOD-03` (`FR-301`..`FR-302`), `SCR-03` | `DONE` (3/3 Done) |
 | **EPIC-06** | Pipeline AI Dịch thuật Realtime & Trải nghiệm Người nghe | 5 | `MOD-03` (`FR-303`..`FR-306`), `MOD-04` (`FR-401`..`FR-405`), `SCR-03`, `SCR-04` | `TODO` |
 | **EPIC-07** | Động cơ Tính cước Theo Từng Giây & Kiểm soát Cạn Credit | 3 | `MOD-05` (`FR-504`..`FR-507`) | `TODO` |
 | **EPIC-08** | Biên bản Dịch thuật, AI Tóm tắt & Session Analytics | 4 | `MOD-04` (`FR-402`, `FR-406`..`FR-408`), `SCR-05` | `TODO` |
@@ -137,9 +137,9 @@ flowchart TD
 
 | Mã Sub-Epic | Tên Sub-Epic | Ưu tiên | Scope & Deliverables chính | Tasks liên quan | Trạng thái |
 | :--- | :--- | :---: | :--- | :--- | :---: |
-| **EP05-S1** | Giao thức Khung Âm thanh Nhị phân 16-byte (`>IQBBH`) | `P0` | Hoàn thiện bộ đóng gói/giải mã khớp từng byte giữa Python (`app/schemas/ws_protocol.py` — đã có) và TypeScript `DataView` (`apps/web/src/lib/audio-protocol.ts`), kèm unit test cross-protocol. | `TASK-AUD-03` | `IN_PROGRESS` |
-| **EP05-S2** | Browser AudioWorklet, Silero VAD & Local Ring Buffer 5s | `P0` | Module `AudioWorkletProcessor` lấy mẫu/downsample PCM 16kHz 16-bit Mono `100ms/frame`, tích hợp `@ricky0123/vad-web` gắn cờ `is_speech`, Client Local Ring Buffer 50 frames (5s) tự cắt tỉa theo `lastCommittedSeq`. | `TASK-AUD-01..02, 04` | `TODO` |
-| **EP05-S3** | FastAPI WebSocket Ingest, Redis Stream 10s & ACK Loop | `P0` | Endpoint `WS /ws/v1/rooms/{roomId}/ingest`, xác thực Host/Speaker, ghi đệm Redis Stream `room:{id}:audio_buffer` (`MAXLEN ~ 100`, `< 2ms`), vòng lặp `STREAM_ACK` mỗi 500ms và cơ chế tự động `PAUSED` khi im lặng liên tục 15 phút. | `TASK-AUD-05..08` | `TODO` |
+| **EP05-S1** | Giao thức Khung Âm thanh Nhị phân 16-byte (`>IQBBH`) | `P0` | Hoàn thiện bộ đóng gói/giải mã khớp từng byte giữa Python (`app/schemas/ws_protocol.py`) và TypeScript `DataView` (`apps/web/src/lib/audio-protocol.ts`), kèm unit test cross-protocol golden vector. | `TASK-AUD-03` | `DONE` |
+| **EP05-S2** | Browser AudioWorklet, VAD & Local Ring Buffer 5s | `P0` | Module `AudioWorkletProcessor` (`public/worklets/pcm-capture-processor.js` + `audio-resampler.ts`) downsample PCM 16kHz 16-bit Mono `100ms/frame`, Energy RMS + hangover VAD gắn cờ `is_speech`, Client Local Ring Buffer 50 frames (5s) tự cắt tỉa theo `lastCommittedSeq`, `AudioIngestClient` reconnect replay & `HostMicPanel` trên `SCR-03`. | `TASK-AUD-01..02, 04` | `DONE` |
+| **EP05-S3** | FastAPI WebSocket Ingest, Redis Stream 10s & ACK Loop | `P0` | Endpoint `WS /ws/v1/rooms/{roomId}/ingest` (`app/ws/router.py` + `app/ws/audio_ingest.py`), xác thực Host/Speaker fail-closed, ghi đệm Redis Stream `room:{id}:audio_buffer` (`MAXLEN ~ 100`, binary Redis), vòng lặp `STREAM_ACK` mỗi 500ms và cơ chế tự động `PAUSED` khi im lặng liên tục 15 phút (`ROOM_AUTO_PAUSED`). | `TASK-AUD-05..08` | `DONE` |
 
 ---
 
