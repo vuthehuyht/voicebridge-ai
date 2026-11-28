@@ -51,7 +51,10 @@ describe("wallet-api", () => {
       const url = String(input);
       if (url.includes("/receipt")) {
         return Promise.resolve(
-          new Response(new Blob(["%PDF-1.4"], { type: "application/pdf" }), { status: 200 })
+          new Response("%PDF-1.4", {
+            status: 200,
+            headers: { "Content-Type": "application/pdf" },
+          })
         );
       }
       if (url.includes("/payment-methods/pm_1")) {
@@ -79,7 +82,8 @@ describe("wallet-api", () => {
     await deletePaymentMethod("pm_1");
     const pdfBlob = await downloadTransactionReceipt("tx-1", { vat: true });
 
-    expect(pdfBlob).toBeInstanceOf(Blob);
+    expect(pdfBlob.size).toBe(8);
+    expect(pdfBlob.type).toBe("application/pdf");
     const urls = fetchSpy.mock.calls.map(([u]) => String(u));
     expect(urls.some((u) => u.endsWith("/api/v1/wallets/me"))).toBe(true);
     expect(urls.some((u) => u.endsWith("/api/v1/wallets/me/settings"))).toBe(true);
