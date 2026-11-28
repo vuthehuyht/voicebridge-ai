@@ -1,0 +1,154 @@
+"""Unit tests for Stripe integration client and webhook HMAC-SHA256 verification."""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import time
+
+import httpx
+import pytest
+
+from app.core.exceptions import BadRequestException, ServiceUnavailableException
+from app.integrations.stripe import (
+    MockStripeClient,
+    StripeClient,
+    verify_stripe_webhook_signature,
+)
+
+
+def _sign(payload: bytes, secret: str, timestamp: int | None = None) -> str:
+    ts = int(time.time()) if timestamp is None else timestamp
+    digest = hmac.new(secret.encode(), f"{ts}.".encode() + payload, hashlib.sha256).hexdigest()
+    return f"t={ts},v1={digest}"
+
+
+def test_verify_stripe_webhook_signature_valid() -> None:
+    payload = b'{"id":"evt_1","type":"checkout.session.completed"}'
+    secret = "whsec_test_secret_12345"
+    now = 1_700_000_000
+    header = _sign(payload, secret, timestamp=now)
+    verify_stripe_webhook_signature(payload, header, secret, now_timestamp=now)
+
+
+def test_verify_stripe_webhook_signature_rejects_missing_or_malformed() -> None:
+    payload = b"{}"
+    with pytest.raises(BadRequestException, match="Missing"):
+        verify_stripe_webhook_signature(payload, None, "whsec_test")
+    with pytest.raises(BadRequestException, match="Malformed"):
+        verify_stripe_webhook_signature(payload, "invalid-header", "whsec_test")
+
+
+def test_verify_stripe_webhook_signature_rejects_expired_or_tampered() -> None:
+    payload = b'{"type":"invoice.paid"}'
+    secret = "whsec_test_secret"
+    now = 1_700_000_500
+
+    stale_header = _sign(payload, secret, timestamp=now - 600)
+    with pytest.raises(BadRequestException, match="tolerance"):
+        verify_stripe_webhook_signature(
+            payload, stale_header, secret, tolerance_seconds=300, now_timestamp=now
+        )
+
+    bad_sig_header = _sign(b'{"type":"tampered"}', secret, timestamp=now)
+    with pytest.raises(BadRequestException, match="Invalid"):
+        verify_stripe_webhook_signature(payload, bad_sig_header, secret, now_timestamp=now)
+
+
+async def test_mock_stripe_client_lifecycle() -> None:
+    client = MockStripeClient()
+    customer_id = await client.create_customer(
+        email="host@example.com", name="Host User", host_id="host_1"
+    )
+    assert customer_id.startswith("cus_mock_")
+
+    session = await client.create_checkout_session(
+        customer_id=customer_id,
+        mode="payment",
+        price_id="price_test",
+        unit_amount_cents=1000,
+        product_name="Starter Pack",
+        success_url="http://localhost:3000/dashboard/billing?checkout=success",
+        cancel_url="http://localhost:3000/dashboard/billing?checkout=cancel",
+        metadata={"item_type": "pack"},
+        client_reference_id="topup_1",
+    )
+    assert session.id.startswith("cs_test_mock_")
+    assert "mock_stripe=1" in session.url
+
+    setup_intent = await client.create_setup_intent(
+        customer_id=customer_id, metadata={"host_id": "host_1"}
+    )
+    assert setup_intent.client_secret.startswith(setup_intent.id)
+
+    pm = client.register_mock_card(customer_id, brand="mastercard", last4="5555")
+    listed = await client.list_payment_methods(customer_id=customer_id)
+    assert len(listed) == 1
+    assert listed[0].last4 == "5555"
+
+    pi = await client.create_off_session_payment_intent(
+        customer_id=customer_id,
+        payment_method_id=pm.id,
+        amount_cents=1000,
+        currency="usd",
+        metadata={"host_id": "host_1"},
+        idempotency_key="auto_1",
+    )
+    assert pi.status == "succeeded"
+
+    client.set_fail_next_off_session(True)
+    with pytest.raises(BadRequestException, match="declined"):
+        await client.create_off_session_payment_intent(
+            customer_id=customer_id,
+            payment_method_id=pm.id,
+            amount_cents=1000,
+            currency="usd",
+            metadata={"host_id": "host_1"},
+            idempotency_key="auto_2",
+        )
+
+    await client.detach_payment_method(pm.id)
+    assert await client.list_payment_methods(customer_id=customer_id) == []
+
+
+async def test_live_stripe_client_handles_success_4xx_5xx_and_transport_errors() -> None:
+    def _handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/customers":
+            return httpx.Response(200, json={"id": "cus_live_123"})
+        if request.url.path == "/v1/payment_methods/pm_live_1":
+            return httpx.Response(
+                200,
+                json={
+                    "id": "pm_live_1",
+                    "customer": "cus_live_123",
+                    "card": {"brand": "visa", "last4": "4242", "exp_month": 10, "exp_year": 2031},
+                },
+            )
+        if request.url.path == "/v1/payment_methods/pm_bad":
+            return httpx.Response(400, json={"error": {"message": "No such payment_method"}})
+        if request.url.path == "/v1/subscriptions/sub_err":
+            return httpx.Response(502, json={"error": {"message": "Upstream error"}})
+        raise httpx.ConnectError("Network down", request=request)
+
+    client = StripeClient(
+        secret_key="sk_test_dummy",
+        transport=httpx.MockTransport(_handler),
+    )
+    try:
+        cid = await client.create_customer(email="a@b.com", name="A", host_id="h1")
+        assert cid == "cus_live_123"
+
+        pm = await client.retrieve_payment_method("pm_live_1")
+        assert pm.customer_id == "cus_live_123"
+        assert pm.last4 == "4242"
+
+        with pytest.raises(BadRequestException, match="No such payment_method"):
+            await client.retrieve_payment_method("pm_bad")
+
+        with pytest.raises(ServiceUnavailableException):
+            await client.cancel_subscription("sub_err")
+
+        with pytest.raises(ServiceUnavailableException):
+            await client.detach_payment_method("pm_network_fail")
+    finally:
+        await client.aclose()

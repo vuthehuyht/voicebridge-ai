@@ -8,12 +8,14 @@ from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Literal
+from uuid import UUID
 
-from sqlalchemy import and_, or_, select, update
+from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.core.exceptions import NotFoundException, PaymentRequiredException
+from app.models.room import Room, UsageLedger
 from app.models.wallet import PaymentTransaction, PromoCode, PromoRedemption, Wallet
 from app.repositories.base import BaseRepository
 
@@ -198,9 +200,33 @@ class WalletRepository(BaseRepository[Wallet]):
     async def get_transaction_by_provider_id(
         self,
         transaction_id: str,
+        *,
+        for_update: bool = False,
     ) -> PaymentTransaction | None:
         """Find an external payment transaction by provider transaction reference ID."""
         stmt = select(PaymentTransaction).where(PaymentTransaction.transaction_id == transaction_id)
+        if for_update:
+            stmt = stmt.with_for_update().execution_options(populate_existing=True)
+        result = await self.session.execute(stmt)
+        return result.scalar_one_or_none()
+
+    async def get_transaction_by_id(
+        self,
+        tx_id: UUID,
+        host_id: str,
+    ) -> PaymentTransaction | None:
+        """Fetch a host-owned payment transaction by primary key UUID with plan/pack loaded."""
+        stmt = (
+            select(PaymentTransaction)
+            .where(
+                PaymentTransaction.id == tx_id,
+                PaymentTransaction.host_id == host_id,
+            )
+            .options(
+                selectinload(PaymentTransaction.plan),
+                selectinload(PaymentTransaction.credit_pack),
+            )
+        )
         result = await self.session.execute(stmt)
         return result.scalar_one_or_none()
 
@@ -217,6 +243,67 @@ class WalletRepository(BaseRepository[Wallet]):
             .order_by(PaymentTransaction.created_at.desc())
             .offset(skip)
             .limit(limit)
+        )
+        result = await self.session.execute(stmt)
+        return result.scalars().all()
+
+    async def list_topup_transactions(
+        self,
+        host_id: str,
+        *,
+        tx_type: str | None = None,
+        provider: str | None = None,
+        status: str | None = None,
+        start_date: datetime | None = None,
+        end_date: datetime | None = None,
+        skip: int = 0,
+        limit: int = 20,
+    ) -> tuple[Sequence[PaymentTransaction], int]:
+        """Fetch filtered, paginated top-up / subscription / promo payment transactions."""
+        conditions = [
+            PaymentTransaction.host_id == host_id,
+            PaymentTransaction.type != "USAGE_DEDUCTION",
+        ]
+        if tx_type:
+            conditions.append(PaymentTransaction.type == tx_type.strip().upper())
+        if provider:
+            conditions.append(PaymentTransaction.provider == provider.strip().upper())
+        if status:
+            conditions.append(PaymentTransaction.status == status.strip().upper())
+        if start_date is not None:
+            conditions.append(PaymentTransaction.created_at >= _ensure_utc(start_date))
+        if end_date is not None:
+            conditions.append(PaymentTransaction.created_at <= _ensure_utc(end_date))
+
+        count_stmt = select(func.count(PaymentTransaction.id)).where(*conditions)
+        total = int((await self.session.execute(count_stmt)).scalar_one() or 0)
+
+        stmt = (
+            select(PaymentTransaction)
+            .where(*conditions)
+            .options(
+                selectinload(PaymentTransaction.plan),
+                selectinload(PaymentTransaction.credit_pack),
+            )
+            .order_by(PaymentTransaction.created_at.desc())
+            .offset(skip)
+            .limit(limit)
+        )
+        result = await self.session.execute(stmt)
+        return result.scalars().all(), total
+
+    async def get_room_for_host(self, room_id: str, host_id: str) -> Room | None:
+        """Fetch a room owned by host_id (used for session usage breakdown authorization)."""
+        stmt = select(Room).where(Room.id == room_id, Room.host_id == host_id)
+        result = await self.session.execute(stmt)
+        return result.scalar_one_or_none()
+
+    async def list_usage_ledgers_for_room(self, room_id: str) -> Sequence[UsageLedger]:
+        """Fetch all ordered per-interval UsageLedger records for a room."""
+        stmt = (
+            select(UsageLedger)
+            .where(UsageLedger.room_id == room_id)
+            .order_by(UsageLedger.interval_index.asc())
         )
         result = await self.session.execute(stmt)
         return result.scalars().all()

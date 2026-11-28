@@ -2,9 +2,9 @@
 
 import uuid
 from collections.abc import Sequence
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import and_, or_, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -115,6 +115,26 @@ class PlanRepository(BaseRepository[Plan]):
         result = await self.session.execute(stmt)
         return result.scalar_one_or_none()
 
+    async def get_subscription_by_external_id(
+        self,
+        external_subscription_id: str,
+        *,
+        for_update: bool = False,
+    ) -> Subscription | None:
+        """Look up a subscription by its Stripe subscription ID (sub_...)."""
+        stmt = (
+            select(Subscription)
+            .where(Subscription.external_subscription_id == external_subscription_id)
+            .options(
+                selectinload(Subscription.plan),
+                selectinload(Subscription.scheduled_plan),
+            )
+        )
+        if for_update:
+            stmt = stmt.with_for_update().execution_options(populate_existing=True)
+        result = await self.session.execute(stmt)
+        return result.scalar_one_or_none()
+
     async def create_subscription(self, subscription: Subscription) -> Subscription:
         """Persist a new host subscription record."""
         self.session.add(subscription)
@@ -146,6 +166,48 @@ class PlanRepository(BaseRepository[Plan]):
         )
         result = await self.session.execute(stmt)
         return result.scalars().all()
+
+    async def list_credit_ledger_paginated(
+        self,
+        host_id: str,
+        *,
+        event_type: str | None = None,
+        start_date: datetime | None = None,
+        end_date: datetime | None = None,
+        skip: int = 0,
+        limit: int = 20,
+    ) -> tuple[Sequence[CreditLedger], int]:
+        """Fetch filtered, paginated credit_ledger rows with total count."""
+        conditions = [CreditLedger.host_id == host_id]
+        if event_type:
+            conditions.append(CreditLedger.event_type == event_type.strip().upper())
+        if start_date is not None:
+            norm_start = (
+                start_date.replace(tzinfo=UTC)
+                if start_date.tzinfo is None
+                else start_date.astimezone(UTC)
+            )
+            conditions.append(CreditLedger.created_at >= norm_start)
+        if end_date is not None:
+            norm_end = (
+                end_date.replace(tzinfo=UTC)
+                if end_date.tzinfo is None
+                else end_date.astimezone(UTC)
+            )
+            conditions.append(CreditLedger.created_at <= norm_end)
+
+        count_stmt = select(func.count(CreditLedger.id)).where(*conditions)
+        total = int((await self.session.execute(count_stmt)).scalar_one() or 0)
+
+        stmt = (
+            select(CreditLedger)
+            .where(*conditions)
+            .order_by(CreditLedger.created_at.desc())
+            .offset(skip)
+            .limit(limit)
+        )
+        result = await self.session.execute(stmt)
+        return result.scalars().all(), total
 
     async def list_expirable_subscriptions(self, now: datetime) -> Sequence[Subscription]:
         """Find paid ACTIVE subscriptions whose period ended and must downgrade/expire.

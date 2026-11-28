@@ -141,6 +141,22 @@ class CreditSweepConfig(BaseModel):
     lock_ttl_seconds: int = 3300
 
 
+class StripeConfig(BaseModel):
+    """Stripe REST API and webhook verification settings."""
+
+    secret_key: str | None = None
+    webhook_secret: str | None = None
+    api_base_url: str = "https://api.stripe.com"
+    frontend_base_url: str = "http://localhost:3000"
+    webhook_tolerance_seconds: int = 300
+    request_timeout_seconds: float = 15.0
+
+    @property
+    def is_live_configured(self) -> bool:
+        """True when a real Stripe secret key is present."""
+        return bool(self.secret_key and self.secret_key.strip())
+
+
 # -----------------------------------------------------------------------------
 # Root Settings Class with Dynamic Fallback & Backward Compatibility
 # -----------------------------------------------------------------------------
@@ -201,6 +217,13 @@ class Settings(BaseSettings):
     credit_sweep_enabled: bool = True
     credit_sweep_interval_seconds: int = 3600
     credit_sweep_lock_ttl_seconds: int = 3300
+
+    # Stripe Payment Gateway
+    stripe_secret_key: str | None = None
+    stripe_webhook_secret: str | None = None
+    stripe_api_base_url: str = "https://api.stripe.com"
+    frontend_base_url: str = "http://localhost:3000"
+    stripe_webhook_tolerance_seconds: int = 300
 
     @model_validator(mode="after")
     def _validate_non_local_security_settings(self) -> "Settings":
@@ -313,6 +336,16 @@ class Settings(BaseSettings):
             enabled=self.credit_sweep_enabled,
             interval_seconds=self.credit_sweep_interval_seconds,
             lock_ttl_seconds=self.credit_sweep_lock_ttl_seconds,
+        )
+
+    @property
+    def stripe(self) -> StripeConfig:
+        return StripeConfig(
+            secret_key=self.stripe_secret_key,
+            webhook_secret=self.stripe_webhook_secret,
+            api_base_url=self.stripe_api_base_url,
+            frontend_base_url=self.frontend_base_url,
+            webhook_tolerance_seconds=self.stripe_webhook_tolerance_seconds,
         )
 
 

@@ -25,7 +25,9 @@ from app.services.anti_abuse_service import AntiAbuseService
 from app.services.auth_service import AuthService
 from app.services.entitlement_guard import EntitlementGuard
 from app.services.notification_service import NotificationService
+from app.services.payment_service import PaymentService
 from app.services.plan_service import PlanService
+from app.services.receipt_service import ReceiptService
 from app.services.user_service import UserService
 from app.services.wallet_service import WalletService
 
@@ -138,9 +140,42 @@ def get_auth_service(
 def get_wallet_service(
     wallet_repo: Annotated[WalletRepository, Depends(get_wallet_repository)],
     plan_repo: Annotated[PlanRepository, Depends(get_plan_repository)],
+    entitlement_guard: Annotated[EntitlementGuard, Depends(get_entitlement_guard)],
+    redis_client: Annotated[aioredis.Redis, Depends(get_redis)],
 ) -> WalletService:
-    """Provide WalletService instance wired with wallet and plan repositories."""
-    return WalletService(wallet_repo=wallet_repo, plan_repo=plan_repo)
+    """Provide WalletService wired with repositories, entitlements, and Redis."""
+    return WalletService(
+        wallet_repo=wallet_repo,
+        plan_repo=plan_repo,
+        entitlement_guard=entitlement_guard,
+        redis_client=redis_client,
+    )
+
+
+def get_receipt_service() -> ReceiptService:
+    """Provide stateless PDF ReceiptService."""
+    return ReceiptService()
+
+
+def get_payment_service(
+    wallet_repo: Annotated[WalletRepository, Depends(get_wallet_repository)],
+    plan_repo: Annotated[PlanRepository, Depends(get_plan_repository)],
+    user_repo: Annotated[UserRepository, Depends(get_user_repository)],
+    entitlement_guard: Annotated[EntitlementGuard, Depends(get_entitlement_guard)],
+    wallet_service: Annotated[WalletService, Depends(get_wallet_service)],
+    notification_service: Annotated[NotificationService, Depends(get_notification_service)],
+    redis_client: Annotated[aioredis.Redis, Depends(get_redis)],
+) -> PaymentService:
+    """Provide PaymentService wired for Stripe Checkout, Webhooks, and Auto Top-up."""
+    return PaymentService(
+        wallet_repo=wallet_repo,
+        plan_repo=plan_repo,
+        user_repo=user_repo,
+        entitlement_guard=entitlement_guard,
+        wallet_service=wallet_service,
+        notification_service=notification_service,
+        redis_client=redis_client,
+    )
 
 
 def get_user_service(

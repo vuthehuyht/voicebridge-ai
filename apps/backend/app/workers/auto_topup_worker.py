@@ -1,0 +1,238 @@
+"""Background Off-Session Stripe Auto Top-up Worker (TASK-PAY-05).
+
+Triggers an off-session Stripe PaymentIntent when a BUSINESS+ host's total credits
+fall below `auto_topup_threshold_credits`, protected by a 5-minute Redis distributed
+lock (`lock:auto_topup:{hostId}`) to prevent duplicate charges across concurrent ticks.
+"""
+
+from __future__ import annotations
+
+import logging
+import uuid
+from datetime import UTC, datetime
+from decimal import ROUND_HALF_UP, Decimal
+
+import redis.asyncio as aioredis
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from app.core.exceptions import AppException
+from app.integrations.stripe import StripeClientProtocol, get_stripe_client
+from app.models.plan import CreditLedger
+from app.models.wallet import PaymentTransaction
+from app.repositories.plan_repository import PlanRepository
+from app.repositories.user_repository import UserRepository
+from app.repositories.wallet_repository import WalletRepository
+from app.services.entitlement_guard import EntitlementGuard
+from app.services.notification_service import NotificationEvent, NotificationService
+from app.services.wallet_service import WalletService
+
+logger = logging.getLogger(__name__)
+
+AUTO_TOPUP_LOCK_TTL_SECONDS = 300  # 5 minutes
+HUNDRED = Decimal("100")
+TWO_DP = Decimal("0.01")
+
+
+def auto_topup_lock_key(host_id: str) -> str:
+    """Return Redis distributed lock key preventing duplicate Auto Top-up charges."""
+    return f"lock:auto_topup:{host_id}"
+
+
+class AutoTopupWorker:
+    """Executes idempotent off-session Stripe Auto Top-up charges for eligible hosts."""
+
+    def __init__(
+        self,
+        *,
+        session_factory: async_sessionmaker[AsyncSession],
+        redis_client: aioredis.Redis,
+        stripe_client: StripeClientProtocol | None = None,
+    ) -> None:
+        self._session_factory = session_factory
+        self._redis = redis_client
+        self._stripe = stripe_client or get_stripe_client()
+
+    async def trigger_if_needed(self, host_id: str) -> bool:
+        """Check threshold and charge the host's default card off-session if eligible.
+
+        Returns True when an Auto Top-up charge succeeded and credited the wallet.
+        """
+        lock_key = auto_topup_lock_key(host_id)
+        acquired = await self._redis.set(lock_key, "1", ex=AUTO_TOPUP_LOCK_TTL_SECONDS, nx=True)
+        if not acquired:
+            return False
+
+        # Keep the 5-minute cooldown lock ONLY after an actual Stripe charge attempt;
+        # release it immediately on eligibility early-returns so crossing the threshold
+        # a few seconds later is never blocked.
+        charge_attempted = False
+        try:
+            async with self._session_factory() as session:
+                wallet_repo = WalletRepository(session=session)
+                plan_repo = PlanRepository(session=session)
+                user_repo = UserRepository(session=session)
+                guard = EntitlementGuard(plan_repo=plan_repo, redis_client=self._redis)
+                notification_svc = NotificationService(redis_client=self._redis)
+                wallet_svc = WalletService(
+                    wallet_repo=wallet_repo,
+                    plan_repo=plan_repo,
+                    entitlement_guard=guard,
+                    redis_client=self._redis,
+                )
+
+                resolved = await guard.get_entitlements(host_id)
+                if not resolved.entitlements.allow_auto_topup:
+                    return False
+
+                # Read without FOR UPDATE before external Stripe HTTP call; the Redis lock +
+                # Stripe idempotency_key serialize charges without holding DB row locks across I/O.
+                wallet = await wallet_repo.get_by_host_id(host_id, for_update=False)
+                if (
+                    wallet is None
+                    or not wallet.auto_topup_enabled
+                    or not wallet.default_payment_method_id
+                    or wallet.auto_topup_pack is None
+                    or wallet.auto_topup_threshold_credits is None
+                ):
+                    return False
+
+                if wallet.total_credits >= wallet.auto_topup_threshold_credits:
+                    return False
+
+                user = await user_repo.get_by_id(host_id, include_profile=True, include_wallet=True)
+                if user is None or user.profile is None or not user.profile.stripe_customer_id:
+                    return False
+
+                pack = wallet.auto_topup_pack
+                subscription = await plan_repo.get_subscription_by_host_id(
+                    host_id, include_plan=True
+                )
+                bonus_pct = (
+                    subscription.plan.topup_bonus_pct
+                    if subscription is not None
+                    and subscription.plan is not None
+                    and subscription.status in ("ACTIVE", "PAST_DUE")
+                    else 0
+                )
+                bonus_credits = ((pack.base_credits * Decimal(bonus_pct)) / HUNDRED).quantize(
+                    TWO_DP, rounding=ROUND_HALF_UP
+                )
+                total_credits = (pack.base_credits + bonus_credits).quantize(
+                    TWO_DP, rounding=ROUND_HALF_UP
+                )
+                amount_cents = int((pack.price_usd * HUNDRED).quantize(Decimal("1")))
+                tx_ref = f"autotopup_{uuid.uuid4().hex[:16]}"
+                now = datetime.now(UTC)
+                charge_attempted = True
+
+                try:
+                    intent = await self._stripe.create_off_session_payment_intent(
+                        customer_id=user.profile.stripe_customer_id,
+                        payment_method_id=wallet.default_payment_method_id,
+                        amount_cents=amount_cents,
+                        currency="usd",
+                        metadata={
+                            "host_id": host_id,
+                            "pack_code": pack.code,
+                            "transaction_id": tx_ref,
+                        },
+                        idempotency_key=tx_ref,
+                    )
+                except AppException as exc:
+                    logger.warning(
+                        "Auto Top-up off-session charge failed for host %s: %s", host_id, exc
+                    )
+                    locked_wallet = await wallet_repo.get_by_host_id(host_id, for_update=True)
+                    if locked_wallet is not None:
+                        locked_wallet.auto_topup_enabled = False
+                    await wallet_repo.create_transaction(
+                        PaymentTransaction(
+                            host_id=host_id,
+                            transaction_id=tx_ref,
+                            type="AUTO_TOPUP",
+                            provider="STRIPE",
+                            amount=total_credits,
+                            credits_granted=Decimal("0.00"),
+                            bonus_credits=Decimal("0.00"),
+                            bucket="TOPUP",
+                            credit_pack_id=pack.id,
+                            status="FAILED",
+                            metadata_json={
+                                "amountUsd": f"{pack.price_usd:.2f}",
+                                "packCode": pack.code,
+                                "error": str(exc.message),
+                            },
+                        )
+                    )
+                    await session.commit()
+                    await notification_svc.send(
+                        event=NotificationEvent.AUTO_TOPUP_FAILED,
+                        to_email=user.email,
+                        context={"packCode": pack.code, "reason": str(exc.message)},
+                        dedup_key=f"auto_topup_fail:{tx_ref}",
+                    )
+                    return False
+
+                if intent.status != "succeeded":
+                    locked_wallet = await wallet_repo.get_by_host_id(host_id, for_update=True)
+                    if locked_wallet is not None:
+                        locked_wallet.auto_topup_enabled = False
+                    await session.commit()
+                    return False
+
+                wallet = await wallet_repo.credit_bucket_atomic(
+                    host_id=host_id,
+                    bucket="TOPUP",
+                    amount=total_credits,
+                )
+                await wallet_repo.create_transaction(
+                    PaymentTransaction(
+                        host_id=host_id,
+                        transaction_id=tx_ref,
+                        type="AUTO_TOPUP",
+                        provider="STRIPE",
+                        amount=total_credits,
+                        credits_granted=total_credits,
+                        bonus_credits=bonus_credits,
+                        bucket="TOPUP",
+                        credit_pack_id=pack.id,
+                        status="SUCCEEDED",
+                        metadata_json={
+                            "amountUsd": f"{pack.price_usd:.2f}",
+                            "packCode": pack.code,
+                            "bonusPct": bonus_pct,
+                            "stripePaymentIntentId": intent.id,
+                        },
+                        completed_at=now,
+                    )
+                )
+                await plan_repo.record_credit_ledger(
+                    CreditLedger(
+                        host_id=host_id,
+                        event_type="GRANT_AUTO_TOPUP",
+                        reference_id=tx_ref,
+                        description=f"Auto Top-up {pack.name} (+{bonus_pct}% bonus)",
+                        credits_delta=total_credits,
+                        bucket_breakdown={
+                            "promo": "0.00",
+                            "plan": "0.00",
+                            "topup": f"{total_credits:.2f}",
+                        },
+                        balance_after=wallet.total_credits,
+                    )
+                )
+                await session.commit()
+                await wallet_svc.sync_wallet_to_redis_if_active(host_id, wallet)
+                await notification_svc.send(
+                    event=NotificationEvent.PAYMENT_SUCCEEDED,
+                    to_email=user.email,
+                    context={
+                        "itemName": f"Auto Top-up {pack.name}",
+                        "creditsGranted": f"{total_credits:.2f}",
+                    },
+                    dedup_key=f"auto_topup_ok:{tx_ref}",
+                )
+                return True
+        finally:
+            if not charge_attempted:
+                await self._redis.delete(lock_key)

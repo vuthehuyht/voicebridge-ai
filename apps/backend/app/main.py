@@ -19,9 +19,12 @@ from app.api.v1.health import router as health_router
 from app.api.v1.plans import router as plans_router
 from app.api.v1.subscriptions import router as subscriptions_router
 from app.api.v1.users import router as users_router
+from app.api.v1.wallets import router as wallets_router
+from app.api.v1.webhooks import router as webhooks_router
 from app.core.config import get_settings
 from app.core.db import close_db_connections, get_session_factory
 from app.core.exceptions import register_exception_handlers
+from app.integrations.stripe import close_stripe_client
 from app.workers.credit_sweep_worker import CreditSweepWorker
 
 logger = logging.getLogger(__name__)
@@ -50,6 +53,7 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
             with contextlib.suppress(asyncio.CancelledError):
                 await sweep_task
         logger.info("Shutting down %s, disposing database and Redis pools...", settings.app_name)
+        await close_stripe_client()
         await close_redis_connection()
         await close_db_connections()
 
@@ -81,6 +85,8 @@ def create_app() -> FastAPI:
     application.include_router(users_router, prefix="/api/v1")
     application.include_router(plans_router, prefix="/api/v1")
     application.include_router(subscriptions_router, prefix="/api/v1")
+    application.include_router(wallets_router, prefix="/api/v1")
+    application.include_router(webhooks_router, prefix="/api/v1")
 
     return application
 

@@ -73,3 +73,26 @@ async def test_subscriptions_me_and_cancel_flow(
     assert cancel_body["planCode"] == "PRO"
     assert cancel_body["cancelAtPeriodEnd"] is True
     assert cancel_body["scheduledPlanCode"] == "FREE"
+
+
+async def test_subscription_checkout_endpoint(async_client: AsyncClient) -> None:
+    token, _ = await _register_and_login(async_client, email="sub_checkout@example.com")
+    headers = {"Authorization": f"Bearer {token}"}
+
+    free_resp = await async_client.post(
+        "/api/v1/subscriptions/checkout",
+        json={"planCode": "FREE", "provider": "STRIPE"},
+        headers=headers,
+    )
+    assert free_resp.status_code == 400
+
+    pro_resp = await async_client.post(
+        "/api/v1/subscriptions/checkout",
+        json={"planCode": "PRO", "provider": "STRIPE"},
+        headers=headers,
+    )
+    assert pro_resp.status_code == 201
+    body = pro_resp.json()
+    assert body["provider"] == "STRIPE"
+    assert body["sessionId"].startswith("cs_test_mock_")
+    assert "mock_stripe=1" in body["checkoutUrl"]
