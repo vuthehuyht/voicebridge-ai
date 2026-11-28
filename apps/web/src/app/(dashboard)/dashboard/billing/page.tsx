@@ -22,6 +22,7 @@ import {
   X,
 } from "lucide-react";
 import { ApiError } from "@/lib/api-client";
+import { StripeCardModal } from "@/components/billing/stripe-card-modal";
 import {
   PLAN_CODE,
   SUBSCRIPTION_STATUS,
@@ -149,6 +150,7 @@ export default function BillingPage() {
   const [paymentMethods, setPaymentMethods] = useState<PaymentMethodItem[]>([]);
   const [isLoadingCards, setIsLoadingCards] = useState(false);
   const [isCardActionBusy, setIsCardActionBusy] = useState(false);
+  const [activeSetupClientSecret, setActiveSetupClientSecret] = useState<string | null>(null);
   const [autoTopupThreshold, setAutoTopupThreshold] = useState("500");
   const [autoTopupPack, setAutoTopupPack] = useState("PACK_S");
   const [isSavingAutoTopup, setIsSavingAutoTopup] = useState(false);
@@ -529,30 +531,35 @@ export default function BillingPage() {
     }
   };
 
+  const finalizePaymentMethod = async (paymentMethodId: string) => {
+    const saved = await confirmPaymentMethod(paymentMethodId);
+    setPaymentMethods((prev) => [
+      saved,
+      ...prev
+        .filter((item) => item.id !== saved.id)
+        .map((item) => ({ ...item, isDefault: false })),
+    ]);
+    const refreshedWallet = await getMyWallet();
+    setWalletDetail(refreshedWallet);
+    setActiveSetupClientSecret(null);
+    setStatusMessage(
+      `Đã lưu thẻ ${saved.brand.toUpperCase()} •••• ${saved.last4} làm phương thức mặc định.`
+    );
+  };
+
   const handleAddStripeCard = async () => {
     setIsCardActionBusy(true);
     setErrorMessage(null);
     setStatusMessage(null);
     try {
       const intent = await createPaymentMethodSetupIntent();
-      // Only auto-confirm a synthetic pm_mock_* handle when running against offline MockStripeClient.
+      // Auto-confirm synthetic pm_mock_* handles only when running against offline MockStripeClient.
       if (!intent.setupIntentId.startsWith("seti_mock_")) {
-        setErrorMessage(
-          "SetupIntent đã được tạo trên Stripe Live/Test. Vui lòng hoàn tất nhập thẻ qua Stripe Elements."
-        );
+        setActiveSetupClientSecret(intent.clientSecret);
         return;
       }
       const mockPmId = `pm_mock_${intent.setupIntentId.slice(-8)}`;
-      const saved = await confirmPaymentMethod(mockPmId);
-      setPaymentMethods((prev) => [
-        saved,
-        ...prev.filter((item) => item.id !== saved.id).map((item) => ({ ...item, isDefault: false })),
-      ]);
-      const refreshedWallet = await getMyWallet();
-      setWalletDetail(refreshedWallet);
-      setStatusMessage(
-        `Đã lưu thẻ ${saved.brand.toUpperCase()} •••• ${saved.last4} làm phương thức mặc định.`
-      );
+      await finalizePaymentMethod(mockPmId);
     } catch (error) {
       setErrorMessage(
         error instanceof ApiError ? error.message : "Không thể liên kết thẻ Stripe lúc này."
@@ -1718,6 +1725,13 @@ export default function BillingPage() {
           </div>
         </div>
       )}
+
+      <StripeCardModal
+        isOpen={Boolean(activeSetupClientSecret)}
+        clientSecret={activeSetupClientSecret}
+        onClose={() => setActiveSetupClientSecret(null)}
+        onConfirmed={finalizePaymentMethod}
+      />
     </div>
   );
 }
