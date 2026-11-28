@@ -582,7 +582,7 @@ describe("Host Dashboard (SCR-02)", () => {
       String(url).endsWith("/api/v1/auth/logout")
     );
     expect(logoutCall).toBeDefined();
-    expect(logoutCall?.[1]?.body).toBe(JSON.stringify({ global: false }));
+    expect(logoutCall?.[1]?.body).toBe(JSON.stringify({ globalSignOut: false }));
     expect(new Headers(logoutCall?.[1]?.headers).get("Authorization")).toBe("Bearer acc-1");
     expect(window.localStorage.length).toBe(0);
   });
@@ -782,7 +782,7 @@ describe("Host Dashboard (SCR-02)", () => {
         String(url).endsWith("/api/v1/auth/logout")
       );
       expect(logoutCalls).toHaveLength(1);
-      expect(logoutCalls[0][1]?.body).toBe(JSON.stringify({ global: true }));
+      expect(logoutCalls[0][1]?.body).toBe(JSON.stringify({ globalSignOut: true }));
       expect(getAuthSession()).toBeNull();
     });
 

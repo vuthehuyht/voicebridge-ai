@@ -126,7 +126,7 @@ describe("signOutSession (TASK-AUTH-08)", () => {
     expect(fetchMock).toHaveBeenCalledTimes(3);
     expect(authHeaderOf(fetchMock.mock.calls[2])).toBe("Bearer acc-fresh");
     expect((fetchMock.mock.calls[2][1] as RequestInit).body).toBe(
-      JSON.stringify({ global: true })
+      JSON.stringify({ globalSignOut: true })
     );
   });
 

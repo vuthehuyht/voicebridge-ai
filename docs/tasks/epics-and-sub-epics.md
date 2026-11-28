@@ -1,9 +1,9 @@
 # Phân rã Epic & Sub-Epic Theo Tính năng Chính (Feature Epics & Sub-Epics Breakdown)
 
 - **Mã tài liệu**: `DOC-06-EPICS`
-- **Phiên bản**: `1.4` (Đồng bộ tiến độ User Profile/Settings/Avatar/Change Password, Public Marketing/Pricing Pages & Dashboard UX — 9 Epics / 41 Sub-Epics)
-- **Ngày cập nhật**: `2026-11-20`
-- **Đồng bộ theo commit mới nhất**: `c8aec70` (`feat(profile): implement user profile, avatar upload, settings, and change password (#25)`)
+- **Phiên bản**: `1.5` (Đồng bộ tiến độ EPIC-03 Plans/3-Bucket Wallet/Stripe/Auto Top-up/History/PDF & Spec Alignment — 9 Epics / 41 Sub-Epics)
+- **Ngày cập nhật**: `2026-11-28`
+- **Đồng bộ theo commit mới nhất**: `260e58c` (`feat(billing): complete EPIC-03 plans, 3-bucket wallet, Stripe payments, and auto top-up (#28)`)
 - **Tài liệu liên quan**:
   - [01-business-requirements-and-billing.md](file:///D:/code/ws-translation-realtime/docs/specs/01-business-requirements-and-billing.md)
   - [02-functional-specifications.md](file:///D:/code/ws-translation-realtime/docs/specs/02-functional-specifications.md)
@@ -78,7 +78,7 @@ flowchart TD
 | Mã Sub-Epic | Tên Sub-Epic | Ưu tiên | Scope & Deliverables chính | Tasks liên quan | Trạng thái |
 | :--- | :--- | :---: | :--- | :--- | :---: |
 | **EP01-S1** | Backend Core & Clean Architecture | `P0` | FastAPI factory (`app/main.py`), Pydantic Settings (`core/config.py`), RFC 7807 exception handlers (`core/exceptions.py`), Security/JWT helpers (`core/security.py`), `integrations/s3.py` (`AwsS3Client` + `MockS3Client`), `GET /api/v1/health`. | Nền tảng BE | `DONE` |
-| **EP01-S2** | PostgreSQL 16 Schema & Repositories | `P0` | 11 ORM models, Alembic migrations `0001_initial_schema`, `0002_add_profile_phone_bio` & `0003_add_deleted_account_records`, Async Repository layer (`UserRepository`, `WalletRepository`, `RoomRepository`). | `TASK-DB-01..03` | `DONE` |
+| **EP01-S2** | PostgreSQL 16 Schema & Repositories | `P0` | 15 ORM models (`users`, `user_profiles`, `deleted_account_records`, `plans`, `subscriptions`, `credit_packs`, `credit_ledger`, `wallets`, `payment_transactions`, `custom_vocabularies`, `promo_codes`, `promo_redemptions`, `rooms`, `room_transcripts`, `usage_ledger`), Alembic migrations `0001`..`0005`, Async Repository layer (`UserRepository`, `PlanRepository`, `WalletRepository`, `RoomRepository`). | `TASK-DB-01..03` | `DONE` |
 | **EP01-S3** | Frontend Next.js 15 Foundation & Public Pages | `P0` | Next.js 15 App Router (`output: "standalone"`), TailwindCSS, API Client (`lib/api-client.ts`, `lib/api-base.ts`), Vitest + Testing Library setup, cụm trang công khai Landing/Pricing/Products/Legal (`/`, `/pricing`, `/products/*`, `/privacy`, `/terms`) & `SiteFooter`. | Nền tảng FE | `DONE` |
 | **EP01-S4** | Terraform IaC & GitHub Actions CI/CD | `P0` | Terraform modules (`vpc`, `alb`, `ecs`, `ecr`, `rds`, `elasticache`, `cognito`, `appsync`, `s3_cloudfront` [đã bật CORS PUT], `iam`, `security`, `waf`, `dev_box_ec2`) cho `local`/`dev`/`prod`; CI workflows (`backend-ci`, `frontend-ci`, `infra-ci`, `pr-check`). **Còn lại**: CD push ECR & ECS Deploy (OIDC). | Hạ tầng & CI/CD | `IN_PROGRESS` |
 

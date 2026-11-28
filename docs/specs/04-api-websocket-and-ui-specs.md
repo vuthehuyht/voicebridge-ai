@@ -36,16 +36,16 @@ ws-translation-realtime/
 │       │   ├── main.py               # FastAPI App Factory (/api/v1/*, CORS, RFC 7807, Lifespan)
 │       │   ├── api/
 │       │   │   ├── deps.py           # DI: DB session, Redis, JWKS AccessTokenContext, AuthService
-│       │   │   └── v1/               # Routers: health.py [DONE], auth.py [DONE]; rooms/wallets/transcripts [Planned]
+│       │   │   └── v1/               # Routers: health, auth, users, plans, subscriptions, wallets, webhooks [DONE]; rooms/transcripts [Planned]
 │       │   ├── core/                 # config.py, db.py (asyncpg), security.py, exceptions.py (RFC 7807)
-│       │   ├── models/               # SQLAlchemy 2.0 ORM Models (10 PostgreSQL 16 Tables)
-│       │   ├── repositories/         # base.py, user_repository.py, wallet_repository.py, room_repository.py
-│       │   ├── schemas/              # requests/, responses/, ws_protocol.py (16-byte >IQBBH frame)
-│       │   ├── services/             # auth_service.py, token_blocklist.py, wallet_service.py
-│       │   ├── integrations/         # cognito.py, cognito_jwks.py, s3.py, appsync.py (+ offline mocks)
+│       │   ├── models/               # SQLAlchemy 2.0 ORM Models (15 PostgreSQL 16 Tables)
+│       │   ├── repositories/         # base.py, user_repository.py, plan_repository.py, wallet_repository.py, room_repository.py
+│       │   ├── schemas/              # requests/, responses/, entitlements.py, ws_protocol.py (16-byte >IQBBH frame)
+│       │   ├── services/             # auth, user, plan, wallet, payment, receipt, entitlement_guard, anti_abuse, notification, token_blocklist
+│       │   ├── integrations/         # cognito, cognito_jwks, s3, ses, stripe, appsync (+ offline mocks)
 │       │   ├── ws/                   # [Planned] WebSocket Audio Ingest & Graceful Handover Handler
-│       │   └── workers/              # [Planned] Per-Second Credit Billing Worker, Cron Sweep & S3 Transcript Compiler
-│       ├── alembic/                  # Database Migrations (20261112_0001_initial_schema.py)
+│       │   └── workers/              # credit_sweep_worker.py [DONE], auto_topup_worker.py [DONE]; Per-Second Billing & S3 Compiler [Planned]
+│       ├── alembic/                  # Database Migrations (0001..0005_credit_plans_and_ledger)
 │       ├── tests/                    # Pytest-asyncio suite (api/ & unit/ mirroring app/)
 │       └── pyproject.toml
 │
@@ -66,7 +66,7 @@ Toàn bộ các endpoint của Host yêu cầu Header `Authorization: Bearer <Co
 | Method | Endpoint | Quyền | Trạng thái | Mô tả & Payload chính |
 | :---: | :--- | :---: | :---: | :--- |
 | `GET` | `/api/v1/health` | Public | `DONE` | Health & Liveness Check (`{"status": "ok", "service": ..., "env": ...}`). |
-| `POST` | `/api/v1/auth/register` | Public | `DONE` | Đăng ký Host (`email`, `password`, `fullName`) qua Cognito `SignUp` -> `201 Created`. Trả phản hồi đồng nhất `CONFIRMATION_REQUIRED` chống user enumeration. |
+| `POST` | `/api/v1/auth/register` | Public | `DONE` | Đăng ký Host (`email`, `password`, `confirmPassword`, `fullName`) qua Cognito `SignUp` + `AntiAbuseService` -> `201 Created` (`CONFIRMATION_REQUIRED`) hoặc `409 Conflict` khi email đã tồn tại. |
 | `POST` | `/api/v1/auth/confirm` | Public | `DONE` | Xác thực OTP 6 số (`email`, `otpCode`) -> `200 OK` (`{"status": "CONFIRMED"}`). Transaction ACID khởi tạo `users`, `user_profiles`, `wallets` (Welcome Bonus `200 Cr`) và `payment_transactions`. |
 | `POST` | `/api/v1/auth/resend-otp` | Public | `DONE` | Gửi lại OTP kích hoạt (`email`) với Redis cooldown 60s (`retryAfter: 60`). |
 | `POST` | `/api/v1/auth/login` | Public | `DONE` | Đăng nhập (`email`, `password`, `rememberMe`). Trả `tokens` (`accessToken`, `idToken`, `expiresIn`, `tokenType`) + `user` trong JSON; `refreshToken` chỉ được set qua HttpOnly cookie `ws_refresh_token` (`Path=/api/v1/auth`, `SameSite=Lax`, `Cache-Control: no-store`). |
@@ -74,7 +74,7 @@ Toàn bộ các endpoint của Host yêu cầu Header `Authorization: Bearer <Co
 | `POST` | `/api/v1/auth/logout` | Host | `DONE` | Đăng xuất (`204 No Content`), hỗ trợ `{"globalSignOut": true/false}` -> Cognito `RevokeToken`/`GlobalSignOut` + ghi Redis Token Blocklist + xóa auth cookies. |
 | `POST` | `/api/v1/auth/forgot-password` | Public | `DONE` | Gửi OTP đặt lại mật khẩu (`email`) với Redis rate limit 3 lần/15 phút, phản hồi đồng nhất chống enumeration. |
 | `POST` | `/api/v1/auth/reset-password` | Public | `DONE` | Xác nhận OTP + mật khẩu mới (`email`, `otpCode`, `newPassword`), giới hạn 5 lần sai OTP, tự động `GlobalSignOut` thu hồi toàn bộ phiên cũ và xóa cookies. |
-| `GET` | `/api/v1/users/me` | Host | `DONE` | Lấy thông tin hồ sơ Host, preferences, VAT & số dư ví *(mở rộng `entitlements` + 3 ngăn Credit sau `EP03-S0`)*. |
+| `GET` | `/api/v1/users/me` | Host | `DONE` | Lấy thông tin hồ sơ Host, preferences, VAT, gói `subscription`, `entitlements` & số dư ví 3 ngăn Credit. |
 | `PATCH` | `/api/v1/users/me/profile` | Host | `DONE` | Cập nhật `fullName`, `phoneNumber` (E.164), `timezone`, `bio`. |
 | `PATCH` | `/api/v1/users/me/preferences` | Host | `DONE` | Cập nhật `defaultSourceLang`, `defaultTargetLangs`, `preferences` JSON. |
 | `PUT` | `/api/v1/users/me/billing-info` | Host | `DONE` | Cập nhật `companyName`, `taxCode` (10/13 số), `companyAddress` xuất hóa đơn VAT. |
@@ -293,7 +293,7 @@ Hệ thống Web App (`apps/web`) bao gồm **6 màn hình chính** được thi
 | **SCR-03** | `/rooms/[roomId]/host` | Host / Speaker | `TODO` | **Màn hình Điều khiển & Phát biểu Trực tiếp**:<br>- **Chế độ Lobby / Mic Check (`IDLE`, `0 Cr`)**: Kiểm tra thiết bị micro, sóng âm và đèn VAD trước khi bấm nút `Bắt đầu phiên (START)`.<br>- **Thanh Trạng thái Phiên & Đồng hồ Credit từng giây (Live Billing Meter)**: Hiển thị số người nghe, tốc độ tiêu thụ (`Cr/phút`, cảnh báo x2 luồng ở chế độ `1-on-1`), số phút còn lại ước tính và nút **Nạp nhanh `PACK_S/M/L` tại chỗ**.<br>- **Khu vực Thu âm & Co-Host**: Nút Bật/Tắt Mic, biểu đồ sóng âm kèm đèn VAD, quản lý Speakers phụ (`BUSINESS+`), nút `Tạm dừng` / `Kết thúc phòng`.<br>- **Khung Phụ đề Trực tiếp & Modal QR Chiếu Hội trường** (kèm Custom Branding nếu `BUSINESS+`). |
 | **SCR-04** | `/r/[roomCode]` | Listener (Mobile / Web) | `TODO` | **Màn hình Người nghe (Không cần đăng nhập)**:<br>- **Banner Minh bạch Quyền riêng tư (`FR-107`)**: Thông báo *"Phiên này đang được dịch thuật & lưu biên bản AI"* + Custom Branding (`BUSINESS+`) / White-label (`ENTERPRISE`).<br>- **Thanh Công cụ Nổi (Floating Action Bar)**: Dropdown đổi ngôn ngữ tức thì (`< 200ms`, gắn nhãn nếu ngôn ngữ đang ở chế độ `Text-only`), nút **Bật/Tắt Loa (Audio TTS)** kèm trạng thái hàng đợi, nút Đơn ngữ / Song ngữ, nút **Tải biên bản** (nếu Host cho phép).<br>- **Khung Phụ đề Cuộn Thông minh (Auto-scroll Transcript View)**: Tải đầy đủ câu đã nói từ đầu buổi khi vào muộn/F5; chữ `Partial` mượt và chốt `Final` kèm mốc thời gian. |
 | **SCR-05** | `/dashboard/rooms/[roomId]/history` | Host & Listener* | `TODO` | **Màn hình Chi tiết Lịch sử Dịch, Tải xuống, AI Summary & Analytics**:<br>- **Tab 1 — Nội dung Bản dịch (Full Transcript)**: Xem lại theo từng câu, tìm kiếm, đổi ngôn ngữ, nút tải theo `exportFormats` của gói, và nút **Xóa biên bản** (`FR-107`, chỉ Host).<br>- **Tab 2 — Tóm tắt Nội dung AI (AI Meeting Summary)**: Nút **"✨ Tóm tắt AI"** (`15 Cr` Pro / `25 Cr` Business+, xem lại `0 Cr`); hiển thị Overview, Key Takeaways `[mm:ss]` nhảy tới câu tương ứng, Action Items.<br>- **Tab 3 — Phân tích & Chi phí Phiên (Chỉ Host)**: Biểu đồ phân bố ngôn ngữ, đỉnh người nghe (`Session Analytics` + xuất CSV/PDF theo gói) và bóc tách Credit tiêu thụ theo từng giây. |
-| **SCR-06** | `/dashboard/billing` | Host | `TODO` | Gồm **4 Tab**: (1) **Gói dịch vụ** (so sánh 4 gói `FREE`/`PRO`/`BUSINESS`/`ENTERPRISE`, Nâng cấp/Hủy gia hạn), (2) **Mua thêm Credit** (`PACK_S`/`M`/`L` kèm `+Bonus%`, Promo Code, Auto Top-up), (3) **Lịch sử Nạp tiền** (`payment_transactions` + tải PDF VAT), (4) **Lịch sử Sử dụng Credit** (`credit_ledger` + Drawer bóc tách từng giây & xuất CSV). |
+| **SCR-06** | `/dashboard/billing` | Host | `DONE` *(Stripe; chờ VietQR & Stripe Elements UI)* | Gồm **4 Tab**: (1) **Gói dịch vụ** (so sánh 4 gói `FREE`/`PRO`/`BUSINESS`/`ENTERPRISE`, Nâng cấp/Hủy gia hạn), (2) **Mua thêm Credit** (`PACK_S`/`M`/`L` kèm `+Bonus%`, Promo Code, Auto Degrade TTS, Saved Cards & Auto Top-up), (3) **Lịch sử Nạp tiền** (`payment_transactions` + tải PDF/VAT), (4) **Lịch sử Sử dụng Credit** (`credit_ledger` + Modal đối soát từng interval & xuất CSV). |
 | **SCR-ADM-01** | `/admin` | System Admin | `TODO` | **Admin Executive & Ops Dashboard (`ADM-01`)**: KPI Doanh thu (Stripe/VietQR), COGS, Gross Margin % (cảnh báo `< 55%`), Credit cấp/dùng/hết hạn, phòng `ACTIVE`, người nghe online & biểu đồ độ trễ `P95`. |
 | **SCR-ADM-02** | `/admin/hosts`, `/admin/hosts/[id]` | System Admin | `TODO` | **Quản lý Host & Anti-Abuse (`ADM-02`)**: Danh sách lọc/tìm Host, Hồ sơ 360°, nút Khóa/Mở khóa, Gán gói tay B2B, Cộng/Trừ Credit theo ngăn (bắt buộc Confirm + lý do) & quản lý blocklist email rác. |
 | **SCR-ADM-03** | `/admin/plans-pricing` | System Admin | `TODO` | **Quản trị Gói, Entitlements & Bảng giá Động (`ADM-03`)**: Chỉnh 4 gói cố định + JSON `entitlements`, chỉnh 3 Top-up Packs, bảng đơn giá Credit động & tỷ giá `USD -> VND` kèm lịch sử phiên bản giá. |

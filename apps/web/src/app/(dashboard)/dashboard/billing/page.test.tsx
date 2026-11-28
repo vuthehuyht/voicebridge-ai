@@ -394,8 +394,10 @@ describe("Billing Page (/dashboard/billing)", () => {
       /Subscription cannot be cancelled right now/i
     );
 
-    fireEvent.keyDown(window, { key: "Escape" });
-    expect(screen.queryByRole("dialog")).toBeNull();
+    await waitFor(() => {
+      fireEvent.keyDown(window, { key: "Escape" });
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
   });
 
   it("shows Retry button on load failure, hides fake 0 Cr wallet on Packs tab, and recovers on Retry", async () => {

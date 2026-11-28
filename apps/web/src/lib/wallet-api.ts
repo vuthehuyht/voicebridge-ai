@@ -266,12 +266,24 @@ export function updateAutoTopup(payload: {
   enabled: boolean;
   thresholdCredits?: string;
   packCode?: string;
+  paymentMethodId?: string;
 }): Promise<WalletDetail> {
   return apiRequest<WalletDetail>("/api/v1/wallets/auto-topup", {
     method: "PUT",
     auth: true,
     body: JSON.stringify(payload),
   });
+}
+
+/** Download per-second session usage breakdown as UTF-8 BOM CSV. */
+export function downloadSessionBreakdownCsv(roomId: string): Promise<Blob> {
+  return apiRequestBlob(
+    `/api/v1/wallets/me/sessions/${encodeURIComponent(roomId)}/breakdown?format=csv`,
+    {
+      method: "GET",
+      auth: true,
+    }
+  );
 }
 
 /** Download a PDF payment receipt or Business VAT invoice as a binary Blob (with silent refresh). */
