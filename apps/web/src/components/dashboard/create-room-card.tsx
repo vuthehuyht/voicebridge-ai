@@ -39,6 +39,7 @@ const SOURCE_LANGUAGES = [
 ];
 
 const TARGET_LANGUAGES = [
+  { code: "vi-VN", label: "Tiếng Việt" },
   { code: "en-US", label: "English (US)" },
   { code: "ja-JP", label: "Japanese" },
   { code: "ko-KR", label: "Korean" },

@@ -2,7 +2,7 @@
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query, Response, status
+from fastapi import APIRouter, Depends, Query, Request, Response, status
 
 from app.api.deps import (
     ListenerTokenContext,
@@ -92,10 +92,12 @@ async def check_room_code(
 )
 async def join_room(
     payload: JoinRoomRequest,
+    request: Request,
     room_service: Annotated[RoomService, Depends(get_room_service)],
 ) -> JoinRoomResponse:
     """Authenticate room passcode, enforce maxListeners, and issue ephemeral listener JWT."""
-    return await room_service.join_room(payload)
+    client_ip = request.client.host if request.client else "unknown"
+    return await room_service.join_room(payload, client_ip=client_ip)
 
 
 @router.get(

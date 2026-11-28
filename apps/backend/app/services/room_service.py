@@ -1,12 +1,12 @@
 """Room Lifecycle, Guest Ephemeral Auth, Presence, and Hot-Config Service (EP04-S2..S4).
 
 Implements FR-106 and FR-201..FR-205:
-- EntitlementGuard + 10-minute minimum Credit balance pre-flight checks
+- EntitlementGuard + 10-minute minimum Credit balance pre-flight checks (+ create lock)
 - Room creation in IDLE Mic Check Lobby mode (0 Cr) with bcrypt passcode & QR generation
-- Guest room lookup, passcode & maxListeners enforcement, 4h subscribe-only Ephemeral JWT
-- Redis ZSET presence heartbeat with 45s TTL auto-pruning & tts_count synchronization
+- Guest room lookup (410 Gone when ended), passcode brute-force rate limit & 429 maxListeners
+- Atomic Redis Lua scripts for listener presence, 45s TTL auto-pruning & tts_count sync
 - Hot-config (target languages, listener download permission) + AppSync CONFIG_UPDATED
-- Room state machine (IDLE -> ACTIVE <-> PAUSED -> ENDED) with FREE 15m cap & 1-on-1 duplex
+- Room state machine (IDLE -> ACTIVE <-> PAUSED -> ENDED) with FREE 15m cap & 5m RESUME balance
 """
 
 from __future__ import annotations
@@ -21,11 +21,11 @@ import time
 import uuid
 from datetime import UTC, datetime
 from decimal import ROUND_HALF_UP, Decimal
-from typing import Any
+from typing import Any, cast
 
 import redis.asyncio as aioredis
 import segno
-from redis.exceptions import RedisError
+from redis.exceptions import RedisError, ResponseError
 from sqlalchemy.exc import IntegrityError
 
 from app.core.config import get_settings
@@ -33,8 +33,11 @@ from app.core.exceptions import (
     BadRequestException,
     ConflictException,
     ForbiddenException,
+    GoneException,
     NotFoundException,
     PaymentRequiredException,
+    ServiceUnavailableException,
+    TooManyRequestsException,
     UnauthorizedException,
 )
 from app.core.security import (
@@ -74,10 +77,16 @@ STT_CREDITS_PER_MIN = Decimal("5.50")
 MT_CREDITS_PER_MIN_PER_LANG = Decimal("0.40")
 TTS_CREDITS_PER_MIN_PER_LANG = Decimal("1.00")
 MIN_PREFLIGHT_MINUTES = Decimal("10")
+MIN_RESUME_MINUTES = Decimal("5")
 TWO_DP = Decimal("0.01")
 
 LISTENER_PRESENCE_TTL_SECONDS = 45
 ROOM_CODE_MAX_RETRIES = 5
+CREATE_ROOM_LOCK_TTL_SECONDS = 10
+PASSCODE_MAX_FAILURES = 5
+PASSCODE_LOCKOUT_SECONDS = 300
+
+ENDED_STATUSES: frozenset[str] = frozenset({"ENDED", "CLOSED"})
 
 # Neural TTS supported language codes (Amazon Polly + Azure AI Speech vi-VN/th-TH/id-ID)
 TTS_SUPPORTED_LANGUAGES: frozenset[str] = frozenset(
@@ -97,6 +106,91 @@ TTS_SUPPORTED_LANGUAGES: frozenset[str] = frozenset(
         "ru-RU",
         "ar-SA",
     }
+)
+
+# Atomic Redis Lua scripts prevent TOCTOU races on maxListeners and tts_count drift.
+_LUA_PRUNE_HELPER = """
+local function prune_stale(listeners_key, meta_key, tts_key, cutoff)
+  local stale = redis.call('ZRANGEBYSCORE', listeners_key, '-inf', cutoff)
+  for _, lid in ipairs(stale) do
+    local raw = redis.call('HGET', meta_key, lid)
+    if raw then
+      local ok, meta = pcall(cjson.decode, raw)
+      if ok and meta and meta['ttsEnabled'] and meta['preferredLang'] then
+        local lang = tostring(meta['preferredLang'])
+        local nv = redis.call('HINCRBY', tts_key, lang, -1)
+        if nv < 0 then
+          redis.call('HSET', tts_key, lang, 0)
+        end
+      end
+    end
+    redis.call('ZREM', listeners_key, lid)
+    redis.call('HDEL', meta_key, lid)
+  end
+end
+"""
+
+_LUA_PRUNE_AND_COUNT = (
+    _LUA_PRUNE_HELPER
+    + """
+prune_stale(KEYS[1], KEYS[2], KEYS[3], tonumber(ARGV[1]))
+return redis.call('ZCARD', KEYS[1])
+"""
+)
+
+_LUA_JOIN_ATOMIC = (
+    _LUA_PRUNE_HELPER
+    + """
+prune_stale(KEYS[1], KEYS[2], KEYS[3], tonumber(ARGV[1]))
+local current = redis.call('ZCARD', KEYS[1])
+local max_listeners = tonumber(ARGV[2])
+if current >= max_listeners then
+  return -1
+end
+redis.call('ZADD', KEYS[1], tonumber(ARGV[3]), ARGV[4])
+redis.call('HSET', KEYS[2], ARGV[4], ARGV[5])
+return redis.call('ZCARD', KEYS[1])
+"""
+)
+
+_LUA_HEARTBEAT_ATOMIC = (
+    _LUA_PRUNE_HELPER
+    + """
+prune_stale(KEYS[1], KEYS[2], KEYS[3], tonumber(ARGV[1]))
+local lid = ARGV[4]
+local existing_score = redis.call('ZSCORE', KEYS[1], lid)
+local max_listeners = tonumber(ARGV[2])
+if not existing_score then
+  local current = redis.call('ZCARD', KEYS[1])
+  if current >= max_listeners then
+    return -1
+  end
+end
+local prev_raw = redis.call('HGET', KEYS[2], lid)
+local prev_tts = false
+local prev_lang = ''
+if prev_raw then
+  local ok, prev_meta = pcall(cjson.decode, prev_raw)
+  if ok and prev_meta then
+    prev_tts = (prev_meta['ttsEnabled'] == true)
+    prev_lang = tostring(prev_meta['preferredLang'] or '')
+  end
+end
+local next_tts = (ARGV[6] == '1')
+local next_lang = ARGV[7]
+if prev_tts ~= next_tts or (prev_tts and prev_lang ~= next_lang) then
+  if prev_tts and prev_lang ~= '' then
+    local dec = redis.call('HINCRBY', KEYS[3], prev_lang, -1)
+    if dec < 0 then redis.call('HSET', KEYS[3], prev_lang, 0) end
+  end
+  if next_tts and next_lang ~= '' then
+    redis.call('HINCRBY', KEYS[3], next_lang, 1)
+  end
+end
+redis.call('ZADD', KEYS[1], tonumber(ARGV[3]), lid)
+redis.call('HSET', KEYS[2], lid, ARGV[5])
+return redis.call('ZCARD', KEYS[1])
+"""
 )
 
 
@@ -170,6 +264,14 @@ class RoomService:
         return f"room:{room_id}:state"
 
     @staticmethod
+    def _create_lock_key(host_id: str) -> str:
+        return f"lock:create_room:{host_id}"
+
+    @staticmethod
+    def _passcode_fail_key(room_code: str, client_ip: str) -> str:
+        return f"room:{room_code}:passcode_fail:{client_ip}"
+
+    @staticmethod
     def _build_join_url(room_code: str) -> str:
         settings = get_settings()
         base = settings.stripe.frontend_base_url.rstrip("/")
@@ -184,10 +286,6 @@ class RoomService:
         resolved = await self.entitlement_guard.require_room_mode(host.id, payload.mode)
         await self.entitlement_guard.require_limit(
             host.id, "maxTargetLangs", len(payload.target_langs)
-        )
-        open_rooms = await self.room_repo.count_open_rooms_by_host(host.id)
-        await self.entitlement_guard.require_limit(
-            host.id, "maxConcurrentRooms", open_rooms + 1
         )
         if payload.passcode:
             await self.entitlement_guard.require_feature(host.id, "allowRoomPasscode")
@@ -223,38 +321,48 @@ class RoomService:
         if payload.passcode:
             passcode_hash = await asyncio.to_thread(hash_password, payload.passcode)
 
-        room_id = f"rm_{uuid.uuid4().hex[:16]}"
-        host_token_hash = hashlib.sha256(
-            f"{room_id}:{host.id}:{secrets.token_hex(16)}".encode()
-        ).hexdigest()
-
-        # 4. Persist Room in IDLE (Mic Check Lobby, 0 Cr) with collision-safe room_code
-        room: Room | None = None
-        for _ in range(ROOM_CODE_MAX_RETRIES):
-            candidate_code = generate_room_code()
-            candidate = Room(
-                id=room_id,
-                host_id=host.id,
-                room_code=candidate_code,
-                title=payload.title,
-                mode=payload.mode,
-                source_language=payload.source_lang,
-                target_languages=list(payload.target_langs),
-                max_listeners=resolved.entitlements.max_listeners,
-                allow_listener_download=payload.allow_listener_download,
-                status="IDLE",
-                host_token_hash=host_token_hash,
-                listener_passcode=passcode_hash,
+        # 4. Acquire short per-host lock to enforce maxConcurrentRooms under concurrency
+        lock_acquired = await self._acquire_create_lock(host.id)
+        try:
+            open_rooms = await self.room_repo.count_open_rooms_by_host(host.id)
+            await self.entitlement_guard.require_limit(
+                host.id, "maxConcurrentRooms", open_rooms + 1
             )
-            try:
-                async with self.room_repo.session.begin_nested():
-                    room = await self.room_repo.create(candidate)
-                break
-            except IntegrityError:
-                continue
 
-        if room is None:
-            raise ConflictException("Could not allocate a unique room code. Please retry.")
+            room_id = f"rm_{uuid.uuid4().hex[:16]}"
+            host_token_hash = hashlib.sha256(
+                f"{room_id}:{host.id}:{secrets.token_hex(16)}".encode()
+            ).hexdigest()
+
+            room: Room | None = None
+            for _ in range(ROOM_CODE_MAX_RETRIES):
+                candidate_code = generate_room_code()
+                candidate = Room(
+                    id=room_id,
+                    host_id=host.id,
+                    room_code=candidate_code,
+                    title=payload.title,
+                    mode=payload.mode,
+                    source_language=payload.source_lang,
+                    target_languages=list(payload.target_langs),
+                    max_listeners=resolved.entitlements.max_listeners,
+                    allow_listener_download=payload.allow_listener_download,
+                    status="IDLE",
+                    host_token_hash=host_token_hash,
+                    listener_passcode=passcode_hash,
+                )
+                try:
+                    async with self.room_repo.session.begin_nested():
+                        room = await self.room_repo.create(candidate)
+                    break
+                except IntegrityError:
+                    continue
+
+            if room is None:
+                raise ConflictException("Could not allocate a unique room code. Please retry.")
+        finally:
+            if lock_acquired:
+                await self._release_create_lock(host.id)
 
         await self._sync_room_config_to_redis(
             room,
@@ -364,13 +472,16 @@ class RoomService:
     # EP04-S3: Guest Check, Join, Ephemeral Auth, Heartbeat
     # ------------------------------------------------------------------
     async def check_room_code(self, raw_code: str) -> RoomCheckResponse:
-        """Public pre-join lookup by room code (TASK-ROOM-05)."""
+        """Public pre-join lookup by room code (TASK-ROOM-05; 410 Gone if ended)."""
         room_code = normalize_room_code(raw_code)
         room = await self.room_repo.get_by_room_code(room_code)
         if room is None:
             raise NotFoundException(f"Room '{room_code}' not found")
-        if room.status == "ENDED":
-            raise BadRequestException("This translation room has already ended")
+        if room.status in ENDED_STATUSES:
+            raise GoneException(
+                "This translation room has already ended",
+                error_code="ROOM_ENDED",
+            )
 
         resolved = await self.entitlement_guard.get_entitlements(room.host_id)
         active_count = await self._prune_and_count_listeners(room.id)
@@ -380,16 +491,25 @@ class RoomService:
             allow_tts=resolved.entitlements.allow_tts,
         )
 
-    async def join_room(self, payload: JoinRoomRequest) -> JoinRoomResponse:
-        """Verify room passcode & capacity, register Redis presence, mint 4h Ephemeral JWT."""
+    async def join_room(
+        self,
+        payload: JoinRoomRequest,
+        *,
+        client_ip: str = "unknown",
+    ) -> JoinRoomResponse:
+        """Verify room passcode & capacity atomically, mint 4h Ephemeral JWT."""
         room_code = normalize_room_code(payload.room_code)
         room = await self.room_repo.get_by_room_code(room_code)
         if room is None:
             raise NotFoundException(f"Room '{room_code}' not found")
-        if room.status == "ENDED":
-            raise BadRequestException("This translation room has already ended")
+        if room.status in ENDED_STATUSES:
+            raise GoneException(
+                "This translation room has already ended",
+                error_code="ROOM_ENDED",
+            )
 
         if room.listener_passcode:
+            await self._check_passcode_rate_limit(room_code, client_ip)
             if not payload.passcode:
                 raise UnauthorizedException(
                     "Room passcode is required",
@@ -399,20 +519,12 @@ class RoomService:
                 verify_password, payload.passcode, room.listener_passcode
             )
             if not valid:
+                await self._record_passcode_failure(room_code, client_ip)
                 raise UnauthorizedException(
                     "Invalid room passcode",
                     details={"reason": "INVALID_PASSCODE"},
                 )
-
-        active_count = await self._prune_and_count_listeners(room.id)
-        if active_count >= room.max_listeners:
-            raise ConflictException(
-                message="Room has reached its maximum listener capacity",
-                details={
-                    "maxListeners": room.max_listeners,
-                    "activeListeners": active_count,
-                },
-            )
+            await self._clear_passcode_failures(room_code, client_ip)
 
         target_langs = list(room.target_languages or [])
         preferred_lang = payload.preferred_lang
@@ -420,14 +532,18 @@ class RoomService:
             preferred_lang = target_langs[0] if target_langs else room.source_language
 
         listener_id = f"lst_{uuid.uuid4().hex[:16]}"
-        await self._register_listener_presence(
+        new_active_count = await self._join_listener_atomic(
             room_id=room.id,
+            max_listeners=room.max_listeners,
             listener_id=listener_id,
             display_name=payload.display_name,
             preferred_lang=preferred_lang,
-            tts_enabled=False,
         )
-        new_active_count = await self._prune_and_count_listeners(room.id)
+        if new_active_count < 0:
+            raise TooManyRequestsException(
+                message="Room has reached its maximum listener capacity",
+                details={"maxListeners": room.max_listeners},
+            )
 
         ephemeral_token = create_ephemeral_listener_token(
             listener_id=listener_id,
@@ -465,34 +581,54 @@ class RoomService:
         default_lang: str,
         payload: HeartbeatRequest,
     ) -> HeartbeatResponse:
-        """Refresh listener presence TTL (45s), sync TTS demand counter, and prune stale guests."""
+        """Refresh listener presence TTL (45s), enforce maxListeners & allowTts atomically."""
         room = await self._require_room(room_id)
-        if room.status == "ENDED":
-            raise BadRequestException("This translation room has already ended")
+        if room.status in ENDED_STATUSES:
+            raise GoneException(
+                "This translation room has already ended",
+                error_code="ROOM_ENDED",
+            )
+
+        target_langs = list(room.target_languages or [])
+        if payload.preferred_lang is not None and payload.preferred_lang not in target_langs:
+            raise BadRequestException(
+                f"Language '{payload.preferred_lang}' is not enabled in this room"
+            )
 
         existing_meta = await self._get_listener_meta(room.id, listener_id)
         prev_lang = (
-            str(existing_meta.get("preferredLang")) if existing_meta else default_lang
+            str(existing_meta.get("preferredLang"))
+            if existing_meta and existing_meta.get("preferredLang") in target_langs
+            else (
+                default_lang
+                if default_lang in target_langs
+                else (target_langs[0] if target_langs else room.source_language)
+            )
         )
         prev_tts = bool(existing_meta.get("ttsEnabled")) if existing_meta else False
 
         next_lang = payload.preferred_lang or prev_lang
-        next_tts = prev_tts if payload.tts_enabled is None else payload.tts_enabled
+        requested_tts = prev_tts if payload.tts_enabled is None else payload.tts_enabled
 
-        await self._register_listener_presence(
+        # Enforce host plan allowTts entitlement & language TTS support
+        resolved = await self.entitlement_guard.get_entitlements(room.host_id)
+        tts_allowed = resolved.entitlements.allow_tts and (next_lang in TTS_SUPPORTED_LANGUAGES)
+        next_tts = bool(requested_tts and tts_allowed)
+
+        active_count = await self._heartbeat_listener_atomic(
             room_id=room.id,
+            max_listeners=room.max_listeners,
             listener_id=listener_id,
             display_name=display_name,
             preferred_lang=next_lang,
             tts_enabled=next_tts,
         )
-        if prev_tts != next_tts or (prev_tts and prev_lang != next_lang):
-            if prev_tts:
-                await self._adjust_tts_count(room.id, prev_lang, -1)
-            if next_tts:
-                await self._adjust_tts_count(room.id, next_lang, 1)
+        if active_count < 0:
+            raise TooManyRequestsException(
+                message="Room has reached its maximum listener capacity",
+                details={"maxListeners": room.max_listeners},
+            )
 
-        active_count = await self._prune_and_count_listeners(room.id)
         return HeartbeatResponse(
             room_id=room.id,
             listener_id=listener_id,
@@ -511,7 +647,7 @@ class RoomService:
     ) -> RoomResponse:
         """Hot-update active target languages while room is open (FR-203, TASK-ROOM-07)."""
         room = await self._require_owned_room(host.id, room_id)
-        if room.status == "ENDED":
+        if room.status in ENDED_STATUSES:
             raise BadRequestException("Cannot update languages of an ended room")
         if room.source_language in payload.target_langs:
             raise BadRequestException("Target languages must not include the source language")
@@ -551,7 +687,7 @@ class RoomService:
     ) -> RoomResponse:
         """Hot-update listener permissions such as transcript download (TASK-ROOM-08)."""
         room = await self._require_owned_room(host.id, room_id)
-        if room.status == "ENDED":
+        if room.status in ENDED_STATUSES:
             raise BadRequestException("Cannot update permissions of an ended room")
 
         if payload.allow_listener_download:
@@ -596,7 +732,7 @@ class RoomService:
         now = datetime.now(UTC)
         action = payload.action
 
-        if room.status == "ENDED":
+        if room.status in ENDED_STATUSES:
             raise BadRequestException("Room has already ended")
 
         if action == "START":
@@ -622,7 +758,10 @@ class RoomService:
                     f"Cannot PAUSE room from status '{room.status}'; expected 'ACTIVE'"
                 )
             elapsed = await self._consume_active_segment_seconds(
-                room.id, now, fallback_start=room.started_at
+                room.id,
+                now,
+                fallback_start=room.started_at,
+                already_accumulated_sec=int(room.total_duration_sec),
             )
             room.total_duration_sec = int(room.total_duration_sec) + elapsed
             room.status = "PAUSED"
@@ -650,7 +789,16 @@ class RoomService:
                 raise BadRequestException(
                     f"Room reached the {max_duration_minutes}-minute limit for your plan"
                 )
-            await self._ensure_positive_balance(host.id)
+            # TASK-ROOM-10: Require at least 5 minutes of estimated credits to resume
+            burn_rate = estimate_burn_rate_per_min(
+                mode=room.mode,
+                target_lang_count=len(room.target_languages or []),
+                allow_tts=resolved.entitlements.allow_tts,
+            )
+            min_resume_credits = (burn_rate * MIN_RESUME_MINUTES).quantize(
+                TWO_DP, rounding=ROUND_HALF_UP
+            )
+            await self._ensure_minimum_balance(host.id, min_resume_credits, minutes_label=5)
             room.status = "ACTIVE"
             await self.room_repo.update(room)
             await self._set_active_segment_start(room.id, now)
@@ -664,7 +812,10 @@ class RoomService:
         elif action == "END_ROOM":
             if room.status == "ACTIVE":
                 elapsed = await self._consume_active_segment_seconds(
-                    room.id, now, fallback_start=room.started_at
+                    room.id,
+                    now,
+                    fallback_start=room.started_at,
+                    already_accumulated_sec=int(room.total_duration_sec),
                 )
                 room.total_duration_sec = int(room.total_duration_sec) + elapsed
             room.status = "ENDED"
@@ -682,7 +833,7 @@ class RoomService:
             )
 
         active_count = (
-            0 if room.status == "ENDED" else await self._prune_and_count_listeners(room.id)
+            0 if room.status in ENDED_STATUSES else await self._prune_and_count_listeners(room.id)
         )
         return self._to_room_response(
             room,
@@ -711,35 +862,91 @@ class RoomService:
         available = wallet.total_credits if wallet is not None else Decimal("0.00")
         if available <= Decimal("0.00"):
             raise PaymentRequiredException(
-                "Wallet balance is exhausted. Please top up credits before starting or resuming."
+                "Wallet balance is exhausted. Please top up credits before starting."
             )
 
-    async def _register_listener_presence(
+    async def _ensure_minimum_balance(
         self,
+        host_id: str,
+        required_credits: Decimal,
         *,
-        room_id: str,
-        listener_id: str,
-        display_name: str,
-        preferred_lang: str,
-        tts_enabled: bool,
+        minutes_label: int,
     ) -> None:
+        wallet = await self.wallet_repo.get_by_host_id(host_id)
+        available = wallet.total_credits if wallet is not None else Decimal("0.00")
+        if available < required_credits:
+            raise PaymentRequiredException(
+                message=(
+                    f"Insufficient credits to resume room. Need at least {required_credits:.2f} Cr "
+                    f"({minutes_label} min estimate), available {available:.2f} Cr."
+                ),
+                details={
+                    "requiredCredits": f"{required_credits:.2f}",
+                    "availableCredits": f"{available:.2f}",
+                },
+            )
+
+    async def _acquire_create_lock(self, host_id: str) -> bool:
+        if self.redis is None:
+            return False
+        try:
+            acquired = await self.redis.set(
+                self._create_lock_key(host_id),
+                "1",
+                ex=CREATE_ROOM_LOCK_TTL_SECONDS,
+                nx=True,
+            )
+            if not acquired:
+                raise ConflictException(
+                    "Another room creation is already in progress. Please retry."
+                )
+            return True
+        except RedisError as exc:
+            logger.warning("Redis create_room lock failed for %s: %s", host_id, exc)
+            return False
+
+    async def _release_create_lock(self, host_id: str) -> None:
         if self.redis is None:
             return
-        now_ts = time.time()
-        meta = json.dumps(
-            {
-                "displayName": display_name,
-                "preferredLang": preferred_lang,
-                "ttsEnabled": tts_enabled,
-            }
-        )
         try:
-            async with self.redis.pipeline(transaction=True) as pipe:
-                pipe.zadd(self._listeners_key(room_id), {listener_id: now_ts})
-                pipe.hset(self._listener_meta_key(room_id), listener_id, meta)
-                await pipe.execute()
+            await self.redis.delete(self._create_lock_key(host_id))
+        except RedisError:
+            pass
+
+    async def _check_passcode_rate_limit(self, room_code: str, client_ip: str) -> None:
+        if self.redis is None:
+            return
+        key = self._passcode_fail_key(room_code, client_ip)
+        try:
+            raw = await self.redis.get(key)
+            if raw is not None and int(raw) >= PASSCODE_MAX_FAILURES:
+                ttl = await self.redis.ttl(key)
+                retry_after = ttl if ttl > 0 else PASSCODE_LOCKOUT_SECONDS
+                raise TooManyRequestsException(
+                    f"Too many invalid passcode attempts. Retry after {retry_after} seconds.",
+                    details={"retryAfter": retry_after},
+                )
         except RedisError as exc:
-            logger.warning("Failed to update listener presence in Redis for %s: %s", room_id, exc)
+            logger.warning("Passcode rate limit check failed for %s: %s", room_code, exc)
+
+    async def _record_passcode_failure(self, room_code: str, client_ip: str) -> None:
+        if self.redis is None:
+            return
+        key = self._passcode_fail_key(room_code, client_ip)
+        try:
+            count = await self.redis.incr(key)
+            if int(count) == 1:
+                await self.redis.expire(key, PASSCODE_LOCKOUT_SECONDS)
+        except RedisError as exc:
+            logger.warning("Failed to record passcode failure for %s: %s", room_code, exc)
+
+    async def _clear_passcode_failures(self, room_code: str, client_ip: str) -> None:
+        if self.redis is None:
+            return
+        try:
+            await self.redis.delete(self._passcode_fail_key(room_code, client_ip))
+        except RedisError:
+            pass
 
     async def _get_listener_meta(self, room_id: str, listener_id: str) -> dict[str, Any] | None:
         if self.redis is None:
@@ -753,45 +960,185 @@ class RoomService:
         except (RedisError, ValueError):
             return None
 
-    async def _adjust_tts_count(self, room_id: str, lang: str, delta: int) -> None:
-        if self.redis is None or delta == 0:
-            return
-        key = self._tts_count_key(room_id)
-        try:
-            new_val = await self.redis.hincrby(key, lang, delta)
-            if new_val < 0:
-                await self.redis.hset(key, lang, "0")
-        except RedisError as exc:
-            logger.warning("Failed to adjust tts_count for %s/%s: %s", room_id, lang, exc)
+    async def _prune_and_count_listeners_fallback(self, room_id: str, cutoff: float) -> int:
+        """Transactional fallback when running against fakeredis without Lua (lupa)."""
+        assert self.redis is not None
+        listeners_key = self._listeners_key(room_id)
+        meta_key = self._listener_meta_key(room_id)
+        tts_key = self._tts_count_key(room_id)
+        stale_ids = await self.redis.zrangebyscore(listeners_key, "-inf", cutoff)
+        if stale_ids:
+            raw_metas = await self.redis.hmget(meta_key, *stale_ids)
+            for raw in raw_metas:
+                if not raw:
+                    continue
+                try:
+                    meta = json.loads(raw)
+                    if meta.get("ttsEnabled") and meta.get("preferredLang"):
+                        lang = str(meta["preferredLang"])
+                        nv = await self.redis.hincrby(tts_key, lang, -1)
+                        if nv < 0:
+                            await self.redis.hset(tts_key, lang, "0")
+                except ValueError:
+                    continue
+            async with self.redis.pipeline(transaction=True) as pipe:
+                pipe.zrem(listeners_key, *stale_ids)
+                pipe.hdel(meta_key, *stale_ids)
+                await pipe.execute()
+        return int(await self.redis.zcard(listeners_key))
 
     async def _prune_and_count_listeners(self, room_id: str) -> int:
-        """Evict listeners whose last heartbeat exceeds 45s and decrement their TTS counts."""
+        """Atomically evict stale listeners (>45s) and return active count."""
         if self.redis is None:
             return 0
         cutoff = time.time() - LISTENER_PRESENCE_TTL_SECONDS
-        listeners_key = self._listeners_key(room_id)
-        meta_key = self._listener_meta_key(room_id)
         try:
-            stale_ids = await self.redis.zrangebyscore(listeners_key, "-inf", cutoff)
-            if stale_ids:
-                raw_metas = await self.redis.hmget(meta_key, *stale_ids)
-                for raw in raw_metas:
-                    if not raw:
-                        continue
-                    try:
-                        meta = json.loads(raw)
-                        if meta.get("ttsEnabled") and meta.get("preferredLang"):
-                            await self._adjust_tts_count(room_id, str(meta["preferredLang"]), -1)
-                    except ValueError:
-                        continue
-                async with self.redis.pipeline(transaction=True) as pipe:
-                    pipe.zrem(listeners_key, *stale_ids)
-                    pipe.hdel(meta_key, *stale_ids)
-                    await pipe.execute()
-            return int(await self.redis.zcard(listeners_key))
+            res = await cast(
+                Any,
+                self.redis.eval(
+                    _LUA_PRUNE_AND_COUNT,
+                    3,
+                    self._listeners_key(room_id),
+                    self._listener_meta_key(room_id),
+                    self._tts_count_key(room_id),
+                    str(cutoff),
+                ),
+            )
+            return int(res)
+        except ResponseError as exc:
+            if "unknown command" in str(exc).lower():
+                return await self._prune_and_count_listeners_fallback(room_id, cutoff)
+            logger.warning("Failed to prune/count listeners in Redis for %s: %s", room_id, exc)
+            return 0
         except RedisError as exc:
             logger.warning("Failed to prune/count listeners in Redis for %s: %s", room_id, exc)
             return 0
+
+    async def _join_listener_atomic(
+        self,
+        *,
+        room_id: str,
+        max_listeners: int,
+        listener_id: str,
+        display_name: str,
+        preferred_lang: str,
+    ) -> int:
+        """Atomically prune stale guests, enforce maxListeners, and register new guest."""
+        if self.redis is None:
+            return 1
+        now_ts = time.time()
+        cutoff = now_ts - LISTENER_PRESENCE_TTL_SECONDS
+        meta = json.dumps(
+            {
+                "displayName": display_name,
+                "preferredLang": preferred_lang,
+                "ttsEnabled": False,
+            }
+        )
+        try:
+            res = await cast(
+                Any,
+                self.redis.eval(
+                    _LUA_JOIN_ATOMIC,
+                    3,
+                    self._listeners_key(room_id),
+                    self._listener_meta_key(room_id),
+                    self._tts_count_key(room_id),
+                    str(cutoff),
+                    str(max_listeners),
+                    str(now_ts),
+                    listener_id,
+                    meta,
+                ),
+            )
+            return int(res)
+        except ResponseError as exc:
+            if "unknown command" not in str(exc).lower():
+                logger.error("Redis error during atomic join for %s: %s", room_id, exc)
+                raise ServiceUnavailableException(
+                    "Presence store is temporarily unavailable"
+                ) from exc
+            current = await self._prune_and_count_listeners_fallback(room_id, cutoff)
+            if current >= max_listeners:
+                return -1
+            async with self.redis.pipeline(transaction=True) as pipe:
+                pipe.zadd(self._listeners_key(room_id), {listener_id: now_ts})
+                pipe.hset(self._listener_meta_key(room_id), listener_id, meta)
+                await pipe.execute()
+            return int(await self.redis.zcard(self._listeners_key(room_id)))
+        except RedisError as exc:
+            logger.error("Redis unavailable during atomic join for %s: %s", room_id, exc)
+            raise ServiceUnavailableException("Presence store is temporarily unavailable") from exc
+
+    async def _heartbeat_listener_atomic(
+        self,
+        *,
+        room_id: str,
+        max_listeners: int,
+        listener_id: str,
+        display_name: str,
+        preferred_lang: str,
+        tts_enabled: bool,
+    ) -> int:
+        """Atomically prune stale guests, enforce re-admit capacity, and sync tts_count."""
+        if self.redis is None:
+            return 1
+        now_ts = time.time()
+        cutoff = now_ts - LISTENER_PRESENCE_TTL_SECONDS
+        meta = json.dumps(
+            {
+                "displayName": display_name,
+                "preferredLang": preferred_lang,
+                "ttsEnabled": tts_enabled,
+            }
+        )
+        try:
+            res = await cast(
+                Any,
+                self.redis.eval(
+                    _LUA_HEARTBEAT_ATOMIC,
+                    3,
+                    self._listeners_key(room_id),
+                    self._listener_meta_key(room_id),
+                    self._tts_count_key(room_id),
+                    str(cutoff),
+                    str(max_listeners),
+                    str(now_ts),
+                    listener_id,
+                    meta,
+                    "1" if tts_enabled else "0",
+                    preferred_lang,
+                ),
+            )
+            return int(res)
+        except ResponseError as exc:
+            if "unknown command" not in str(exc).lower():
+                logger.error("Redis error during heartbeat for %s: %s", room_id, exc)
+                raise ServiceUnavailableException(
+                    "Presence store is temporarily unavailable"
+                ) from exc
+            current = await self._prune_and_count_listeners_fallback(room_id, cutoff)
+            existing_score = await self.redis.zscore(self._listeners_key(room_id), listener_id)
+            if existing_score is None and current >= max_listeners:
+                return -1
+            prev_meta = await self._get_listener_meta(room_id, listener_id)
+            prev_tts = bool(prev_meta.get("ttsEnabled")) if prev_meta else False
+            prev_lang = str(prev_meta.get("preferredLang") or "") if prev_meta else ""
+            if prev_tts != tts_enabled or (prev_tts and prev_lang != preferred_lang):
+                if prev_tts and prev_lang:
+                    dec = await self.redis.hincrby(self._tts_count_key(room_id), prev_lang, -1)
+                    if dec < 0:
+                        await self.redis.hset(self._tts_count_key(room_id), prev_lang, "0")
+                if tts_enabled and preferred_lang:
+                    await self.redis.hincrby(self._tts_count_key(room_id), preferred_lang, 1)
+            async with self.redis.pipeline(transaction=True) as pipe:
+                pipe.zadd(self._listeners_key(room_id), {listener_id: now_ts})
+                pipe.hset(self._listener_meta_key(room_id), listener_id, meta)
+                await pipe.execute()
+            return int(await self.redis.zcard(self._listeners_key(room_id)))
+        except RedisError as exc:
+            logger.error("Redis unavailable during heartbeat for %s: %s", room_id, exc)
+            raise ServiceUnavailableException("Presence store is temporarily unavailable") from exc
 
     async def _sync_room_config_to_redis(
         self,
@@ -838,6 +1185,7 @@ class RoomService:
         now: datetime,
         *,
         fallback_start: datetime | None,
+        already_accumulated_sec: int = 0,
     ) -> int:
         start_ts: float | None = None
         if self.redis is not None:
@@ -848,11 +1196,13 @@ class RoomService:
                 await self.redis.hdel(self._room_state_key(room_id), "segmentStartedAt")
             except (RedisError, ValueError):
                 start_ts = None
-        if start_ts is None and fallback_start is not None:
-            start_ts = fallback_start.timestamp()
-        if start_ts is None:
-            return 0
-        return max(0, int(now.timestamp() - start_ts))
+        if start_ts is not None:
+            return max(0, int(now.timestamp() - start_ts))
+        # Avoid double-counting previously accumulated duration if Redis lost segmentStartedAt.
+        if fallback_start is not None:
+            total_since_start = max(0, int(now.timestamp() - fallback_start.timestamp()))
+            return max(0, total_since_start - already_accumulated_sec)
+        return 0
 
     async def _cleanup_room_redis(self, room_id: str) -> None:
         if self.redis is None:

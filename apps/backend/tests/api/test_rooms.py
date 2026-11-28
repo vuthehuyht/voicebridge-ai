@@ -190,3 +190,117 @@ async def test_rooms_api_entitlement_and_balance_guards(
     )
     assert res_402.status_code == 402
     assert res_402.json()["error"]["code"] == "INSUFFICIENT_FUNDS"
+
+
+async def test_rooms_api_idor_token_isolation_passcode_rate_limit_and_410_gone(
+    async_client: AsyncClient,
+    db_session: AsyncSession,
+) -> None:
+    host_a_headers = await _create_authed_host(
+        db_session, host_id="api-idor-host-a", plan_code="BUSINESS"
+    )
+    host_b_headers = await _create_authed_host(
+        db_session, host_id="api-idor-host-b", plan_code="BUSINESS"
+    )
+
+    create_res = await async_client.post(
+        "/api/v1/rooms",
+        json={
+            "title": "Host A Private Room",
+            "mode": "BROADCAST",
+            "sourceLang": "vi-VN",
+            "targetLangs": ["en-US"],
+            "passcode": "5555",
+        },
+        headers=host_a_headers,
+    )
+    assert create_res.status_code == 201
+    room_id = create_res.json()["roomId"]
+    room_code = create_res.json()["roomCode"]
+
+    # Host B cannot inspect, fetch QR, hot-config, or control Host A's room (IDOR -> 403)
+    assert (
+        await async_client.get(f"/api/v1/rooms/{room_id}", headers=host_b_headers)
+    ).status_code == 403
+    assert (
+        await async_client.get(f"/api/v1/rooms/{room_id}/qr", headers=host_b_headers)
+    ).status_code == 403
+    assert (
+        await async_client.patch(
+            f"/api/v1/rooms/{room_id}/languages",
+            json={"targetLangs": ["ja-JP"]},
+            headers=host_b_headers,
+        )
+    ).status_code == 403
+    assert (
+        await async_client.post(
+            f"/api/v1/rooms/{room_id}/state",
+            json={"action": "START"},
+            headers=host_b_headers,
+        )
+    ).status_code == 403
+
+    # Passcode brute-force rate limiting: 5 wrong attempts -> 6th blocked with 429
+    for _ in range(5):
+        bad_res = await async_client.post(
+            "/api/v1/rooms/join",
+            json={"roomCode": room_code, "passcode": "0000", "displayName": "Attacker"},
+        )
+        assert bad_res.status_code == 401
+    throttled = await async_client.post(
+        "/api/v1/rooms/join",
+        json={"roomCode": room_code, "passcode": "5555", "displayName": "Attacker"},
+    )
+    assert throttled.status_code == 429
+
+    # Create a second public room to verify Ephemeral JWT isolation from Host endpoints
+    pub_res = await async_client.post(
+        "/api/v1/rooms",
+        json={
+            "title": "Public Room",
+            "mode": "BROADCAST",
+            "sourceLang": "vi-VN",
+            "targetLangs": ["en-US"],
+        },
+        headers=host_a_headers,
+    )
+    assert pub_res.status_code == 201
+    pub_id = pub_res.json()["roomId"]
+    pub_code = pub_res.json()["roomCode"]
+
+    join_res = await async_client.post(
+        "/api/v1/rooms/join",
+        json={"roomCode": pub_code, "displayName": "Guest A"},
+    )
+    assert join_res.status_code == 200
+    eph_headers = {"Authorization": f"Bearer {join_res.json()['ephemeralToken']}"}
+
+    # Ephemeral listener token must be rejected (401) on Host-only endpoints
+    assert (await async_client.get("/api/v1/rooms", headers=eph_headers)).status_code == 401
+    # Ephemeral listener token for pub_id must be rejected (403) on another room_id
+    assert (
+        await async_client.get(f"/api/v1/rooms/{room_id}", headers=eph_headers)
+    ).status_code == 403
+    assert (
+        await async_client.post(
+            f"/api/v1/rooms/{room_id}/heartbeat",
+            json={},
+            headers=eph_headers,
+        )
+    ).status_code == 403
+
+    # Ending the room causes check/join/heartbeat to return 410 Gone
+    end_res = await async_client.post(
+        f"/api/v1/rooms/{pub_id}/state",
+        json={"action": "END_ROOM"},
+        headers=host_a_headers,
+    )
+    assert end_res.status_code == 200
+    assert (await async_client.get(f"/api/v1/rooms/check/{pub_code}")).status_code == 410
+    assert (
+        await async_client.post(
+            f"/api/v1/rooms/{pub_id}/heartbeat",
+            json={},
+            headers=eph_headers,
+        )
+    ).status_code == 410

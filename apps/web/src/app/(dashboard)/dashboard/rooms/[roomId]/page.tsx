@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import {
@@ -29,6 +29,7 @@ import {
 import { cn, formatCredits, parseDecimalNumber } from "@/lib/utils";
 
 const AVAILABLE_TARGET_LANGS = [
+  { code: "vi-VN", label: "Tiếng Việt" },
   { code: "en-US", label: "English (US)" },
   { code: "ja-JP", label: "Japanese" },
   { code: "ko-KR", label: "Korean" },
@@ -54,28 +55,37 @@ export default function HostRoomControlPage() {
 
   const [selectedLangs, setSelectedLangs] = useState<string[]>([]);
 
-  const loadRoom = useCallback(async () => {
+  useEffect(() => {
     if (!roomId) {
       return;
     }
-    setIsLoading(true);
-    setErrorMessage(null);
-    try {
-      const data = await getRoom(roomId);
-      setRoom(data);
-      setSelectedLangs(data.targetLangs);
-    } catch (error) {
-      setErrorMessage(
-        error instanceof ApiError ? error.message : "Không thể tải thông tin phòng dịch."
-      );
-    } finally {
-      setIsLoading(false);
-    }
+    let cancelled = false;
+    const fetchInitial = async () => {
+      setIsLoading(true);
+      setErrorMessage(null);
+      try {
+        const data = await getRoom(roomId);
+        if (!cancelled) {
+          setRoom(data);
+          setSelectedLangs(data.targetLangs);
+        }
+      } catch (error) {
+        if (!cancelled) {
+          setErrorMessage(
+            error instanceof ApiError ? error.message : "Không thể tải thông tin phòng dịch."
+          );
+        }
+      } finally {
+        if (!cancelled) {
+          setIsLoading(false);
+        }
+      }
+    };
+    void fetchInitial();
+    return () => {
+      cancelled = true;
+    };
   }, [roomId]);
-
-  useEffect(() => {
-    void loadRoom();
-  }, [loadRoom]);
 
   const handleStateAction = async (action: RoomStateAction) => {
     if (!room || isActionBusy) {
@@ -98,9 +108,15 @@ export default function HostRoomControlPage() {
   };
 
   const handleToggleLang = (code: string) => {
-    setSelectedLangs((prev) =>
-      prev.includes(code) ? prev.filter((item) => item !== code) : [...prev, code]
-    );
+    setSelectedLangs((prev) => {
+      if (prev.includes(code)) {
+        return prev.filter((item) => item !== code);
+      }
+      if (room?.mode === "1_ON_1") {
+        return [code];
+      }
+      return [...prev, code];
+    });
   };
 
   const handleSaveLanguages = async () => {
@@ -174,7 +190,7 @@ export default function HostRoomControlPage() {
     );
   }
 
-  const isEnded = room.status === "ENDED";
+  const isEnded = room.status === "ENDED" || room.status === "CLOSED";
   const burnRate = parseDecimalNumber(room.estimatedBurnRatePerMinCredits, 0);
 
   return (

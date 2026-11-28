@@ -1,0 +1,49 @@
+"""Unit tests for Room Request & Response Pydantic v2 Schemas (app.schemas.*.room)."""
+
+import pytest
+from pydantic import ValidationError
+
+from app.schemas.requests.room import (
+    CreateRoomRequest,
+    JoinRoomRequest,
+    UpdateRoomLanguagesRequest,
+)
+
+
+def test_create_room_request_validation_and_deduplication() -> None:
+    req = CreateRoomRequest(
+        title="  AI Summit  ",
+        mode="BROADCAST",
+        sourceLang="vi-VN",
+        targetLangs=["en-US", "ja-JP", "en-US"],
+        passcode="  4321 ",
+    )
+    assert req.title == "AI Summit"
+    assert req.target_langs == ["en-US", "ja-JP"]
+    assert req.passcode == "4321"
+
+    # Source language cannot appear in target languages
+    with pytest.raises(ValidationError, match="must not include the source language"):
+        CreateRoomRequest(
+            title="Bad Langs",
+            mode="BROADCAST",
+            sourceLang="vi-VN",
+            targetLangs=["vi-VN", "en-US"],
+        )
+
+    # 1_ON_1 mode enforces exactly 1 target language
+    with pytest.raises(ValidationError, match="exactly 1 target language"):
+        CreateRoomRequest(
+            title="Too Many Targets",
+            mode="1_ON_1",
+            sourceLang="vi-VN",
+            targetLangs=["en-US", "ja-JP"],
+        )
+
+
+def test_join_and_update_languages_validation() -> None:
+    with pytest.raises(ValidationError, match="Display name must not be empty"):
+        JoinRoomRequest(roomCode="849-201", displayName="   ")
+
+    upd = UpdateRoomLanguagesRequest(targetLangs=["en-US", "en-US", "ko-KR"])
+    assert upd.target_langs == ["en-US", "ko-KR"]

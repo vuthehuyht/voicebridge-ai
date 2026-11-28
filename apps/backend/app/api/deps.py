@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import get_settings
 from app.core.db import get_db
 from app.core.exceptions import ForbiddenException, UnauthorizedException
-from app.core.security import decode_ephemeral_listener_token
+from app.core.security import EPHEMERAL_LISTENER_TOKEN_TYPE, decode_ephemeral_listener_token
 from app.integrations.cognito import get_cognito_client
 from app.models.user import User
 from app.repositories.plan_repository import PlanRepository
@@ -241,6 +241,10 @@ async def _build_token_context(
         payload = await get_cognito_client().verify_access_token(token, verify_exp=verify_exp)
     except ValueError as e:
         raise UnauthorizedException(str(e)) from e
+
+    # Prevent token type confusion: subscribe-only guest JWTs share jwt_secret_key in local/test.
+    if payload.get("token_type") == EPHEMERAL_LISTENER_TOKEN_TYPE:
+        raise UnauthorizedException("Ephemeral listener tokens cannot access host endpoints")
 
     subject: str | None = payload.get("sub")
     if not subject:

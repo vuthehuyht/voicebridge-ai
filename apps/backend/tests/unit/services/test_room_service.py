@@ -10,8 +10,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import (
     BadRequestException,
-    ConflictException,
+    GoneException,
     PaymentRequiredException,
+    TooManyRequestsException,
     UnauthorizedException,
     UpgradeRequiredException,
 )
@@ -289,7 +290,7 @@ async def test_room_service_guest_join_presence_pruning_and_hot_config(
     assert ended.ended_at is not None
     assert any(ev["eventType"] == "ROOM_ENDED" for ev in appsync.published_events)
 
-    # Capacity limit test on a fresh FREE room (maxListeners = 2)
+    # Capacity limit test on a fresh FREE room (maxListeners = 2 -> 429 TooManyRequestsException)
     free_host = await _seed_host(
         db_session, host_id="host-free-cap", plan_code="FREE", credits=Decimal("200.00")
     )
@@ -302,9 +303,62 @@ async def test_room_service_guest_join_presence_pruning_and_hot_config(
             targetLangs=["en-US"],
         ),
     )
-    await service.join_room(JoinRoomRequest(roomCode=free_room.room_code, displayName="G1"))
+    g1 = await service.join_room(JoinRoomRequest(roomCode=free_room.room_code, displayName="G1"))
     await service.join_room(JoinRoomRequest(roomCode=free_room.room_code, displayName="G2"))
-    with pytest.raises(ConflictException):
+    with pytest.raises(TooManyRequestsException):
         await service.join_room(JoinRoomRequest(roomCode=free_room.room_code, displayName="G3"))
+
+    # FREE room heartbeat must not increment tts_count even if client asks ttsEnabled=True
+    await service.listener_heartbeat(
+        room_id=free_room.room_id,
+        listener_id=g1.listener_id,
+        display_name="G1",
+        default_lang="en-US",
+        payload=HeartbeatRequest(preferredLang="en-US", ttsEnabled=True),
+    )
+    assert await redis.hget(f"room:{free_room.room_id}:tts_count", "en-US") is None
+
+    # Invalid preferredLang in heartbeat is rejected with 400
+    with pytest.raises(BadRequestException):
+        await service.listener_heartbeat(
+            room_id=free_room.room_id,
+            listener_id=g1.listener_id,
+            display_name="G1",
+            default_lang="en-US",
+            payload=HeartbeatRequest(preferredLang="xx-ZZ"),
+        )
+
+    # Check/Join ended room returns 410 GoneException
+    with pytest.raises(GoneException):
+        await service.check_room_code(room.room_code)
+    with pytest.raises(GoneException):
+        await service.join_room(JoinRoomRequest(roomCode=room.room_code, displayName="Late"))
+
+    # FREE 15-minute duration cap blocks RESUME once 900s accumulated
+    await service.transition_state(
+        free_host, free_room.room_id, RoomStateActionRequest(action="START")
+    )
+    await service.transition_state(
+        free_host, free_room.room_id, RoomStateActionRequest(action="PAUSE")
+    )
+    room_row = await RoomRepository(db_session).get_by_id(free_room.room_id)
+    assert room_row is not None
+    room_row.total_duration_sec = 900
+    await db_session.flush()
+    with pytest.raises(BadRequestException, match="15-minute limit"):
+        await service.transition_state(
+            free_host, free_room.room_id, RoomStateActionRequest(action="RESUME")
+        )
+
+    # RESUME also enforces minimum 5-minute balance (402 PaymentRequiredException)
+    room_row.total_duration_sec = 60
+    wallet_row = await WalletRepository(db_session).get_by_host_id(free_host.id)
+    assert wallet_row is not None
+    wallet_row.promo_credits = Decimal("10.00")
+    await db_session.flush()
+    with pytest.raises(PaymentRequiredException):
+        await service.transition_state(
+            free_host, free_room.room_id, RoomStateActionRequest(action="RESUME")
+        )
 
     await redis.aclose()

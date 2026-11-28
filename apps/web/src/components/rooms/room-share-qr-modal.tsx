@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Check, Copy, Download, Loader2, QrCode, X } from "lucide-react";
 import { fetchRoomQrBlob } from "@/lib/room-api";
 
@@ -28,6 +28,21 @@ export function RoomShareQrModal({
   const [qrError, setQrError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [isDownloadingPng, setIsDownloadingPng] = useState(false);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
+  useEffect(() => {
+    if (!isOpen) {
+      return;
+    }
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        onCloseRef.current();
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [isOpen]);
 
   useEffect(() => {
     if (!isOpen) {
@@ -58,21 +73,13 @@ export function RoomShareQrModal({
     };
 
     void loadQr();
-
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        onClose();
-      }
-    };
-    window.addEventListener("keydown", handleKeyDown);
     return () => {
       cancelled = true;
-      window.removeEventListener("keydown", handleKeyDown);
       if (createdUrl) {
         URL.revokeObjectURL(createdUrl);
       }
     };
-  }, [isOpen, roomId, onClose]);
+  }, [isOpen, roomId]);
 
   if (!isOpen) {
     return null;
@@ -90,6 +97,7 @@ export function RoomShareQrModal({
 
   const handleDownloadPng = async () => {
     setIsDownloadingPng(true);
+    setQrError(null);
     try {
       const pngBlob = await fetchRoomQrBlob(roomId, "png");
       const url = URL.createObjectURL(pngBlob);
@@ -100,6 +108,8 @@ export function RoomShareQrModal({
       anchor.click();
       anchor.remove();
       URL.revokeObjectURL(url);
+    } catch {
+      setQrError("Không thể tải xuống mã QR PNG lúc này. Vui lòng thử lại.");
     } finally {
       setIsDownloadingPng(false);
     }

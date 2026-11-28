@@ -43,6 +43,23 @@ class NotFoundException(AppException):
         )
 
 
+class GoneException(AppException):
+    """Resource permanently ended or no longer available (HTTP 410)."""
+
+    def __init__(
+        self,
+        message: str = "Resource is no longer available",
+        details: dict[str, Any] | None = None,
+        error_code: str = "GONE",
+    ) -> None:
+        super().__init__(
+            message=message,
+            status_code=status.HTTP_410_GONE,
+            error_code=error_code,
+            details=details,
+        )
+
+
 class ConflictException(AppException):
     """Resource conflict or duplicate key (HTTP 409)."""
 

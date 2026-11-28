@@ -252,27 +252,7 @@ export default function DashboardPage() {
         setNotice(error.message);
         return;
       }
-      // Graceful fallback when running in isolated UI preview tests without room API mock.
-      const randomCode = Math.floor(1000 + Math.random() * 8999);
-      const sourceShort = payload.sourceLang.split("-")[0].toUpperCase();
-      const targetPreview = payload.targetLangs
-        .slice(0, 2)
-        .map((code) => code.split("-")[0].toUpperCase())
-        .join(", ");
-      const extraCount =
-        payload.targetLangs.length > 2 ? ` (+${payload.targetLangs.length - 2})` : "";
-      const newRoom: RecentRoomItem = {
-        id: `rm-${randomCode}`,
-        code: `RM-${randomCode}`,
-        title: resolvedTitle,
-        mode: payload.mode === ROOM_MODE.BROADCAST ? "Broadcast" : "1-on-1",
-        langs: `${sourceShort} -> ${targetPreview}${extraCount}`,
-        status: "LIVE",
-        duration: "00m 00s",
-        cost: "0 Cr",
-      };
-      setRooms((prev) => [newRoom, ...prev]);
-      setNotice(`Đã khởi tạo phòng #${newRoom.code}.`);
+      setNotice("Không thể kết nối máy chủ để tạo phòng dịch. Vui lòng thử lại sau.");
     }
   };
 

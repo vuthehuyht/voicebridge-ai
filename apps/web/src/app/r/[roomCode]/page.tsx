@@ -14,9 +14,17 @@ import {
 
 const HEARTBEAT_INTERVAL_MS = 15_000;
 
+function safeDecodeRoomCode(raw: string): string {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+}
+
 export default function GuestRoomJoinPage() {
   const params = useParams<{ roomCode: string }>();
-  const rawRoomCode = decodeURIComponent(params?.roomCode ?? "");
+  const rawRoomCode = safeDecodeRoomCode(params?.roomCode ?? "");
 
   const [roomInfo, setRoomInfo] = useState<RoomCheckResponse | null>(null);
   const [isChecking, setIsChecking] = useState(true);
@@ -31,6 +39,7 @@ export default function GuestRoomJoinPage() {
   const [joinedSession, setJoinedSession] = useState<JoinRoomResponse | null>(null);
   const [ttsEnabled, setTtsEnabled] = useState(false);
   const [activeListeners, setActiveListeners] = useState<number>(0);
+  const [roomEndedNotice, setRoomEndedNotice] = useState<string | null>(null);
 
   useEffect(() => {
     if (!rawRoomCode) {
@@ -72,9 +81,9 @@ export default function GuestRoomJoinPage() {
     };
   }, [rawRoomCode]);
 
-  // Keep presence alive every 15s while connected (backend prunes stale listeners after 45s).
+  // Keep presence alive every 15s while connected; stop immediately if the room ends.
   useEffect(() => {
-    if (!joinedSession) {
+    if (!joinedSession || roomEndedNotice) {
       return;
     }
     const tick = async () => {
@@ -85,15 +94,17 @@ export default function GuestRoomJoinPage() {
           { preferredLang: preferredLang || joinedSession.preferredLang, ttsEnabled }
         );
         setActiveListeners(res.activeListeners);
-      } catch {
-        // Ignore transient network hiccups; next heartbeat retries automatically.
+      } catch (error) {
+        if (error instanceof ApiError && (error.status === 400 || error.status === 404 || error.status === 410)) {
+          setRoomEndedNotice("Phòng dịch đã kết thúc bởi Host.");
+        }
       }
     };
     const timer = window.setInterval(() => {
       void tick();
     }, HEARTBEAT_INTERVAL_MS);
     return () => window.clearInterval(timer);
-  }, [joinedSession, preferredLang, ttsEnabled]);
+  }, [joinedSession, preferredLang, ttsEnabled, roomEndedNotice]);
 
   const handleJoinSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -120,8 +131,11 @@ export default function GuestRoomJoinPage() {
     }
   };
 
+  const selectedLangOption = roomInfo?.targetLangs.find((l) => l.code === preferredLang);
+  const isTtsAvailable = Boolean(selectedLangOption?.ttsSupported);
+
   const handleToggleTts = async () => {
-    if (!joinedSession) {
+    if (!joinedSession || !isTtsAvailable || roomEndedNotice) {
       return;
     }
     const nextValue = !ttsEnabled;
@@ -133,8 +147,10 @@ export default function GuestRoomJoinPage() {
         { preferredLang: preferredLang || joinedSession.preferredLang, ttsEnabled: nextValue }
       );
       setActiveListeners(res.activeListeners);
-    } catch {
-      // Keep UI responsive even if immediate heartbeat fails.
+    } catch (error) {
+      if (error instanceof ApiError && (error.status === 400 || error.status === 404 || error.status === 410)) {
+        setRoomEndedNotice("Phòng dịch đã kết thúc bởi Host.");
+      }
     }
   };
 
@@ -272,6 +288,14 @@ export default function GuestRoomJoinPage() {
 
         {joinedSession && (
           <div className="mt-5 space-y-4">
+            {roomEndedNotice && (
+              <div
+                role="alert"
+                className="rounded-xl border border-amber-300 bg-amber-50 p-3.5 text-xs font-semibold text-amber-900"
+              >
+                {roomEndedNotice}
+              </div>
+            )}
             <div
               role="status"
               className="rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-xs text-emerald-800"
@@ -288,13 +312,16 @@ export default function GuestRoomJoinPage() {
               <div>
                 <p className="text-xs font-semibold text-foreground">Giọng đọc AI (Neural TTS)</p>
                 <p className="text-[11px] text-muted-foreground">
-                  Chỉ kích hoạt TTS khi bạn bật loa để tối ưu chi phí cho Host.
+                  {isTtsAvailable
+                    ? "Chỉ kích hoạt TTS khi bạn bật loa để tối ưu chi phí cho Host."
+                    : "Gói hiện tại hoặc ngôn ngữ này chỉ hỗ trợ phụ đề văn bản."}
                 </p>
               </div>
               <button
                 type="button"
+                disabled={!isTtsAvailable || Boolean(roomEndedNotice)}
                 onClick={() => void handleToggleTts()}
-                className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-border bg-background px-3.5 text-xs font-semibold text-foreground hover:bg-muted"
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-border bg-background px-3.5 text-xs font-semibold text-foreground hover:bg-muted disabled:cursor-not-allowed disabled:opacity-50"
               >
                 {ttsEnabled ? (
                   <>

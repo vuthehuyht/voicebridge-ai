@@ -27,7 +27,7 @@ describe("RoomShareQrModal", () => {
     });
     const onClose = vi.fn();
 
-    render(
+    const { unmount } = render(
       <RoomShareQrModal
         isOpen={true}
         roomId="rm_123"
@@ -50,7 +50,9 @@ describe("RoomShareQrModal", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Hoàn tất" }));
     expect(onClose).toHaveBeenCalledTimes(1);
-    expect(createObjectUrlMock).toHaveBeenCalled();
-    expect(revokeMock).toBeDefined();
+    expect(createObjectUrlMock).toHaveBeenCalledTimes(1);
+
+    unmount();
+    expect(revokeMock).toHaveBeenCalledWith("blob:mock-qr-svg");
   });
 });
