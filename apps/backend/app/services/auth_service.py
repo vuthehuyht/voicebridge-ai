@@ -160,26 +160,18 @@ class AuthService:
             email=normalized_email,
         )
 
-    async def confirm_sign_up(self, request: ConfirmRequest) -> ConfirmResponse:
-        """Confirm user registration with verification code and initialize PostgreSQL records."""
-        normalized_email = request.email.strip().lower()
-        result = await self.cognito.confirm_sign_up(
-            email=normalized_email,
-            confirmation_code=request.confirmation_code,
-        )
-        user_sub = result.get("sub")
-        full_name = result.get("name")
-        if not user_sub or full_name is None:
-            user_info = await self.cognito.get_user_info(normalized_email)
-            user_sub = user_sub or user_info["sub"]
-            full_name = user_info.get("name") or normalized_email.split("@")[0]
-        else:
-            full_name = full_name or normalized_email.split("@")[0]
-
+    async def _ensure_host_account_initialized(
+        self,
+        *,
+        user_sub: str,
+        normalized_email: str,
+        full_name: str,
+    ) -> User:
+        """Idempotently initialize user, profile, FREE subscription, and 3-bucket wallet."""
         session = self.user_repo.session
 
         # Idempotent ACID initialization across users, user_profiles, wallets, and ledger.
-        # Savepoints guard against concurrent duplicate confirm requests under READ COMMITTED.
+        # Savepoints guard against concurrent duplicate requests under READ COMMITTED.
         user = await self.user_repo.get_by_id(user_sub)
         if not user:
             try:
@@ -203,6 +195,9 @@ class AuthService:
         elif user.status != "ACTIVE":
             user.status = "ACTIVE"
             await self.user_repo.update(user)
+
+        if user is None:
+            raise RuntimeError(f"Failed to initialize or retrieve user {user_sub}")
 
         # Re-registered emails that previously deleted their account do not receive
         # new-account welcome benefits (200 Cr Promo Welcome Bonus).
@@ -299,6 +294,31 @@ class AuthService:
                         )
                 except IntegrityError:
                     pass
+
+        refreshed = await self.user_repo.get_by_email(normalized_email, include_profile=True)
+        return refreshed or user
+
+    async def confirm_sign_up(self, request: ConfirmRequest) -> ConfirmResponse:
+        """Confirm user registration with verification code and initialize PostgreSQL records."""
+        normalized_email = request.email.strip().lower()
+        result = await self.cognito.confirm_sign_up(
+            email=normalized_email,
+            confirmation_code=request.confirmation_code,
+        )
+        user_sub = result.get("sub")
+        full_name = result.get("name")
+        if not user_sub or full_name is None:
+            user_info = await self.cognito.get_user_info(normalized_email)
+            user_sub = user_sub or user_info["sub"]
+            full_name = user_info.get("name") or normalized_email.split("@")[0]
+        else:
+            full_name = full_name or normalized_email.split("@")[0]
+
+        await self._ensure_host_account_initialized(
+            user_sub=user_sub,
+            normalized_email=normalized_email,
+            full_name=full_name,
+        )
 
         return ConfirmResponse(
             status=result.get("status", "CONFIRMED"),
@@ -519,10 +539,20 @@ class AuthService:
             password=request.password,
         )
 
-        # Retrieve user and profile from database
+        # Retrieve user and profile from database; self-heal if the user was confirmed
+        # in Cognito out-of-band (e.g., admin confirmation or crash after Cognito confirm).
         user = await self.user_repo.get_by_email(normalized_email, include_profile=True)
         if not user:
-            raise UnauthorizedException("Incorrect username or password")
+            user_info = await self.cognito.get_user_info(normalized_email)
+            user_sub = user_info.get("sub")
+            if not user_sub:
+                raise UnauthorizedException("Incorrect username or password")
+            full_name = user_info.get("name") or normalized_email.split("@")[0]
+            user = await self._ensure_host_account_initialized(
+                user_sub=user_sub,
+                normalized_email=normalized_email,
+                full_name=full_name,
+            )
         self._ensure_active(user)
 
         return LoginResult(

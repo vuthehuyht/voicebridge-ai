@@ -290,13 +290,17 @@ async def test_auth_service_login_fails_when_user_missing_in_db(
         confirmation_code="123456",
     )
 
-    with pytest.raises(UnauthorizedException, match="Incorrect username or password"):
-        await service.login(
-            LoginRequest(
-                email="orphan@example.com",
-                password="ValidPassword123@",
-            )
+    result = await service.login(
+        LoginRequest(
+            email="orphan@example.com",
+            password="ValidPassword123@",
         )
+    )
+    assert result.response.user.email == "orphan@example.com"
+    assert result.response.user.full_name == "Orphan User"
+    wallet = await wallet_repo.get_by_host_id(result.response.user.id)
+    assert wallet is not None
+    assert wallet.promo_credits == Decimal("200.00")
 
 
 async def test_auth_service_refresh_session_success_and_guards(

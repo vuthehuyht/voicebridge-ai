@@ -522,12 +522,13 @@ class MockStripeClient:
             for item in self._payment_methods.get(owner, []):
                 if item.id == payment_method_id:
                     return item
-        if payment_method_id.startswith("pm_mock_"):
-            # Allow unseeded pm_mock_* handles during offline sandbox SetupIntent confirmation
-            # only when no customer owns it yet; caller must verify customer ownership.
+        if payment_method_id.startswith(("pm_mock_", "pm_card_")):
+            # Allow unseeded pm_mock_* and standard Stripe test pm_card_* handles during
+            # offline sandbox SetupIntent confirmation when no customer owns it yet.
+            brand = "mastercard" if "mastercard" in payment_method_id.lower() else "visa"
             return StripePaymentMethod(
                 id=payment_method_id,
-                brand="visa",
+                brand=brand,
                 last4="4242",
                 exp_month=12,
                 exp_year=2030,

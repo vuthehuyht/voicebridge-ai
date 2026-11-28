@@ -110,6 +110,17 @@ async def test_mock_stripe_client_lifecycle() -> None:
     await client.detach_payment_method(pm.id)
     assert await client.list_payment_methods(customer_id=customer_id) == []
 
+    # Standard Stripe test payment method handles (pm_card_*) are accepted in offline mock mode
+    visa_pm = await client.retrieve_payment_method("pm_card_visa")
+    assert visa_pm.brand == "visa"
+    assert visa_pm.last4 == "4242"
+
+    mc_pm = await client.retrieve_payment_method("pm_card_mastercard")
+    assert mc_pm.brand == "mastercard"
+
+    with pytest.raises(BadRequestException, match="Invalid Stripe payment method"):
+        await client.retrieve_payment_method("pm_unknown_123")
+
 
 async def test_live_stripe_client_handles_success_4xx_5xx_and_transport_errors() -> None:
     def _handler(request: httpx.Request) -> httpx.Response:

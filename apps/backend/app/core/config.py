@@ -5,6 +5,7 @@ Pydantic Settings with cascading .env file resolution.
 """
 
 import os
+import sys
 from functools import lru_cache
 from typing import Literal
 
@@ -17,11 +18,12 @@ EnvironmentType = Literal["local", "test", "dev", "staging", "production"]
 def _resolve_env_files() -> tuple[str, ...]:
     """Resolve cascading environment files in priority order without failing if absent."""
     current_env = os.getenv("ENV", "local")
-    candidates = [
-        ".env",
-        f".env.{current_env}",
-        ".env.local",
-    ]
+    candidates = [".env"]
+    # Terraform `environments/local` renders `.env.dev`; load it automatically for local runs
+    # while keeping pytest suites isolated from real AWS credentials on developer machines.
+    if current_env == "local" and "pytest" not in sys.modules:
+        candidates.append(".env.dev")
+    candidates.extend([f".env.{current_env}", ".env.local"])
     if custom_env_file := os.getenv("ENV_FILE"):
         candidates.append(custom_env_file)
     return tuple(dict.fromkeys(candidates))
