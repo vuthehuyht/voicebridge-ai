@@ -78,3 +78,43 @@ def decode_access_token(token: str, *, verify_exp: bool = True) -> dict[str, Any
         raise ValueError("Token has expired") from e
     except jwt.InvalidTokenError as e:
         raise ValueError("Invalid token signature or claims") from e
+
+
+EPHEMERAL_LISTENER_TOKEN_TYPE = "EPHEMERAL_LISTENER"  # noqa: S105
+EPHEMERAL_LISTENER_EXPIRE_HOURS = 4
+
+
+def create_ephemeral_listener_token(
+    *,
+    listener_id: str,
+    room_id: str,
+    display_name: str,
+    preferred_lang: str,
+    expires_delta: timedelta | None = None,
+) -> str:
+    """Mint a 4-hour subscribe-only ephemeral JWT for a guest listener (FR-106)."""
+    return create_access_token(
+        subject=listener_id,
+        claims={
+            "token_type": EPHEMERAL_LISTENER_TOKEN_TYPE,
+            "role": "LISTENER",
+            "room_id": room_id,
+            "display_name": display_name,
+            "preferred_lang": preferred_lang,
+            "permissions": ["SUBSCRIBE"],
+            "allowed_channels": [f"rooms/{room_id}/lang/*"],
+        },
+        expires_delta=expires_delta or timedelta(hours=EPHEMERAL_LISTENER_EXPIRE_HOURS),
+    )
+
+
+def decode_ephemeral_listener_token(token: str) -> dict[str, Any]:
+    """Decode and strictly validate an ephemeral guest listener JWT."""
+    payload = decode_access_token(token, verify_exp=True)
+    if payload.get("token_type") != EPHEMERAL_LISTENER_TOKEN_TYPE:
+        raise ValueError("Token is not an ephemeral listener token")
+    if payload.get("role") != "LISTENER":
+        raise ValueError("Token role must be LISTENER")
+    if not payload.get("room_id") or not payload.get("sub"):
+        raise ValueError("Ephemeral token missing required room or subject claims")
+    return payload

@@ -1,0 +1,211 @@
+"""Rooms REST API Router: Lifecycle, QR Sharing, Guest Ephemeral Auth, Presence, and Hot-Config."""
+
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, Query, Response, status
+
+from app.api.deps import (
+    ListenerTokenContext,
+    RoomActorContext,
+    get_current_listener,
+    get_current_user,
+    get_room_actor,
+    get_room_service,
+)
+from app.models.user import User
+from app.schemas.requests.room import (
+    CreateRoomRequest,
+    HeartbeatRequest,
+    JoinRoomRequest,
+    RoomStateActionRequest,
+    UpdateRoomLanguagesRequest,
+    UpdateRoomPermissionsRequest,
+)
+from app.schemas.responses.room import (
+    HeartbeatResponse,
+    JoinRoomResponse,
+    RoomCheckResponse,
+    RoomListResponse,
+    RoomResponse,
+)
+from app.services.room_service import RoomService
+
+router = APIRouter(prefix="/rooms", tags=["rooms"])
+
+
+@router.post(
+    "",
+    response_model=RoomResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="Create a new translation room in IDLE Mic Check Lobby mode",
+)
+async def create_room(
+    payload: CreateRoomRequest,
+    current_user: Annotated[User, Depends(get_current_user)],
+    room_service: Annotated[RoomService, Depends(get_room_service)],
+) -> RoomResponse:
+    """Validate plan entitlements and >=10 min credit balance, then create an IDLE room."""
+    return await room_service.create_room(current_user, payload)
+
+
+@router.get(
+    "",
+    response_model=RoomListResponse,
+    status_code=status.HTTP_200_OK,
+    summary="List rooms created by the authenticated Host",
+)
+async def list_rooms(
+    current_user: Annotated[User, Depends(get_current_user)],
+    room_service: Annotated[RoomService, Depends(get_room_service)],
+    room_status: Annotated[str | None, Query(alias="status")] = None,
+    limit: Annotated[int, Query(ge=1, le=100)] = 20,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> RoomListResponse:
+    """Return paginated rooms owned by the Host with optional status filtering."""
+    return await room_service.list_host_rooms(
+        current_user,
+        status=room_status,
+        limit=limit,
+        offset=offset,
+    )
+
+
+@router.get(
+    "/check/{room_code}",
+    response_model=RoomCheckResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Public pre-join room inspection by room code",
+)
+async def check_room_code(
+    room_code: str,
+    room_service: Annotated[RoomService, Depends(get_room_service)],
+) -> RoomCheckResponse:
+    """Inspect room title, passcode requirement, languages, and capacity before joining."""
+    return await room_service.check_room_code(room_code)
+
+
+@router.post(
+    "/join",
+    response_model=JoinRoomResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Guest listener joins a room and receives a 4h subscribe-only Ephemeral JWT",
+)
+async def join_room(
+    payload: JoinRoomRequest,
+    room_service: Annotated[RoomService, Depends(get_room_service)],
+) -> JoinRoomResponse:
+    """Authenticate room passcode, enforce maxListeners, and issue ephemeral listener JWT."""
+    return await room_service.join_room(payload)
+
+
+@router.get(
+    "/{room_id}",
+    response_model=RoomResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Get room configuration, live listener count, and transcript status",
+)
+async def get_room(
+    room_id: str,
+    actor: Annotated[RoomActorContext, Depends(get_room_actor)],
+    room_service: Annotated[RoomService, Depends(get_room_service)],
+) -> RoomResponse:
+    """Return room details to the owning Host or an authorized Listener."""
+    return await room_service.get_room_detail(
+        room_id,
+        host_id=actor.host_id,
+        listener_room_id=actor.listener_room_id,
+    )
+
+
+@router.get(
+    "/{room_id}/qr",
+    status_code=status.HTTP_200_OK,
+    summary="Generate shareable QR code (SVG or PNG) for a room",
+)
+async def get_room_qr(
+    room_id: str,
+    current_user: Annotated[User, Depends(get_current_user)],
+    room_service: Annotated[RoomService, Depends(get_room_service)],
+    fmt: Annotated[str, Query(alias="format")] = "svg",
+) -> Response:
+    """Return a scannable SVG or PNG QR code pointing to the room's public join URL."""
+    content, media_type = await room_service.generate_room_qr(current_user, room_id, fmt=fmt)
+    return Response(
+        content=content,
+        media_type=media_type,
+        headers={"Cache-Control": "private, max-age=300"},
+    )
+
+
+@router.post(
+    "/{room_id}/heartbeat",
+    response_model=HeartbeatResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Refresh guest listener presence TTL (45s) and TTS demand count",
+)
+async def listener_heartbeat(
+    room_id: str,
+    payload: HeartbeatRequest,
+    listener: Annotated[ListenerTokenContext, Depends(get_current_listener)],
+    room_service: Annotated[RoomService, Depends(get_room_service)],
+) -> HeartbeatResponse:
+    """Keep listener presence alive and prune stale guests older than 45 seconds."""
+    if listener.room_id != room_id:
+        from app.core.exceptions import ForbiddenException
+
+        raise ForbiddenException("Ephemeral token does not match the target room")
+    return await room_service.listener_heartbeat(
+        room_id=room_id,
+        listener_id=listener.listener_id,
+        display_name=listener.display_name,
+        default_lang=listener.preferred_lang,
+        payload=payload,
+    )
+
+
+@router.patch(
+    "/{room_id}/languages",
+    response_model=RoomResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Hot-update target languages while a room is open",
+)
+async def update_room_languages(
+    room_id: str,
+    payload: UpdateRoomLanguagesRequest,
+    current_user: Annotated[User, Depends(get_current_user)],
+    room_service: Annotated[RoomService, Depends(get_room_service)],
+) -> RoomResponse:
+    """Add or remove target languages dynamically and broadcast CONFIG_UPDATED."""
+    return await room_service.update_languages(current_user, room_id, payload)
+
+
+@router.patch(
+    "/{room_id}/permissions",
+    response_model=RoomResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Hot-update listener permissions (transcript download)",
+)
+async def update_room_permissions(
+    room_id: str,
+    payload: UpdateRoomPermissionsRequest,
+    current_user: Annotated[User, Depends(get_current_user)],
+    room_service: Annotated[RoomService, Depends(get_room_service)],
+) -> RoomResponse:
+    """Toggle allowListenerDownload dynamically and broadcast CONFIG_UPDATED."""
+    return await room_service.update_permissions(current_user, room_id, payload)
+
+
+@router.post(
+    "/{room_id}/state",
+    response_model=RoomResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Transition room state (START, PAUSE, RESUME, END_ROOM)",
+)
+async def transition_room_state(
+    room_id: str,
+    payload: RoomStateActionRequest,
+    current_user: Annotated[User, Depends(get_current_user)],
+    room_service: Annotated[RoomService, Depends(get_room_service)],
+) -> RoomResponse:
+    """Execute strict room lifecycle state transitions and broadcast updates."""
+    return await room_service.transition_state(current_user, room_id, payload)

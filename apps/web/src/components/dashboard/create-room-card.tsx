@@ -18,6 +18,7 @@ export interface CreateRoomFormPayload {
   mode: RoomMode;
   sourceLang: string;
   targetLangs: string[];
+  passcode?: string | null;
   allowTranscriptDownload: boolean;
 }
 
@@ -64,10 +65,12 @@ export function CreateRoomCard({
   const allowBroadcast = effectiveEntitlements.allowedRoomModes.includes(ROOM_MODE.BROADCAST);
   const maxTargetLanguages = effectiveEntitlements.maxTargetLangs;
   const allowListenerDownload = effectiveEntitlements.allowListenerDownload;
+  const allowRoomPasscode = effectiveEntitlements.allowRoomPasscode;
   const maxListeners = effectiveEntitlements.maxListeners;
   const maxDurationMinutes = effectiveEntitlements.maxRoomDurationMinutes;
 
   const [title, setTitle] = useState("");
+  const [passcode, setPasscode] = useState("");
   const [mode, setMode] = useState<RoomMode>(
     allowBroadcast ? ROOM_MODE.BROADCAST : ROOM_MODE.ONE_ON_1
   );
@@ -147,14 +150,22 @@ export function CreateRoomCard({
       return;
     }
 
+    const trimmedPasscode = allowRoomPasscode ? passcode.trim() : "";
+    if (trimmedPasscode && trimmedPasscode.length < 4) {
+      setErrorMessage("Mật khẩu phòng cần tối thiểu 4 ký tự.");
+      return;
+    }
+
     onCreateRoom({
       title: title.trim(),
       mode,
       sourceLang,
       targetLangs,
+      ...(trimmedPasscode ? { passcode: trimmedPasscode } : {}),
       allowTranscriptDownload: allowListenerDownload ? allowTranscriptDownload : false,
     });
     setTitle("");
+    setPasscode("");
   };
 
   return (
@@ -334,6 +345,34 @@ export function CreateRoomCard({
               {errorMessage}
             </p>
           )}
+        </div>
+
+        <div className="space-y-1.5">
+          <div className="flex items-center gap-2">
+            <label htmlFor="create-room-passcode" className="text-xs font-semibold text-foreground">
+              Mật khẩu phòng (tùy chọn)
+            </label>
+            {!allowRoomPasscode && (
+              <span className="inline-flex items-center gap-0.5 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">
+                <Lock className="h-2.5 w-2.5" />
+                {PLAN_CODE.PRO}+
+              </span>
+            )}
+          </div>
+          <input
+            id="create-room-passcode"
+            type="password"
+            disabled={!allowRoomPasscode}
+            maxLength={32}
+            placeholder={
+              allowRoomPasscode
+                ? "Để trống nếu phòng mở công khai (tối thiểu 4 ký tự)"
+                : "Nâng cấp gói PRO+ để đặt mật khẩu bảo vệ phòng"
+            }
+            value={allowRoomPasscode ? passcode : ""}
+            onChange={(e) => setPasscode(e.target.value)}
+            className="h-10 w-full rounded-lg border border-border bg-background px-3 text-xs text-foreground placeholder:text-muted-foreground/60 focus-visible:border-primary focus-visible:outline-none disabled:cursor-not-allowed disabled:bg-muted"
+          />
         </div>
 
         <div className="flex flex-col gap-4 border-t border-border/60 pt-4 sm:flex-row sm:items-center sm:justify-between">

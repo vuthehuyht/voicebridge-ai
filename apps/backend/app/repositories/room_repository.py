@@ -6,11 +6,13 @@ Provides data access methods for Room sessions, compiled Transcripts, and Usage 
 from collections.abc import Sequence
 from datetime import datetime
 
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.room import Room, RoomTranscript, UsageLedger
 from app.repositories.base import BaseRepository
+
+OPEN_ROOM_STATUSES: tuple[str, ...] = ("IDLE", "ACTIVE", "PAUSED")
 
 
 class RoomRepository(BaseRepository[Room]):
@@ -19,22 +21,43 @@ class RoomRepository(BaseRepository[Room]):
     def __init__(self, session: AsyncSession) -> None:
         super().__init__(session=session, model_cls=Room)
 
+    async def get_by_room_code(self, room_code: str) -> Room | None:
+        """Fetch a room by its human-friendly share code (e.g., '849-201')."""
+        stmt = select(Room).where(Room.room_code == room_code)
+        result = await self.session.execute(stmt)
+        return result.scalar_one_or_none()
+
     async def list_by_host(
         self,
         host_id: str,
         skip: int = 0,
         limit: int = 50,
+        status: str | None = None,
     ) -> Sequence[Room]:
-        """Fetch rooms created by a specific host user ordered by creation time."""
-        stmt = (
-            select(Room)
-            .where(Room.host_id == host_id)
-            .order_by(Room.created_at.desc())
-            .offset(skip)
-            .limit(limit)
-        )
+        """Fetch rooms created by a specific host ordered by creation time descending."""
+        stmt = select(Room).where(Room.host_id == host_id)
+        if status:
+            stmt = stmt.where(Room.status == status)
+        stmt = stmt.order_by(Room.created_at.desc()).offset(skip).limit(limit)
         result = await self.session.execute(stmt)
         return result.scalars().all()
+
+    async def count_by_host(self, host_id: str, status: str | None = None) -> int:
+        """Count total rooms owned by a host, optionally filtered by status."""
+        stmt = select(func.count(Room.id)).where(Room.host_id == host_id)
+        if status:
+            stmt = stmt.where(Room.status == status)
+        result = await self.session.execute(stmt)
+        return int(result.scalar_one() or 0)
+
+    async def count_open_rooms_by_host(self, host_id: str) -> int:
+        """Count currently open (IDLE, ACTIVE, PAUSED) rooms for concurrent limit enforcement."""
+        stmt = select(func.count(Room.id)).where(
+            Room.host_id == host_id,
+            Room.status.in_(OPEN_ROOM_STATUSES),
+        )
+        result = await self.session.execute(stmt)
+        return int(result.scalar_one() or 0)
 
     async def has_active_rooms(self, host_id: str) -> bool:
         """Return True if the host currently owns at least one ACTIVE or PAUSED room."""

@@ -1,0 +1,109 @@
+import React from "react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import GuestRoomJoinPage from "./page";
+
+vi.mock("next/navigation", () => ({
+  useParams: () => ({ roomCode: "849-201" }),
+}));
+
+describe("GuestRoomJoinPage (/r/[roomCode])", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("checks room code, shows AI consent banner, joins with passcode, and toggles TTS heartbeat", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
+      const url = String(input);
+      if (url.includes("/api/v1/rooms/check/")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              roomId: "rm_guest_1",
+              roomCode: "849-201",
+              title: "AI Townhall",
+              mode: "BROADCAST",
+              status: "ACTIVE",
+              sourceLang: "vi-VN",
+              targetLangs: [{ code: "en-US", ttsSupported: true }],
+              requiresPasscode: true,
+              activeListeners: 3,
+              maxListeners: 100,
+              isFull: false,
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          )
+        );
+      }
+      if (url.endsWith("/api/v1/rooms/join")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              roomId: "rm_guest_1",
+              roomCode: "849-201",
+              listenerId: "lst_1",
+              displayName: "Minh",
+              preferredLang: "en-US",
+              ephemeralToken: "eph-jwt-1",
+              expiresIn: 14400,
+              appSyncEndpoint: "wss://mock/appsync",
+              channelPrefix: "rooms/rm_guest_1/lang/",
+              room: {
+                roomId: "rm_guest_1",
+                roomCode: "849-201",
+                title: "AI Townhall",
+                mode: "BROADCAST",
+                status: "ACTIVE",
+                sourceLang: "vi-VN",
+                targetLangs: [{ code: "en-US", ttsSupported: true }],
+                requiresPasscode: true,
+                activeListeners: 4,
+                maxListeners: 100,
+                isFull: false,
+              },
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          )
+        );
+      }
+      if (url.endsWith("/api/v1/rooms/rm_guest_1/heartbeat")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              roomId: "rm_guest_1",
+              listenerId: "lst_1",
+              activeListeners: 4,
+              ttlSeconds: 45,
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          )
+        );
+      }
+      return Promise.reject(new Error(`Unexpected fetch ${url}`));
+    });
+
+    render(<GuestRoomJoinPage />);
+
+    expect(await screen.findByText("AI Townhall")).toBeInTheDocument();
+    expect(screen.getByRole("note")).toHaveTextContent(/phiên dịch/i);
+
+    fireEvent.change(screen.getByLabelText("Tên hiển thị của bạn"), {
+      target: { value: "Minh" },
+    });
+    fireEvent.change(screen.getByLabelText("Mật khẩu phòng"), {
+      target: { value: "4321" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Tham gia phòng ngay" }));
+
+    expect(await screen.findByRole("status")).toHaveTextContent(/Đã kết nối vào phòng #849-201/i);
+
+    fireEvent.click(screen.getByRole("button", { name: /đang tắt loa/i }));
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: /đang bật loa/i })).toBeInTheDocument();
+    });
+    expect(fetchSpy).toHaveBeenCalledWith(
+      expect.stringContaining("/api/v1/rooms/rm_guest_1/heartbeat"),
+      expect.objectContaining({ method: "POST" })
+    );
+  });
+});

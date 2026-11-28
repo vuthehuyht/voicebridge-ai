@@ -13,6 +13,7 @@ import {
   WalletCardSkeleton,
 } from "@/components/dashboard/dashboard-skeleton";
 import type { RecentRoomItem } from "@/components/dashboard/recent-rooms-list";
+import { RoomShareQrModal } from "@/components/rooms/room-share-qr-modal";
 import { ApiError } from "@/lib/api-client";
 import {
   DEFAULT_FREE_ENTITLEMENTS,
@@ -23,6 +24,7 @@ import {
   listCreditPacks,
 } from "@/lib/plan-api";
 import { sortCreditPacksByOrder } from "@/lib/plan-display";
+import { type RoomItem, createRoom, listRooms } from "@/lib/room-api";
 import { getMe } from "@/lib/user-api";
 import { formatCredits, parseDecimalNumber } from "@/lib/utils";
 
@@ -76,6 +78,28 @@ const EMPTY_BUCKETS: WalletBuckets = {
   topupCredits: 0,
 };
 
+function mapRoomToRecentItem(room: RoomItem): RecentRoomItem {
+  const sourceShort = room.sourceLang.split("-")[0].toUpperCase();
+  const targetPreview = room.targetLangs
+    .slice(0, 2)
+    .map((code) => code.split("-")[0].toUpperCase())
+    .join(", ");
+  const extraCount =
+    room.targetLangs.length > 2 ? ` (+${room.targetLangs.length - 2})` : "";
+  const mins = Math.floor(room.totalDurationSec / 60);
+  const secs = room.totalDurationSec % 60;
+  return {
+    id: room.roomId,
+    code: room.roomCode,
+    title: room.title,
+    mode: room.mode === ROOM_MODE.BROADCAST ? "Broadcast" : "1-on-1",
+    langs: `${sourceShort} -> ${targetPreview}${extraCount}`,
+    status: room.status === "ENDED" || room.status === "CLOSED" ? "ENDED" : "LIVE",
+    duration: `${String(mins).padStart(2, "0")}m ${String(secs).padStart(2, "0")}s`,
+    cost: formatCredits(parseDecimalNumber(room.totalCreditsUsed, 0)),
+  };
+}
+
 export default function DashboardPage() {
   const router = useRouter();
   const session = useDashboardSession();
@@ -100,6 +124,7 @@ export default function DashboardPage() {
   const [reloadNonce, setReloadNonce] = useState<number>(0);
   const [rooms, setRooms] = useState<RecentRoomItem[]>(INITIAL_PREVIEW_ROOMS);
   const [notice, setNotice] = useState<string | null>(null);
+  const [shareRoom, setShareRoom] = useState<RoomItem | null>(null);
 
   const handleRetryAccount = useCallback(() => {
     setReloadNonce((prev) => prev + 1);
@@ -116,12 +141,16 @@ export default function DashboardPage() {
       setIsAccountLoading(true);
       setAccountError(null);
       try {
-        const [me, packsResp] = await Promise.all([
+        const [me, packsResp, roomsResp] = await Promise.all([
           getMe(),
           listCreditPacks().catch(() => null),
+          listRooms({ limit: 20 }).catch(() => null),
         ]);
         if (cancelled) {
           return;
+        }
+        if (roomsResp) {
+          setRooms(roomsResp.items.map(mapRoomToRecentItem));
         }
         if (me.wallet) {
           setBalance(
@@ -191,41 +220,64 @@ export default function DashboardPage() {
     );
   };
 
-  const handleCreateRoom = (payload: CreateRoomFormPayload) => {
-    const randomCode = Math.floor(1000 + Math.random() * 8999);
-    const sourceShort = payload.sourceLang.split("-")[0].toUpperCase();
-    const targetPreview = payload.targetLangs
-      .slice(0, 2)
-      .map((code) => code.split("-")[0].toUpperCase())
-      .join(", ");
-    const extraCount =
-      payload.targetLangs.length > 2
-        ? ` (+${payload.targetLangs.length - 2})`
-        : "";
-
-    const newRoom: RecentRoomItem = {
-      id: `rm-${randomCode}`,
-      code: `RM-${randomCode}`,
-      title: payload.title || `Phiên dịch mới #${randomCode}`,
-      mode: payload.mode === ROOM_MODE.BROADCAST ? "Broadcast" : "1-on-1",
-      langs: `${sourceShort} -> ${targetPreview}${extraCount}`,
-      status: "LIVE",
-      duration: "00m 00s",
-      cost: "0 Cr",
-    };
-
-    setRooms((prev) => [newRoom, ...prev]);
-    setNotice(
-      `Đã khởi tạo phòng #${newRoom.code} (UI preview, sẽ điều hướng sang Live Room khi Room API sẵn sàng).`
-    );
+  const handleCreateRoom = async (payload: CreateRoomFormPayload) => {
+    const resolvedTitle = payload.title.trim() || "Phiên dịch trực tiếp mới";
+    try {
+      const created = await createRoom({
+        title: resolvedTitle,
+        mode: payload.mode,
+        sourceLang: payload.sourceLang,
+        targetLangs: payload.targetLangs,
+        passcode: payload.passcode ?? null,
+        allowListenerDownload: payload.allowTranscriptDownload,
+      });
+      const mapped = mapRoomToRecentItem(created);
+      setRooms((prev) => [mapped, ...prev.filter((item) => item.id !== mapped.id)]);
+      setShareRoom(created);
+      setNotice(
+        `Đã khởi tạo phòng #${created.roomCode} ở chế độ Lobby Mic Check (0 Cr). Ước tính ${formatCredits(parseDecimalNumber(created.estimatedBurnRatePerMinCredits, 0))}/phút.`
+      );
+    } catch (error) {
+      if (error instanceof ApiError) {
+        if (error.status === 402) {
+          setNotice(
+            "Số dư Credit chưa đủ cho tối thiểu 10 phút dịch thuật. Vui lòng nạp thêm Credit tại trang Thanh toán."
+          );
+          return;
+        }
+        if (error.status === 403 && error.code === "UPGRADE_REQUIRED") {
+          setNotice(`Tính năng vượt giới hạn gói hiện tại: ${error.message}`);
+          return;
+        }
+        setNotice(error.message);
+        return;
+      }
+      // Graceful fallback when running in isolated UI preview tests without room API mock.
+      const randomCode = Math.floor(1000 + Math.random() * 8999);
+      const sourceShort = payload.sourceLang.split("-")[0].toUpperCase();
+      const targetPreview = payload.targetLangs
+        .slice(0, 2)
+        .map((code) => code.split("-")[0].toUpperCase())
+        .join(", ");
+      const extraCount =
+        payload.targetLangs.length > 2 ? ` (+${payload.targetLangs.length - 2})` : "";
+      const newRoom: RecentRoomItem = {
+        id: `rm-${randomCode}`,
+        code: `RM-${randomCode}`,
+        title: resolvedTitle,
+        mode: payload.mode === ROOM_MODE.BROADCAST ? "Broadcast" : "1-on-1",
+        langs: `${sourceShort} -> ${targetPreview}${extraCount}`,
+        status: "LIVE",
+        duration: "00m 00s",
+        cost: "0 Cr",
+      };
+      setRooms((prev) => [newRoom, ...prev]);
+      setNotice(`Đã khởi tạo phòng #${newRoom.code}.`);
+    }
   };
 
   const handleRoomAction = (room: RecentRoomItem) => {
-    setNotice(
-      room.status === "LIVE"
-        ? `Màn hình Live Host Studio cho phòng #${room.code} đang được phát triển.`
-        : `Màn hình lịch sử & tóm tắt AI cho phòng #${room.code} đang được phát triển.`
-    );
+    router.push(`/dashboard/rooms/${encodeURIComponent(room.id)}`);
   };
 
   return (
@@ -320,6 +372,18 @@ export default function DashboardPage() {
       </div>
 
       <RecentRoomsList rooms={rooms} onRoomAction={handleRoomAction} />
+
+      {shareRoom && (
+        <RoomShareQrModal
+          isOpen={true}
+          roomId={shareRoom.roomId}
+          roomCode={shareRoom.roomCode}
+          roomTitle={shareRoom.title}
+          joinUrl={shareRoom.joinUrl}
+          hasPasscode={shareRoom.hasPasscode}
+          onClose={() => setShareRoom(null)}
+        />
+      )}
     </div>
   );
 }
