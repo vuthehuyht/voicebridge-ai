@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import get_settings
 from app.core.db import get_db
 from app.core.exceptions import ForbiddenException, UnauthorizedException
+from app.core.security import EPHEMERAL_LISTENER_TOKEN_TYPE, decode_ephemeral_listener_token
 from app.integrations.cognito import get_cognito_client
 from app.models.user import User
 from app.repositories.plan_repository import PlanRepository
@@ -28,6 +29,7 @@ from app.services.notification_service import NotificationService
 from app.services.payment_service import PaymentService
 from app.services.plan_service import PlanService
 from app.services.receipt_service import ReceiptService
+from app.services.room_service import RoomService
 from app.services.user_service import UserService
 from app.services.wallet_service import WalletService
 
@@ -195,6 +197,21 @@ def get_user_service(
     )
 
 
+def get_room_service(
+    room_repo: Annotated[RoomRepository, Depends(get_room_repository)],
+    wallet_repo: Annotated[WalletRepository, Depends(get_wallet_repository)],
+    entitlement_guard: Annotated[EntitlementGuard, Depends(get_entitlement_guard)],
+    redis_client: Annotated[aioredis.Redis, Depends(get_redis)],
+) -> RoomService:
+    """Provide RoomService wired with room/wallet repos, entitlements, and Redis."""
+    return RoomService(
+        room_repo=room_repo,
+        wallet_repo=wallet_repo,
+        entitlement_guard=entitlement_guard,
+        redis_client=redis_client,
+    )
+
+
 # User authentication dependencies
 @dataclass(frozen=True, slots=True)
 class AccessTokenContext:
@@ -224,6 +241,10 @@ async def _build_token_context(
         payload = await get_cognito_client().verify_access_token(token, verify_exp=verify_exp)
     except ValueError as e:
         raise UnauthorizedException(str(e)) from e
+
+    # Prevent token type confusion: subscribe-only guest JWTs share jwt_secret_key in local/test.
+    if payload.get("token_type") == EPHEMERAL_LISTENER_TOKEN_TYPE:
+        raise UnauthorizedException("Ephemeral listener tokens cannot access host endpoints")
 
     subject: str | None = payload.get("sub")
     if not subject:
@@ -289,3 +310,64 @@ async def get_current_user(
     if user.status != "ACTIVE":
         raise ForbiddenException("User account is not active or is suspended")
     return user
+
+
+@dataclass(frozen=True, slots=True)
+class ListenerTokenContext:
+    """Validated ephemeral guest listener claims from Bearer JWT (FR-106)."""
+
+    listener_id: str
+    room_id: str
+    display_name: str
+    preferred_lang: str
+
+
+@dataclass(frozen=True, slots=True)
+class RoomActorContext:
+    """Authenticated caller for room inspection: either a Host or an Ephemeral Listener."""
+
+    host_id: str | None = None
+    listener_room_id: str | None = None
+
+
+async def get_current_listener(
+    authorization: Annotated[str | None, Header()] = None,
+) -> ListenerTokenContext:
+    """Authenticate a guest listener using a 4-hour subscribe-only Ephemeral JWT."""
+    if not authorization or not authorization.startswith("Bearer "):
+        raise UnauthorizedException("Missing or malformed Authorization header")
+    token = authorization.split(" ", 1)[1]
+    try:
+        payload = decode_ephemeral_listener_token(token)
+    except ValueError as exc:
+        raise UnauthorizedException(str(exc)) from exc
+    return ListenerTokenContext(
+        listener_id=str(payload["sub"]),
+        room_id=str(payload["room_id"]),
+        display_name=str(payload.get("display_name") or "Guest"),
+        preferred_lang=str(payload.get("preferred_lang") or "en-US"),
+    )
+
+
+async def get_room_actor(
+    redis_client: Annotated[aioredis.Redis, Depends(get_redis)],
+    user_repo: Annotated[UserRepository, Depends(get_user_repository)],
+    authorization: Annotated[str | None, Header()] = None,
+) -> RoomActorContext:
+    """Accept either an authenticated Host Bearer token or a guest Ephemeral Listener JWT."""
+    if not authorization or not authorization.startswith("Bearer "):
+        raise UnauthorizedException("Missing or malformed Authorization header")
+    token = authorization.split(" ", 1)[1]
+    try:
+        listener_payload = decode_ephemeral_listener_token(token)
+        return RoomActorContext(listener_room_id=str(listener_payload["room_id"]))
+    except ValueError:
+        pass
+
+    context = await _build_token_context(redis_client, authorization, verify_exp=True)
+    user = await user_repo.get_by_id(context.subject)
+    if not user:
+        raise UnauthorizedException("User does not exist or has been removed")
+    if user.status != "ACTIVE":
+        raise ForbiddenException("User account is not active or is suspended")
+    return RoomActorContext(host_id=user.id)

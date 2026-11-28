@@ -1,0 +1,364 @@
+"""Unit tests for RoomService (EP04-S2..S4: Entitlements, Balance, Guest Join, Presence, State)."""
+
+import json
+import time
+from decimal import Decimal
+
+import fakeredis.aioredis
+import pytest
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.exceptions import (
+    BadRequestException,
+    GoneException,
+    PaymentRequiredException,
+    TooManyRequestsException,
+    UnauthorizedException,
+    UpgradeRequiredException,
+)
+from app.integrations.appsync import MockAppSyncClient
+from app.models.plan import Subscription
+from app.models.user import User
+from app.models.wallet import Wallet
+from app.repositories.plan_repository import PlanRepository
+from app.repositories.room_repository import RoomRepository
+from app.repositories.wallet_repository import WalletRepository
+from app.schemas.requests.room import (
+    CreateRoomRequest,
+    HeartbeatRequest,
+    JoinRoomRequest,
+    RoomStateActionRequest,
+    UpdateRoomLanguagesRequest,
+    UpdateRoomPermissionsRequest,
+)
+from app.services.entitlement_guard import EntitlementGuard
+from app.services.room_service import (
+    LISTENER_PRESENCE_TTL_SECONDS,
+    RoomService,
+    normalize_room_code,
+)
+
+
+async def _seed_host(
+    db_session: AsyncSession,
+    *,
+    host_id: str,
+    plan_code: str,
+    credits: Decimal,
+) -> User:
+    plan_repo = PlanRepository(db_session)
+    await plan_repo.seed_default_catalog()
+    plan = await plan_repo.get_plan_by_code(plan_code)
+    assert plan is not None
+
+    user = User(id=host_id, email=f"{host_id}@example.com", role="HOST", status="ACTIVE")
+    db_session.add(user)
+    await db_session.flush()
+
+    db_session.add(
+        Subscription(
+            host_id=host_id,
+            plan_id=plan.id,
+            status="ACTIVE",
+            payment_provider="SYSTEM",
+            cancel_at_period_end=False,
+        )
+    )
+    db_session.add(
+        Wallet(
+            host_id=host_id,
+            promo_credits=credits,
+            plan_credits=Decimal("0.00"),
+            topup_credits=Decimal("0.00"),
+        )
+    )
+    await db_session.flush()
+    return user
+
+
+async def test_room_service_preflight_entitlements_and_balance(db_session: AsyncSession) -> None:
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    appsync = MockAppSyncClient()
+    plan_repo = PlanRepository(db_session)
+    service = RoomService(
+        room_repo=RoomRepository(db_session),
+        wallet_repo=WalletRepository(db_session),
+        entitlement_guard=EntitlementGuard(plan_repo=plan_repo, redis_client=redis),
+        redis_client=redis,
+        appsync_client=appsync,
+    )
+
+    free_host = await _seed_host(
+        db_session, host_id="host-free-1", plan_code="FREE", credits=Decimal("200.00")
+    )
+
+    # FREE plan blocks BROADCAST mode
+    with pytest.raises(UpgradeRequiredException) as exc_mode:
+        await service.create_room(
+            free_host,
+            CreateRoomRequest(
+                title="Blocked Broadcast",
+                mode="BROADCAST",
+                sourceLang="vi-VN",
+                targetLangs=["en-US"],
+            ),
+        )
+    assert exc_mode.value.details["requiredPlan"] == "PRO"
+
+    # FREE plan blocks room passcode
+    with pytest.raises(UpgradeRequiredException):
+        await service.create_room(
+            free_host,
+            CreateRoomRequest(
+                title="Passcode Blocked",
+                mode="1_ON_1",
+                sourceLang="vi-VN",
+                targetLangs=["en-US"],
+                passcode="1234",
+            ),
+        )
+
+    # FREE plan creates 1_ON_1 room in IDLE lobby with duplex burn rate x2
+    created = await service.create_room(
+        free_host,
+        CreateRoomRequest(
+            title="1-on-1 Free Lobby",
+            mode="1_ON_1",
+            sourceLang="vi-VN",
+            targetLangs=["en-US"],
+        ),
+    )
+    assert created.status == "IDLE"
+    assert created.duplex_routing.enabled is True
+    assert created.duplex_routing.burn_rate_multiplier == 2
+    assert created.max_duration_minutes == 15
+
+    # Concurrent room cap (FREE maxConcurrentRooms = 1) blocks opening a second room
+    with pytest.raises(UpgradeRequiredException) as exc_conc:
+        await service.create_room(
+            free_host,
+            CreateRoomRequest(
+                title="Second Room",
+                mode="1_ON_1",
+                sourceLang="vi-VN",
+                targetLangs=["en-US"],
+            ),
+        )
+    assert exc_conc.value.details["feature"] == "maxConcurrentRooms"
+
+    # Insufficient balance (< 10 minutes estimate) raises 402 PaymentRequiredException
+    broke_host = await _seed_host(
+        db_session, host_id="host-broke-1", plan_code="PRO", credits=Decimal("10.00")
+    )
+    with pytest.raises(PaymentRequiredException):
+        await service.create_room(
+            broke_host,
+            CreateRoomRequest(
+                title="Not Enough Credits",
+                mode="BROADCAST",
+                sourceLang="vi-VN",
+                targetLangs=["en-US"],
+            ),
+        )
+
+    await redis.aclose()
+
+
+async def test_room_service_guest_join_presence_pruning_and_hot_config(
+    db_session: AsyncSession,
+) -> None:
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    appsync = MockAppSyncClient()
+    plan_repo = PlanRepository(db_session)
+    service = RoomService(
+        room_repo=RoomRepository(db_session),
+        wallet_repo=WalletRepository(db_session),
+        entitlement_guard=EntitlementGuard(plan_repo=plan_repo, redis_client=redis),
+        redis_client=redis,
+        appsync_client=appsync,
+    )
+
+    pro_host = await _seed_host(
+        db_session, host_id="host-pro-1", plan_code="BUSINESS", credits=Decimal("1000.00")
+    )
+    room = await service.create_room(
+        pro_host,
+        CreateRoomRequest(
+            title="AI Keynote",
+            mode="BROADCAST",
+            sourceLang="vi-VN",
+            targetLangs=["en-US", "ja-JP"],
+            passcode="9876",
+            allowListenerDownload=True,
+        ),
+    )
+
+    # QR generation (SVG and PNG)
+    svg_bytes, svg_mime = await service.generate_room_qr(pro_host, room.room_id, fmt="svg")
+    assert svg_mime == "image/svg+xml"
+    assert b"<svg" in svg_bytes
+    png_bytes, png_mime = await service.generate_room_qr(pro_host, room.room_id, fmt="png")
+    assert png_mime == "image/png"
+    assert png_bytes.startswith(b"\x89PNG")
+
+    # Normalize room code works without hyphen
+    compact_code = room.room_code.replace("-", "")
+    assert normalize_room_code(compact_code) == room.room_code
+    checked = await service.check_room_code(compact_code)
+    assert checked.requires_passcode is True
+
+    # Wrong passcode rejected
+    with pytest.raises(UnauthorizedException):
+        await service.join_room(
+            JoinRoomRequest(roomCode=compact_code, passcode="0000", displayName="Minh")
+        )
+
+    # Valid join + heartbeat enabling TTS
+    joined = await service.join_room(
+        JoinRoomRequest(
+            roomCode=compact_code,
+            passcode="9876",
+            displayName="Minh",
+            preferredLang="ja-JP",
+        )
+    )
+    assert joined.preferred_lang == "ja-JP"
+    hb = await service.listener_heartbeat(
+        room_id=room.room_id,
+        listener_id=joined.listener_id,
+        display_name="Minh",
+        default_lang="ja-JP",
+        payload=HeartbeatRequest(preferredLang="ja-JP", ttsEnabled=True),
+    )
+    assert hb.active_listeners == 1
+    assert await redis.hget(f"room:{room.room_id}:tts_count", "ja-JP") == "1"
+
+    # Simulate stale listener (> 45s old) -> automatically pruned & tts_count decremented to 0
+    stale_ts = time.time() - (LISTENER_PRESENCE_TTL_SECONDS + 10)
+    await redis.zadd(f"room:{room.room_id}:listeners", {joined.listener_id: stale_ts})
+    refreshed_detail = await service.get_room_detail(room.room_id, host_id=pro_host.id)
+    assert refreshed_detail.active_listeners == 0
+    assert await redis.hget(f"room:{room.room_id}:tts_count", "ja-JP") == "0"
+
+    # Hot-update languages & permissions -> synced to Redis + AppSync CONFIG_UPDATED
+    updated_langs = await service.update_languages(
+        pro_host,
+        room.room_id,
+        UpdateRoomLanguagesRequest(targetLangs=["en-US", "ja-JP", "ko-KR"]),
+    )
+    assert updated_langs.target_langs == ["en-US", "ja-JP", "ko-KR"]
+    assert json.loads(await redis.get(f"room:{room.room_id}:active_target_langs")) == [
+        "en-US",
+        "ja-JP",
+        "ko-KR",
+    ]
+
+    updated_perm = await service.update_permissions(
+        pro_host,
+        room.room_id,
+        UpdateRoomPermissionsRequest(allowListenerDownload=False),
+    )
+    assert updated_perm.allow_listener_download is False
+    assert any(ev["eventType"] == "CONFIG_UPDATED" for ev in appsync.published_events)
+
+    # State machine: IDLE -> START -> PAUSE -> RESUME -> END_ROOM
+    started = await service.transition_state(
+        pro_host, room.room_id, RoomStateActionRequest(action="START")
+    )
+    assert started.status == "ACTIVE"
+    assert started.started_at is not None
+
+    with pytest.raises(BadRequestException):
+        await service.transition_state(
+            pro_host, room.room_id, RoomStateActionRequest(action="START")
+        )
+
+    paused = await service.transition_state(
+        pro_host, room.room_id, RoomStateActionRequest(action="PAUSE")
+    )
+    assert paused.status == "PAUSED"
+
+    resumed = await service.transition_state(
+        pro_host, room.room_id, RoomStateActionRequest(action="RESUME")
+    )
+    assert resumed.status == "ACTIVE"
+
+    ended = await service.transition_state(
+        pro_host, room.room_id, RoomStateActionRequest(action="END_ROOM")
+    )
+    assert ended.status == "ENDED"
+    assert ended.ended_at is not None
+    assert any(ev["eventType"] == "ROOM_ENDED" for ev in appsync.published_events)
+
+    # Capacity limit test on a fresh FREE room (maxListeners = 2 -> 429 TooManyRequestsException)
+    free_host = await _seed_host(
+        db_session, host_id="host-free-cap", plan_code="FREE", credits=Decimal("200.00")
+    )
+    free_room = await service.create_room(
+        free_host,
+        CreateRoomRequest(
+            title="Cap Test",
+            mode="1_ON_1",
+            sourceLang="vi-VN",
+            targetLangs=["en-US"],
+        ),
+    )
+    g1 = await service.join_room(JoinRoomRequest(roomCode=free_room.room_code, displayName="G1"))
+    await service.join_room(JoinRoomRequest(roomCode=free_room.room_code, displayName="G2"))
+    with pytest.raises(TooManyRequestsException):
+        await service.join_room(JoinRoomRequest(roomCode=free_room.room_code, displayName="G3"))
+
+    # FREE room heartbeat must not increment tts_count even if client asks ttsEnabled=True
+    await service.listener_heartbeat(
+        room_id=free_room.room_id,
+        listener_id=g1.listener_id,
+        display_name="G1",
+        default_lang="en-US",
+        payload=HeartbeatRequest(preferredLang="en-US", ttsEnabled=True),
+    )
+    assert await redis.hget(f"room:{free_room.room_id}:tts_count", "en-US") is None
+
+    # Invalid preferredLang in heartbeat is rejected with 400
+    with pytest.raises(BadRequestException):
+        await service.listener_heartbeat(
+            room_id=free_room.room_id,
+            listener_id=g1.listener_id,
+            display_name="G1",
+            default_lang="en-US",
+            payload=HeartbeatRequest(preferredLang="xx-ZZ"),
+        )
+
+    # Check/Join ended room returns 410 GoneException
+    with pytest.raises(GoneException):
+        await service.check_room_code(room.room_code)
+    with pytest.raises(GoneException):
+        await service.join_room(JoinRoomRequest(roomCode=room.room_code, displayName="Late"))
+
+    # FREE 15-minute duration cap blocks RESUME once 900s accumulated
+    await service.transition_state(
+        free_host, free_room.room_id, RoomStateActionRequest(action="START")
+    )
+    await service.transition_state(
+        free_host, free_room.room_id, RoomStateActionRequest(action="PAUSE")
+    )
+    room_row = await RoomRepository(db_session).get_by_id(free_room.room_id)
+    assert room_row is not None
+    room_row.total_duration_sec = 900
+    await db_session.flush()
+    with pytest.raises(BadRequestException, match="15-minute limit"):
+        await service.transition_state(
+            free_host, free_room.room_id, RoomStateActionRequest(action="RESUME")
+        )
+
+    # RESUME also enforces minimum 5-minute balance (402 PaymentRequiredException)
+    room_row.total_duration_sec = 60
+    wallet_row = await WalletRepository(db_session).get_by_host_id(free_host.id)
+    assert wallet_row is not None
+    wallet_row.promo_credits = Decimal("10.00")
+    await db_session.flush()
+    with pytest.raises(PaymentRequiredException):
+        await service.transition_state(
+            free_host, free_room.room_id, RoomStateActionRequest(action="RESUME")
+        )
+
+    await redis.aclose()

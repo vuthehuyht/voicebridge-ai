@@ -139,6 +139,50 @@ function stubDashboardFetches(handlers?: {
         ? handlers.packs()
         : Promise.resolve(buildCreditPacksResponse());
     }
+    if (url.includes("/api/v1/rooms") && url.includes("/qr")) {
+      return Promise.resolve(new Response("<svg></svg>", { status: 200, headers: { "Content-Type": "image/svg+xml" } }));
+    }
+    if (url.includes("/api/v1/rooms") && init?.method === "POST") {
+      const body = init.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            roomId: "rm_created_1",
+            roomCode: "849-201",
+            hostId: "user-1",
+            title: String(body.title ?? "Phiên dịch mới"),
+            mode: String(body.mode ?? "BROADCAST"),
+            status: "IDLE",
+            sourceLang: String(body.sourceLang ?? "vi-VN"),
+            targetLangs: Array.isArray(body.targetLangs) ? body.targetLangs : ["en-US"],
+            maxListeners: 1000,
+            activeListeners: 0,
+            hasPasscode: Boolean(body.passcode),
+            allowListenerDownload: Boolean(body.allowListenerDownload),
+            maxDurationMinutes: null,
+            joinUrl: "http://localhost:3000/r/849-201",
+            estimatedBurnRatePerMinCredits: "8.30",
+            duplexRouting: { enabled: false, pair: [], burnRateMultiplier: 1 },
+            totalCreditsUsed: "0.00",
+            totalDurationSec: 0,
+            transcriptStatus: "NONE",
+            summaryStatus: "NONE",
+            startedAt: null,
+            endedAt: null,
+            createdAt: "2026-11-28T00:00:00Z",
+          }),
+          { status: 201, headers: { "Content-Type": "application/json" } }
+        )
+      );
+    }
+    if (url.includes("/api/v1/rooms")) {
+      return Promise.resolve(
+        new Response(JSON.stringify({ items: [], total: 0, limit: 20, offset: 0 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        })
+      );
+    }
     return Promise.reject(new Error(`Unexpected unmocked fetch URL: ${url}`));
   });
 }
@@ -563,7 +607,7 @@ describe("Host Dashboard (SCR-02)", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: /tạo & mở phòng dịch ngay/i }));
 
-    expect(screen.getAllByText("Hội nghị Đối tác Q4").length).toBeGreaterThan(0);
+    expect((await screen.findAllByText("Hội nghị Đối tác Q4")).length).toBeGreaterThan(0);
 
     // Open account dropdown menu and verify enabled /dashboard/billing href
     fireEvent.click(screen.getByRole("button", { name: /mở menu tài khoản/i }));

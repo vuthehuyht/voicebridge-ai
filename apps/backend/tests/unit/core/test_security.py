@@ -6,7 +6,9 @@ import pytest
 
 from app.core.security import (
     create_access_token,
+    create_ephemeral_listener_token,
     decode_access_token,
+    decode_ephemeral_listener_token,
     hash_password,
     verify_password,
 )
@@ -53,3 +55,23 @@ def test_expired_jwt_token_raises_error() -> None:
 def test_invalid_jwt_token_signature_raises_error() -> None:
     with pytest.raises(ValueError, match="Invalid token"):
         decode_access_token("this.is.a.completely.invalid.token")
+
+
+def test_ephemeral_listener_token_roundtrip_and_isolation() -> None:
+    token = create_ephemeral_listener_token(
+        listener_id="lst_abc123",
+        room_id="rm_room01",
+        display_name="Minh",
+        preferred_lang="ja-JP",
+    )
+    decoded = decode_ephemeral_listener_token(token)
+    assert decoded["sub"] == "lst_abc123"
+    assert decoded["role"] == "LISTENER"
+    assert decoded["room_id"] == "rm_room01"
+    assert decoded["permissions"] == ["SUBSCRIBE"]
+    assert decoded["allowed_channels"] == ["rooms/rm_room01/lang/*"]
+
+    # Standard host access tokens must be rejected by decode_ephemeral_listener_token
+    host_token = create_access_token(subject="host-1", claims={"role": "HOST"})
+    with pytest.raises(ValueError, match="ephemeral listener token"):
+        decode_ephemeral_listener_token(host_token)

@@ -134,3 +134,43 @@ async def test_room_repository_has_active_rooms(db_session: AsyncSession) -> Non
 
     await repo.update_status("room-live-a", status="CLOSED", ended_at=datetime.now(UTC))
     assert await repo.has_active_rooms(host_a) is False
+
+
+async def test_room_repository_code_lookup_and_open_counts(db_session: AsyncSession) -> None:
+    repo = RoomRepository(session=db_session)
+    host_id = "host-room-code-1"
+    db_session.add(User(id=host_id, email="roomcode@example.com"))
+    await db_session.flush()
+
+    await repo.create(
+        Room(
+            id="rm_code_1",
+            host_id=host_id,
+            room_code="849-201",
+            title="Townhall",
+            status="IDLE",
+            host_token_hash="h1",
+        )
+    )
+    await repo.create(
+        Room(
+            id="rm_code_2",
+            host_id=host_id,
+            room_code="849-202",
+            title="Ended Session",
+            status="ENDED",
+            host_token_hash="h2",
+        )
+    )
+
+    found = await repo.get_by_room_code("849-201")
+    assert found is not None
+    assert found.id == "rm_code_1"
+    assert await repo.get_by_room_code("999-999") is None
+
+    assert await repo.count_open_rooms_by_host(host_id) == 1
+    assert await repo.count_by_host(host_id) == 2
+    assert await repo.count_by_host(host_id, status="ENDED") == 1
+
+    ended_only = await repo.list_by_host(host_id, status="ENDED")
+    assert [r.id for r in ended_only] == ["rm_code_2"]
