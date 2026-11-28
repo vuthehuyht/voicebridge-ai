@@ -87,11 +87,12 @@ resource "aws_iam_policy" "backend_ai_and_data_policy" {
     Version = "2012-10-17"
     Statement = concat(
       [
-        # Amazon Transcribe Streaming (WebSocket HTTP/2)
+        # Amazon Transcribe Streaming (HTTP/2 & WebSocket)
         {
           Sid    = "AllowTranscribeStreaming"
           Effect = "Allow"
           Action = [
+            "transcribe:StartStreamTranscription",
             "transcribe:StartStreamTranscriptionWebSocket"
           ]
           Resource = "*"

@@ -8,11 +8,12 @@ SHELL         := /bin/bash
 AWS_PROFILE   ?= admin
 
 # Color helpers for terminal output
-BLUE   := \033[36m
-GREEN  := \033[32m
-YELLOW := \033[33m
-RED    := \033[31m
-RESET  := \033[0m
+ESC    := $(shell printf '\033')
+BLUE   := $(ESC)[36m
+GREEN  := $(ESC)[32m
+YELLOW := $(ESC)[33m
+RED    := $(ESC)[31m
+RESET  := $(ESC)[0m
 
 .PHONY: help
 help: ## Display available commands with descriptions
@@ -124,35 +125,53 @@ db-migrate: ## Run Alembic database migrations up to head
 # =============================================================================
 
 .PHONY: tf-init tf-validate
-tf-init: ## Initialize Terraform for all 3 environments (local, dev, prod)
+tf-init: ## Initialize Terraform for all AWS and Azure environments (local, dev, prod)
 	@echo "$(GREEN)==> Initializing Terraform environments...$(RESET)"
-	terraform -chdir=infra/terraform/environments/local init
-	terraform -chdir=infra/terraform/environments/dev init
-	terraform -chdir=infra/terraform/environments/prod init
+	terraform -chdir=infra/terraform/aws/environments/local init
+	terraform -chdir=infra/terraform/aws/environments/dev init
+	terraform -chdir=infra/terraform/aws/environments/prod init
+	terraform -chdir=infra/terraform/azure/environments/local init
+	terraform -chdir=infra/terraform/azure/environments/dev init
+	terraform -chdir=infra/terraform/azure/environments/prod init
 
-tf-validate: ## Validate Terraform syntax for all 3 environments
+tf-validate: ## Validate Terraform syntax for all AWS and Azure environments
 	@echo "$(GREEN)==> Validating Terraform environments...$(RESET)"
-	terraform -chdir=infra/terraform/environments/local validate
-	terraform -chdir=infra/terraform/environments/dev validate
-	terraform -chdir=infra/terraform/environments/prod validate
+	terraform -chdir=infra/terraform/aws/environments/local validate
+	terraform -chdir=infra/terraform/aws/environments/dev validate
+	terraform -chdir=infra/terraform/aws/environments/prod validate
+	terraform -chdir=infra/terraform/azure/environments/local validate
+	terraform -chdir=infra/terraform/azure/environments/dev validate
+	terraform -chdir=infra/terraform/azure/environments/prod validate
 
 # =============================================================================
 # Deployment: Local Environment (DevBox EC2 + S3 + Cognito + AppSync)
 # =============================================================================
 
 .PHONY: plan-local deploy-local destroy-local
-plan-local: ## Plan Terraform deployment for Local environment
-	@echo "$(YELLOW)==> Planning Local Environment (Profile: $(AWS_PROFILE))...$(RESET)"
-	AWS_PROFILE=$(AWS_PROFILE) terraform -chdir=infra/terraform/environments/local plan
+plan-local: ## Plan Local environment (Azure AI Speech first, then AWS + .env.dev)
+	@echo "$(YELLOW)==> Planning Azure Local Environment...$(RESET)"
+	terraform -chdir=infra/terraform/azure/environments/local plan
+	@echo "$(YELLOW)==> Planning AWS Local Environment (Profile: $(AWS_PROFILE))...$(RESET)"
+	@AZURE_KEY=$$(terraform -chdir=infra/terraform/azure/environments/local output -raw speech_primary_key 2>/dev/null || true); \
+	AZURE_REGION=$$(terraform -chdir=infra/terraform/azure/environments/local output -raw speech_region 2>/dev/null || true); \
+	AZURE_ENDPOINT=$$(terraform -chdir=infra/terraform/azure/environments/local output -raw speech_endpoint 2>/dev/null || true); \
+	AWS_PROFILE=$(AWS_PROFILE) TF_VAR_azure_speech_key="$$AZURE_KEY" TF_VAR_azure_speech_region="$$AZURE_REGION" TF_VAR_azure_speech_endpoint="$$AZURE_ENDPOINT" terraform -chdir=infra/terraform/aws/environments/local plan
 
-deploy-local: ## Deploy Local environment (DevBox EC2, S3, Cognito, AppSync, auto-generate .env)
-	@echo "$(GREEN)==> Deploying Local Environment (Profile: $(AWS_PROFILE))...$(RESET)"
-	AWS_PROFILE=$(AWS_PROFILE) terraform -chdir=infra/terraform/environments/local apply -auto-approve
+deploy-local: ## Deploy Azure AI Speech first, then deploy AWS Local & write Azure outputs to .env.dev
+	@echo "$(GREEN)==> Deploying Azure Local Environment (Speech + Budget)...$(RESET)"
+	terraform -chdir=infra/terraform/azure/environments/local apply -auto-approve
+	@echo "$(GREEN)==> Deploying AWS Local Environment & writing Azure outputs to .env.dev (Profile: $(AWS_PROFILE))...$(RESET)"
+	@AZURE_KEY=$$(terraform -chdir=infra/terraform/azure/environments/local output -raw speech_primary_key); \
+	AZURE_REGION=$$(terraform -chdir=infra/terraform/azure/environments/local output -raw speech_region); \
+	AZURE_ENDPOINT=$$(terraform -chdir=infra/terraform/azure/environments/local output -raw speech_endpoint); \
+	AWS_PROFILE=$(AWS_PROFILE) TF_VAR_azure_speech_key="$$AZURE_KEY" TF_VAR_azure_speech_region="$$AZURE_REGION" TF_VAR_azure_speech_endpoint="$$AZURE_ENDPOINT" terraform -chdir=infra/terraform/aws/environments/local apply -auto-approve
 	@echo "$(YELLOW)==> Once DevBox PostgreSQL finishes booting (~30s), run: make db-migrate$(RESET)"
 
-destroy-local: ## Destroy Local environment resources
-	@echo "$(RED)==> Destroying Local Environment (Profile: $(AWS_PROFILE))...$(RESET)"
-	AWS_PROFILE=$(AWS_PROFILE) terraform -chdir=infra/terraform/environments/local destroy -auto-approve
+destroy-local: ## Destroy AWS Local first, then Azure Local environment resources
+	@echo "$(RED)==> Destroying AWS Local Environment (Profile: $(AWS_PROFILE))...$(RESET)"
+	AWS_PROFILE=$(AWS_PROFILE) terraform -chdir=infra/terraform/aws/environments/local destroy -auto-approve
+	@echo "$(RED)==> Destroying Azure Local Environment...$(RESET)"
+	terraform -chdir=infra/terraform/azure/environments/local destroy -auto-approve
 
 # =============================================================================
 # Deployment: Dev Environment (Custom VPC, RDS, ElastiCache, ECS Fargate, ALB)
@@ -161,15 +180,15 @@ destroy-local: ## Destroy Local environment resources
 .PHONY: plan-dev deploy-dev destroy-dev
 plan-dev: ## Plan Terraform deployment for Dev environment
 	@echo "$(YELLOW)==> Planning Dev Environment (Profile: $(AWS_PROFILE))...$(RESET)"
-	AWS_PROFILE=$(AWS_PROFILE) terraform -chdir=infra/terraform/environments/dev plan
+	AWS_PROFILE=$(AWS_PROFILE) terraform -chdir=infra/terraform/aws/environments/dev plan
 
 deploy-dev: ## Deploy Dev environment on AWS
 	@echo "$(GREEN)==> Deploying Dev Environment (Profile: $(AWS_PROFILE))...$(RESET)"
-	AWS_PROFILE=$(AWS_PROFILE) terraform -chdir=infra/terraform/environments/dev apply -auto-approve
+	AWS_PROFILE=$(AWS_PROFILE) terraform -chdir=infra/terraform/aws/environments/dev apply -auto-approve
 
 destroy-dev: ## Destroy Dev environment resources
 	@echo "$(RED)==> Destroying Dev Environment (Profile: $(AWS_PROFILE))...$(RESET)"
-	AWS_PROFILE=$(AWS_PROFILE) terraform -chdir=infra/terraform/environments/dev destroy -auto-approve
+	AWS_PROFILE=$(AWS_PROFILE) terraform -chdir=infra/terraform/aws/environments/dev destroy -auto-approve
 
 # =============================================================================
 # Deployment: Prod Environment (Multi-AZ RDS, Autoscaling ECS, WAFv2, CloudWatch)
@@ -178,12 +197,44 @@ destroy-dev: ## Destroy Dev environment resources
 .PHONY: plan-prod deploy-prod destroy-prod
 plan-prod: ## Plan Terraform deployment for Production environment
 	@echo "$(YELLOW)==> Planning Production Environment (Profile: $(AWS_PROFILE))...$(RESET)"
-	AWS_PROFILE=$(AWS_PROFILE) terraform -chdir=infra/terraform/environments/prod plan
+	AWS_PROFILE=$(AWS_PROFILE) terraform -chdir=infra/terraform/aws/environments/prod plan
 
 deploy-prod: ## Deploy Production environment on AWS (interactive confirmation required)
 	@echo "$(GREEN)==> Deploying Production Environment (Profile: $(AWS_PROFILE))...$(RESET)"
-	AWS_PROFILE=$(AWS_PROFILE) terraform -chdir=infra/terraform/environments/prod apply
+	AWS_PROFILE=$(AWS_PROFILE) terraform -chdir=infra/terraform/aws/environments/prod apply
 
 destroy-prod: ## Destroy Production environment resources (interactive confirmation required)
 	@echo "$(RED)==> Destroying Production Environment (Profile: $(AWS_PROFILE))...$(RESET)"
-	AWS_PROFILE=$(AWS_PROFILE) terraform -chdir=infra/terraform/environments/prod destroy
+	AWS_PROFILE=$(AWS_PROFILE) terraform -chdir=infra/terraform/aws/environments/prod destroy
+
+# =============================================================================
+# Deployment: Azure AI Speech (Neural TTS for vi-VN, th-TH, id-ID)
+# =============================================================================
+
+.PHONY: plan-azure-local deploy-azure-local destroy-azure-local plan-azure-dev deploy-azure-dev destroy-azure-dev plan-azure-prod deploy-azure-prod destroy-azure-prod
+plan-azure-local: ## Plan Azure AI Speech deployment for Local environment
+	terraform -chdir=infra/terraform/azure/environments/local plan
+
+deploy-azure-local: ## Deploy Azure AI Speech (F0 Free) for Local environment
+	terraform -chdir=infra/terraform/azure/environments/local apply -auto-approve
+
+destroy-azure-local: ## Destroy Azure AI Speech for Local environment
+	terraform -chdir=infra/terraform/azure/environments/local destroy -auto-approve
+
+plan-azure-dev: ## Plan Azure AI Speech deployment for Dev environment
+	terraform -chdir=infra/terraform/azure/environments/dev plan
+
+deploy-azure-dev: ## Deploy Azure AI Speech (F0 Free) for Dev environment
+	terraform -chdir=infra/terraform/azure/environments/dev apply -auto-approve
+
+destroy-azure-dev: ## Destroy Azure AI Speech for Dev environment
+	terraform -chdir=infra/terraform/azure/environments/dev destroy -auto-approve
+
+plan-azure-prod: ## Plan Azure AI Speech deployment for Production environment
+	terraform -chdir=infra/terraform/azure/environments/prod plan
+
+deploy-azure-prod: ## Deploy Azure AI Speech (S0 Standard) for Production environment
+	terraform -chdir=infra/terraform/azure/environments/prod apply
+
+destroy-azure-prod: ## Destroy Azure AI Speech for Production environment
+	terraform -chdir=infra/terraform/azure/environments/prod destroy

@@ -17,7 +17,7 @@ Infrastructure as Code (IaC) for **Realtime Speech-to-Speech & Speech-to-Text Tr
 ## 2. Directory Structure
 
 ```text
-infra/terraform/
+infra/terraform/aws/
 ├── environments/
 │   ├── local/                     # Local Dev-Connect Environment (Default VPC + DevBox EC2)
 │   │   ├── main.tf
@@ -61,7 +61,7 @@ infra/terraform/
 ### A. Deploy `local` Environment (For Localhost Development)
 
 ```bash
-cd infra/terraform/environments/local
+cd infra/terraform/aws/environments/local
 
 # 1. Initialize
 terraform init
@@ -78,7 +78,7 @@ terraform apply
 ### B. Deploy `dev` Environment (Full AWS Staging)
 
 ```bash
-cd infra/terraform/environments/dev
+cd infra/terraform/aws/environments/dev
 terraform init
 terraform plan
 terraform apply
@@ -87,7 +87,7 @@ terraform apply
 ### C. Deploy `prod` Environment (Production AWS)
 
 ```bash
-cd infra/terraform/environments/prod
+cd infra/terraform/aws/environments/prod
 terraform init
 terraform plan
 terraform apply
@@ -102,7 +102,7 @@ terraform apply
 terraform fmt -check -recursive infra/terraform
 
 # Validate each environment
-cd infra/terraform/environments/local && terraform validate
+cd infra/terraform/aws/environments/local && terraform validate
 cd ../dev && terraform validate
 cd ../prod && terraform validate
 ```

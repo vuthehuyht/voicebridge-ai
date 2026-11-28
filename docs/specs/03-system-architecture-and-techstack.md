@@ -269,7 +269,9 @@ Cơ sở dữ liệu chính của hệ thống là **PostgreSQL 16**, kết nố
     - **`aioboto3` / `aiobotocore`**: Gọi song song (`asyncio.gather`) tới Amazon Cognito, Amazon Translate, Amazon Polly, Amazon Bedrock và S3 mà không chặn Event Loop.
     - **`redis.asyncio`**: Đọc/ghi Redis Stream Ring Buffer (`XADD`/`XRANGE`), Rate-limit & Token Blocklist với độ trễ `< 1ms`.
 - **Infrastructure as Code (IaC) & CI/CD**:
-  - **Terraform (`infra/terraform/`)** đa môi trường (`local`, `dev`, `prod`) với các module tái sử dụng (`vpc`, `alb`, `ecr`, `ecs`, `rds`, `elasticache`, `cognito`, `appsync`, `s3_cloudfront`, `iam`, `security`, `waf`, `dev_box_ec2`).
+  - **Terraform (`infra/terraform/`)** tách riêng theo cloud provider (`aws/` và `azure/`), đa môi trường (`local`, `dev`, `prod`):
+    - **`infra/terraform/aws/`**: Các module tái sử dụng (`vpc`, `alb`, `ecr`, `ecs`, `rds`, `elasticache`, `cognito`, `appsync`, `s3_cloudfront`, `iam`, `security`, `waf`, `dev_box_ec2`).
+    - **`infra/terraform/azure/`**: Module `speech` (`azurerm_resource_group` + `azurerm_cognitive_account` kind `SpeechServices` tại `southeastasia`, `F0` cho `local`/`dev` và `S0` cho `prod`).
   - **GitHub Actions CI/CD** (`.github/workflows/backend-ci.yml`, `frontend-ci.yml`, `infra-ci.yml`, `pr-check.yml`): Tự động chạy Lint/Typecheck/Test/Terraform Validate trên mỗi PR; giai đoạn CD (AWS OIDC -> Push ECR -> ECS Rolling Deployment) thuộc `EP01-S4`.
 
 ### 4.2. Dịch vụ Đám mây AWS (AWS Services Mapping)
@@ -346,7 +348,7 @@ Pipeline được tách thành các workflow chuyên biệt theo **Path Filterin
 1. **Giai đoạn 1 — Kiểm tra Chất lượng Code & Unit Test (Đã triển khai trên mọi Pull Request và Push)**:
    - **`frontend-ci.yml`** (`apps/web/**`): `pnpm lint` (ESLint) + `pnpm typecheck` (`tsc --noEmit`) + `pnpm test:run` (Vitest) + `pnpm build`.
    - **`backend-ci.yml`** (`apps/backend/**`): `uv run ruff check .` (Lint) + `uv run mypy app` (Typecheck) + `uv run pytest -v` (Unit & Async Integration Tests với `fakeredis` + SQLite/PostgreSQL async + mock AWS clients).
-   - **`infra-ci.yml`** (`infra/terraform/**`): `terraform fmt -check -recursive` + `terraform validate` cho cả 3 môi trường (`local`, `dev`, `prod`).
+   - **`infra-ci.yml`** (`infra/terraform/**`): `terraform fmt -check -recursive` + `terraform validate` cho cả 6 stacks (`aws/{local,dev,prod}` và `azure/{local,dev,prod}`).
    - **`pr-check.yml`**: Kiểm tra tiêu chuẩn PR/Commit.
 
 2. **Giai đoạn 2 — Build Docker Image & Push lên Amazon ECR (Planned trong `EP01-S4` — Khi merge vào `staging` hoặc `main`)**:
