@@ -307,7 +307,8 @@ class StripeClient:
     ) -> StripeSetupIntent:
         form: dict[str, str] = {
             "customer": customer_id,
-            "payment_method_types[0]": "card",
+            "automatic_payment_methods[enabled]": "true",
+            "automatic_payment_methods[allow_redirects]": "never",
             "usage": "off_session",
         }
         for key, value in metadata.items():
@@ -587,7 +588,9 @@ def get_stripe_client() -> StripeClientProtocol:
     global _stripe_client
     if _stripe_client is None:
         settings = get_settings()
-        if settings.app.is_local or not settings.stripe.is_live_configured:
+        # Allow live Stripe Sandbox calls in ENV=local when STRIPE_SECRET_KEY is configured,
+        # while keeping ENV=test 100% offline.
+        if settings.env == "test" or not settings.stripe.is_live_configured:
             _stripe_client = MockStripeClient()
         else:
             assert settings.stripe.secret_key is not None

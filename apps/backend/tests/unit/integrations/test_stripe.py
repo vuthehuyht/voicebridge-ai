@@ -126,6 +126,18 @@ async def test_live_stripe_client_handles_success_4xx_5xx_and_transport_errors()
     def _handler(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/v1/customers":
             return httpx.Response(200, json={"id": "cus_live_123"})
+        if request.url.path == "/v1/setup_intents":
+            body = request.content.decode("utf-8")
+            assert "payment_method_types" not in body
+            assert "automatic_payment_methods%5Benabled%5D=true" in body
+            return httpx.Response(
+                200,
+                json={
+                    "id": "seti_live_1",
+                    "client_secret": "seti_live_1_secret_abc",
+                    "status": "requires_payment_method",
+                },
+            )
         if request.url.path == "/v1/payment_methods/pm_live_1":
             return httpx.Response(
                 200,
@@ -151,6 +163,10 @@ async def test_live_stripe_client_handles_success_4xx_5xx_and_transport_errors()
         cid = await client.create_customer(email="a@b.com", name="A", host_id="h1")
         assert cid == "cus_live_123"
 
+        si = await client.create_setup_intent(customer_id=cid, metadata={"host_id": "h1"})
+        assert si.id == "seti_live_1"
+        assert si.client_secret == "seti_live_1_secret_abc"
+
         pm = await client.retrieve_payment_method("pm_live_1")
         assert pm.customer_id == "cus_live_123"
         assert pm.last4 == "4242"
@@ -167,3 +183,41 @@ async def test_live_stripe_client_handles_success_4xx_5xx_and_transport_errors()
             await client.detach_payment_method("pm_network_fail")
     finally:
         await client.aclose()
+
+
+async def test_get_stripe_client_selects_live_sandbox_in_local_when_configured(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.core.config import Settings
+    from app.integrations import stripe as stripe_mod
+
+    stripe_mod.reset_stripe_client()
+    try:
+        # ENV=local without key -> MockStripeClient
+        monkeypatch.setattr(
+            stripe_mod,
+            "get_settings",
+            lambda: Settings(env="local", stripe_secret_key=None),
+        )
+        assert isinstance(stripe_mod.get_stripe_client(), MockStripeClient)
+        stripe_mod.reset_stripe_client()
+
+        # ENV=local with sandbox key -> live StripeClient
+        monkeypatch.setattr(
+            stripe_mod,
+            "get_settings",
+            lambda: Settings(env="local", stripe_secret_key="sk_test_sandbox_123"),
+        )
+        live_client = stripe_mod.get_stripe_client()
+        assert isinstance(live_client, StripeClient)
+        await stripe_mod.close_stripe_client()
+
+        # ENV=test with key -> still MockStripeClient to keep pytest offline
+        monkeypatch.setattr(
+            stripe_mod,
+            "get_settings",
+            lambda: Settings(env="test", stripe_secret_key="sk_test_sandbox_123"),
+        )
+        assert isinstance(stripe_mod.get_stripe_client(), MockStripeClient)
+    finally:
+        await stripe_mod.close_stripe_client()

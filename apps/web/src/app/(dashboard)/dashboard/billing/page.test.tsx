@@ -9,6 +9,30 @@ vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: vi.fn(), replace: vi.fn() }),
 }));
 
+vi.mock("@/components/billing/stripe-card-modal", () => ({
+  StripeCardModal: ({
+    isOpen,
+    clientSecret,
+    onClose,
+    onConfirmed,
+  }: {
+    isOpen: boolean;
+    clientSecret: string | null;
+    onClose: () => void;
+    onConfirmed: (pmId: string) => Promise<void> | void;
+  }) =>
+    isOpen ? (
+      <div role="dialog" aria-label="Stripe Card Modal" data-client-secret={clientSecret}>
+        <button type="button" onClick={() => void onConfirmed("pm_live_visa_4242")}>
+          Xác nhận thẻ Stripe Test
+        </button>
+        <button type="button" onClick={onClose}>
+          Đóng modal thẻ
+        </button>
+      </div>
+    ) : null,
+}));
+
 const PRO_ENTITLEMENTS = {
   ...DEFAULT_FREE_ENTITLEMENTS,
   allowedRoomModes: ["1_ON_1", "BROADCAST"] as ("1_ON_1" | "BROADCAST")[],
@@ -124,7 +148,12 @@ function mockBillingFetches(options?: MockBillingOptions) {
             pastDueSince,
             cancelAtPeriodEnd,
             scheduledPlanCode: cancelAtPeriodEnd ? "FREE" : null,
-            entitlements: planCode === "FREE" ? DEFAULT_FREE_ENTITLEMENTS : PRO_ENTITLEMENTS,
+            entitlements:
+              planCode === "FREE"
+                ? DEFAULT_FREE_ENTITLEMENTS
+                : planCode === "BUSINESS"
+                  ? { ...PRO_ENTITLEMENTS, allowAutoTopup: true, allowVatInvoice: true }
+                  : PRO_ENTITLEMENTS,
           }),
           { status: 200, headers: { "Content-Type": "application/json" } }
         )
@@ -530,5 +559,57 @@ describe("Billing Page (/dashboard/billing)", () => {
     expect(within(modal).getByText(/Q4 Townhall/i)).toBeInTheDocument();
     expect(within(modal).getByText("200 / 100")).toBeInTheDocument();
     expect(within(modal).getByRole("button", { name: /xuất csv/i })).toBeInTheDocument();
+  });
+
+  it("opens Stripe Elements modal for live SetupIntent and confirms saved card for BUSINESS host", async () => {
+    const baseSpy = mockBillingFetches({ planCode: "BUSINESS" });
+    const baseImpl = baseSpy.getMockImplementation();
+    baseSpy.mockImplementation((input, init) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/wallets/me/payment-methods/setup-intent")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              setupIntentId: "seti_live_123",
+              clientSecret: "seti_live_123_secret_xyz",
+              customerId: "cus_live_123",
+            }),
+            { status: 201, headers: { "Content-Type": "application/json" } }
+          )
+        );
+      }
+      if (url.endsWith("/api/v1/wallets/me/payment-methods/confirm")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              id: "pm_live_visa_4242",
+              brand: "visa",
+              last4: "4242",
+              expMonth: 12,
+              expYear: 2030,
+              isDefault: true,
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          )
+        );
+      }
+      return baseImpl ? baseImpl(input, init) : Promise.reject(new Error(`Unexpected ${url}`));
+    });
+
+    render(<BillingPage />);
+    expect(await screen.findByTestId("current-plan-code")).toHaveTextContent(
+      "Business (BUSINESS)"
+    );
+
+    fireEvent.click(screen.getByRole("tab", { name: /mua thêm credit/i }));
+    const addCardButton = await screen.findByRole("button", { name: /liên kết thẻ stripe/i });
+    fireEvent.click(addCardButton);
+
+    const cardDialog = await screen.findByRole("dialog", { name: "Stripe Card Modal" });
+    expect(cardDialog).toHaveAttribute("data-client-secret", "seti_live_123_secret_xyz");
+
+    fireEvent.click(within(cardDialog).getByRole("button", { name: "Xác nhận thẻ Stripe Test" }));
+
+    expect(await screen.findByRole("status")).toHaveTextContent(/VISA •••• 4242/i);
   });
 });
