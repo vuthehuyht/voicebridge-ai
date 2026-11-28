@@ -178,3 +178,30 @@ export function cancelMySubscription(): Promise<SubscriptionDetail> {
     auth: true,
   });
 }
+
+export interface SubscriptionCheckoutResponse {
+  sessionId: string;
+  checkoutUrl: string;
+  transactionId: string;
+  provider: string;
+  amountUsd: string;
+  creditsGranted: string;
+  bonusCredits: string;
+}
+
+/** Create a Stripe Checkout Session to subscribe/upgrade to a fixed monthly plan. */
+export function createSubscriptionCheckout(
+  planCode: string,
+  options?: { successUrl?: string; cancelUrl?: string }
+): Promise<SubscriptionCheckoutResponse> {
+  return apiRequest<SubscriptionCheckoutResponse>("/api/v1/subscriptions/checkout", {
+    method: "POST",
+    auth: true,
+    body: JSON.stringify({
+      planCode,
+      provider: "STRIPE",
+      ...(options?.successUrl ? { successUrl: options.successUrl } : {}),
+      ...(options?.cancelUrl ? { cancelUrl: options.cancelUrl } : {}),
+    }),
+  });
+}

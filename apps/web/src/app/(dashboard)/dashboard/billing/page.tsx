@@ -7,10 +7,19 @@ import {
   ArrowLeft,
   Check,
   Coins,
+  CreditCard,
   Crown,
+  Download,
+  Gift,
+  History,
   Loader2,
+  Lock,
+  ReceiptText,
   RefreshCw,
+  ShieldCheck,
   Sparkles,
+  Trash2,
+  X,
 } from "lucide-react";
 import { ApiError } from "@/lib/api-client";
 import {
@@ -20,6 +29,7 @@ import {
   type PlanItem,
   type SubscriptionDetail,
   cancelMySubscription,
+  createSubscriptionCheckout,
   getMySubscription,
   listCreditPacks,
   listPlans,
@@ -30,9 +40,29 @@ import {
   summarizePlanFeatures,
 } from "@/lib/plan-display";
 import { type UserMe, getMe } from "@/lib/user-api";
+import {
+  type PaymentMethodItem,
+  type SessionBreakdownResponse,
+  type TopupTransactionItem,
+  type UsageHistoryItem,
+  type WalletDetail,
+  confirmPaymentMethod,
+  createPaymentMethodSetupIntent,
+  createWalletTopupCheckout,
+  deletePaymentMethod,
+  downloadTransactionReceipt,
+  getMyWallet,
+  getSessionBreakdown,
+  listPaymentMethods,
+  listTopupHistory,
+  listUsageHistory,
+  redeemPromoCode,
+  updateAutoTopup,
+  updateWalletSettings,
+} from "@/lib/wallet-api";
 import { cn, formatCredits, parseDecimalNumber } from "@/lib/utils";
 
-type BillingTab = "plans" | "packs";
+type BillingTab = "plans" | "packs" | "topup-history" | "usage-history";
 
 function formatDate(iso?: string | null): string | null {
   if (!iso) {
@@ -49,11 +79,43 @@ function formatDate(iso?: string | null): string | null {
   });
 }
 
+function formatDateTime(iso?: string | null): string {
+  if (!iso) {
+    return "—";
+  }
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) {
+    return "—";
+  }
+  return date.toLocaleString("vi-VN", {
+    day: "2-digit",
+    month: "2-digit",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+function isSafeStripeCheckoutUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol === "https:" && parsed.hostname === "checkout.stripe.com") {
+      return true;
+    }
+    if (typeof window !== "undefined" && parsed.origin === window.location.origin) {
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
 function getStatusBadgeClass(status: string): string {
-  if (status === SUBSCRIPTION_STATUS.PAST_DUE) {
+  if (status === SUBSCRIPTION_STATUS.PAST_DUE || status === "PENDING") {
     return "bg-amber-100 text-amber-800";
   }
-  if (status === SUBSCRIPTION_STATUS.CANCELLED) {
+  if (status === SUBSCRIPTION_STATUS.CANCELLED || status === "FAILED") {
     return "bg-destructive/10 text-destructive";
   }
   return "bg-emerald-50 text-emerald-700";
@@ -65,6 +127,7 @@ export default function BillingPage() {
   const [subscription, setSubscription] = useState<SubscriptionDetail | null>(null);
   const [creditPacks, setCreditPacks] = useState<CreditPackListResponse | null>(null);
   const [me, setMe] = useState<UserMe | null>(null);
+  const [walletDetail, setWalletDetail] = useState<WalletDetail | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
@@ -72,6 +135,36 @@ export default function BillingPage() {
   const [isCancelling, setIsCancelling] = useState(false);
   const [cancelError, setCancelError] = useState<string | null>(null);
   const [reloadNonce, setReloadNonce] = useState(0);
+
+  // Stripe Checkout action state
+  const [checkoutTarget, setCheckoutTarget] = useState<string | null>(null);
+
+  // Promo redemption state
+  const [promoCodeInput, setPromoCodeInput] = useState("");
+  const [isRedeemingPromo, setIsRedeemingPromo] = useState(false);
+
+  // Wallet settings & Auto Top-up / Saved Cards state
+  const [isSavingSettings, setIsSavingSettings] = useState(false);
+  const [paymentMethods, setPaymentMethods] = useState<PaymentMethodItem[]>([]);
+  const [isLoadingCards, setIsLoadingCards] = useState(false);
+  const [isCardActionBusy, setIsCardActionBusy] = useState(false);
+  const [autoTopupThreshold, setAutoTopupThreshold] = useState("500");
+  const [autoTopupPack, setAutoTopupPack] = useState("PACK_S");
+  const [isSavingAutoTopup, setIsSavingAutoTopup] = useState(false);
+
+  // History tabs state
+  const [topupItems, setTopupItems] = useState<TopupTransactionItem[]>([]);
+  const [topupFilterType, setTopupFilterType] = useState<string>("");
+  const [isLoadingTopupHistory, setIsLoadingTopupHistory] = useState(false);
+  const [downloadingReceiptId, setDownloadingReceiptId] = useState<string | null>(null);
+
+  const [usageItems, setUsageItems] = useState<UsageHistoryItem[]>([]);
+  const [usageFilterEvent, setUsageFilterEvent] = useState<string>("");
+  const [isLoadingUsageHistory, setIsLoadingUsageHistory] = useState(false);
+
+  // Session breakdown modal state
+  const [breakdownData, setBreakdownData] = useState<SessionBreakdownResponse | null>(null);
+  const [isLoadingBreakdown, setIsLoadingBreakdown] = useState(false);
 
   const cancelTriggerRef = useRef<HTMLButtonElement | null>(null);
   const keepPlanButtonRef = useRef<HTMLButtonElement | null>(null);
@@ -86,6 +179,22 @@ export default function BillingPage() {
     cancelTriggerRef.current?.focus();
   }, []);
 
+  // Read Stripe redirect query param (?checkout=success|cancel) once on mount.
+  useEffect(() => {
+    if (typeof window === "undefined") {
+      return;
+    }
+    const params = new URLSearchParams(window.location.search);
+    const checkoutState = params.get("checkout");
+    if (checkoutState === "success") {
+      setStatusMessage(
+        "Thanh toán Stripe đã được ghi nhận. Số dư ví và quyền lợi gói của bạn đang được đồng bộ."
+      );
+    } else if (checkoutState === "cancel") {
+      setStatusMessage("Bạn đã hủy phiên thanh toán Stripe. Không có khoản phí nào bị trừ.");
+    }
+  }, []);
+
   useEffect(() => {
     let cancelled = false;
 
@@ -93,11 +202,12 @@ export default function BillingPage() {
       setIsLoading(true);
       setErrorMessage(null);
 
-      const [plansRes, subRes, packsRes, meRes] = await Promise.allSettled([
+      const [plansRes, subRes, packsRes, meRes, walletRes] = await Promise.allSettled([
         listPlans(),
         getMySubscription(),
         listCreditPacks(),
         getMe(),
+        getMyWallet(),
       ]);
 
       if (cancelled) {
@@ -137,6 +247,20 @@ export default function BillingPage() {
         errors.push(meRes.reason);
       }
 
+      if (walletRes.status === "fulfilled") {
+        setWalletDetail(walletRes.value);
+        if (walletRes.value.autoTopupThresholdCredits) {
+          setAutoTopupThreshold(
+            String(parseDecimalNumber(walletRes.value.autoTopupThresholdCredits, 500))
+          );
+        }
+        if (walletRes.value.autoTopupPackCode) {
+          setAutoTopupPack(walletRes.value.autoTopupPackCode);
+        }
+      } else {
+        setWalletDetail(null);
+      }
+
       if (errors.length > 0) {
         const firstApiError = errors.find((err): err is ApiError => err instanceof ApiError);
         setErrorMessage(
@@ -154,6 +278,116 @@ export default function BillingPage() {
       cancelled = true;
     };
   }, [reloadNonce]);
+
+  // Load saved payment cards when BUSINESS+ host opens the Packs & Wallet tab.
+  useEffect(() => {
+    if (activeTab !== "packs" || !subscription?.entitlements.allowAutoTopup) {
+      return;
+    }
+    let cancelled = false;
+    const loadCards = async () => {
+      setIsLoadingCards(true);
+      try {
+        const res = await listPaymentMethods();
+        if (!cancelled) {
+          setPaymentMethods(res.items);
+        }
+      } catch {
+        // Non-fatal: host may not have saved any cards yet.
+      } finally {
+        if (!cancelled) {
+          setIsLoadingCards(false);
+        }
+      }
+    };
+    void loadCards();
+    return () => {
+      cancelled = true;
+    };
+  }, [activeTab, subscription?.entitlements.allowAutoTopup]);
+
+  // Load Top-up history on tab visit or filter change.
+  useEffect(() => {
+    if (activeTab !== "topup-history") {
+      return;
+    }
+    let cancelled = false;
+    const fetchHistory = async () => {
+      setIsLoadingTopupHistory(true);
+      try {
+        const res = await listTopupHistory({
+          type: topupFilterType || undefined,
+          page: 1,
+          limit: 25,
+        });
+        if (!cancelled) {
+          setTopupItems(res.items);
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setErrorMessage(
+            err instanceof ApiError ? err.message : "Không thể tải lịch sử nạp tiền."
+          );
+        }
+      } finally {
+        if (!cancelled) {
+          setIsLoadingTopupHistory(false);
+        }
+      }
+    };
+    void fetchHistory();
+    return () => {
+      cancelled = true;
+    };
+  }, [activeTab, topupFilterType, reloadNonce]);
+
+  // Load Usage history on tab visit or filter change.
+  useEffect(() => {
+    if (activeTab !== "usage-history") {
+      return;
+    }
+    let cancelled = false;
+    const fetchUsage = async () => {
+      setIsLoadingUsageHistory(true);
+      try {
+        const res = await listUsageHistory({
+          eventType: usageFilterEvent || undefined,
+          page: 1,
+          limit: 25,
+        });
+        if (!cancelled) {
+          setUsageItems(res.items);
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setErrorMessage(
+            err instanceof ApiError ? err.message : "Không thể tải lịch sử sử dụng Credit."
+          );
+        }
+      } finally {
+        if (!cancelled) {
+          setIsLoadingUsageHistory(false);
+        }
+      }
+    };
+    void fetchUsage();
+    return () => {
+      cancelled = true;
+    };
+  }, [activeTab, usageFilterEvent, reloadNonce]);
+
+  useEffect(() => {
+    if (!breakdownData) {
+      return;
+    }
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setBreakdownData(null);
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [breakdownData]);
 
   useEffect(() => {
     if (!isCancelModalOpen) {
@@ -193,6 +427,226 @@ export default function BillingPage() {
     }
   };
 
+  const handlePlanCheckout = async (plan: PlanItem) => {
+    setCheckoutTarget(plan.code);
+    setErrorMessage(null);
+    setStatusMessage(null);
+    try {
+      const session = await createSubscriptionCheckout(plan.code);
+      setStatusMessage(
+        `Đã khởi tạo phiên thanh toán Stripe cho gói ${plan.name} ($${parseDecimalNumber(plan.priceUsd)}/tháng).`
+      );
+      if (typeof window !== "undefined" && isSafeStripeCheckoutUrl(session.checkoutUrl)) {
+        window.location.assign(session.checkoutUrl);
+      }
+    } catch (error) {
+      setErrorMessage(
+        error instanceof ApiError
+          ? error.message
+          : "Không thể khởi tạo phiên thanh toán Stripe. Vui lòng thử lại."
+      );
+    } finally {
+      setCheckoutTarget(null);
+    }
+  };
+
+  const handlePackCheckout = async (packCode: string, packName: string) => {
+    setCheckoutTarget(packCode);
+    setErrorMessage(null);
+    setStatusMessage(null);
+    try {
+      const session = await createWalletTopupCheckout(packCode);
+      setStatusMessage(
+        `Đã khởi tạo phiên thanh toán Stripe cho ${packName} (+${formatCredits(parseDecimalNumber(session.creditsGranted))}).`
+      );
+      if (typeof window !== "undefined" && isSafeStripeCheckoutUrl(session.checkoutUrl)) {
+        window.location.assign(session.checkoutUrl);
+      }
+    } catch (error) {
+      setErrorMessage(
+        error instanceof ApiError
+          ? error.message
+          : "Không thể tạo lệnh nạp Credit qua Stripe. Vui lòng thử lại."
+      );
+    } finally {
+      setCheckoutTarget(null);
+    }
+  };
+
+  const handleRedeemPromo = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = promoCodeInput.trim();
+    if (!trimmed) {
+      return;
+    }
+    setIsRedeemingPromo(true);
+    setErrorMessage(null);
+    setStatusMessage(null);
+    try {
+      const result = await redeemPromoCode(trimmed);
+      setWalletDetail(result.wallet);
+      setPromoCodeInput("");
+      setStatusMessage(
+        `Áp dụng mã ${result.code} thành công! Đã cộng ${formatCredits(parseDecimalNumber(result.creditsGranted))} vào ngăn Khuyến mãi.`
+      );
+    } catch (error) {
+      setErrorMessage(
+        error instanceof ApiError
+          ? error.message
+          : "Mã khuyến mãi không hợp lệ hoặc đã được sử dụng."
+      );
+    } finally {
+      setIsRedeemingPromo(false);
+    }
+  };
+
+  const handleToggleAutoDegrade = async () => {
+    if (!walletDetail) {
+      return;
+    }
+    setIsSavingSettings(true);
+    setErrorMessage(null);
+    setStatusMessage(null);
+    try {
+      const updated = await updateWalletSettings(!walletDetail.autoDegradeTts);
+      setWalletDetail(updated);
+      setStatusMessage(
+        updated.autoDegradeTts
+          ? "Đã bật tự động hạ cấp TTS sang Text-only khi ví còn dưới 1 phút."
+          : "Đã tắt tự động hạ cấp TTS."
+      );
+    } catch (error) {
+      setErrorMessage(
+        error instanceof ApiError
+          ? error.message
+          : "Không thể cập nhật cài đặt bảo vệ ví lúc này."
+      );
+    } finally {
+      setIsSavingSettings(false);
+    }
+  };
+
+  const handleAddStripeCard = async () => {
+    setIsCardActionBusy(true);
+    setErrorMessage(null);
+    setStatusMessage(null);
+    try {
+      const intent = await createPaymentMethodSetupIntent();
+      // Only auto-confirm a synthetic pm_mock_* handle when running against offline MockStripeClient.
+      if (!intent.setupIntentId.startsWith("seti_mock_")) {
+        setErrorMessage(
+          "SetupIntent đã được tạo trên Stripe Live/Test. Vui lòng hoàn tất nhập thẻ qua Stripe Elements."
+        );
+        return;
+      }
+      const mockPmId = `pm_mock_${intent.setupIntentId.slice(-8)}`;
+      const saved = await confirmPaymentMethod(mockPmId);
+      setPaymentMethods((prev) => [
+        saved,
+        ...prev.filter((item) => item.id !== saved.id).map((item) => ({ ...item, isDefault: false })),
+      ]);
+      const refreshedWallet = await getMyWallet();
+      setWalletDetail(refreshedWallet);
+      setStatusMessage(
+        `Đã lưu thẻ ${saved.brand.toUpperCase()} •••• ${saved.last4} làm phương thức mặc định.`
+      );
+    } catch (error) {
+      setErrorMessage(
+        error instanceof ApiError ? error.message : "Không thể liên kết thẻ Stripe lúc này."
+      );
+    } finally {
+      setIsCardActionBusy(false);
+    }
+  };
+
+  const handleDeleteCard = async (pmId: string) => {
+    setIsCardActionBusy(true);
+    setErrorMessage(null);
+    setStatusMessage(null);
+    try {
+      await deletePaymentMethod(pmId);
+      setPaymentMethods((prev) => prev.filter((item) => item.id !== pmId));
+      const refreshedWallet = await getMyWallet();
+      setWalletDetail(refreshedWallet);
+      setStatusMessage("Đã xóa thẻ thanh toán. Nếu là thẻ mặc định, Auto Top-up đã được tắt.");
+    } catch (error) {
+      setErrorMessage(
+        error instanceof ApiError ? error.message : "Không thể xóa thẻ thanh toán."
+      );
+    } finally {
+      setIsCardActionBusy(false);
+    }
+  };
+
+  const handleSaveAutoTopup = async (nextEnabled: boolean) => {
+    const parsedThreshold = Number(autoTopupThreshold);
+    if (nextEnabled && (!Number.isFinite(parsedThreshold) || parsedThreshold < 100)) {
+      setErrorMessage("Ngưỡng kích hoạt Auto Top-up phải từ 100 Cr trở lên.");
+      return;
+    }
+    setIsSavingAutoTopup(true);
+    setErrorMessage(null);
+    setStatusMessage(null);
+    try {
+      const updated = await updateAutoTopup({
+        enabled: nextEnabled,
+        thresholdCredits: Number.isFinite(parsedThreshold)
+          ? parsedThreshold.toFixed(2)
+          : "500.00",
+        packCode: autoTopupPack,
+      });
+      setWalletDetail(updated);
+      setStatusMessage(
+        updated.autoTopupEnabled
+          ? `Đã bật Auto Top-up (${updated.autoTopupPackCode}) khi ví dưới ${formatCredits(parseDecimalNumber(updated.autoTopupThresholdCredits))}.`
+          : "Đã tắt Auto Top-up."
+      );
+    } catch (error) {
+      setErrorMessage(
+        error instanceof ApiError ? error.message : "Không thể cập nhật cấu hình Auto Top-up."
+      );
+    } finally {
+      setIsSavingAutoTopup(false);
+    }
+  };
+
+  const handleDownloadReceipt = async (tx: TopupTransactionItem, vat = false) => {
+    setDownloadingReceiptId(tx.id);
+    setErrorMessage(null);
+    try {
+      const blob = await downloadTransactionReceipt(tx.id, { vat });
+      const blobUrl = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      anchor.href = blobUrl;
+      anchor.download = `receipt-${tx.transactionId}.pdf`;
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      URL.revokeObjectURL(blobUrl);
+    } catch (error) {
+      setErrorMessage(
+        error instanceof ApiError ? error.message : "Không thể tải biên lai PDF."
+      );
+    } finally {
+      setDownloadingReceiptId(null);
+    }
+  };
+
+  const handleOpenBreakdown = async (roomId: string) => {
+    setIsLoadingBreakdown(true);
+    setErrorMessage(null);
+    try {
+      const data = await getSessionBreakdown(roomId);
+      setBreakdownData(data);
+    } catch (error) {
+      setErrorMessage(
+        error instanceof ApiError ? error.message : "Không thể tải bảng kê đối soát phiên dịch."
+      );
+    } finally {
+      setIsLoadingBreakdown(false);
+    }
+  };
+
   if (isLoading) {
     return (
       <div className="flex min-h-[320px] items-center justify-center">
@@ -204,8 +658,11 @@ export default function BillingPage() {
     );
   }
 
-  const wallet = me?.wallet ?? null;
-  const totalCredits = parseDecimalNumber(wallet?.totalCredits ?? wallet?.balance, 0);
+  const wallet = walletDetail ?? me?.wallet ?? null;
+  const totalCredits = parseDecimalNumber(
+    wallet && "totalCredits" in wallet ? wallet.totalCredits : wallet?.balance,
+    0
+  );
   const promoCredits = parseDecimalNumber(wallet?.promoCredits, 0);
   const planCredits = parseDecimalNumber(wallet?.planCredits, 0);
   const topupCredits = parseDecimalNumber(wallet?.topupCredits, 0);
@@ -213,6 +670,10 @@ export default function BillingPage() {
   const planExpiryFormatted = formatDate(wallet?.planCreditsExpiresAt);
   const periodEndFormatted = formatDate(subscription?.currentPeriodEnd);
   const pastDueSinceFormatted = formatDate(subscription?.pastDueSince);
+
+  const allowAutoDegradeTts = Boolean(subscription?.entitlements.allowAutoDegradeTts);
+  const allowAutoTopup = Boolean(subscription?.entitlements.allowAutoTopup);
+  const allowVatInvoice = Boolean(subscription?.entitlements.allowVatInvoice);
 
   const currentPlanSortOrder =
     plans.find((p) => p.code === subscription?.planCode)?.sortOrder ?? 0;
@@ -226,7 +687,7 @@ export default function BillingPage() {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+      <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
         <div>
           <Link
             href="/dashboard"
@@ -239,14 +700,14 @@ export default function BillingPage() {
             Gói dịch vụ &amp; Ví Credit
           </h1>
           <p className="mt-1 text-sm text-muted-foreground">
-            Quản lý gói Subscription hiện tại, số dư 3 ngăn Credit và các gói nạp lẻ cố định.
+            Quản lý gói Subscription, nạp thêm Credit qua Stripe, mã khuyến mãi và lịch sử đối soát.
           </p>
         </div>
 
         <div
           role="tablist"
           aria-label="Mục thanh toán và ví Credit"
-          className="inline-flex rounded-xl border border-border bg-card p-1 shadow-sm"
+          className="inline-flex flex-wrap rounded-xl border border-border bg-card p-1 shadow-sm"
         >
           <button
             type="button"
@@ -254,7 +715,7 @@ export default function BillingPage() {
             aria-selected={activeTab === "plans"}
             onClick={() => setActiveTab("plans")}
             className={cn(
-              "inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold transition-all",
+              "inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold transition-all",
               activeTab === "plans"
                 ? "bg-indigo-600 text-white shadow-sm"
                 : "text-muted-foreground hover:text-foreground"
@@ -269,7 +730,7 @@ export default function BillingPage() {
             aria-selected={activeTab === "packs"}
             onClick={() => setActiveTab("packs")}
             className={cn(
-              "inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold transition-all",
+              "inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold transition-all",
               activeTab === "packs"
                 ? "bg-indigo-600 text-white shadow-sm"
                 : "text-muted-foreground hover:text-foreground"
@@ -277,6 +738,36 @@ export default function BillingPage() {
           >
             <Coins className="h-3.5 w-3.5" />
             <span>Mua thêm Credit</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === "topup-history"}
+            onClick={() => setActiveTab("topup-history")}
+            className={cn(
+              "inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold transition-all",
+              activeTab === "topup-history"
+                ? "bg-indigo-600 text-white shadow-sm"
+                : "text-muted-foreground hover:text-foreground"
+            )}
+          >
+            <ReceiptText className="h-3.5 w-3.5" />
+            <span>Lịch sử nạp tiền</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === "usage-history"}
+            onClick={() => setActiveTab("usage-history")}
+            className={cn(
+              "inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold transition-all",
+              activeTab === "usage-history"
+                ? "bg-indigo-600 text-white shadow-sm"
+                : "text-muted-foreground hover:text-foreground"
+            )}
+          >
+            <History className="h-3.5 w-3.5" />
+            <span>Lịch sử sử dụng</span>
           </button>
         </div>
       </div>
@@ -314,7 +805,9 @@ export default function BillingPage() {
         >
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
           <div>
-            <p className="font-bold">Gia hạn thẻ thất bại — Đang trong 3 ngày ân hạn (Grace Period)</p>
+            <p className="font-bold">
+              Gia hạn thẻ thất bại — Đang trong 3 ngày ân hạn (Grace Period)
+            </p>
             <p className="mt-0.5 text-amber-800">
               Quyền lợi gói {subscription.planName} vẫn đang hoạt động. Vui lòng cập nhật phương
               thức thanh toán{" "}
@@ -327,9 +820,9 @@ export default function BillingPage() {
         </div>
       )}
 
-      {activeTab === "plans" ? (
+      {/* TAB 1: PLANS */}
+      {activeTab === "plans" && (
         <div className="space-y-6">
-          {/* Current Subscription Card */}
           {subscription && (
             <section className="rounded-2xl border border-border bg-card p-6 shadow-sm">
               <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
@@ -391,7 +884,6 @@ export default function BillingPage() {
             </section>
           )}
 
-          {/* 4 Fixed Plans Grid */}
           {plans.length > 0 && (
             <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-4">
               {plans.map((plan) => {
@@ -404,6 +896,7 @@ export default function BillingPage() {
                   plan.code !== PLAN_CODE.FREE &&
                   currentPlanSortOrder > 0 &&
                   plan.sortOrder < currentPlanSortOrder;
+                const isBusy = checkoutTarget === plan.code;
 
                 const ctaLabel = isCurrent
                   ? "Gói hiện tại"
@@ -460,17 +953,10 @@ export default function BillingPage() {
 
                     <button
                       type="button"
-                      disabled={isCurrent || plan.code === PLAN_CODE.FREE}
-                      onClick={() => {
-                        setErrorMessage(null);
-                        setStatusMessage(
-                          isDowngrade
-                            ? `Chuyển xuống gói ${plan.name} ($${priceNum}/tháng) qua Stripe & VietQR sẽ mở trong bản EP03-S2/S3.`
-                            : `Thanh toán nâng cấp gói ${plan.name} ($${priceNum}/tháng) qua Stripe & VietQR sẽ mở trong bản EP03-S2/S3.`
-                        );
-                      }}
+                      disabled={isCurrent || plan.code === PLAN_CODE.FREE || checkoutTarget !== null}
+                      onClick={() => void handlePlanCheckout(plan)}
                       className={cn(
-                        "mt-5 h-10 w-full rounded-lg text-xs font-semibold transition-all",
+                        "mt-5 inline-flex h-10 w-full items-center justify-center gap-1.5 rounded-lg text-xs font-semibold transition-all disabled:opacity-70",
                         isCurrent
                           ? "cursor-default bg-indigo-50 text-indigo-700"
                           : plan.code === PLAN_CODE.FREE
@@ -480,7 +966,8 @@ export default function BillingPage() {
                               : "bg-indigo-600 text-white hover:bg-indigo-700"
                       )}
                     >
-                      {ctaLabel}
+                      {isBusy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                      <span>{ctaLabel}</span>
                     </button>
                   </section>
                 );
@@ -488,9 +975,11 @@ export default function BillingPage() {
             </div>
           )}
         </div>
-      ) : (
+      )}
+
+      {/* TAB 2: PACKS, PROMO & WALLET SETTINGS */}
+      {activeTab === "packs" && (
         <div className="space-y-6">
-          {/* 3-Bucket Wallet Summary */}
           {wallet ? (
             <section className="rounded-2xl border border-border bg-card p-6 shadow-sm">
               <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
@@ -549,13 +1038,13 @@ export default function BillingPage() {
             </section>
           )}
 
-          {/* 3 Fixed Credit Packs */}
+          {/* 3 Fixed Credit Packs (Stripe Checkout) */}
           {creditPacks && (
             <section className="space-y-4">
               <div className="flex items-center gap-2">
                 <Sparkles className="h-4 w-4 text-indigo-600" />
                 <h2 className="text-base font-bold text-foreground">
-                  Gói nạp lẻ cố định (Ưu đãi gói {creditPacks.planCode}: +
+                  Gói nạp lẻ cố định qua Stripe (Ưu đãi gói {creditPacks.planCode}: +
                   {creditPacks.topupBonusPct}% Bonus)
                 </h2>
               </div>
@@ -566,6 +1055,7 @@ export default function BillingPage() {
                   const totalNum = parseDecimalNumber(pack.totalCredits);
                   const baseNum = parseDecimalNumber(pack.baseCredits);
                   const priceNum = parseDecimalNumber(pack.priceUsd);
+                  const isBusy = checkoutTarget === pack.code;
 
                   return (
                     <div
@@ -594,15 +1084,12 @@ export default function BillingPage() {
 
                       <button
                         type="button"
-                        onClick={() => {
-                          setErrorMessage(null);
-                          setStatusMessage(
-                            `Thanh toán gói ${pack.name} (${formatCredits(totalNum)}) qua Stripe & VietQR sẽ mở trong bản EP03-S2/S3.`
-                          );
-                        }}
-                        className="mt-5 h-10 w-full rounded-lg bg-indigo-600 text-xs font-semibold text-white transition-colors hover:bg-indigo-700"
+                        disabled={checkoutTarget !== null}
+                        onClick={() => void handlePackCheckout(pack.code, pack.name)}
+                        className="mt-5 inline-flex h-10 w-full items-center justify-center gap-1.5 rounded-lg bg-indigo-600 text-xs font-semibold text-white transition-colors hover:bg-indigo-700 disabled:opacity-60"
                       >
-                        Mua {pack.name}
+                        {isBusy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                        <span>Mua {pack.name}</span>
                       </button>
                     </div>
                   );
@@ -610,6 +1097,480 @@ export default function BillingPage() {
               </div>
             </section>
           )}
+
+          {/* Promo Code Redemption + Cost Protection Settings */}
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+            <section className="rounded-2xl border border-border bg-card p-5 shadow-sm">
+              <div className="flex items-center gap-2">
+                <Gift className="h-4 w-4 text-amber-600" />
+                <h2 className="text-sm font-bold text-foreground">Nhập mã khuyến mãi (Promo Code)</h2>
+              </div>
+              <p className="mt-1 text-xs text-muted-foreground">
+                Credit từ mã khuyến mãi được cộng vào ngăn Khuyến mãi và ưu tiên trừ trước.
+              </p>
+              <form onSubmit={(e) => void handleRedeemPromo(e)} className="mt-4 flex gap-2">
+                <input
+                  type="text"
+                  value={promoCodeInput}
+                  onChange={(e) => setPromoCodeInput(e.target.value.toUpperCase())}
+                  placeholder="VD: LAUNCH500"
+                  aria-label="Mã khuyến mãi"
+                  className="h-10 flex-1 rounded-lg border border-border bg-background px-3 text-xs font-semibold uppercase tracking-wider text-foreground focus:border-indigo-500 focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  disabled={isRedeemingPromo || !promoCodeInput.trim()}
+                  className="inline-flex h-10 items-center gap-1.5 rounded-lg bg-indigo-600 px-4 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-60"
+                >
+                  {isRedeemingPromo && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                  <span>Áp dụng</span>
+                </button>
+              </form>
+            </section>
+
+            <section className="rounded-2xl border border-border bg-card p-5 shadow-sm">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <ShieldCheck className="h-4 w-4 text-emerald-600" />
+                  <h2 className="text-sm font-bold text-foreground">
+                    Bảo vệ chi phí (Auto Degrade TTS)
+                  </h2>
+                </div>
+                {!allowAutoDegradeTts && (
+                  <span className="inline-flex items-center gap-1 rounded bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-amber-700">
+                    <Lock className="h-3 w-3" />
+                    PRO+
+                  </span>
+                )}
+              </div>
+              <p className="mt-1 text-xs text-muted-foreground">
+                Tự động hạ từ giọng nói TTS xuống chỉ phụ đề văn bản khi số dư ví còn dưới 1 phút để
+                kéo dài thời lượng cuộc họp.
+              </p>
+              <div className="mt-4 flex items-center justify-between">
+                <span className="text-xs font-semibold text-foreground">
+                  Trạng thái: {walletDetail?.autoDegradeTts ? "Đang bật" : "Đang tắt"}
+                </span>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-label="Tự động hạ cấp TTS"
+                  aria-checked={Boolean(walletDetail?.autoDegradeTts)}
+                  disabled={!allowAutoDegradeTts || isSavingSettings || !walletDetail}
+                  onClick={() => void handleToggleAutoDegrade()}
+                  className={cn(
+                    "relative inline-flex h-6 w-11 shrink-0 rounded-full border-2 border-transparent transition-colors disabled:cursor-not-allowed disabled:opacity-50",
+                    walletDetail?.autoDegradeTts ? "bg-indigo-600" : "bg-slate-200"
+                  )}
+                >
+                  <span
+                    className={cn(
+                      "pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow transition",
+                      walletDetail?.autoDegradeTts ? "translate-x-5" : "translate-x-0"
+                    )}
+                  />
+                </button>
+              </div>
+            </section>
+          </div>
+
+          {/* Saved Cards & Auto Top-up (BUSINESS+) */}
+          <section className="rounded-2xl border border-border bg-card p-6 shadow-sm">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <CreditCard className="h-4 w-4 text-indigo-600" />
+                <h2 className="text-base font-bold text-foreground">
+                  Thẻ thanh toán đã lưu &amp; Tự động nạp Credit (Auto Top-up)
+                </h2>
+              </div>
+              {!allowAutoTopup && (
+                <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2.5 py-0.5 text-[11px] font-semibold text-amber-700">
+                  <Lock className="h-3 w-3" />
+                  Mở khóa từ gói BUSINESS+
+                </span>
+              )}
+            </div>
+
+            {!allowAutoTopup ? (
+              <p className="mt-2 text-xs text-muted-foreground">
+                Nâng cấp lên gói Business hoặc Enterprise để lưu thẻ Stripe (PCI-DSS) và tự động nạp
+                Credit không gián đoạn khi sự kiện đang diễn ra.
+              </p>
+            ) : (
+              <div className="mt-4 grid grid-cols-1 gap-6 lg:grid-cols-2">
+                {/* Saved Cards List */}
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between">
+                    <h3 className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
+                      Thẻ Stripe đã lưu
+                    </h3>
+                    <button
+                      type="button"
+                      disabled={isCardActionBusy}
+                      onClick={() => void handleAddStripeCard()}
+                      className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-indigo-700 hover:bg-indigo-100 disabled:opacity-60"
+                    >
+                      {isCardActionBusy && <Loader2 className="h-3 w-3 animate-spin" />}
+                      <span>+ Liên kết thẻ Stripe</span>
+                    </button>
+                  </div>
+
+                  {isLoadingCards ? (
+                    <p className="text-xs text-muted-foreground">Đang tải danh sách thẻ...</p>
+                  ) : paymentMethods.length === 0 ? (
+                    <p className="rounded-xl border border-dashed border-border p-4 text-xs text-muted-foreground">
+                      Chưa có thẻ nào được lưu. Liên kết thẻ để kích hoạt Auto Top-up.
+                    </p>
+                  ) : (
+                    <ul className="space-y-2">
+                      {paymentMethods.map((pm) => (
+                        <li
+                          key={pm.id}
+                          className="flex items-center justify-between rounded-xl border border-border px-4 py-3 text-xs"
+                        >
+                          <div>
+                            <p className="font-semibold text-foreground">
+                              {pm.brand.toUpperCase()} •••• {pm.last4}
+                              {pm.isDefault && (
+                                <span className="ml-2 rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] font-bold text-emerald-700">
+                                  Mặc định
+                                </span>
+                              )}
+                            </p>
+                            <p className="text-[11px] text-muted-foreground">
+                              Hết hạn {String(pm.expMonth).padStart(2, "0")}/{pm.expYear}
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            aria-label={`Xóa thẻ ${pm.last4}`}
+                            disabled={isCardActionBusy}
+                            onClick={() => void handleDeleteCard(pm.id)}
+                            className="rounded-lg p-1.5 text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+
+                {/* Auto Top-up Configuration */}
+                <div className="space-y-3 rounded-xl border border-border bg-muted/30 p-4">
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
+                    Cấu hình Auto Top-up
+                  </h3>
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <label className="space-y-1 text-xs">
+                      <span className="font-semibold text-foreground">Ngưỡng kích hoạt (Cr)</span>
+                      <input
+                        type="number"
+                        min={100}
+                        step={50}
+                        value={autoTopupThreshold}
+                        onChange={(e) => setAutoTopupThreshold(e.target.value)}
+                        className="h-9 w-full rounded-lg border border-border bg-background px-3 text-xs text-foreground"
+                      />
+                    </label>
+                    <label className="space-y-1 text-xs">
+                      <span className="font-semibold text-foreground">Gói tự động nạp</span>
+                      <select
+                        value={autoTopupPack}
+                        onChange={(e) => setAutoTopupPack(e.target.value)}
+                        className="h-9 w-full rounded-lg border border-border bg-background px-3 text-xs text-foreground"
+                      >
+                        <option value="PACK_S">Starter Pack ($10)</option>
+                        <option value="PACK_M">Growth Pack ($30)</option>
+                        <option value="PACK_L">Scale Pack ($100)</option>
+                      </select>
+                    </label>
+                  </div>
+                  <div className="flex items-center justify-between pt-1">
+                    <span className="text-xs text-muted-foreground">
+                      Trạng thái:{" "}
+                      <strong className="text-foreground">
+                        {walletDetail?.autoTopupEnabled ? "Đang bật" : "Đang tắt"}
+                      </strong>
+                    </span>
+                    <button
+                      type="button"
+                      disabled={isSavingAutoTopup}
+                      onClick={() => void handleSaveAutoTopup(!walletDetail?.autoTopupEnabled)}
+                      className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-indigo-600 px-4 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-60"
+                    >
+                      {isSavingAutoTopup && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                      <span>
+                        {walletDetail?.autoTopupEnabled ? "Tắt Auto Top-up" : "Bật Auto Top-up"}
+                      </span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+          </section>
+        </div>
+      )}
+
+      {/* TAB 3: TOP-UP & PAYMENT HISTORY */}
+      {activeTab === "topup-history" && (
+        <section className="rounded-2xl border border-border bg-card p-6 shadow-sm">
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <h2 className="text-base font-bold text-foreground">Lịch sử Nạp tiền &amp; Mua gói</h2>
+              <p className="text-xs text-muted-foreground">
+                Theo dõi các giao dịch Subscription, Top-up Pack, Auto Top-up, Promo và tải biên lai
+                PDF.
+              </p>
+            </div>
+            <select
+              aria-label="Lọc loại giao dịch"
+              value={topupFilterType}
+              onChange={(e) => setTopupFilterType(e.target.value)}
+              className="h-9 rounded-lg border border-border bg-background px-3 text-xs text-foreground"
+            >
+              <option value="">Tất cả loại giao dịch</option>
+              <option value="SUBSCRIPTION">Subscription</option>
+              <option value="TOP_UP">Top-up Pack</option>
+              <option value="AUTO_TOPUP">Auto Top-up</option>
+              <option value="PROMO_CREDIT">Promo Credit</option>
+            </select>
+          </div>
+
+          {isLoadingTopupHistory ? (
+            <div className="flex items-center justify-center py-12 text-xs text-muted-foreground">
+              <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+              Đang tải lịch sử nạp tiền...
+            </div>
+          ) : topupItems.length === 0 ? (
+            <p className="py-10 text-center text-xs text-muted-foreground">
+              Chưa có giao dịch nạp tiền nào.
+            </p>
+          ) : (
+            <div className="mt-4 overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="border-b border-border text-[11px] uppercase text-muted-foreground">
+                  <tr>
+                    <th className="py-2.5 pr-4">Thời gian</th>
+                    <th className="py-2.5 pr-4">Loại / Gói</th>
+                    <th className="py-2.5 pr-4">Cổng</th>
+                    <th className="py-2.5 pr-4 text-right">Số tiền</th>
+                    <th className="py-2.5 pr-4 text-right">Credits (+Bonus)</th>
+                    <th className="py-2.5 pr-4">Trạng thái</th>
+                    <th className="py-2.5 text-right">Biên lai</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border/60">
+                  {topupItems.map((tx) => (
+                    <tr key={tx.id}>
+                      <td className="py-3 pr-4 text-muted-foreground">
+                        {formatDateTime(tx.createdAt)}
+                      </td>
+                      <td className="py-3 pr-4 font-semibold text-foreground">
+                        {tx.type}
+                        {(tx.planCode || tx.packCode) && (
+                          <span className="ml-1.5 rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+                            {tx.planCode ?? tx.packCode}
+                          </span>
+                        )}
+                      </td>
+                      <td className="py-3 pr-4 text-muted-foreground">{tx.provider}</td>
+                      <td className="py-3 pr-4 text-right tabular-nums font-medium">
+                        ${parseDecimalNumber(tx.amountUsd).toFixed(2)}
+                      </td>
+                      <td className="py-3 pr-4 text-right tabular-nums font-semibold text-emerald-700">
+                        +{formatCredits(parseDecimalNumber(tx.creditsGranted))}
+                        {parseDecimalNumber(tx.bonusCredits) > 0 && (
+                          <span className="block text-[10px] text-muted-foreground">
+                            (gồm +{formatCredits(parseDecimalNumber(tx.bonusCredits))} bonus)
+                          </span>
+                        )}
+                      </td>
+                      <td className="py-3 pr-4">
+                        <span
+                          className={cn(
+                            "rounded-full px-2 py-0.5 text-[10px] font-semibold",
+                            getStatusBadgeClass(tx.status)
+                          )}
+                        >
+                          {tx.status}
+                        </span>
+                      </td>
+                      <td className="py-3 text-right">
+                        {tx.receiptUrl ? (
+                          <button
+                            type="button"
+                            disabled={downloadingReceiptId === tx.id}
+                            onClick={() => void handleDownloadReceipt(tx, allowVatInvoice)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-border px-2.5 py-1 text-[11px] font-semibold text-foreground hover:bg-muted disabled:opacity-60"
+                          >
+                            <Download className="h-3 w-3" />
+                            <span>{allowVatInvoice ? "VAT PDF" : "PDF"}</span>
+                          </button>
+                        ) : (
+                          <span className="text-muted-foreground">—</span>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* TAB 4: USAGE LEDGER HISTORY */}
+      {activeTab === "usage-history" && (
+        <section className="rounded-2xl border border-border bg-card p-6 shadow-sm">
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <h2 className="text-base font-bold text-foreground">Lịch sử Sử dụng Credit</h2>
+              <p className="text-xs text-muted-foreground">
+                Sổ cái bất biến ghi nhận chi tiết từng đợt cấp, khấu trừ phiên dịch và hết hạn
+                Credit.
+              </p>
+            </div>
+            <select
+              aria-label="Lọc sự kiện sổ cái"
+              value={usageFilterEvent}
+              onChange={(e) => setUsageFilterEvent(e.target.value)}
+              className="h-9 rounded-lg border border-border bg-background px-3 text-xs text-foreground"
+            >
+              <option value="">Tất cả sự kiện</option>
+              <option value="ROOM_USAGE">Phiên dịch (ROOM_USAGE)</option>
+              <option value="AI_SUMMARY">AI Summary</option>
+              <option value="GRANT_PLAN">Cấp gói tháng</option>
+              <option value="GRANT_TOPUP">Nạp thêm Credit</option>
+              <option value="GRANT_PROMO">Khuyến mãi</option>
+              <option value="CREDIT_EXPIRED">Hết hạn Credit</option>
+            </select>
+          </div>
+
+          {isLoadingUsageHistory ? (
+            <div className="flex items-center justify-center py-12 text-xs text-muted-foreground">
+              <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+              Đang tải sổ cái Credit...
+            </div>
+          ) : usageItems.length === 0 ? (
+            <p className="py-10 text-center text-xs text-muted-foreground">
+              Chưa có biến động Credit nào.
+            </p>
+          ) : (
+            <div className="mt-4 overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="border-b border-border text-[11px] uppercase text-muted-foreground">
+                  <tr>
+                    <th className="py-2.5 pr-4">Thời gian</th>
+                    <th className="py-2.5 pr-4">Sự kiện</th>
+                    <th className="py-2.5 pr-4">Mô tả</th>
+                    <th className="py-2.5 pr-4 text-right">Biến động</th>
+                    <th className="py-2.5 pr-4 text-right">Số dư sau</th>
+                    <th className="py-2.5 text-right">Chi tiết</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border/60">
+                  {usageItems.map((entry) => {
+                    const delta = parseDecimalNumber(entry.creditsDelta);
+                    return (
+                      <tr key={entry.id}>
+                        <td className="py-3 pr-4 text-muted-foreground">
+                          {formatDateTime(entry.createdAt)}
+                        </td>
+                        <td className="py-3 pr-4">
+                          <span className="rounded bg-muted px-2 py-0.5 text-[10px] font-semibold text-foreground">
+                            {entry.eventType}
+                          </span>
+                        </td>
+                        <td className="py-3 pr-4 text-foreground">{entry.description}</td>
+                        <td
+                          className={cn(
+                            "py-3 pr-4 text-right tabular-nums font-semibold",
+                            delta >= 0 ? "text-emerald-700" : "text-destructive"
+                          )}
+                        >
+                          {delta >= 0 ? "+" : ""}
+                          {formatCredits(delta)}
+                        </td>
+                        <td className="py-3 pr-4 text-right tabular-nums font-medium">
+                          {formatCredits(parseDecimalNumber(entry.balanceAfter))}
+                        </td>
+                        <td className="py-3 text-right">
+                          {entry.eventType === "ROOM_USAGE" && entry.referenceId ? (
+                            <button
+                              type="button"
+                              disabled={isLoadingBreakdown}
+                              onClick={() => void handleOpenBreakdown(entry.referenceId!)}
+                              className="rounded-lg border border-border px-2.5 py-1 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-50"
+                            >
+                              Đối soát
+                            </button>
+                          ) : (
+                            <span className="text-muted-foreground">—</span>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* Session Breakdown Modal */}
+      {breakdownData && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Bảng kê đối soát phiên dịch"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) {
+              setBreakdownData(null);
+            }
+          }}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-sm"
+        >
+          <div className="w-full max-w-2xl rounded-2xl border border-border bg-card p-6 shadow-2xl">
+            <div className="flex items-center justify-between">
+              <div>
+                <h3 className="text-base font-bold text-foreground">
+                  Đối soát phiên: {breakdownData.roomTitle}
+                </h3>
+                <p className="text-xs text-muted-foreground">
+                  Mã phòng: {breakdownData.roomId} · Tổng trừ:{" "}
+                  {formatCredits(parseDecimalNumber(breakdownData.totalCredits))}
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-label="Đóng bảng kê"
+                onClick={() => setBreakdownData(null)}
+                className="rounded-lg p-1 text-muted-foreground hover:bg-muted"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
+              <div className="rounded-lg border border-border p-3 text-xs">
+                <p className="text-muted-foreground">STT</p>
+                <p className="mt-1 font-bold">{formatCredits(parseDecimalNumber(breakdownData.sttCredits))}</p>
+              </div>
+              <div className="rounded-lg border border-border p-3 text-xs">
+                <p className="text-muted-foreground">MT Dịch</p>
+                <p className="mt-1 font-bold">{formatCredits(parseDecimalNumber(breakdownData.mtCredits))}</p>
+              </div>
+              <div className="rounded-lg border border-border p-3 text-xs">
+                <p className="text-muted-foreground">TTS Giọng nói</p>
+                <p className="mt-1 font-bold">{formatCredits(parseDecimalNumber(breakdownData.ttsCredits))}</p>
+              </div>
+              <div className="rounded-lg border border-border p-3 text-xs">
+                <p className="text-muted-foreground">Người nghe</p>
+                <p className="mt-1 font-bold">{formatCredits(parseDecimalNumber(breakdownData.listenerCredits))}</p>
+              </div>
+            </div>
+          </div>
         </div>
       )}
 

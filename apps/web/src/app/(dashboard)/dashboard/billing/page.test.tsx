@@ -185,6 +185,105 @@ function mockBillingFetches(options?: MockBillingOptions) {
         )
       );
     }
+    if (url.endsWith("/api/v1/wallets/me")) {
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            promoCredits: "50.00",
+            promoExpiresAt: "2026-12-10T00:00:00Z",
+            planCredits: "1800.00",
+            planCreditsExpiresAt: "2026-12-01T00:00:00Z",
+            topupCredits: "200.00",
+            totalCredits: "2050.00",
+            autoDegradeTts: true,
+            autoTopupEnabled: false,
+            autoTopupThresholdCredits: null,
+            autoTopupPackCode: null,
+            defaultPaymentMethodId: null,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        )
+      );
+    }
+    if (url.endsWith("/api/v1/wallets/promo-redeem") && init?.method === "POST") {
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            code: "LAUNCH500",
+            creditsGranted: "500.00",
+            promoExpiresAt: "2026-12-20T00:00:00Z",
+            wallet: {
+              promoCredits: "550.00",
+              promoExpiresAt: "2026-12-20T00:00:00Z",
+              planCredits: "1800.00",
+              planCreditsExpiresAt: "2026-12-01T00:00:00Z",
+              topupCredits: "200.00",
+              totalCredits: "2550.00",
+              autoDegradeTts: true,
+              autoTopupEnabled: false,
+              autoTopupThresholdCredits: null,
+              autoTopupPackCode: null,
+              defaultPaymentMethodId: null,
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        )
+      );
+    }
+    if (url.includes("/api/v1/wallets/me/topup-history")) {
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            items: [
+              {
+                id: "tx-uuid-1",
+                transactionId: "topup_chk_001",
+                type: "TOP_UP",
+                provider: "STRIPE",
+                status: "SUCCEEDED",
+                amountUsd: "10.00",
+                creditsGranted: "1050.00",
+                bonusCredits: "50.00",
+                bucket: "TOPUP",
+                planCode: null,
+                packCode: "PACK_S",
+                receiptUrl: "/api/v1/wallets/transactions/tx-uuid-1/receipt",
+                createdAt: "2026-11-20T10:00:00Z",
+                completedAt: "2026-11-20T10:01:00Z",
+              },
+            ],
+            total: 1,
+            page: 1,
+            limit: 25,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        )
+      );
+    }
+    if (url.includes("/api/v1/wallets/me/usage-history")) {
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            items: [
+              {
+                id: "led-1",
+                eventType: "GRANT_PLAN",
+                referenceId: "sub_001",
+                description: "Monthly plan credits (PRO)",
+                creditsDelta: "1800.00",
+                bucketBreakdown: { promo: "0.00", plan: "1800.00", topup: "0.00" },
+                balanceAfter: "2050.00",
+                createdAt: "2026-11-01T00:00:00Z",
+              },
+            ],
+            total: 1,
+            page: 1,
+            limit: 25,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        )
+      );
+    }
     if (url.endsWith("/api/v1/users/me")) {
       return Promise.resolve(
         new Response(
@@ -345,5 +444,30 @@ describe("Billing Page (/dashboard/billing)", () => {
     render(<BillingPage />);
     expect(await screen.findByTestId("current-plan-code")).toHaveTextContent("Free (FREE)");
     expect(screen.queryByRole("button", { name: /hủy gia hạn cuối chu kỳ/i })).toBeNull();
+  });
+
+  it("redeems promo code and renders Top-up History & Usage History tabs", async () => {
+    mockBillingFetches();
+    render(<BillingPage />);
+
+    expect(await screen.findByTestId("current-plan-code")).toHaveTextContent("Pro (PRO)");
+
+    // Switch to Packs tab and redeem a promo code
+    fireEvent.click(screen.getByRole("tab", { name: /mua thêm credit/i }));
+    fireEvent.change(screen.getByLabelText(/mã khuyến mãi/i), {
+      target: { value: "LAUNCH500" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /áp dụng/i }));
+    expect(await screen.findByRole("status")).toHaveTextContent(/LAUNCH500/i);
+    expect(screen.getByText("2.550 Cr")).toBeInTheDocument();
+
+    // Switch to Top-up History tab
+    fireEvent.click(screen.getByRole("tab", { name: /lịch sử nạp tiền/i }));
+    expect(await screen.findByText("PACK_S")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /pdf/i })).toBeInTheDocument();
+
+    // Switch to Usage History tab
+    fireEvent.click(screen.getByRole("tab", { name: /lịch sử sử dụng/i }));
+    expect(await screen.findByText("Monthly plan credits (PRO)")).toBeInTheDocument();
   });
 });

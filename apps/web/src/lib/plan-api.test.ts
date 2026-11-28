@@ -10,6 +10,7 @@ import {
   ROOM_MODE,
   SUBSCRIPTION_STATUS,
   cancelMySubscription,
+  createSubscriptionCheckout,
   getMySubscription,
   listCreditPacks,
   listPlans,
@@ -192,5 +193,27 @@ describe("plan-api", () => {
       DETAILED_CSV: "DETAILED_CSV",
       DETAILED_PDF: "DETAILED_PDF",
     });
+  });
+
+  it("calls POST /api/v1/subscriptions/checkout for Stripe subscription checkout", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          sessionId: "cs_test_1",
+          checkoutUrl: "https://checkout.stripe.com/c/pay/cs_test_1",
+          transactionId: "sub_chk_1",
+          provider: "STRIPE",
+          amountUsd: "19.00",
+          creditsGranted: "1800.00",
+          bonusCredits: "0.00",
+        }),
+        { status: 201, headers: { "Content-Type": "application/json" } }
+      )
+    );
+
+    const session = await createSubscriptionCheckout("PRO");
+    expect(session.sessionId).toBe("cs_test_1");
+    expect(String(fetchSpy.mock.calls[0][0])).toContain("/api/v1/subscriptions/checkout");
+    expect(fetchSpy.mock.calls[0][1]?.method).toBe("POST");
   });
 });
