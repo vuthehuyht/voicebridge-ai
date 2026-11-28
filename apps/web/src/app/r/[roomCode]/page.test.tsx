@@ -25,7 +25,10 @@ describe("GuestRoomJoinPage (/r/[roomCode])", () => {
               mode: "BROADCAST",
               status: "ACTIVE",
               sourceLang: "vi-VN",
-              targetLangs: [{ code: "en-US", ttsSupported: true }],
+              targetLangs: [
+                { code: "en-US", ttsSupported: true },
+                { code: "th-TH", ttsSupported: false },
+              ],
               requiresPasscode: true,
               activeListeners: 3,
               maxListeners: 100,
@@ -55,7 +58,10 @@ describe("GuestRoomJoinPage (/r/[roomCode])", () => {
                 mode: "BROADCAST",
                 status: "ACTIVE",
                 sourceLang: "vi-VN",
-                targetLangs: [{ code: "en-US", ttsSupported: true }],
+                targetLangs: [
+                  { code: "en-US", ttsSupported: true },
+                  { code: "th-TH", ttsSupported: false },
+                ],
                 requiresPasscode: true,
                 activeListeners: 4,
                 maxListeners: 100,
@@ -96,6 +102,8 @@ describe("GuestRoomJoinPage (/r/[roomCode])", () => {
     fireEvent.click(screen.getByRole("button", { name: "Tham gia phòng ngay" }));
 
     expect(await screen.findByRole("status")).toHaveTextContent(/Đã kết nối vào phòng #849-201/i);
+    expect(screen.getByTestId("live-transcript-feed")).toBeInTheDocument();
+    expect(screen.getByTestId("transcript-empty")).toHaveTextContent(/lắng nghe/i);
 
     fireEvent.click(screen.getByRole("button", { name: /đang tắt loa/i }));
     await waitFor(() => {
@@ -104,6 +112,20 @@ describe("GuestRoomJoinPage (/r/[roomCode])", () => {
     expect(fetchSpy).toHaveBeenCalledWith(
       expect.stringContaining("/api/v1/rooms/rm_guest_1/heartbeat"),
       expect.objectContaining({ method: "POST" })
+    );
+
+    // Switching to a text-only language auto-disables TTS and syncs heartbeat immediately
+    fireEvent.click(screen.getByRole("button", { name: "th-TH" }));
+    await waitFor(() => {
+      const ttsButton = screen.getByRole("button", { name: /đang tắt loa/i });
+      expect(ttsButton).toBeDisabled();
+    });
+    expect(fetchSpy).toHaveBeenLastCalledWith(
+      expect.stringContaining("/api/v1/rooms/rm_guest_1/heartbeat"),
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({ preferredLang: "th-TH", ttsEnabled: false }),
+      })
     );
   });
 });

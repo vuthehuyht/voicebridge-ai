@@ -40,3 +40,22 @@ variable "jwt_secret_key" {
   default     = "local-dev-ephemeral-jwt-secret-key-32chars-min!!"
   sensitive   = true
 }
+
+variable "azure_speech_key" {
+  description = "Azure AI Speech primary key passed from azure/environments/local output"
+  type        = string
+  default     = ""
+  sensitive   = true
+}
+
+variable "azure_speech_region" {
+  description = "Azure AI Speech region (e.g. southeastasia)"
+  type        = string
+  default     = ""
+}
+
+variable "azure_speech_endpoint" {
+  description = "Azure AI Speech Cognitive Services endpoint URL"
+  type        = string
+  default     = ""
+}

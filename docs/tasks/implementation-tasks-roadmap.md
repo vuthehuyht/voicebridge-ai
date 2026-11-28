@@ -513,17 +513,17 @@
   - Trả về `ephemeralToken`, `appSyncEndpoint`, `channelPrefix`.
 - **Tiêu chí nghiệm thu (AC)**: Người nghe vào phòng trong $< 200ms$, phân quyền nghiêm ngặt chỉ được Subscribe.
 
-### `TASK-ROOM-07`: Cập nhật Nóng Danh sách Ngôn ngữ Đích khi Phòng Đang Chạy
+### `TASK-ROOM-07`: Cập nhật Danh sách Ngôn ngữ Đích (chỉ khi phòng `IDLE`, khóa sau `START`)
 - **Mã chức năng**: `FR-203.1` | **Scope**: `Backend API & Redis`
 - **Nghiệp vụ chi tiết**:
   - Endpoint `PATCH /api/v1/rooms/{roomId}/languages`.
-  - Chỉ Host có quyền gọi. Nhận danh sách `targetLangs` mới (tối đa 10 ngôn ngữ).
+  - Chỉ Host có quyền gọi và **chỉ khi `rooms.status == 'IDLE'`**; từ `START` trở đi trả `409 Conflict` (cấu hình bị khóa). Nhận danh sách `targetLangs` mới (tối đa 10 ngôn ngữ).
   - Cập nhật PostgreSQL `rooms.target_langs`.
   - Cập nhật Redis Set `room:{roomId}:target_langs`.
-  - Bắn sự kiện qua AppSync Events: `CONFIG_UPDATED` để thông báo cho toàn bộ listener trong phòng biết danh sách ngôn ngữ mới.
-- **Tiêu chí nghiệm thu (AC)**: Ngôn ngữ mới có hiệu lực ngay ở câu nói tiếp theo mà không cần khởi động lại phòng.
+  - Bắn sự kiện qua AppSync Events: `CONFIG_UPDATED` để thông báo cho các listener đã vào sớm (chỉ phát khi sửa ở `IDLE`).
+- **Tiêu chí nghiệm thu (AC)**: Sửa được ở `IDLE`; sau `START`/`PAUSE` bị từ chối `409`.
 
-### `TASK-ROOM-08`: Cập nhật Quyền Tải Biên bản Dịch của Người nghe
+### `TASK-ROOM-08`: Cập nhật Quyền Tải Biên bản Dịch của Người nghe (chỉ khi phòng `IDLE`)
 - **Mã chức năng**: `FR-201.5` | **Scope**: `Backend API`
 - **Nghiệp vụ chi tiết**:
   - Endpoint `PATCH /api/v1/rooms/{roomId}/permissions`.

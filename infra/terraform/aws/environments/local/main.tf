@@ -158,6 +158,7 @@ resource "aws_iam_user_policy" "local_dev_policy" {
         Sid    = "RealtimeAIServicesAccess"
         Effect = "Allow"
         Action = [
+          "transcribe:StartStreamTranscription",
           "transcribe:StartStreamTranscriptionWebSocket",
           "translate:TranslateText",
           "polly:SynthesizeSpeech",
@@ -171,7 +172,7 @@ resource "aws_iam_user_policy" "local_dev_policy" {
 
 # 8. Auto-render Backend .env.dev for local IDE
 resource "local_file" "backend_env" {
-  filename = "${path.module}/../../../../apps/backend/.env.dev"
+  filename = "${path.module}/../../../../../apps/backend/.env.dev"
   content = templatefile("${path.module}/templates/backend.env.tftpl", {
     aws_region            = var.aws_region
     aws_access_key_id     = aws_iam_access_key.local_dev_key.id
@@ -185,12 +186,15 @@ resource "local_file" "backend_env" {
     appsync_endpoint_url  = module.appsync.graphql_url
     appsync_api_key       = module.appsync.api_key
     jwt_secret_key        = var.jwt_secret_key
+    azure_speech_key      = var.azure_speech_key
+    azure_speech_region   = var.azure_speech_region
+    azure_speech_endpoint = var.azure_speech_endpoint
   })
 }
 
 # 9. Auto-render Web Client .env.local for local frontend
 resource "local_file" "web_env" {
-  filename = "${path.module}/../../../../apps/web/.env.local"
+  filename = "${path.module}/../../../../../apps/web/.env.local"
   content = templatefile("${path.module}/templates/web.env.tftpl", {
     cognito_user_pool_id = module.cognito.user_pool_id
     cognito_client_id    = module.cognito.user_pool_client_id

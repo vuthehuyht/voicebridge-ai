@@ -151,6 +151,20 @@ async def test_rooms_full_e2e_lifecycle_api(
         )
         assert st_res.status_code == 200
         assert st_res.json()["status"] == expected
+        if action in ("START", "PAUSE", "END_ROOM"):
+            # Config edits return 409 once started (ACTIVE, PAUSED, ENDED)
+            locked_langs = await async_client.patch(
+                f"/api/v1/rooms/{room_id}/languages",
+                json={"targetLangs": ["en-US"]},
+                headers=headers,
+            )
+            assert locked_langs.status_code == 409
+            locked_perm = await async_client.patch(
+                f"/api/v1/rooms/{room_id}/permissions",
+                json={"allowListenerDownload": True},
+                headers=headers,
+            )
+            assert locked_perm.status_code == 409
 
 
 async def test_rooms_api_entitlement_and_balance_guards(

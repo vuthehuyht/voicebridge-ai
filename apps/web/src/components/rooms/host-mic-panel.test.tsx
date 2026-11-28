@@ -40,4 +40,12 @@ describe("HostMicPanel", () => {
     });
     vi.restoreAllMocks();
   });
+
+  it("renders compact toolbar variant for top control bar", () => {
+    render(<HostMicPanel roomId="rm_1" roomStatus="IDLE" variant="toolbar" />);
+    expect(screen.getByTestId("host-mic-panel")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Kiểm tra Micro \(0 Cr\)/i })).toBeEnabled();
+    expect(screen.getByTestId("ws-ingest-state")).toHaveTextContent("DISCONNECTED");
+    expect(screen.getByTestId("ring-buffer-count")).toHaveTextContent("0/50");
+  });
 });

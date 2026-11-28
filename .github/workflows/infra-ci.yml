@@ -35,15 +35,16 @@ jobs:
         run: terraform fmt -check -recursive infra/terraform
 
   terraform-validate:
-    name: Validate Environments (${{ matrix.environment }})
+    name: Validate Environments (${{ matrix.cloud }}/${{ matrix.environment }})
     needs: terraform-fmt
     runs-on: ubuntu-latest
     strategy:
       matrix:
+        cloud: [aws, azure]
         environment: [local, dev, prod]
     defaults:
       run:
-        working-directory: infra/terraform/environments/${{ matrix.environment }}
+        working-directory: infra/terraform/${{ matrix.cloud }}/environments/${{ matrix.environment }}
 
     steps:
       - name: Checkout repository

@@ -101,7 +101,7 @@ class HeartbeatRequest(BaseModel):
 
 
 class UpdateRoomLanguagesRequest(BaseModel):
-    """Hot-update target languages while a room is open (FR-203, TASK-ROOM-07)."""
+    """Update target languages while the room is IDLE (FR-203, TASK-ROOM-07)."""
 
     target_langs: list[str] = Field(..., alias="targetLangs", min_length=1, max_length=10)
 
@@ -123,7 +123,7 @@ class UpdateRoomLanguagesRequest(BaseModel):
 
 
 class UpdateRoomPermissionsRequest(BaseModel):
-    """Hot-update listener permissions such as transcript download (TASK-ROOM-08)."""
+    """Update listener permissions such as transcript download while IDLE (TASK-ROOM-08)."""
 
     allow_listener_download: bool = Field(..., alias="allowListenerDownload")
 

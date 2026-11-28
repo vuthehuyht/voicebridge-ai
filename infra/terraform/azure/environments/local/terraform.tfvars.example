@@ -1,0 +1,7 @@
+# Copy to terraform.tfvars if you want to pin a specific subscription ID
+# (otherwise set ARM_SUBSCRIPTION_ID or rely on `az login` default subscription).
+# azure_subscription_id = "00000000-0000-0000-0000-000000000000"
+location            = "southeastasia"
+sku_name            = "F0"
+budget_amount_usd   = 10
+# budget_alert_emails = ["you@example.com"]
