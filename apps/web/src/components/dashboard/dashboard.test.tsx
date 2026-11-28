@@ -4,6 +4,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import DashboardLayout from "@/app/(dashboard)/layout";
 import DashboardPage from "@/app/(dashboard)/dashboard/page";
 import { getAuthSession, saveAuthSession } from "@/lib/auth-storage";
+import { DEFAULT_FREE_ENTITLEMENTS } from "@/lib/plan-api";
 
 const pushMock = vi.fn();
 const replaceMock = vi.fn();
@@ -13,6 +14,134 @@ vi.mock("next/navigation", () => ({
   useRouter: () => routerMock,
   usePathname: () => "/dashboard",
 }));
+
+function buildAccountMeResponse(options?: { free?: boolean }) {
+  const isFree = options?.free ?? false;
+  return new Response(
+    JSON.stringify({
+      id: isFree ? "user-free" : "user-1",
+      email: isFree ? "free@example.com" : "host@example.com",
+      role: "HOST",
+      status: "ACTIVE",
+      fullName: isFree ? "Free Host" : "Nguyen Van A",
+      wallet: {
+        balance: "200.00",
+        totalCredits: "200.00",
+        promoCredits: "200.00",
+        promoExpiresAt: "2026-12-20T00:00:00Z",
+        planCredits: "0.00",
+        planCreditsExpiresAt: null,
+        topupCredits: "0.00",
+        autoDegradeTts: true,
+        autoTopupEnabled: false,
+      },
+      subscription: isFree
+        ? {
+            planCode: "FREE",
+            planName: "Free",
+            status: "ACTIVE",
+            paymentProvider: "SYSTEM",
+            currentPeriodEnd: null,
+            cancelAtPeriodEnd: false,
+          }
+        : {
+            planCode: "ENTERPRISE",
+            planName: "Enterprise",
+            status: "ACTIVE",
+            paymentProvider: "STRIPE",
+            currentPeriodEnd: "2026-12-20T00:00:00Z",
+            cancelAtPeriodEnd: false,
+          },
+      entitlements: isFree
+        ? DEFAULT_FREE_ENTITLEMENTS
+        : {
+            ...DEFAULT_FREE_ENTITLEMENTS,
+            allowedRoomModes: ["1_ON_1", "BROADCAST"],
+            maxTargetLangs: 10,
+            maxListeners: 1000,
+            maxRoomDurationMinutes: null,
+            allowTts: true,
+            allowListenerDownload: true,
+            allowAutoTopup: true,
+          },
+    }),
+    { status: 200, headers: { "Content-Type": "application/json" } }
+  );
+}
+
+function buildCreditPacksResponse(planCode = "ENTERPRISE") {
+  return new Response(
+    JSON.stringify({
+      planCode,
+      topupBonusPct: 0,
+      packs: [
+        {
+          code: "PACK_S",
+          name: "Starter Pack",
+          priceUsd: "10.00",
+          baseCredits: "1000.00",
+          bonusPct: 0,
+          bonusCredits: "0.00",
+          totalCredits: "1000.00",
+          sortOrder: 1,
+        },
+        {
+          code: "PACK_M",
+          name: "Growth Pack",
+          priceUsd: "30.00",
+          baseCredits: "3000.00",
+          bonusPct: 0,
+          bonusCredits: "0.00",
+          totalCredits: "3000.00",
+          sortOrder: 2,
+        },
+        {
+          code: "PACK_L",
+          name: "Scale Pack",
+          priceUsd: "100.00",
+          baseCredits: "10000.00",
+          bonusPct: 0,
+          bonusCredits: "0.00",
+          totalCredits: "10000.00",
+          sortOrder: 3,
+        },
+      ],
+    }),
+    { status: 200, headers: { "Content-Type": "application/json" } }
+  );
+}
+
+function stubDashboardFetches(handlers?: {
+  refresh?: () => Promise<Response>;
+  logout?: (init?: RequestInit) => Promise<Response>;
+  me?: () => Promise<Response>;
+  packs?: () => Promise<Response>;
+}) {
+  return vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
+    const url = String(input);
+    if (url.endsWith("/api/v1/auth/refresh")) {
+      return handlers?.refresh
+        ? handlers.refresh()
+        : Promise.resolve(new Response(null, { status: 401 }));
+    }
+    if (url.endsWith("/api/v1/auth/logout")) {
+      return handlers?.logout
+        ? handlers.logout(init)
+        : Promise.resolve(new Response(null, { status: 204 }));
+    }
+    if (url.endsWith("/api/v1/users/me")) {
+      return handlers?.me
+        ? handlers.me()
+        : Promise.resolve(buildAccountMeResponse());
+    }
+    if (url.endsWith("/api/v1/credit-packs")) {
+      return handlers?.packs
+        ? handlers.packs()
+        : Promise.resolve(buildCreditPacksResponse());
+    }
+    return Promise.reject(new Error(`Unexpected unmocked fetch URL: ${url}`));
+  });
+}
 
 describe("Host Dashboard (SCR-02)", () => {
   beforeEach(() => {
@@ -29,12 +158,12 @@ describe("Host Dashboard (SCR-02)", () => {
 
   it("shows dashboard skeleton while session recovery is in flight", async () => {
     let resolveRefresh!: (response: Response) => void;
-    vi.spyOn(globalThis, "fetch").mockImplementationOnce(
-      () =>
+    stubDashboardFetches({
+      refresh: () =>
         new Promise<Response>((resolve) => {
           resolveRefresh = resolve;
-        })
-    );
+        }),
+    });
 
     render(
       <DashboardLayout>
@@ -78,12 +207,15 @@ describe("Host Dashboard (SCR-02)", () => {
   });
 
   it("redirects to /login when there is no active auth session and silent refresh fails", async () => {
-    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
-      new Response(JSON.stringify({ error: { code: "UNAUTHORIZED", message: "Missing" } }), {
-        status: 401,
-        headers: { "Content-Type": "application/json" },
-      })
-    );
+    stubDashboardFetches({
+      refresh: () =>
+        Promise.resolve(
+          new Response(JSON.stringify({ error: { code: "UNAUTHORIZED", message: "Missing" } }), {
+            status: 401,
+            headers: { "Content-Type": "application/json" },
+          })
+        ),
+    });
 
     render(
       <DashboardLayout>
@@ -97,30 +229,33 @@ describe("Host Dashboard (SCR-02)", () => {
   });
 
   it("recovers expired session via silent refresh on dashboard mount", async () => {
-    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
-      new Response(
-        JSON.stringify({
-          tokens: {
-            accessToken: "recovered-acc",
-            idToken: "recovered-id",
-            refreshToken: null,
-            expiresIn: 3600,
-            tokenType: "Bearer",
-          },
-          user: {
-            id: "user-1",
-            email: "host@example.com",
-            role: "HOST",
-            status: "ACTIVE",
-            fullName: "Recovered Host",
-            defaultSourceLang: "vi-VN",
-            defaultTargetLangs: ["en-US"],
-            timezone: "Asia/Ho_Chi_Minh",
-          },
-        }),
-        { status: 200, headers: { "Content-Type": "application/json" } }
-      )
-    );
+    const fetchMock = stubDashboardFetches({
+      refresh: () =>
+        Promise.resolve(
+          new Response(
+            JSON.stringify({
+              tokens: {
+                accessToken: "recovered-acc",
+                idToken: "recovered-id",
+                refreshToken: null,
+                expiresIn: 3600,
+                tokenType: "Bearer",
+              },
+              user: {
+                id: "user-1",
+                email: "host@example.com",
+                role: "HOST",
+                status: "ACTIVE",
+                fullName: "Recovered Host",
+                defaultSourceLang: "vi-VN",
+                defaultTargetLangs: ["en-US"],
+                timezone: "Asia/Ho_Chi_Minh",
+              },
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          )
+        ),
+    });
 
     render(
       <DashboardLayout>
@@ -166,30 +301,33 @@ describe("Host Dashboard (SCR-02)", () => {
       true
     );
 
-    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
-      new Response(
-        JSON.stringify({
-          tokens: {
-            accessToken: "acc-proactive",
-            idToken: "id-proactive",
-            refreshToken: null,
-            expiresIn: 3600,
-            tokenType: "Bearer",
-          },
-          user: {
-            id: "user-1",
-            email: "host@example.com",
-            role: "HOST",
-            status: "ACTIVE",
-            fullName: "Nguyen Van A",
-            defaultSourceLang: "vi-VN",
-            defaultTargetLangs: ["en-US"],
-            timezone: "Asia/Ho_Chi_Minh",
-          },
-        }),
-        { status: 200, headers: { "Content-Type": "application/json" } }
-      )
-    );
+    const fetchMock = stubDashboardFetches({
+      refresh: () =>
+        Promise.resolve(
+          new Response(
+            JSON.stringify({
+              tokens: {
+                accessToken: "acc-proactive",
+                idToken: "id-proactive",
+                refreshToken: null,
+                expiresIn: 3600,
+                tokenType: "Bearer",
+              },
+              user: {
+                id: "user-1",
+                email: "host@example.com",
+                role: "HOST",
+                status: "ACTIVE",
+                fullName: "Nguyen Van A",
+                defaultSourceLang: "vi-VN",
+                defaultTargetLangs: ["en-US"],
+                timezone: "Asia/Ho_Chi_Minh",
+              },
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          )
+        ),
+    });
 
     render(
       <DashboardLayout>
@@ -238,33 +376,39 @@ describe("Host Dashboard (SCR-02)", () => {
       true
     );
 
-    const fetchMock = vi
-      .spyOn(globalThis, "fetch")
-      .mockRejectedValueOnce(new Error("Transient blip"))
-      .mockResolvedValueOnce(
-        new Response(
-          JSON.stringify({
-            tokens: {
-              accessToken: "acc-recovered-retry",
-              idToken: "id-recovered-retry",
-              refreshToken: null,
-              expiresIn: 3600,
-              tokenType: "Bearer",
-            },
-            user: {
-              id: "user-1",
-              email: "host@example.com",
-              role: "HOST",
-              status: "ACTIVE",
-              fullName: "Nguyen Van A",
-              defaultSourceLang: "vi-VN",
-              defaultTargetLangs: ["en-US"],
-              timezone: "Asia/Ho_Chi_Minh",
-            },
-          }),
-          { status: 200, headers: { "Content-Type": "application/json" } }
-        )
-      );
+    let refreshAttempts = 0;
+    const fetchMock = stubDashboardFetches({
+      refresh: () => {
+        refreshAttempts += 1;
+        if (refreshAttempts === 1) {
+          return Promise.reject(new Error("Transient blip"));
+        }
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              tokens: {
+                accessToken: "acc-recovered-retry",
+                idToken: "id-recovered-retry",
+                refreshToken: null,
+                expiresIn: 3600,
+                tokenType: "Bearer",
+              },
+              user: {
+                id: "user-1",
+                email: "host@example.com",
+                role: "HOST",
+                status: "ACTIVE",
+                fullName: "Nguyen Van A",
+                defaultSourceLang: "vi-VN",
+                defaultTargetLangs: ["en-US"],
+                timezone: "Asia/Ho_Chi_Minh",
+              },
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          )
+        );
+      },
+    });
 
     render(
       <DashboardLayout>
@@ -272,16 +416,19 @@ describe("Host Dashboard (SCR-02)", () => {
       </DashboardLayout>
     );
 
-    // Trigger initial proactive attempt (fails transiently), then advance 15s for retry
     await act(async () => {
       await vi.advanceTimersByTimeAsync(3540 * 1000);
     });
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(
+      fetchMock.mock.calls.filter(([url]) => String(url).endsWith("/api/v1/auth/refresh"))
+    ).toHaveLength(1);
 
     await act(async () => {
       await vi.advanceTimersByTimeAsync(15 * 1000);
     });
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(
+      fetchMock.mock.calls.filter(([url]) => String(url).endsWith("/api/v1/auth/refresh"))
+    ).toHaveLength(2);
     expect(getAuthSession()?.tokens.accessToken).toBe("acc-recovered-retry");
   });
 
@@ -311,30 +458,33 @@ describe("Host Dashboard (SCR-02)", () => {
       true
     );
 
-    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
-      new Response(
-        JSON.stringify({
-          tokens: {
-            accessToken: "acc-visibility",
-            idToken: "id-visibility",
-            refreshToken: null,
-            expiresIn: 3600,
-            tokenType: "Bearer",
-          },
-          user: {
-            id: "user-1",
-            email: "host@example.com",
-            role: "HOST",
-            status: "ACTIVE",
-            fullName: "Nguyen Van A",
-            defaultSourceLang: "vi-VN",
-            defaultTargetLangs: ["en-US"],
-            timezone: "Asia/Ho_Chi_Minh",
-          },
-        }),
-        { status: 200, headers: { "Content-Type": "application/json" } }
-      )
-    );
+    const fetchMock = stubDashboardFetches({
+      refresh: () =>
+        Promise.resolve(
+          new Response(
+            JSON.stringify({
+              tokens: {
+                accessToken: "acc-visibility",
+                idToken: "id-visibility",
+                refreshToken: null,
+                expiresIn: 3600,
+                tokenType: "Bearer",
+              },
+              user: {
+                id: "user-1",
+                email: "host@example.com",
+                role: "HOST",
+                status: "ACTIVE",
+                fullName: "Nguyen Van A",
+                defaultSourceLang: "vi-VN",
+                defaultTargetLangs: ["en-US"],
+                timezone: "Asia/Ho_Chi_Minh",
+              },
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          )
+        ),
+    });
 
     render(
       <DashboardLayout>
@@ -342,7 +492,6 @@ describe("Host Dashboard (SCR-02)", () => {
       </DashboardLayout>
     );
 
-    // Jump system clock within the 60s lead window without firing setTimeout, then wake tab
     vi.setSystemTime(new Date("2026-11-18T12:59:30Z"));
     Object.defineProperty(document, "visibilityState", {
       configurable: true,
@@ -353,7 +502,9 @@ describe("Host Dashboard (SCR-02)", () => {
       document.dispatchEvent(new Event("visibilitychange"));
     });
 
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(
+      fetchMock.mock.calls.filter(([url]) => String(url).endsWith("/api/v1/auth/refresh"))
+    ).toHaveLength(1);
     expect(getAuthSession()?.tokens.accessToken).toBe("acc-visibility");
   });
 
@@ -381,6 +532,8 @@ describe("Host Dashboard (SCR-02)", () => {
       true
     );
 
+    const fetchMock = stubDashboardFetches();
+
     render(
       <DashboardLayout>
         <DashboardPage />
@@ -399,44 +552,137 @@ describe("Host Dashboard (SCR-02)", () => {
     expect(await screen.findByText(/đã chọn 2\/10 ngôn ngữ đích/i)).toBeInTheDocument();
 
     // Open Top-Up modal and confirm the 3.000 Cr pack (PACK_M)
-    fireEvent.click(
-      screen.getByRole("button", { name: /nạp tiền nhanh/i })
-    );
+    fireEvent.click(screen.getByRole("button", { name: /nạp tiền nhanh/i }));
     fireEvent.click(screen.getByRole("button", { name: /3\.000 Cr/ }));
-    fireEvent.click(
-      screen.getByRole("button", { name: /xác nhận nạp 3\.000 Cr/i })
-    );
+    fireEvent.click(screen.getByRole("button", { name: /xác nhận nạp 3\.000 Cr/i }));
     expect(screen.getByTestId("wallet-balance")).toHaveTextContent("3.200 Cr");
 
     // Create a new room
     fireEvent.change(screen.getByLabelText(/tên phòng họp/i), {
       target: { value: "Hội nghị Đối tác Q4" },
     });
-    fireEvent.click(
-      screen.getByRole("button", { name: /tạo & mở phòng dịch ngay/i })
-    );
+    fireEvent.click(screen.getByRole("button", { name: /tạo & mở phòng dịch ngay/i }));
 
     expect(screen.getAllByText("Hội nghị Đối tác Q4").length).toBeGreaterThan(0);
 
-    // Open account dropdown menu by clicking the user name & email pill
+    // Open account dropdown menu and verify enabled /dashboard/billing href
     fireEvent.click(screen.getByRole("button", { name: /mở menu tài khoản/i }));
     expect(screen.getByRole("menuitem", { name: /hồ sơ cá nhân/i })).toBeInTheDocument();
     expect(screen.getByRole("menuitem", { name: /cài đặt/i })).toBeInTheDocument();
-    expect(screen.getByRole("menuitem", { name: /thanh toán & gói credit/i })).toBeInTheDocument();
+    expect(
+      screen.getByRole("menuitem", { name: /thanh toán & gói credit/i })
+    ).toHaveAttribute("href", "/dashboard/billing");
 
     // Logout revokes the session on the backend, clears local state and redirects to /login
-    const fetchMock = vi
-      .spyOn(globalThis, "fetch")
-      .mockResolvedValueOnce(new Response(null, { status: 204 }));
     fireEvent.click(screen.getByRole("menuitem", { name: /^đăng xuất$/i }));
     await waitFor(() => {
       expect(pushMock).toHaveBeenCalledWith("/login");
     });
-    const [url, init] = fetchMock.mock.calls[0];
-    expect(String(url)).toContain("/api/v1/auth/logout");
-    expect(init?.body).toBe(JSON.stringify({ global: false }));
-    expect(new Headers(init?.headers).get("Authorization")).toBe("Bearer acc-1");
+    const logoutCall = fetchMock.mock.calls.find(([url]) =>
+      String(url).endsWith("/api/v1/auth/logout")
+    );
+    expect(logoutCall).toBeDefined();
+    expect(logoutCall?.[1]?.body).toBe(JSON.stringify({ global: false }));
+    expect(new Headers(logoutCall?.[1]?.headers).get("Authorization")).toBe("Bearer acc-1");
     expect(window.localStorage.length).toBe(0);
+  });
+
+  it("renders 3-bucket wallet, enforces FREE entitlements on CreateRoomCard, and links to /dashboard/billing", async () => {
+    saveAuthSession(
+      {
+        tokens: {
+          accessToken: "acc-free",
+          idToken: "id-free",
+          expiresIn: 3600,
+          tokenType: "Bearer",
+        },
+        user: {
+          id: "user-free",
+          email: "free@example.com",
+          role: "HOST",
+          status: "ACTIVE",
+          fullName: "Free Host",
+          defaultSourceLang: "vi-VN",
+          defaultTargetLangs: ["en-US", "ja-JP"],
+          timezone: "Asia/Ho_Chi_Minh",
+        },
+      },
+      true
+    );
+
+    stubDashboardFetches({
+      me: () => Promise.resolve(buildAccountMeResponse({ free: true })),
+      packs: () => Promise.resolve(buildCreditPacksResponse("FREE")),
+    });
+
+    render(
+      <DashboardLayout>
+        <DashboardPage />
+      </DashboardLayout>
+    );
+
+    expect(await screen.findByTestId("wallet-plan-badge")).toHaveTextContent("Gói Free");
+    expect(screen.getByTestId("bucket-promo")).toHaveTextContent("200 Cr");
+    expect(await screen.findByText(/đã chọn 1\/1 ngôn ngữ đích/i)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /broadcast/i })).toBeDisabled();
+    expect(screen.getByRole("switch", { name: "Auto Top-up" })).toBeDisabled();
+
+    fireEvent.click(screen.getByRole("button", { name: /nâng gói & billing/i }));
+    expect(pushMock).toHaveBeenCalledWith("/dashboard/billing");
+  });
+
+  it("fails closed to 0 Cr and FREE entitlements with Retry when GET /api/v1/users/me fails", async () => {
+    saveAuthSession(
+      {
+        tokens: {
+          accessToken: "acc-err",
+          idToken: "id-err",
+          expiresIn: 3600,
+          tokenType: "Bearer",
+        },
+        user: {
+          id: "user-1",
+          email: "host@example.com",
+          role: "HOST",
+          status: "ACTIVE",
+          fullName: "Offline Host",
+          defaultSourceLang: "vi-VN",
+          defaultTargetLangs: ["en-US", "ja-JP"],
+          timezone: "Asia/Ho_Chi_Minh",
+        },
+      },
+      true
+    );
+
+    let meAttempts = 0;
+    stubDashboardFetches({
+      me: () => {
+        meAttempts += 1;
+        if (meAttempts === 1) {
+          return Promise.reject(new Error("Network down"));
+        }
+        return Promise.resolve(buildAccountMeResponse());
+      },
+    });
+
+    render(
+      <DashboardLayout>
+        <DashboardPage />
+      </DashboardLayout>
+    );
+
+    expect(
+      await screen.findByText(/không thể đồng bộ thông tin ví credit/i)
+    ).toBeInTheDocument();
+    expect(screen.getByTestId("wallet-balance")).toHaveTextContent("0 Cr");
+    expect(screen.getByRole("button", { name: /broadcast/i })).toBeDisabled();
+    expect(screen.getByRole("switch", { name: "Auto Top-up" })).toBeDisabled();
+
+    // Retry recovers real account balance and entitlements
+    fireEvent.click(screen.getByRole("button", { name: /thử lại/i }));
+    expect(await screen.findByTestId("wallet-balance")).toHaveTextContent("200 Cr");
+    expect(screen.getByRole("button", { name: /broadcast/i })).toBeEnabled();
+    expect(screen.getByRole("switch", { name: "Auto Top-up" })).toBeEnabled();
   });
 
   describe("logout (TASK-AUTH-08)", () => {
@@ -468,8 +714,13 @@ describe("Host Dashboard (SCR-02)", () => {
       fireEvent.click(trigger);
     };
 
+    const stubLogoutFetch = (
+      logoutHandler: (init?: RequestInit) => Promise<Response>
+    ) => stubDashboardFetches({ logout: logoutHandler });
+
     it("closes the account menu on Escape key", async () => {
       seedSession();
+      stubLogoutFetch(() => Promise.resolve(new Response(null, { status: 204 })));
       render(
         <DashboardLayout>
           <DashboardPage />
@@ -484,11 +735,13 @@ describe("Host Dashboard (SCR-02)", () => {
 
     it("keeps the session and shows an error when the backend cannot revoke the token", async () => {
       seedSession();
-      vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
-        new Response(JSON.stringify({ error: { code: "BAD_GATEWAY", message: "down" } }), {
-          status: 502,
-          headers: { "Content-Type": "application/json" },
-        })
+      stubLogoutFetch(() =>
+        Promise.resolve(
+          new Response(JSON.stringify({ error: { code: "BAD_GATEWAY", message: "down" } }), {
+            status: 502,
+            headers: { "Content-Type": "application/json" },
+          })
+        )
       );
 
       render(
@@ -508,9 +761,9 @@ describe("Host Dashboard (SCR-02)", () => {
     it("sends global=true when signing out of every device", async () => {
       seedSession();
       const confirmMock = vi.spyOn(window, "confirm").mockReturnValue(true);
-      const fetchMock = vi
-        .spyOn(globalThis, "fetch")
-        .mockResolvedValueOnce(new Response(null, { status: 204 }));
+      const fetchMock = stubLogoutFetch(() =>
+        Promise.resolve(new Response(null, { status: 204 }))
+      );
 
       render(
         <DashboardLayout>
@@ -525,14 +778,20 @@ describe("Host Dashboard (SCR-02)", () => {
         expect(pushMock).toHaveBeenCalledWith("/login");
       });
       expect(confirmMock).toHaveBeenCalledTimes(1);
-      expect(fetchMock.mock.calls[0][1]?.body).toBe(JSON.stringify({ global: true }));
+      const logoutCalls = fetchMock.mock.calls.filter(([url]) =>
+        String(url).endsWith("/api/v1/auth/logout")
+      );
+      expect(logoutCalls).toHaveLength(1);
+      expect(logoutCalls[0][1]?.body).toBe(JSON.stringify({ global: true }));
       expect(getAuthSession()).toBeNull();
     });
 
     it("does nothing when the user cancels the sign-out-everywhere confirmation", async () => {
       seedSession();
       vi.spyOn(window, "confirm").mockReturnValue(false);
-      const fetchMock = vi.spyOn(globalThis, "fetch");
+      const fetchMock = stubLogoutFetch(() =>
+        Promise.resolve(new Response(null, { status: 204 }))
+      );
 
       render(
         <DashboardLayout>
@@ -543,7 +802,10 @@ describe("Host Dashboard (SCR-02)", () => {
 
       fireEvent.click(screen.getByRole("menuitem", { name: /đăng xuất mọi thiết bị/i }));
 
-      expect(fetchMock).not.toHaveBeenCalled();
+      const logoutCalls = fetchMock.mock.calls.filter(([url]) =>
+        String(url).endsWith("/api/v1/auth/logout")
+      );
+      expect(logoutCalls).toHaveLength(0);
       expect(pushMock).not.toHaveBeenCalledWith("/login");
       expect(getAuthSession()?.tokens.accessToken).toBe("acc-logout");
     });
@@ -551,7 +813,7 @@ describe("Host Dashboard (SCR-02)", () => {
     it("disables both buttons and sends a single request while signing out", async () => {
       seedSession();
       let resolveLogout!: (response: Response) => void;
-      const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementationOnce(
+      const fetchMock = stubLogoutFetch(
         () =>
           new Promise<Response>((resolve) => {
             resolveLogout = resolve;
@@ -573,7 +835,10 @@ describe("Host Dashboard (SCR-02)", () => {
         expect(logoutButton).toBeDisabled();
       });
       expect(screen.getByRole("menuitem", { name: /đăng xuất mọi thiết bị/i })).toBeDisabled();
-      expect(fetchMock).toHaveBeenCalledTimes(1);
+      const logoutCalls = fetchMock.mock.calls.filter(([url]) =>
+        String(url).endsWith("/api/v1/auth/logout")
+      );
+      expect(logoutCalls).toHaveLength(1);
 
       resolveLogout(new Response(null, { status: 204 }));
       await waitFor(() => {
@@ -583,14 +848,19 @@ describe("Host Dashboard (SCR-02)", () => {
 
     it("re-enables the buttons after a failed sign-out so the user can retry", async () => {
       seedSession();
-      vi.spyOn(globalThis, "fetch")
-        .mockResolvedValueOnce(
-          new Response(JSON.stringify({ error: { code: "BAD_GATEWAY", message: "down" } }), {
-            status: 502,
-            headers: { "Content-Type": "application/json" },
-          })
-        )
-        .mockResolvedValueOnce(new Response(null, { status: 204 }));
+      let logoutAttempt = 0;
+      stubLogoutFetch(() => {
+        logoutAttempt += 1;
+        if (logoutAttempt === 1) {
+          return Promise.resolve(
+            new Response(JSON.stringify({ error: { code: "BAD_GATEWAY", message: "down" } }), {
+              status: 502,
+              headers: { "Content-Type": "application/json" },
+            })
+          );
+        }
+        return Promise.resolve(new Response(null, { status: 204 }));
+      });
 
       render(
         <DashboardLayout>

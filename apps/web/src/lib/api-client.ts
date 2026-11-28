@@ -108,3 +108,69 @@ export async function apiRequest<TResponse>(
 
   return (await response.json()) as TResponse;
 }
+
+/**
+ * Send a binary/blob request (e.g. PDF receipt download) reusing the exact same
+ * Authorization + silentRefreshSession + 401 retry flow as apiRequest.
+ */
+export async function apiRequestBlob(
+  path: string,
+  options: ApiRequestOptions = {}
+): Promise<Blob> {
+  const { auth = true, skipAuthRefresh = false, ...fetchOptions } = options;
+  const baseUrl = getApiBaseUrl();
+  const normalizedPath = path.startsWith("/") ? path : `/${path}`;
+  const headers = new Headers(fetchOptions.headers);
+
+  let refreshAttempted = false;
+  if (auth && !headers.has("Authorization")) {
+    let session = getAuthSession();
+    if (!session) {
+      refreshAttempted = true;
+      session = await silentRefreshSession();
+    }
+    if (!session?.tokens.accessToken) {
+      throw new ApiError(401, "UNAUTHORIZED", "Phiên đăng nhập đã hết hạn");
+    }
+    headers.set("Authorization", `Bearer ${session.tokens.accessToken}`);
+  }
+
+  const executeFetch = (requestHeaders: Headers) =>
+    fetch(`${baseUrl}${normalizedPath}`, {
+      ...fetchOptions,
+      credentials: fetchOptions.credentials ?? "include",
+      headers: requestHeaders,
+    });
+
+  let response = await executeFetch(headers);
+
+  if (
+    response.status === 401 &&
+    !refreshAttempted &&
+    shouldAttemptRefresh(normalizedPath, skipAuthRefresh)
+  ) {
+    const refreshed = await silentRefreshSession();
+    if (refreshed?.tokens.accessToken) {
+      const retryHeaders = new Headers(headers);
+      retryHeaders.set("Authorization", `Bearer ${refreshed.tokens.accessToken}`);
+      response = await executeFetch(retryHeaders);
+    }
+  }
+
+  if (!response.ok) {
+    let payload: ApiErrorPayload | null = null;
+    try {
+      payload = (await response.json()) as ApiErrorPayload;
+    } catch {
+      // Non-JSON error body
+    }
+    const code = payload?.error?.code ?? `HTTP_${response.status}`;
+    const message =
+      payload?.error?.message ??
+      (typeof payload?.detail === "string" ? payload.detail : null) ??
+      (response.statusText || `Tải tệp thất bại (${response.status})`);
+    throw new ApiError(response.status, code, message, payload?.error?.details);
+  }
+
+  return response.blob();
+}

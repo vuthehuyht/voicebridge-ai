@@ -1,0 +1,114 @@
+import { describe, expect, it } from "vitest";
+import { DEFAULT_FREE_ENTITLEMENTS, type CreditPackItem, type PlanItem } from "./plan-api";
+import {
+  buildComparisonGroupsFromPlans,
+  sortCreditPacksByOrder,
+  sortPlansByOrder,
+  summarizePlanFeatures,
+} from "./plan-display";
+
+const FREE_PLAN: PlanItem = {
+  code: "FREE",
+  name: "Free",
+  priceUsd: "0.00",
+  monthlyCredits: "0.00",
+  topupBonusPct: 0,
+  entitlements: DEFAULT_FREE_ENTITLEMENTS,
+  sortOrder: 1,
+};
+
+const BUSINESS_PLAN: PlanItem = {
+  code: "BUSINESS",
+  name: "Business",
+  priceUsd: "59.00",
+  monthlyCredits: "6000.00",
+  topupBonusPct: 10,
+  entitlements: {
+    ...DEFAULT_FREE_ENTITLEMENTS,
+    allowedRoomModes: ["1_ON_1", "BROADCAST"],
+    maxTargetLangs: 6,
+    maxListeners: 300,
+    maxConcurrentRooms: 3,
+    maxRoomDurationMinutes: null,
+    allowRoomPasscode: true,
+    allowScheduledRooms: true,
+    maxSpeakersPerRoom: 3,
+    brandingLevel: "CUSTOM_LOGO",
+    allowTts: true,
+    allowTtsVoiceSelection: true,
+    allowProfanityFilter: true,
+    maxCustomVocabs: 10,
+    maxTermsPerVocab: 256,
+    transcriptRetentionDays: 90,
+    exportFormats: ["txt", "md", "srt", "vtt", "csv"],
+    allowListenerDownload: true,
+    aiSummaryLevel: "MULTILINGUAL",
+    analyticsLevel: "DETAILED_CSV",
+    allowAutoDegradeTts: true,
+    allowAutoTopup: true,
+    allowVatInvoice: false,
+  },
+  sortOrder: 3,
+};
+
+describe("plan-display", () => {
+  it("sorts plans and credit packs ascending by sortOrder without mutating input", () => {
+    const unsortedPlans = [BUSINESS_PLAN, FREE_PLAN];
+    const sortedPlans = sortPlansByOrder(unsortedPlans);
+    expect(sortedPlans.map((p) => p.code)).toEqual(["FREE", "BUSINESS"]);
+    expect(unsortedPlans[0].code).toBe("BUSINESS");
+
+    const packs: CreditPackItem[] = [
+      {
+        code: "PACK_L",
+        name: "Scale Pack",
+        priceUsd: "100.00",
+        baseCredits: "10000.00",
+        bonusPct: 5,
+        bonusCredits: "500.00",
+        totalCredits: "10500.00",
+        sortOrder: 3,
+      },
+      {
+        code: "PACK_S",
+        name: "Starter Pack",
+        priceUsd: "10.00",
+        baseCredits: "1000.00",
+        bonusPct: 5,
+        bonusCredits: "50.00",
+        totalCredits: "1050.00",
+        sortOrder: 1,
+      },
+    ];
+    expect(sortCreditPacksByOrder(packs).map((p) => p.code)).toEqual(["PACK_S", "PACK_L"]);
+  });
+
+  it("summarizes allowAutoTopup and allowVatInvoice independently", () => {
+    const autoTopupOnly = summarizePlanFeatures(BUSINESS_PLAN);
+    expect(autoTopupOnly).toContain("Tự động nạp Credit (Auto Top-up)");
+    expect(autoTopupOnly).not.toContain("Xuất hóa đơn VAT PDF");
+
+    const vatOnlyPlan: PlanItem = {
+      ...BUSINESS_PLAN,
+      entitlements: {
+        ...BUSINESS_PLAN.entitlements,
+        allowAutoTopup: false,
+        allowVatInvoice: true,
+      },
+    };
+    const vatOnlyFeatures = summarizePlanFeatures(vatOnlyPlan);
+    expect(vatOnlyFeatures).not.toContain("Tự động nạp Credit (Auto Top-up)");
+    expect(vatOnlyFeatures).toContain("Xuất hóa đơn VAT PDF");
+  });
+
+  it("builds dynamic comparison groups matching ordered plan entitlements", () => {
+    const groups = buildComparisonGroupsFromPlans([BUSINESS_PLAN, FREE_PLAN]);
+    expect(groups).toHaveLength(4);
+    const modeRow = groups[0].rows.find((row) => row.label === "Chế độ phòng");
+    expect(modeRow?.values).toEqual(["1-on-1", "1-on-1 & Broadcast"]);
+    const langRow = groups[0].rows.find((row) => row.label === "Ngôn ngữ đích đồng thời");
+    expect(langRow?.values).toEqual(["1", "6"]);
+    const vatRow = groups[3].rows.find((row) => row.label.includes("hóa đơn VAT"));
+    expect(vatRow?.values).toEqual([false, false]);
+  });
+});

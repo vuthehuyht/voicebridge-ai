@@ -1,0 +1,589 @@
+"""Async Stripe REST API Client and Offline Mock Implementation.
+
+Uses httpx.AsyncClient directly against Stripe's REST API so all payment calls
+remain 100% non-blocking inside FastAPI's asyncio event loop. Automatically
+falls back to MockStripeClient in local/test environments or when no Stripe
+secret key is configured.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import logging
+import time
+import uuid
+from dataclasses import dataclass
+from typing import Any, Protocol
+
+import httpx
+
+from app.core.config import get_settings
+from app.core.exceptions import BadRequestException, ServiceUnavailableException
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True, slots=True)
+class StripeCheckoutSession:
+    """Normalized Stripe Checkout Session returned to callers."""
+
+    id: str
+    url: str
+    customer_id: str | None = None
+    payment_status: str = "unpaid"
+
+
+@dataclass(frozen=True, slots=True)
+class StripeSetupIntent:
+    """Normalized Stripe SetupIntent for PCI-DSS card vaulting."""
+
+    id: str
+    client_secret: str
+    customer_id: str
+    status: str = "requires_payment_method"
+
+
+@dataclass(frozen=True, slots=True)
+class StripePaymentMethod:
+    """Non-sensitive card metadata returned by Stripe (never stores PAN/CVV)."""
+
+    id: str
+    brand: str
+    last4: str
+    exp_month: int
+    exp_year: int
+    customer_id: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class StripePaymentIntent:
+    """Normalized Stripe off-session PaymentIntent result for Auto Top-up."""
+
+    id: str
+    status: str
+    amount_cents: int
+    currency: str = "usd"
+
+
+class StripeClientProtocol(Protocol):
+    """Contract shared by live StripeClient and offline MockStripeClient."""
+
+    async def create_customer(
+        self,
+        *,
+        email: str,
+        name: str | None,
+        host_id: str,
+    ) -> str: ...
+
+    async def create_checkout_session(
+        self,
+        *,
+        customer_id: str,
+        mode: str,
+        price_id: str | None,
+        unit_amount_cents: int,
+        product_name: str,
+        success_url: str,
+        cancel_url: str,
+        metadata: dict[str, str],
+        client_reference_id: str,
+        idempotency_key: str | None = None,
+    ) -> StripeCheckoutSession: ...
+
+    async def create_setup_intent(
+        self,
+        *,
+        customer_id: str,
+        metadata: dict[str, str],
+    ) -> StripeSetupIntent: ...
+
+    async def retrieve_payment_method(self, payment_method_id: str) -> StripePaymentMethod: ...
+
+    async def list_payment_methods(self, *, customer_id: str) -> list[StripePaymentMethod]: ...
+
+    async def detach_payment_method(self, payment_method_id: str) -> None: ...
+
+    async def cancel_subscription(self, subscription_id: str) -> None: ...
+
+    async def create_off_session_payment_intent(
+        self,
+        *,
+        customer_id: str,
+        payment_method_id: str,
+        amount_cents: int,
+        currency: str,
+        metadata: dict[str, str],
+        idempotency_key: str,
+    ) -> StripePaymentIntent: ...
+
+
+def verify_stripe_webhook_signature(
+    payload: bytes,
+    signature_header: str | None,
+    webhook_secret: str,
+    *,
+    tolerance_seconds: int = 300,
+    now_timestamp: int | None = None,
+) -> None:
+    """Verify Stripe's `Stripe-Signature` HMAC-SHA256 header with replay protection."""
+    if not signature_header or not signature_header.strip():
+        raise BadRequestException("Missing Stripe-Signature header")
+
+    timestamp_str: str | None = None
+    signatures: list[str] = []
+    for part in signature_header.split(","):
+        key, _, value = part.strip().partition("=")
+        if key == "t":
+            timestamp_str = value
+        elif key == "v1" and value:
+            signatures.append(value)
+
+    if not timestamp_str or not signatures:
+        raise BadRequestException("Malformed Stripe-Signature header")
+
+    try:
+        timestamp = int(timestamp_str)
+    except ValueError as exc:
+        raise BadRequestException("Invalid timestamp in Stripe-Signature header") from exc
+
+    current_ts = int(time.time()) if now_timestamp is None else now_timestamp
+    if tolerance_seconds > 0 and abs(current_ts - timestamp) > tolerance_seconds:
+        raise BadRequestException("Stripe webhook timestamp outside allowed tolerance")
+
+    signed_payload = f"{timestamp}.".encode() + payload
+    expected_sig = hmac.new(
+        webhook_secret.encode(),
+        signed_payload,
+        hashlib.sha256,
+    ).hexdigest()
+
+    if not any(hmac.compare_digest(expected_sig, candidate) for candidate in signatures):
+        raise BadRequestException("Invalid Stripe webhook signature")
+
+
+class StripeClient:
+    """Live async Stripe client built on a pooled httpx.AsyncClient."""
+
+    def __init__(
+        self,
+        *,
+        secret_key: str,
+        api_base_url: str = "https://api.stripe.com",
+        timeout_seconds: float = 15.0,
+        transport: httpx.AsyncBaseTransport | None = None,
+    ) -> None:
+        self._secret_key = secret_key
+        self._api_base_url = api_base_url.rstrip("/")
+        self._timeout = timeout_seconds
+        self._client = httpx.AsyncClient(timeout=self._timeout, transport=transport)
+
+    async def aclose(self) -> None:
+        """Close underlying httpx connection pool on application shutdown."""
+        await self._client.aclose()
+
+    async def _request(
+        self,
+        method: str,
+        path: str,
+        *,
+        data: dict[str, str] | None = None,
+        params: dict[str, str] | None = None,
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        headers = {
+            "Authorization": f"Bearer {self._secret_key}",
+        }
+        if idempotency_key:
+            headers["Idempotency-Key"] = idempotency_key
+
+        url = f"{self._api_base_url}{path}"
+        try:
+            response = await self._client.request(
+                method=method,
+                url=url,
+                data=data,
+                params=params,
+                headers=headers,
+            )
+        except httpx.HTTPError as exc:
+            logger.error("Stripe HTTP transport error on %s %s: %s", method, path, exc)
+            raise ServiceUnavailableException(
+                "Payment gateway temporarily unavailable. Please try again."
+            ) from exc
+
+        try:
+            body: dict[str, Any] = response.json()
+        except ValueError as exc:
+            raise ServiceUnavailableException("Unexpected response from Stripe API") from exc
+
+        if response.status_code >= 500:
+            raise ServiceUnavailableException(
+                "Stripe API returned a server error. Please retry shortly."
+            )
+        if response.status_code >= 400:
+            err_msg = body.get("error", {}).get("message", "Stripe payment request failed")
+            raise BadRequestException(str(err_msg))
+        return body
+
+    async def create_customer(
+        self,
+        *,
+        email: str,
+        name: str | None,
+        host_id: str,
+    ) -> str:
+        form: dict[str, str] = {
+            "email": email,
+            "metadata[host_id]": host_id,
+        }
+        if name:
+            form["name"] = name
+        data = await self._request("POST", "/v1/customers", data=form)
+        return str(data["id"])
+
+    async def create_checkout_session(
+        self,
+        *,
+        customer_id: str,
+        mode: str,
+        price_id: str | None,
+        unit_amount_cents: int,
+        product_name: str,
+        success_url: str,
+        cancel_url: str,
+        metadata: dict[str, str],
+        client_reference_id: str,
+        idempotency_key: str | None = None,
+    ) -> StripeCheckoutSession:
+        form: dict[str, str] = {
+            "mode": mode,
+            "customer": customer_id,
+            "success_url": success_url,
+            "cancel_url": cancel_url,
+            "client_reference_id": client_reference_id,
+            "line_items[0][quantity]": "1",
+        }
+        if price_id:
+            form["line_items[0][price]"] = price_id
+        else:
+            form["line_items[0][price_data][currency]"] = "usd"
+            form["line_items[0][price_data][unit_amount]"] = str(unit_amount_cents)
+            form["line_items[0][price_data][product_data][name]"] = product_name
+            if mode == "subscription":
+                form["line_items[0][price_data][recurring][interval]"] = "month"
+
+        for key, value in metadata.items():
+            form[f"metadata[{key}]"] = value
+            if mode == "subscription":
+                form[f"subscription_data[metadata][{key}]"] = value
+
+        data = await self._request(
+            "POST",
+            "/v1/checkout/sessions",
+            data=form,
+            idempotency_key=idempotency_key,
+        )
+        return StripeCheckoutSession(
+            id=str(data["id"]),
+            url=str(data["url"]),
+            customer_id=str(data.get("customer") or customer_id),
+            payment_status=str(data.get("payment_status") or "unpaid"),
+        )
+
+    async def create_setup_intent(
+        self,
+        *,
+        customer_id: str,
+        metadata: dict[str, str],
+    ) -> StripeSetupIntent:
+        form: dict[str, str] = {
+            "customer": customer_id,
+            "payment_method_types[0]": "card",
+            "usage": "off_session",
+        }
+        for key, value in metadata.items():
+            form[f"metadata[{key}]"] = value
+
+        data = await self._request("POST", "/v1/setup_intents", data=form)
+        return StripeSetupIntent(
+            id=str(data["id"]),
+            client_secret=str(data["client_secret"]),
+            customer_id=customer_id,
+            status=str(data.get("status") or "requires_payment_method"),
+        )
+
+    async def retrieve_payment_method(self, payment_method_id: str) -> StripePaymentMethod:
+        data = await self._request("GET", f"/v1/payment_methods/{payment_method_id}")
+        card = data.get("card") or {}
+        customer_val = data.get("customer")
+        return StripePaymentMethod(
+            id=str(data["id"]),
+            brand=str(card.get("brand") or "card"),
+            last4=str(card.get("last4") or "0000"),
+            exp_month=int(card.get("exp_month") or 12),
+            exp_year=int(card.get("exp_year") or 2030),
+            customer_id=str(customer_val) if customer_val else None,
+        )
+
+    async def list_payment_methods(self, *, customer_id: str) -> list[StripePaymentMethod]:
+        data = await self._request(
+            "GET",
+            "/v1/payment_methods",
+            params={"customer": customer_id, "type": "card"},
+        )
+        methods: list[StripePaymentMethod] = []
+        for item in data.get("data", []):
+            card = item.get("card") or {}
+            methods.append(
+                StripePaymentMethod(
+                    id=str(item["id"]),
+                    brand=str(card.get("brand") or "card"),
+                    last4=str(card.get("last4") or "0000"),
+                    exp_month=int(card.get("exp_month") or 12),
+                    exp_year=int(card.get("exp_year") or 2030),
+                    customer_id=str(item.get("customer") or customer_id),
+                )
+            )
+        return methods
+
+    async def detach_payment_method(self, payment_method_id: str) -> None:
+        await self._request("POST", f"/v1/payment_methods/{payment_method_id}/detach")
+
+    async def cancel_subscription(self, subscription_id: str) -> None:
+        await self._request("DELETE", f"/v1/subscriptions/{subscription_id}")
+
+    async def create_off_session_payment_intent(
+        self,
+        *,
+        customer_id: str,
+        payment_method_id: str,
+        amount_cents: int,
+        currency: str,
+        metadata: dict[str, str],
+        idempotency_key: str,
+    ) -> StripePaymentIntent:
+        form: dict[str, str] = {
+            "amount": str(amount_cents),
+            "currency": currency,
+            "customer": customer_id,
+            "payment_method": payment_method_id,
+            "off_session": "true",
+            "confirm": "true",
+        }
+        for key, value in metadata.items():
+            form[f"metadata[{key}]"] = value
+
+        data = await self._request(
+            "POST",
+            "/v1/payment_intents",
+            data=form,
+            idempotency_key=idempotency_key,
+        )
+        return StripePaymentIntent(
+            id=str(data["id"]),
+            status=str(data.get("status") or "succeeded"),
+            amount_cents=int(data.get("amount") or amount_cents),
+            currency=str(data.get("currency") or currency),
+        )
+
+
+class MockStripeClient:
+    """In-memory Stripe mock for 100% offline local development and pytest execution."""
+
+    def __init__(self) -> None:
+        self._customers: dict[str, dict[str, str]] = {}
+        self._payment_methods: dict[str, list[StripePaymentMethod]] = {}
+        self._pm_owner: dict[str, str] = {}
+        self.cancelled_subscriptions: list[str] = []
+        self._fail_next_off_session: bool = False
+
+    def reset(self) -> None:
+        """Clear all mock state between unit/integration tests."""
+        self._customers.clear()
+        self._payment_methods.clear()
+        self._pm_owner.clear()
+        self.cancelled_subscriptions.clear()
+        self._fail_next_off_session = False
+
+    def set_fail_next_off_session(self, should_fail: bool = True) -> None:
+        """Force the next off-session charge to fail (for Auto Top-up error path tests)."""
+        self._fail_next_off_session = should_fail
+
+    def register_mock_card(
+        self,
+        customer_id: str,
+        *,
+        payment_method_id: str | None = None,
+        brand: str = "visa",
+        last4: str = "4242",
+        exp_month: int = 12,
+        exp_year: int = 2030,
+    ) -> StripePaymentMethod:
+        """Seed a saved card for a customer in offline mode."""
+        pm = StripePaymentMethod(
+            id=payment_method_id or f"pm_mock_{uuid.uuid4().hex[:12]}",
+            brand=brand,
+            last4=last4,
+            exp_month=exp_month,
+            exp_year=exp_year,
+            customer_id=customer_id,
+        )
+        existing = self._payment_methods.setdefault(customer_id, [])
+        if all(item.id != pm.id for item in existing):
+            existing.append(pm)
+        self._pm_owner[pm.id] = customer_id
+        return pm
+
+    async def create_customer(
+        self,
+        *,
+        email: str,
+        name: str | None,
+        host_id: str,
+    ) -> str:
+        customer_id = f"cus_mock_{uuid.uuid4().hex[:12]}"
+        self._customers[customer_id] = {
+            "email": email,
+            "name": name or "",
+            "host_id": host_id,
+        }
+        return customer_id
+
+    async def create_checkout_session(
+        self,
+        *,
+        customer_id: str,
+        mode: str,
+        price_id: str | None,
+        unit_amount_cents: int,
+        product_name: str,
+        success_url: str,
+        cancel_url: str,
+        metadata: dict[str, str],
+        client_reference_id: str,
+        idempotency_key: str | None = None,
+    ) -> StripeCheckoutSession:
+        del price_id, unit_amount_cents, product_name, cancel_url, metadata, idempotency_key
+        session_id = f"cs_test_mock_{uuid.uuid4().hex[:14]}"
+        separator = "&" if "?" in success_url else "?"
+        checkout_url = (
+            f"{success_url}{separator}mock_stripe=1&session_id={session_id}"
+            f"&ref={client_reference_id}&mode={mode}"
+        )
+        return StripeCheckoutSession(
+            id=session_id,
+            url=checkout_url,
+            customer_id=customer_id,
+            payment_status="unpaid",
+        )
+
+    async def create_setup_intent(
+        self,
+        *,
+        customer_id: str,
+        metadata: dict[str, str],
+    ) -> StripeSetupIntent:
+        del metadata
+        intent_id = f"seti_mock_{uuid.uuid4().hex[:12]}"
+        secret = f"{intent_id}_secret_{uuid.uuid4().hex[:16]}"
+        return StripeSetupIntent(
+            id=intent_id,
+            client_secret=secret,
+            customer_id=customer_id,
+            status="requires_payment_method",
+        )
+
+    async def retrieve_payment_method(self, payment_method_id: str) -> StripePaymentMethod:
+        owner = self._pm_owner.get(payment_method_id)
+        if owner is not None:
+            for item in self._payment_methods.get(owner, []):
+                if item.id == payment_method_id:
+                    return item
+        if payment_method_id.startswith("pm_mock_"):
+            # Allow unseeded pm_mock_* handles during offline sandbox SetupIntent confirmation
+            # only when no customer owns it yet; caller must verify customer ownership.
+            return StripePaymentMethod(
+                id=payment_method_id,
+                brand="visa",
+                last4="4242",
+                exp_month=12,
+                exp_year=2030,
+                customer_id=None,
+            )
+        raise BadRequestException(f"Invalid Stripe payment method '{payment_method_id}'")
+
+    async def list_payment_methods(self, *, customer_id: str) -> list[StripePaymentMethod]:
+        return list(self._payment_methods.get(customer_id, []))
+
+    async def detach_payment_method(self, payment_method_id: str) -> None:
+        owner = self._pm_owner.pop(payment_method_id, None)
+        if owner is not None:
+            self._payment_methods[owner] = [
+                pm for pm in self._payment_methods.get(owner, []) if pm.id != payment_method_id
+            ]
+
+    async def cancel_subscription(self, subscription_id: str) -> None:
+        self.cancelled_subscriptions.append(subscription_id)
+
+    async def create_off_session_payment_intent(
+        self,
+        *,
+        customer_id: str,
+        payment_method_id: str,
+        amount_cents: int,
+        currency: str,
+        metadata: dict[str, str],
+        idempotency_key: str,
+    ) -> StripePaymentIntent:
+        del customer_id, payment_method_id, metadata, idempotency_key
+        if self._fail_next_off_session:
+            self._fail_next_off_session = False
+            raise BadRequestException("Your card was declined (mock off-session failure)")
+        return StripePaymentIntent(
+            id=f"pi_mock_{uuid.uuid4().hex[:12]}",
+            status="succeeded",
+            amount_cents=amount_cents,
+            currency=currency,
+        )
+
+
+_stripe_client: StripeClientProtocol | None = None
+
+
+def get_stripe_client() -> StripeClientProtocol:
+    """Return singleton live StripeClient or offline MockStripeClient."""
+    global _stripe_client
+    if _stripe_client is None:
+        settings = get_settings()
+        if settings.app.is_local or not settings.stripe.is_live_configured:
+            _stripe_client = MockStripeClient()
+        else:
+            assert settings.stripe.secret_key is not None
+            _stripe_client = StripeClient(
+                secret_key=settings.stripe.secret_key,
+                api_base_url=settings.stripe.api_base_url,
+                timeout_seconds=settings.stripe.request_timeout_seconds,
+            )
+    return _stripe_client
+
+
+def set_stripe_client(client: StripeClientProtocol) -> None:
+    """Override singleton Stripe client (used by pytest fixtures and offline harnesses)."""
+    global _stripe_client
+    _stripe_client = client
+
+
+def reset_stripe_client() -> None:
+    """Reset singleton Stripe client (used by tests when toggling settings)."""
+    global _stripe_client
+    _stripe_client = None
+
+
+async def close_stripe_client() -> None:
+    """Close pooled httpx.AsyncClient on live StripeClient during FastAPI shutdown."""
+    global _stripe_client
+    if isinstance(_stripe_client, StripeClient):
+        await _stripe_client.aclose()
+    _stripe_client = None

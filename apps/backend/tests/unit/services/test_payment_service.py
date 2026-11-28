@@ -1,0 +1,207 @@
+"""Unit tests for PaymentService security, idempotency, and Stripe lifecycle rules."""
+
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+
+import fakeredis.aioredis
+import pytest
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.exceptions import BadRequestException, ForbiddenException
+from app.integrations.stripe import MockStripeClient
+from app.models.plan import Subscription
+from app.models.user import User, UserProfile
+from app.models.wallet import Wallet
+from app.repositories.plan_repository import PlanRepository
+from app.repositories.user_repository import UserRepository
+from app.repositories.wallet_repository import WalletRepository
+from app.schemas.requests.wallet import SubscriptionCheckoutRequest, WalletTopupRequest
+from app.services.entitlement_guard import EntitlementGuard
+from app.services.payment_service import PaymentService
+from app.services.wallet_service import WalletService
+
+
+async def _create_host(
+    db_session: AsyncSession,
+    *,
+    host_id: str,
+    plan_code: str = "BUSINESS",
+    stripe_customer_id: str | None = None,
+    external_sub_id: str | None = None,
+) -> User:
+    plan_repo = PlanRepository(session=db_session)
+    plan = await plan_repo.get_plan_by_code(plan_code)
+    assert plan is not None
+
+    user = User(id=host_id, email=f"{host_id}@example.com", role="HOST", status="ACTIVE")
+    profile = UserProfile(
+        user_id=host_id,
+        full_name=f"Host {host_id}",
+        stripe_customer_id=stripe_customer_id,
+    )
+    wallet = Wallet(
+        host_id=host_id,
+        promo_credits=Decimal("200.00"),
+        plan_credits=Decimal("0.00"),
+        topup_credits=Decimal("0.00"),
+    )
+    sub = Subscription(
+        host_id=host_id,
+        plan_id=plan.id,
+        status="ACTIVE",
+        payment_provider="STRIPE" if plan_code != "FREE" else "SYSTEM",
+        external_subscription_id=external_sub_id,
+        current_period_start=datetime.now(UTC),
+        current_period_end=datetime.now(UTC) + timedelta(days=30),
+    )
+    db_session.add_all([user, profile, wallet, sub])
+    await db_session.commit()
+    return user
+
+
+def _make_service(
+    db_session: AsyncSession,
+    stripe_client: MockStripeClient,
+    redis: fakeredis.aioredis.FakeRedis,
+) -> PaymentService:
+    wallet_repo = WalletRepository(session=db_session)
+    plan_repo = PlanRepository(session=db_session)
+    user_repo = UserRepository(session=db_session)
+    guard = EntitlementGuard(plan_repo=plan_repo, redis_client=redis)
+    wallet_svc = WalletService(
+        wallet_repo=wallet_repo,
+        plan_repo=plan_repo,
+        entitlement_guard=guard,
+        redis_client=redis,
+    )
+    return PaymentService(
+        wallet_repo=wallet_repo,
+        plan_repo=plan_repo,
+        user_repo=user_repo,
+        entitlement_guard=guard,
+        wallet_service=wallet_svc,
+        stripe_client=stripe_client,
+        redis_client=redis,
+    )
+
+
+async def test_payment_method_idor_blocked_for_confirm_and_delete(
+    db_session: AsyncSession,
+) -> None:
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    stripe = MockStripeClient()
+    svc = _make_service(db_session, stripe, redis)
+
+    victim = await _create_host(
+        db_session, host_id="victim_host", stripe_customer_id="cus_victim"
+    )
+    attacker = await _create_host(
+        db_session, host_id="attacker_host", stripe_customer_id="cus_attacker"
+    )
+    victim_pm = stripe.register_mock_card("cus_victim", brand="visa", last4="1111")
+
+    with pytest.raises(ForbiddenException):
+        await svc.confirm_payment_method(attacker, victim_pm.id)
+
+    with pytest.raises(ForbiddenException):
+        await svc.delete_payment_method(attacker, victim_pm.id)
+
+    # Victim's card remains intact
+    cards = await svc.list_payment_methods(victim)
+    assert len(cards.items) == 1
+    assert cards.items[0].id == victim_pm.id
+    await redis.aclose()
+
+
+async def test_checkout_rejects_untrusted_redirect_url_and_duplicate_active_plan(
+    db_session: AsyncSession,
+) -> None:
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    stripe = MockStripeClient()
+    svc = _make_service(db_session, stripe, redis)
+
+    host = await _create_host(
+        db_session, host_id="host_redir", plan_code="PRO", stripe_customer_id="cus_redir"
+    )
+
+    with pytest.raises(BadRequestException, match="already subscribed"):
+        await svc.create_subscription_checkout(host, SubscriptionCheckoutRequest(planCode="PRO"))
+
+    with pytest.raises(BadRequestException, match="origin is not allowed"):
+        await svc.create_topup_checkout(
+            host,
+            WalletTopupRequest(
+                packCode="PACK_S",
+                successUrl="https://evil.example.com/steal",
+            ),
+        )
+    await redis.aclose()
+
+
+async def test_webhook_defers_unpaid_checkout_and_cancels_superseded_subscription(
+    db_session: AsyncSession,
+) -> None:
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    stripe = MockStripeClient()
+    svc = _make_service(db_session, stripe, redis)
+
+    host = await _create_host(
+        db_session,
+        host_id="host_upgrade",
+        plan_code="PRO",
+        stripe_customer_id="cus_upg",
+        external_sub_id="sub_old_pro",
+    )
+
+    checkout = await svc.create_subscription_checkout(
+        host, SubscriptionCheckoutRequest(planCode="BUSINESS")
+    )
+
+    # Unpaid checkout.session.completed must NOT grant credits or switch plan
+    unpaid_payload = json.dumps(
+        {
+            "type": "checkout.session.completed",
+            "data": {
+                "object": {
+                    "id": checkout.session_id,
+                    "payment_status": "unpaid",
+                    "subscription": "sub_new_biz",
+                    "metadata": {
+                        "item_type": "plan",
+                        "host_id": host.id,
+                        "plan_code": "BUSINESS",
+                        "transaction_id": checkout.transaction_id,
+                    },
+                }
+            },
+        }
+    ).encode()
+    unpaid_res = await svc.handle_stripe_webhook(unpaid_payload, None)
+    assert unpaid_res.processed is False
+
+    # Async payment succeeded activates BUSINESS and cancels sub_old_pro on Stripe
+    paid_payload = json.dumps(
+        {
+            "type": "checkout.session.async_payment_succeeded",
+            "data": {
+                "object": {
+                    "id": checkout.session_id,
+                    "payment_status": "paid",
+                    "subscription": "sub_new_biz",
+                    "metadata": {
+                        "item_type": "plan",
+                        "host_id": host.id,
+                        "plan_code": "BUSINESS",
+                        "transaction_id": checkout.transaction_id,
+                    },
+                }
+            },
+        }
+    ).encode()
+    paid_res = await svc.handle_stripe_webhook(paid_payload, None)
+    assert paid_res.processed is True
+    assert "sub_old_pro" in stripe.cancelled_subscriptions
+    await redis.aclose()

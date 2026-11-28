@@ -1,0 +1,245 @@
+"""Integration tests for POST /api/v1/webhooks/payment/stripe (EP03-S2)."""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import time
+from decimal import Decimal
+
+import pytest
+from httpx import AsyncClient
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.config import get_settings
+from app.repositories.plan_repository import PlanRepository
+from app.repositories.wallet_repository import WalletRepository
+
+
+async def _register_and_login(async_client: AsyncClient, email: str) -> tuple[str, str]:
+    reg = await async_client.post(
+        "/api/v1/auth/register",
+        json={
+            "email": email,
+            "password": "Password123!",
+            "confirmPassword": "Password123!",
+            "fullName": "Webhook Host",
+        },
+    )
+    assert reg.status_code == 201
+    confirm = await async_client.post(
+        "/api/v1/auth/confirm",
+        json={"email": email, "otpCode": "123456"},
+    )
+    assert confirm.status_code == 200
+    login_resp = await async_client.post(
+        "/api/v1/auth/login",
+        json={"email": email, "password": "Password123!"},
+    )
+    assert login_resp.status_code == 200
+    body = login_resp.json()
+    return str(body["tokens"]["accessToken"]), str(body["user"]["id"])
+
+
+def _stripe_sig(body: bytes, secret: str) -> str:
+    ts = int(time.time())
+    sig = hmac.new(secret.encode(), f"{ts}.".encode() + body, hashlib.sha256).hexdigest()
+    return f"t={ts},v1={sig}"
+
+
+async def test_stripe_webhook_pack_topup_is_idempotent(
+    async_client: AsyncClient,
+    db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    secret = "whsec_unit_test_secret_abc"
+    monkeypatch.setattr(get_settings(), "stripe_webhook_secret", secret)
+
+    token, host_id = await _register_and_login(async_client, "wh_pack@example.com")
+    headers = {"Authorization": f"Bearer {token}"}
+
+    checkout = await async_client.post(
+        "/api/v1/wallets/topup",
+        json={"packCode": "PACK_S", "provider": "STRIPE"},
+        headers=headers,
+    )
+    assert checkout.status_code == 201
+    tx_ref = checkout.json()["transactionId"]
+
+    event = {
+        "id": "evt_pack_1",
+        "type": "checkout.session.completed",
+        "data": {
+            "object": {
+                "id": checkout.json()["sessionId"],
+                "client_reference_id": tx_ref,
+                "metadata": {
+                    "item_type": "pack",
+                    "host_id": host_id,
+                    "pack_code": "PACK_S",
+                    "transaction_id": tx_ref,
+                },
+            }
+        },
+    }
+    raw = json.dumps(event).encode()
+
+    # Invalid signature must be rejected
+    bad_resp = await async_client.post(
+        "/api/v1/webhooks/payment/stripe",
+        content=raw,
+        headers={"Stripe-Signature": "t=123,v1=bad", "Content-Type": "application/json"},
+    )
+    assert bad_resp.status_code == 400
+
+    # Deliver same signed webhook 3 times -> must credit exactly once
+    for attempt in range(3):
+        resp = await async_client.post(
+            "/api/v1/webhooks/payment/stripe",
+            content=raw,
+            headers={
+                "Stripe-Signature": _stripe_sig(raw, secret),
+                "Content-Type": "application/json",
+            },
+        )
+        assert resp.status_code == 200
+        assert resp.json()["processed"] is (attempt == 0)
+
+    wallet = await WalletRepository(session=db_session).get_by_host_id(host_id)
+    assert wallet is not None
+    assert wallet.topup_credits == Decimal("1000.00")
+
+
+async def test_stripe_webhook_subscription_lifecycle(
+    async_client: AsyncClient,
+    db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    secret = "whsec_unit_test_secret_sub"
+    monkeypatch.setattr(get_settings(), "stripe_webhook_secret", secret)
+
+    token, host_id = await _register_and_login(async_client, "wh_sub@example.com")
+    headers = {"Authorization": f"Bearer {token}"}
+
+    # 1. Start PRO subscription checkout
+    checkout = await async_client.post(
+        "/api/v1/subscriptions/checkout",
+        json={"planCode": "PRO", "provider": "STRIPE"},
+        headers=headers,
+    )
+    assert checkout.status_code == 201
+    tx_ref = checkout.json()["transactionId"]
+
+    # 2. checkout.session.completed activates PRO & grants 1,800 plan_credits
+    sub_event = {
+        "id": "evt_sub_1",
+        "type": "checkout.session.completed",
+        "data": {
+            "object": {
+                "id": checkout.json()["sessionId"],
+                "subscription": "sub_stripe_live_001",
+                "metadata": {
+                    "item_type": "plan",
+                    "host_id": host_id,
+                    "plan_code": "PRO",
+                    "transaction_id": tx_ref,
+                },
+            }
+        },
+    }
+    raw_sub = json.dumps(sub_event).encode()
+    res_sub = await async_client.post(
+        "/api/v1/webhooks/payment/stripe",
+        content=raw_sub,
+        headers={
+            "Stripe-Signature": _stripe_sig(raw_sub, secret),
+            "Content-Type": "application/json",
+        },
+    )
+    assert res_sub.status_code == 200
+    assert res_sub.json()["processed"] is True
+
+    plan_repo = PlanRepository(session=db_session)
+    sub = await plan_repo.get_subscription_by_host_id(host_id, include_plan=True)
+    assert sub is not None and sub.plan.code == "PRO"
+    assert sub.status == "ACTIVE"
+
+    wallet_repo = WalletRepository(session=db_session)
+    wallet = await wallet_repo.get_by_host_id(host_id)
+    assert wallet is not None
+    assert wallet.plan_credits == Decimal("1800.00")
+
+    # 3. invoice.payment_failed moves subscription into 3-day Grace Period (PAST_DUE)
+    fail_event = {
+        "id": "evt_inv_fail",
+        "type": "invoice.payment_failed",
+        "data": {"object": {"id": "in_fail_1", "subscription": "sub_stripe_live_001"}},
+    }
+    raw_fail = json.dumps(fail_event).encode()
+    res_fail = await async_client.post(
+        "/api/v1/webhooks/payment/stripe",
+        content=raw_fail,
+        headers={
+            "Stripe-Signature": _stripe_sig(raw_fail, secret),
+            "Content-Type": "application/json",
+        },
+    )
+    assert res_fail.status_code == 200
+    sub = await plan_repo.get_subscription_by_host_id(host_id, include_plan=True)
+    assert sub is not None and sub.status == "PAST_DUE"
+    assert sub.past_due_since is not None
+
+    # 4. invoice.paid restores ACTIVE & refreshes cycle credits
+    paid_event = {
+        "id": "evt_inv_paid",
+        "type": "invoice.paid",
+        "data": {
+            "object": {
+                "id": "in_renew_001",
+                "billing_reason": "subscription_cycle",
+                "subscription": "sub_stripe_live_001",
+                "amount_paid": 1900,
+            }
+        },
+    }
+    raw_paid = json.dumps(paid_event).encode()
+    res_paid = await async_client.post(
+        "/api/v1/webhooks/payment/stripe",
+        content=raw_paid,
+        headers={
+            "Stripe-Signature": _stripe_sig(raw_paid, secret),
+            "Content-Type": "application/json",
+        },
+    )
+    assert res_paid.status_code == 200
+    assert res_paid.json()["processed"] is True
+    sub = await plan_repo.get_subscription_by_host_id(host_id, include_plan=True)
+    assert sub is not None and sub.status == "ACTIVE"
+    assert sub.past_due_since is None
+
+    # 5. customer.subscription.deleted downgrades to FREE & resets plan_credits (keeps topup)
+    wallet = await wallet_repo.credit_bucket_atomic(host_id, "TOPUP", Decimal("300.00"))
+    await db_session.commit()
+
+    del_event = {
+        "id": "evt_sub_del",
+        "type": "customer.subscription.deleted",
+        "data": {"object": {"id": "sub_stripe_live_001"}},
+    }
+    raw_del = json.dumps(del_event).encode()
+    res_del = await async_client.post(
+        "/api/v1/webhooks/payment/stripe",
+        content=raw_del,
+        headers={
+            "Stripe-Signature": _stripe_sig(raw_del, secret),
+            "Content-Type": "application/json",
+        },
+    )
+    assert res_del.status_code == 200
+    sub = await plan_repo.get_subscription_by_host_id(host_id, include_plan=True)
+    assert sub is not None and sub.plan.code == "FREE"
+    wallet = await wallet_repo.get_by_host_id(host_id)
+    assert wallet is not None
+    assert wallet.plan_credits == Decimal("0.00")
+    assert wallet.topup_credits == Decimal("300.00")

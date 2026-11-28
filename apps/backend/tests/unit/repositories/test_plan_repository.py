@@ -1,0 +1,87 @@
+"""Unit tests for PlanRepository (app.repositories.plan_repository)."""
+
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.models.plan import CreditLedger, Subscription
+from app.models.user import User
+from app.repositories.plan_repository import PlanRepository
+
+
+async def test_seed_default_catalog_is_idempotent(db_session: AsyncSession) -> None:
+    repo = PlanRepository(session=db_session)
+    await repo.seed_default_catalog()
+    await repo.seed_default_catalog()
+
+    plans = await repo.list_active_plans()
+    assert [p.code for p in plans] == ["FREE", "PRO", "BUSINESS", "ENTERPRISE"]
+
+    packs = await repo.list_active_credit_packs()
+    assert [p.code for p in packs] == ["PACK_S", "PACK_M", "PACK_L"]
+
+
+async def test_subscription_expiry_and_reminder_queries(db_session: AsyncSession) -> None:
+    repo = PlanRepository(session=db_session)
+    await repo.seed_default_catalog()
+    pro = await repo.get_plan_by_code("PRO")
+    assert pro is not None
+
+    now = datetime.now(UTC)
+    u_vietqr_exp = User(id="host-vqr-exp", email="vqr_exp@example.com")
+    u_past_due = User(id="host-pd-exp", email="pd_exp@example.com")
+    u_vietqr_remind = User(id="host-vqr-rem", email="vqr_rem@example.com")
+    db_session.add_all([u_vietqr_exp, u_past_due, u_vietqr_remind])
+    await db_session.flush()
+
+    await repo.create_subscription(
+        Subscription(
+            host_id=u_vietqr_exp.id,
+            plan_id=pro.id,
+            status="ACTIVE",
+            payment_provider="VIETQR",
+            current_period_end=now - timedelta(hours=1),
+        )
+    )
+    await repo.create_subscription(
+        Subscription(
+            host_id=u_past_due.id,
+            plan_id=pro.id,
+            status="PAST_DUE",
+            payment_provider="STRIPE",
+            past_due_since=now - timedelta(days=4),
+        )
+    )
+    await repo.create_subscription(
+        Subscription(
+            host_id=u_vietqr_remind.id,
+            plan_id=pro.id,
+            status="ACTIVE",
+            payment_provider="VIETQR",
+            current_period_end=now + timedelta(days=3),
+        )
+    )
+
+    expirable = await repo.list_expirable_subscriptions(now)
+    assert [s.host_id for s in expirable] == [u_vietqr_exp.id]
+
+    past_due = await repo.list_past_due_subscriptions_exceeding_grace(now - timedelta(days=3))
+    assert [s.host_id for s in past_due] == [u_past_due.id]
+
+    reminders = await repo.list_vietqr_renewal_candidates(now, max_days=7)
+    assert [s.host_id for s in reminders] == [u_vietqr_remind.id]
+
+    entry = await repo.record_credit_ledger(
+        CreditLedger(
+            host_id=u_vietqr_exp.id,
+            event_type="CREDIT_EXPIRED",
+            description="Expired plan credits",
+            credits_delta=Decimal("-100.00"),
+            bucket_breakdown={"promo": "0.00", "plan": "-100.00", "topup": "0.00"},
+            balance_after=Decimal("0.00"),
+        )
+    )
+    assert entry.id is not None
+    history = await repo.list_credit_ledger(u_vietqr_exp.id)
+    assert len(history) == 1

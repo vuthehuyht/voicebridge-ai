@@ -1,7 +1,14 @@
 import { ApiError, apiRequest, getApiBaseUrl } from "./api-client";
+import type { PlanEntitlements, SubscriptionSummary } from "./plan-api";
 
 export interface WalletSummary {
   balance: string;
+  totalCredits?: string;
+  promoCredits?: string;
+  promoExpiresAt?: string | null;
+  planCredits?: string;
+  planCreditsExpiresAt?: string | null;
+  topupCredits?: string;
   autoDegradeTts: boolean;
   autoTopupEnabled: boolean;
 }
@@ -29,6 +36,8 @@ export interface UserMe {
   companyAddress: string | null;
   preferences: UserPreferencesSettings;
   wallet: WalletSummary | null;
+  subscription?: SubscriptionSummary | null;
+  entitlements?: PlanEntitlements | null;
 }
 
 export interface UpdateProfilePayload {

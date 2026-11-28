@@ -534,3 +534,28 @@ async def test_delete_me_gdpr_anonymization_cooldown_and_no_welcome_bonus_on_rer
         )
     ).scalar_one()
     assert updated_record.deletion_count == 2
+
+
+async def test_get_me_includes_three_bucket_wallet_subscription_and_entitlements(
+    async_client: AsyncClient,
+) -> None:
+    auth = await _register_confirm_and_login(
+        async_client,
+        email="ep03.me@example.com",
+    )
+    resp = await async_client.get(
+        "/api/v1/users/me",
+        headers={"Authorization": f"Bearer {auth['access_token']}"},
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["wallet"]["promoCredits"] == "200.00"
+    assert body["wallet"]["promoExpiresAt"] is not None
+    assert body["wallet"]["planCredits"] == "0.00"
+    assert body["wallet"]["topupCredits"] == "0.00"
+    assert body["wallet"]["totalCredits"] == "200.00"
+    assert body["wallet"]["balance"] == "200.00"
+    assert body["subscription"]["planCode"] == "FREE"
+    assert body["subscription"]["status"] == "ACTIVE"
+    assert body["entitlements"]["allowedRoomModes"] == ["1_ON_1"]
+    assert body["entitlements"]["maxRoomDurationMinutes"] == 15

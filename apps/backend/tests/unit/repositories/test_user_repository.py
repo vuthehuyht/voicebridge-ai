@@ -179,7 +179,7 @@ async def test_user_repository_anonymize_user_account_scrubs_pii_and_keeps_walle
     db_session.add(
         Wallet(
             host_id=user_id,
-            balance=Decimal("12.5000"),
+            topup_credits=Decimal("12.50"),
             auto_topup_enabled=True,
             default_payment_method_id="pm_card_123",
         )
@@ -206,4 +206,43 @@ async def test_user_repository_anonymize_user_account_scrubs_pii_and_keeps_walle
     assert anonymized.wallet.auto_topup_enabled is False
     assert anonymized.wallet.default_payment_method_id is None
     # Balance stays intact for accounting audit trail
-    assert anonymized.wallet.balance == Decimal("12.5000")
+    assert anonymized.wallet.balance == Decimal("12.50")
+
+
+async def test_user_repository_include_subscription_and_lazy_raise_guard(
+    db_session: AsyncSession,
+) -> None:
+    from sqlalchemy.exc import InvalidRequestError
+
+    from app.models.plan import Subscription
+    from app.repositories.plan_repository import PlanRepository
+
+    user_repo = UserRepository(session=db_session)
+    plan_repo = PlanRepository(session=db_session)
+    pro_plan = await plan_repo.get_plan_by_code("PRO")
+    assert pro_plan is not None
+
+    user_id = "cognito-sub-sub-rel"
+    await user_repo.create_user_with_profile(
+        User(id=user_id, email="subrel@example.com"),
+        UserProfile(user_id=user_id, full_name="Sub Rel"),
+    )
+    await plan_repo.create_subscription(
+        Subscription(host_id=user_id, plan_id=pro_plan.id, status="ACTIVE")
+    )
+    await db_session.flush()
+    db_session.expire_all()
+
+    # Without include_subscription, accessing user.subscription raises (lazy="raise")
+    plain_user = await user_repo.get_by_id(user_id)
+    assert plain_user is not None
+    with pytest.raises(InvalidRequestError):
+        _ = plain_user.subscription
+    with pytest.raises(InvalidRequestError):
+        _ = plain_user.credit_ledgers
+
+    # With include_subscription=True, subscription and plan are eager-loaded
+    loaded_user = await user_repo.get_by_id(user_id, include_subscription=True)
+    assert loaded_user is not None
+    assert loaded_user.subscription is not None
+    assert loaded_user.subscription.plan.code == "PRO"

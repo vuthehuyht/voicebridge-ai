@@ -43,16 +43,49 @@ describe("user-api", () => {
     vi.restoreAllMocks();
   });
 
-  it("calls GET /api/v1/users/me with Bearer token", async () => {
+  it("calls GET /api/v1/users/me with Bearer token and parses 3-bucket wallet + entitlements", async () => {
     const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
-      new Response(JSON.stringify({ id: "user-1", fullName: "Host User" }), {
-        status: 200,
-        headers: { "Content-Type": "application/json" },
-      })
+      new Response(
+        JSON.stringify({
+          id: "user-1",
+          fullName: "Host User",
+          wallet: {
+            balance: "200.00",
+            totalCredits: "200.00",
+            promoCredits: "200.00",
+            promoExpiresAt: "2026-12-20T00:00:00Z",
+            planCredits: "0.00",
+            planCreditsExpiresAt: null,
+            topupCredits: "0.00",
+            autoDegradeTts: true,
+            autoTopupEnabled: false,
+          },
+          subscription: {
+            planCode: "FREE",
+            planName: "Free",
+            status: "ACTIVE",
+            paymentProvider: "SYSTEM",
+            currentPeriodEnd: null,
+            cancelAtPeriodEnd: false,
+          },
+          entitlements: {
+            allowedRoomModes: ["1_ON_1"],
+            maxTargetLangs: 1,
+          },
+        }),
+        {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }
+      )
     );
 
     const me = await getMe();
     expect(me.id).toBe("user-1");
+    expect(me.wallet?.promoCredits).toBe("200.00");
+    expect(me.wallet?.totalCredits).toBe("200.00");
+    expect(me.subscription?.planCode).toBe("FREE");
+    expect(me.entitlements?.maxTargetLangs).toBe(1);
 
     const [url, init] = fetchSpy.mock.calls[0];
     expect(String(url)).toContain("/api/v1/users/me");

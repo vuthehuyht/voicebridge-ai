@@ -1,31 +1,67 @@
 "use client";
 
 import React, { useEffect, useRef, useState } from "react";
-import { AlertTriangle, Plus, X } from "lucide-react";
-import { cn, formatCredits } from "@/lib/utils";
+import { AlertTriangle, Crown, Lock, Plus, X } from "lucide-react";
+import { CREDIT_PACK_CODE, PLAN_CODE, type CreditPackItem } from "@/lib/plan-api";
+import { sortCreditPacksByOrder } from "@/lib/plan-display";
+import { cn, formatCredits, parseDecimalNumber } from "@/lib/utils";
+
+export interface WalletBuckets {
+  promoCredits: number;
+  promoExpiresAt?: string | null;
+  planCredits: number;
+  planCreditsExpiresAt?: string | null;
+  topupCredits: number;
+}
 
 interface WalletCardProps {
   balance: number;
+  buckets?: WalletBuckets;
+  planCode?: string;
+  planName?: string;
+  topupBonusPct?: number;
+  creditPacks?: CreditPackItem[];
+  allowBroadcast?: boolean;
+  allowAutoTopup?: boolean;
   autoTopUp: boolean;
   onToggleAutoTopUp: (nextValue: boolean) => void;
-  onTopUpConfirm: (credits: number, method: "stripe" | "vietqr") => void;
+  onTopUpConfirm: (credits: number, method: "stripe" | "vietqr", packCode?: string) => void;
   onViewBilling?: () => void;
 }
 
-// Fixed top-up packs (PACK_S/M/L): wallet is credited in Credits, USD is only the payment price.
-const TOP_UP_PACKAGES = [
-  { code: "PACK_S", credits: 1000, priceUsd: 10 },
-  { code: "PACK_M", credits: 3000, priceUsd: 30 },
-  { code: "PACK_L", credits: 10000, priceUsd: 100 },
+// Fallback packs used before /api/v1/credit-packs finishes loading.
+const FALLBACK_TOP_UP_PACKAGES = [
+  { code: CREDIT_PACK_CODE.PACK_S, name: "Starter Pack", baseCredits: 1000, bonusCredits: 0, totalCredits: 1000, priceUsd: 10 },
+  { code: CREDIT_PACK_CODE.PACK_M, name: "Growth Pack", baseCredits: 3000, bonusCredits: 0, totalCredits: 3000, priceUsd: 30 },
+  { code: CREDIT_PACK_CODE.PACK_L, name: "Scale Pack", baseCredits: 10000, bonusCredits: 0, totalCredits: 10000, priceUsd: 100 },
 ] as const;
+
 const USD_TO_VND_RATE = 25500;
-// Broadcast burn rate (100 listeners) used for the remaining-minutes estimate.
 const BROADCAST_CREDITS_PER_MINUTE = 15;
+const ONE_ON_ONE_CREDITS_PER_MINUTE = 7.5;
 const LOW_BALANCE_THRESHOLD_CREDITS = 100;
 const AUTO_TOP_UP_CREDITS = 1000;
 
+function formatShortDate(iso?: string | null): string | null {
+  if (!iso) {
+    return null;
+  }
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) {
+    return null;
+  }
+  return date.toLocaleDateString("vi-VN", { day: "2-digit", month: "2-digit", year: "numeric" });
+}
+
 export function WalletCard({
   balance,
+  buckets,
+  planCode = PLAN_CODE.FREE,
+  planName = "Free",
+  topupBonusPct = 0,
+  creditPacks,
+  allowBroadcast,
+  allowAutoTopup = false,
   autoTopUp,
   onToggleAutoTopUp,
   onTopUpConfirm,
@@ -53,18 +89,44 @@ export function WalletCard({
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [isModalOpen]);
 
-  const selectedPack = TOP_UP_PACKAGES[selectedIndex];
+  const resolvedPacks =
+    creditPacks && creditPacks.length > 0
+      ? sortCreditPacksByOrder(creditPacks).map((pack) => ({
+          code: pack.code,
+          name: pack.name,
+          baseCredits: parseDecimalNumber(pack.baseCredits),
+          bonusCredits: parseDecimalNumber(pack.bonusCredits),
+          totalCredits: parseDecimalNumber(pack.totalCredits),
+          priceUsd: parseDecimalNumber(pack.priceUsd),
+        }))
+      : FALLBACK_TOP_UP_PACKAGES;
+
+  const selectedPack = resolvedPacks[selectedIndex] ?? resolvedPacks[0];
 
   const closeModal = () => {
     setIsModalOpen(false);
     triggerButtonRef.current?.focus();
   };
 
-  const estimatedMinutes = Math.max(0, Math.floor(balance / BROADCAST_CREDITS_PER_MINUTE));
+  const supportsBroadcast = allowBroadcast ?? planCode !== PLAN_CODE.FREE;
+  const estimatedRatePerMinute = supportsBroadcast
+    ? BROADCAST_CREDITS_PER_MINUTE
+    : ONE_ON_ONE_CREDITS_PER_MINUTE;
+  const estimatedMinutes = Math.max(0, Math.floor(balance / estimatedRatePerMinute));
   const isLowBalance = balance < LOW_BALANCE_THRESHOLD_CREDITS;
 
+  const promoCredits = buckets?.promoCredits ?? 0;
+  const planCredits = buckets?.planCredits ?? 0;
+  const topupCredits = buckets?.topupCredits ?? balance;
+  const bucketTotal = promoCredits + planCredits + topupCredits;
+  const promoPct = bucketTotal > 0 ? (promoCredits / bucketTotal) * 100 : 0;
+  const planPct = bucketTotal > 0 ? (planCredits / bucketTotal) * 100 : 0;
+  const topupPct = bucketTotal > 0 ? (topupCredits / bucketTotal) * 100 : 0;
+  const promoExpiryLabel = formatShortDate(buckets?.promoExpiresAt);
+  const planExpiryLabel = formatShortDate(buckets?.planCreditsExpiresAt);
+
   const handleConfirm = () => {
-    onTopUpConfirm(selectedPack.credits, paymentTab);
+    onTopUpConfirm(selectedPack.totalCredits, paymentTab, selectedPack.code);
     closeModal();
   };
 
@@ -73,12 +135,16 @@ export function WalletCard({
       <section className="flex flex-col justify-between overflow-hidden rounded-xl border border-border bg-card shadow-sm">
         <div>
           <div className="bg-gradient-to-br from-indigo-600 via-indigo-700 to-slate-900 p-5 text-white">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-semibold uppercase tracking-wider text-indigo-200">
                 Số dư ví khả dụng
               </span>
-              <span className="rounded-md bg-white/10 px-2 py-0.5 text-[11px] font-medium text-indigo-100">
-                Credit Wallet
+              <span
+                data-testid="wallet-plan-badge"
+                className="inline-flex items-center gap-1 rounded-md bg-white/15 px-2 py-0.5 text-[11px] font-semibold text-white"
+              >
+                <Crown className="h-3 w-3 text-amber-300" />
+                <span>Gói {planName}</span>
               </span>
             </div>
 
@@ -92,8 +158,79 @@ export function WalletCard({
             </div>
 
             <p className="mt-1.5 text-xs text-indigo-100/90">
-              Ước tính ~{estimatedMinutes} phút Broadcast (100 người nghe)
+              {supportsBroadcast
+                ? `Ước tính ~${estimatedMinutes} phút Broadcast (100 người nghe)`
+                : `Ước tính ~${estimatedMinutes} phút 1-on-1 (2 người)`}
             </p>
+
+            {/* 3-bucket credit distribution bar (Promo -> Plan -> Top-up) */}
+            <div className="mt-4 space-y-2 border-t border-white/15 pt-3">
+              <div
+                aria-label="Phân bổ 3 ngăn Credit"
+                className="flex h-2 w-full overflow-hidden rounded-full bg-white/15"
+              >
+                {promoCredits > 0 && (
+                  <div
+                    style={{ width: `${promoPct}%` }}
+                    className="bg-amber-400 transition-all"
+                    title={`Khuyến mãi: ${formatCredits(promoCredits)}`}
+                  />
+                )}
+                {planCredits > 0 && (
+                  <div
+                    style={{ width: `${planPct}%` }}
+                    className="bg-sky-400 transition-all"
+                    title={`Gói tháng: ${formatCredits(planCredits)}`}
+                  />
+                )}
+                {topupCredits > 0 && (
+                  <div
+                    style={{ width: `${topupPct}%` }}
+                    className="bg-emerald-400 transition-all"
+                    title={`Nạp thêm: ${formatCredits(topupCredits)}`}
+                  />
+                )}
+              </div>
+
+              <div className="grid grid-cols-3 gap-2 text-[11px]">
+                <div data-testid="bucket-promo">
+                  <div className="flex items-center gap-1 text-indigo-200">
+                    <span className="h-2 w-2 rounded-full bg-amber-400" />
+                    <span>Khuyến mãi</span>
+                  </div>
+                  <p className="font-semibold tabular-nums text-white">
+                    {formatCredits(promoCredits)}
+                  </p>
+                  {promoExpiryLabel && promoCredits > 0 && (
+                    <p className="text-[10px] text-indigo-200/80">HSD {promoExpiryLabel}</p>
+                  )}
+                </div>
+
+                <div data-testid="bucket-plan">
+                  <div className="flex items-center gap-1 text-indigo-200">
+                    <span className="h-2 w-2 rounded-full bg-sky-400" />
+                    <span>Gói tháng</span>
+                  </div>
+                  <p className="font-semibold tabular-nums text-white">
+                    {formatCredits(planCredits)}
+                  </p>
+                  {planExpiryLabel && planCredits > 0 && (
+                    <p className="text-[10px] text-indigo-200/80">Reset {planExpiryLabel}</p>
+                  )}
+                </div>
+
+                <div data-testid="bucket-topup">
+                  <div className="flex items-center gap-1 text-indigo-200">
+                    <span className="h-2 w-2 rounded-full bg-emerald-400" />
+                    <span>Nạp thêm</span>
+                  </div>
+                  <p className="font-semibold tabular-nums text-white">
+                    {formatCredits(topupCredits)}
+                  </p>
+                  <p className="text-[10px] text-indigo-200/80">Không hết hạn</p>
+                </div>
+              </div>
+            </div>
           </div>
 
           <div className="space-y-4 p-5">
@@ -104,7 +241,9 @@ export function WalletCard({
               >
                 <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
                 <div>
-                  <p className="font-semibold">Số dư dưới {formatCredits(LOW_BALANCE_THRESHOLD_CREDITS)}</p>
+                  <p className="font-semibold">
+                    Số dư dưới {formatCredits(LOW_BALANCE_THRESHOLD_CREDITS)}
+                  </p>
                   <p className="mt-0.5 text-amber-700">
                     Vui lòng nạp thêm để tránh gián đoạn khi đang phát trực tiếp.
                   </p>
@@ -124,7 +263,15 @@ export function WalletCard({
 
             <div className="flex items-center justify-between gap-4 border-t border-border/60 pt-4">
               <div>
-                <p className="text-xs font-semibold text-foreground">Auto Top-up</p>
+                <div className="flex items-center gap-1.5">
+                  <p className="text-xs font-semibold text-foreground">Auto Top-up</p>
+                  {!allowAutoTopup && (
+                    <span className="inline-flex items-center gap-0.5 rounded bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-700">
+                      <Lock className="h-2.5 w-2.5" />
+                      {PLAN_CODE.BUSINESS}+
+                    </span>
+                  )}
+                </div>
                 <p className="text-[11px] text-muted-foreground">
                   Tự động nạp {formatCredits(AUTO_TOP_UP_CREDITS)} khi số dư &lt;{" "}
                   {formatCredits(LOW_BALANCE_THRESHOLD_CREDITS)}
@@ -133,18 +280,23 @@ export function WalletCard({
               <button
                 type="button"
                 role="switch"
-                aria-checked={autoTopUp}
+                disabled={!allowAutoTopup}
+                aria-checked={allowAutoTopup ? autoTopUp : false}
                 aria-label="Auto Top-up"
                 onClick={() => onToggleAutoTopUp(!autoTopUp)}
                 className={cn(
-                  "relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors",
-                  autoTopUp ? "bg-indigo-600" : "bg-slate-200"
+                  "relative inline-flex h-6 w-11 shrink-0 rounded-full border-2 border-transparent transition-colors",
+                  !allowAutoTopup
+                    ? "cursor-not-allowed bg-slate-200 opacity-60"
+                    : autoTopUp
+                      ? "cursor-pointer bg-indigo-600"
+                      : "cursor-pointer bg-slate-200"
                 )}
               >
                 <span
                   className={cn(
                     "pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow transition",
-                    autoTopUp ? "translate-x-5" : "translate-x-0"
+                    allowAutoTopup && autoTopUp ? "translate-x-5" : "translate-x-0"
                   )}
                 />
               </button>
@@ -153,13 +305,15 @@ export function WalletCard({
         </div>
 
         <div className="flex items-center justify-between border-t border-border/60 bg-muted/40 px-5 py-3 text-xs">
-          <span className="text-muted-foreground">Cập nhật theo chu kỳ 10s</span>
+          <span className="text-muted-foreground">
+            Ưu tiên trừ: Khuyến mãi → Gói → Nạp thêm
+          </span>
           <button
             type="button"
             onClick={onViewBilling}
-            className="font-semibold text-primary hover:underline"
+            className="shrink-0 font-semibold text-primary hover:underline"
           >
-            Lịch sử giao dịch →
+            {planCode === PLAN_CODE.FREE ? "Nâng gói & Billing →" : "Quản lý gói & ví →"}
           </button>
         </div>
       </section>
@@ -178,9 +332,14 @@ export function WalletCard({
         >
           <div className="w-full max-w-md overflow-hidden rounded-2xl border border-border bg-card shadow-2xl">
             <div className="flex items-center justify-between border-b border-border/70 px-5 py-4">
-              <h3 className="text-sm font-bold text-foreground">
-                Nạp tiền vào ví Host
-              </h3>
+              <div>
+                <h3 className="text-sm font-bold text-foreground">Nạp tiền vào ví Host</h3>
+                {topupBonusPct > 0 && (
+                  <p className="text-[11px] font-medium text-emerald-700">
+                    Gói {planName} được tặng thêm +{topupBonusPct}% Credit khi nạp lẻ
+                  </p>
+                )}
+              </div>
               <button
                 ref={closeButtonRef}
                 type="button"
@@ -222,22 +381,27 @@ export function WalletCard({
 
               <div>
                 <p className="mb-2 text-xs font-semibold text-foreground">
-                  Chọn gói nạp Credit
+                  Chọn gói nạp Credit (không hết hạn)
                 </p>
                 <div className="grid grid-cols-3 gap-2">
-                  {TOP_UP_PACKAGES.map((pack, index) => (
+                  {resolvedPacks.map((pack, index) => (
                     <button
                       key={pack.code}
                       type="button"
                       onClick={() => setSelectedIndex(index)}
                       className={cn(
-                        "rounded-lg py-2 text-xs font-bold transition-all",
+                        "rounded-lg px-2 py-2 text-xs font-bold transition-all",
                         selectedIndex === index
                           ? "border-2 border-indigo-600 bg-indigo-50 text-indigo-700"
                           : "border border-border text-foreground hover:border-indigo-400"
                       )}
                     >
-                      <span className="block">{formatCredits(pack.credits)}</span>
+                      <span className="block">{formatCredits(pack.totalCredits)}</span>
+                      {pack.bonusCredits > 0 && (
+                        <span className="block text-[10px] font-semibold text-emerald-600">
+                          +{formatCredits(pack.bonusCredits)} bonus
+                        </span>
+                      )}
                       <span className="block text-[10px] font-medium opacity-70">
                         ${pack.priceUsd}
                       </span>
@@ -258,9 +422,9 @@ export function WalletCard({
                     </span>{" "}
                     và nhận{" "}
                     <span className="font-bold text-primary">
-                      {formatCredits(selectedPack.credits)}
+                      {formatCredits(selectedPack.totalCredits)}
                     </span>{" "}
-                    vào ví ngay sau khi xác nhận.
+                    vào ngăn Nạp thêm ngay sau khi xác nhận.
                   </p>
                 </div>
               ) : (
@@ -271,12 +435,12 @@ export function WalletCard({
                   <p className="text-xs font-semibold text-foreground">
                     Quy đổi:{" "}
                     <span className="text-primary">
-                      {(selectedPack.priceUsd * USD_TO_VND_RATE).toLocaleString("en-US")}{" "}
+                      {(selectedPack.priceUsd * USD_TO_VND_RATE).toLocaleString("vi-VN")}{" "}
                       VND
                     </span>
                   </p>
                   <p className="text-[11px] text-muted-foreground">
-                    Quét mã bằng app ngân hàng, ví tự động cộng tiền sau 3–5 giây.
+                    Quét mã bằng app ngân hàng, ví tự động cộng Credit sau 3–5 giây.
                   </p>
                 </div>
               )}
@@ -286,7 +450,7 @@ export function WalletCard({
                 onClick={handleConfirm}
                 className="h-11 w-full rounded-lg bg-gradient-to-r from-indigo-600 to-indigo-700 text-sm font-semibold text-white shadow-md shadow-indigo-600/20 transition-all hover:opacity-95"
               >
-                Xác nhận nạp {formatCredits(selectedPack.credits)}
+                Xác nhận nạp {formatCredits(selectedPack.totalCredits)}
               </button>
             </div>
           </div>

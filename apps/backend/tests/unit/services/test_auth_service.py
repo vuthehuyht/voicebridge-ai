@@ -655,3 +655,149 @@ async def test_auth_service_confirm_withholds_welcome_bonus_after_cooldown_expir
     assert wallet is not None
     assert wallet.balance == Decimal("0.0000")
     assert await wallet_repo.get_transaction_by_provider_id(f"welcome_{user.id}") is None
+
+
+async def test_auth_service_confirm_initializes_free_subscription_and_promo_ledger(
+    db_session: AsyncSession,
+) -> None:
+    from app.repositories.plan_repository import PlanRepository
+
+    user_repo = UserRepository(session=db_session)
+    wallet_repo = WalletRepository(session=db_session)
+    plan_repo = PlanRepository(session=db_session)
+    service = AuthService(
+        user_repo=user_repo,
+        wallet_repo=wallet_repo,
+        plan_repo=plan_repo,
+    )
+
+    await service.register(
+        RegisterRequest(
+            email="ep03.confirm@example.com",
+            password="Password123!",
+            confirm_password="Password123!",
+            full_name="EP03 Host",
+        )
+    )
+    await service.confirm_sign_up(
+        ConfirmRequest(email="ep03.confirm@example.com", confirmation_code="123456")
+    )
+
+    user = await user_repo.get_by_email("ep03.confirm@example.com")
+    assert user is not None
+    wallet = await wallet_repo.get_by_host_id(user.id)
+    assert wallet is not None
+    assert wallet.promo_credits == Decimal("200.00")
+    assert wallet.promo_expires_at is not None
+    assert wallet.topup_credits == Decimal("0.00")
+
+    sub = await plan_repo.get_subscription_by_host_id(user.id)
+    assert sub is not None
+    assert sub.plan.code == "FREE"
+
+    ledger = await plan_repo.list_credit_ledger(user.id)
+    assert len(ledger) == 1
+    assert ledger[0].event_type == "GRANT_PROMO"
+    assert ledger[0].credits_delta == Decimal("200.00")
+
+
+async def test_auth_service_register_anti_abuse_and_ip_slot_handling(
+    db_session: AsyncSession,
+) -> None:
+    from unittest.mock import AsyncMock
+
+    import fakeredis.aioredis
+
+    from app.core.exceptions import (
+        BadGatewayException,
+        ConflictException,
+        TooManyRequestsException,
+        ValidationException,
+    )
+    from app.services.anti_abuse_service import AntiAbuseService
+
+    fake_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    anti_abuse = AntiAbuseService(
+        redis_client=fake_redis,
+        max_attempts_per_ip=2,
+        window_seconds=3600,
+    )
+    cognito_mock = AsyncMock()
+    service = AuthService(
+        user_repo=UserRepository(session=db_session),
+        wallet_repo=WalletRepository(session=db_session),
+        cognito_client=cognito_mock,
+        redis_client=fake_redis,
+        anti_abuse=anti_abuse,
+    )
+
+    # Subdomain of disposable provider is blocked before touching Cognito
+    with pytest.raises(ValidationException) as exc_disp:
+        await service.register(
+            RegisterRequest(
+                email="sub@team.mailinator.com",
+                password="Password123!",
+                confirm_password="Password123!",
+                full_name="Spam Sub",
+            ),
+            client_ip="198.51.100.10",
+        )
+    assert exc_disp.value.error_code == "DISPOSABLE_EMAIL_BLOCKED"
+    cognito_mock.sign_up.assert_not_awaited()
+
+    # 5xx BadGateway rolls back the IP slot so user is not penalized for Cognito outage
+    cognito_mock.sign_up.side_effect = BadGatewayException("Cognito 5xx")
+    with pytest.raises(BadGatewayException):
+        await service.register(
+            RegisterRequest(
+                email="ok1@company.vn",
+                password="Password123!",
+                confirm_password="Password123!",
+                full_name="OK 1",
+            ),
+            client_ip="198.51.100.10",
+        )
+    assert await fake_redis.zcard("anti_abuse:register_ip:198.51.100.10") == 0
+
+    # ConflictException and TooManyRequestsException PRESERVE the consumed IP slot
+    cognito_mock.sign_up.side_effect = ConflictException("Already exists")
+    with pytest.raises(ConflictException):
+        await service.register(
+            RegisterRequest(
+                email="dup@company.vn",
+                password="Password123!",
+                confirm_password="Password123!",
+                full_name="Dup",
+            ),
+            client_ip="198.51.100.10",
+        )
+    assert await fake_redis.zcard("anti_abuse:register_ip:198.51.100.10") == 1
+
+    cognito_mock.sign_up.side_effect = TooManyRequestsException("Throttled")
+    with pytest.raises(TooManyRequestsException):
+        await service.register(
+            RegisterRequest(
+                email="ok2@company.vn",
+                password="Password123!",
+                confirm_password="Password123!",
+                full_name="OK 2",
+            ),
+            client_ip="198.51.100.10",
+        )
+    assert await fake_redis.zcard("anti_abuse:register_ip:198.51.100.10") == 2
+
+    # 3rd attempt from same IP is blocked by AntiAbuseService before Cognito
+    cognito_mock.sign_up.reset_mock()
+    cognito_mock.sign_up.side_effect = None
+    with pytest.raises(TooManyRequestsException):
+        await service.register(
+            RegisterRequest(
+                email="ok3@company.vn",
+                password="Password123!",
+                confirm_password="Password123!",
+                full_name="OK 3",
+            ),
+            client_ip="198.51.100.10",
+        )
+    cognito_mock.sign_up.assert_not_awaited()
+    await fake_redis.aclose()

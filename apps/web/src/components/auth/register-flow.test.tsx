@@ -220,4 +220,65 @@ describe("Full Registration Flow (RegisterPage -> VerifyOtpPage)", () => {
     );
     expect(pushMock).not.toHaveBeenCalled();
   });
+
+  it("shows Vietnamese anti-abuse banner for DISPOSABLE_EMAIL_BLOCKED and RATE_LIMIT_EXCEEDED", async () => {
+    vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            error: {
+              code: "DISPOSABLE_EMAIL_BLOCKED",
+              message: "Disposable email addresses are not permitted.",
+            },
+          }),
+          { status: 422, headers: { "Content-Type": "application/json" } }
+        )
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            error: {
+              code: "RATE_LIMIT_EXCEEDED",
+              message: "Too many registration attempts.",
+              details: { retryAfter: 3600 },
+            },
+          }),
+          { status: 429, headers: { "Content-Type": "application/json" } }
+        )
+      );
+
+    render(<RegisterPage />);
+
+    fireEvent.change(screen.getByLabelText(/Họ và tên/i), {
+      target: { value: "Burner Host" },
+    });
+    fireEvent.change(screen.getByLabelText(/Địa chỉ Email/i), {
+      target: { value: "burner@mailinator.com" },
+    });
+    fireEvent.change(screen.getByLabelText(/^Mật khẩu/i), {
+      target: { value: "StrongPass123!" },
+    });
+    fireEvent.change(screen.getByLabelText(/Xác nhận mật khẩu/i), {
+      target: { value: "StrongPass123!" },
+    });
+    fireEvent.click(
+      screen.getByRole("checkbox", { name: /Điều khoản Dịch vụ/i })
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Tạo tài khoản" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      /email dùng một lần/i
+    );
+
+    // Retry with normal email hitting 429 IP rate limit
+    fireEvent.change(screen.getByLabelText(/Địa chỉ Email/i), {
+      target: { value: "normal@example.com" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Tạo tài khoản" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      /quá nhiều yêu cầu đăng ký.*60 phút/i
+    );
+    expect(pushMock).not.toHaveBeenCalled();
+  });
 });

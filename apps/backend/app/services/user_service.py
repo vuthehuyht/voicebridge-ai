@@ -17,8 +17,10 @@ from app.core.exceptions import (
 from app.integrations.cognito import get_cognito_client
 from app.integrations.s3 import get_s3_client
 from app.models.user import User
+from app.repositories.plan_repository import PlanRepository
 from app.repositories.room_repository import RoomRepository
 from app.repositories.user_repository import UserRepository, hash_email
+from app.schemas.entitlements import PlanEntitlements
 from app.schemas.requests.user import (
     MAX_AVATAR_SIZE_BYTES,
     AvatarConfirmRequest,
@@ -28,6 +30,7 @@ from app.schemas.requests.user import (
     UpdatePreferencesRequest,
     UpdateProfileRequest,
 )
+from app.schemas.responses.plan import SubscriptionSummaryResponse
 from app.schemas.responses.user import (
     AvatarConfirmResponse,
     AvatarUploadUrlResponse,
@@ -36,6 +39,7 @@ from app.schemas.responses.user import (
     WalletSummaryResponse,
 )
 from app.services import token_blocklist
+from app.services.entitlement_guard import EntitlementGuard
 
 logger = logging.getLogger(__name__)
 
@@ -57,21 +61,38 @@ class UserService:
         user_repo: UserRepository,
         room_repo: RoomRepository | None = None,
         redis_client: aioredis.Redis | None = None,
+        plan_repo: PlanRepository | None = None,
+        entitlement_guard: EntitlementGuard | None = None,
     ) -> None:
         self.user_repo = user_repo
         self.room_repo = room_repo
         self.redis = redis_client
+        self.plan_repo = plan_repo or PlanRepository(session=user_repo.session)
+        self.entitlement_guard = entitlement_guard or EntitlementGuard(
+            plan_repo=self.plan_repo, redis_client=redis_client
+        )
 
     @staticmethod
-    def _build_user_me_response(user: User) -> UserMeResponse:
-        """Map eager-loaded User, UserProfile, and Wallet entities into UserMeResponse."""
+    def _build_user_me_response(
+        user: User,
+        *,
+        subscription_summary: SubscriptionSummaryResponse | None = None,
+        entitlements: PlanEntitlements | None = None,
+    ) -> UserMeResponse:
+        """Map eager-loaded User, UserProfile, Wallet, and Subscription into UserMeResponse."""
         profile = user.profile
         if profile is None:
             raise NotFoundException("User profile not found")
 
         wallet_summary = (
             WalletSummaryResponse(
-                balance=user.wallet.balance,
+                balance=user.wallet.total_credits,
+                total_credits=user.wallet.total_credits,
+                promo_credits=user.wallet.promo_credits,
+                promo_expires_at=user.wallet.promo_expires_at,
+                plan_credits=user.wallet.plan_credits,
+                plan_credits_expires_at=user.wallet.plan_credits_expires_at,
+                topup_credits=user.wallet.topup_credits,
                 auto_degrade_tts=user.wallet.auto_degrade_tts,
                 auto_topup_enabled=user.wallet.auto_topup_enabled,
             )
@@ -96,16 +117,55 @@ class UserService:
             company_address=profile.company_address,
             preferences=dict(profile.preferences or {}),
             wallet=wallet_summary,
+            subscription=subscription_summary,
+            entitlements=entitlements,
         )
 
     async def get_me(self, user_id: str) -> UserMeResponse:
-        """Return the authenticated user's profile and embedded wallet summary."""
+        """Return authenticated user profile, 3-bucket wallet, subscription, and entitlements."""
         user = await self.user_repo.get_by_id(
-            user_id, include_profile=True, include_wallet=True
+            user_id,
+            include_profile=True,
+            include_wallet=True,
+            include_subscription=True,
         )
         if not user:
             raise NotFoundException("User not found")
-        return self._build_user_me_response(user)
+
+        # Derive subscription and entitlements from the same DB snapshot to prevent split-brain
+        # between DB subscription status and potentially stale Redis entitlement cache.
+        sub = user.subscription
+        if sub is not None and sub.plan is not None and sub.status in ("ACTIVE", "PAST_DUE"):
+            subscription_summary = SubscriptionSummaryResponse(
+                plan_code=sub.plan.code,
+                plan_name=sub.plan.name,
+                status=sub.status,
+                payment_provider=sub.payment_provider,
+                current_period_end=sub.current_period_end,
+                cancel_at_period_end=sub.cancel_at_period_end,
+            )
+            entitlements = PlanEntitlements.model_validate(sub.plan.entitlements)
+        else:
+            free_plan = await self.plan_repo.get_plan_by_code("FREE")
+            subscription_summary = SubscriptionSummaryResponse(
+                plan_code=free_plan.code if free_plan is not None else "FREE",
+                plan_name=free_plan.name if free_plan is not None else "Free",
+                status="ACTIVE",
+                payment_provider="SYSTEM",
+                current_period_end=None,
+                cancel_at_period_end=False,
+            )
+            entitlements = (
+                PlanEntitlements.model_validate(free_plan.entitlements)
+                if free_plan is not None
+                else PlanEntitlements()
+            )
+
+        return self._build_user_me_response(
+            user,
+            subscription_summary=subscription_summary,
+            entitlements=entitlements,
+        )
 
     async def update_profile(
         self,

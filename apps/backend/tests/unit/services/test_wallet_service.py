@@ -1,5 +1,6 @@
-"""Unit tests for WalletService (app.services.wallet_service)."""
+"""Unit tests for 3-bucket WalletService (app.services.wallet_service)."""
 
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 import pytest
@@ -13,63 +14,71 @@ from app.core.exceptions import (
 )
 from app.models.user import User
 from app.models.wallet import PromoCode, Wallet
+from app.repositories.plan_repository import PlanRepository
 from app.repositories.wallet_repository import WalletRepository
 from app.services.wallet_service import WalletService
 
 
 async def test_wallet_service_top_up_and_deduct_usage(db_session: AsyncSession) -> None:
     wallet_repo = WalletRepository(session=db_session)
-    service = WalletService(wallet_repo=wallet_repo)
+    plan_repo = PlanRepository(session=db_session)
+    service = WalletService(wallet_repo=wallet_repo, plan_repo=plan_repo)
     host_id = "test-host-wallet-srv-1"
 
-    # Seed User & Wallet
     user = User(id=host_id, email="srv_wallet@example.com")
-    wallet = Wallet(host_id=host_id, balance=Decimal("10.0000"))
+    wallet = Wallet(
+        host_id=host_id,
+        promo_credits=Decimal("5.00"),
+        topup_credits=Decimal("5.00"),
+    )
     db_session.add_all([user, wallet])
     await db_session.flush()
 
-    # 1. Top-up successfully
+    # 1. Top-up credits TOPUP bucket and records credit_ledger
     updated_wallet = await service.top_up(
         host_id=host_id,
-        amount=Decimal("20.0000"),
+        amount=Decimal("20.00"),
         provider="STRIPE",
         transaction_id="stripe_tx_101",
-        metadata={"plan": "pro"},
+        metadata={"pack": "PACK_S"},
     )
-    assert updated_wallet.balance == Decimal("30.0000")
+    assert updated_wallet.topup_credits == Decimal("25.00")
+    assert updated_wallet.total_credits == Decimal("30.00")
 
     # 2. Duplicate transaction raises ConflictException (Idempotency)
     with pytest.raises(ConflictException, match="already been processed"):
         await service.top_up(
             host_id=host_id,
-            amount=Decimal("20.0000"),
+            amount=Decimal("20.00"),
             provider="STRIPE",
             transaction_id="stripe_tx_101",
         )
 
-    # 3. Top-up non-positive amount raises ValidationException
+    # 3. Non-positive amount raises ValidationException
     with pytest.raises(ValidationException, match="greater than 0"):
         await service.top_up(
             host_id=host_id,
-            amount=Decimal("0.0000"),
+            amount=Decimal("0.00"),
             provider="STRIPE",
             transaction_id="stripe_tx_102",
         )
 
-    # 4. Deduct 10s micro-billing usage
+    # 4. Deduct usage drains Promo first (5.00) then Top-up (2.50)
     post_deduct_wallet = await service.deduct_usage(
         host_id=host_id,
-        cost=Decimal("0.0065"),
+        cost=Decimal("7.50"),
         room_id="room-test-1",
         interval_index=1,
     )
-    assert post_deduct_wallet.balance == Decimal("29.9935")
+    assert post_deduct_wallet.promo_credits == Decimal("0.00")
+    assert post_deduct_wallet.topup_credits == Decimal("22.50")
+    assert post_deduct_wallet.balance == Decimal("22.50")
 
     # 5. Overdraft attempt raises PaymentRequiredException
     with pytest.raises(PaymentRequiredException, match="Insufficient credits"):
         await service.deduct_usage(
             host_id=host_id,
-            cost=Decimal("50.0000"),
+            cost=Decimal("50.00"),
             room_id="room-test-1",
             interval_index=2,
         )
@@ -77,11 +86,12 @@ async def test_wallet_service_top_up_and_deduct_usage(db_session: AsyncSession) 
 
 async def test_wallet_service_promo_redemption(db_session: AsyncSession) -> None:
     wallet_repo = WalletRepository(session=db_session)
-    service = WalletService(wallet_repo=wallet_repo)
+    plan_repo = PlanRepository(session=db_session)
+    service = WalletService(wallet_repo=wallet_repo, plan_repo=plan_repo)
     host_id = "test-host-wallet-srv-2"
 
     user = User(id=host_id, email="srv_promo@example.com")
-    wallet = Wallet(host_id=host_id, balance=Decimal("0.0000"))
+    wallet = Wallet(host_id=host_id)
     promo = PromoCode(
         code="BONUS10",
         credit_amount=Decimal("10.0000"),
@@ -92,18 +102,21 @@ async def test_wallet_service_promo_redemption(db_session: AsyncSession) -> None
     db_session.add_all([user, wallet, promo])
     await db_session.flush()
 
-    # First redemption succeeds
     credit = await service.redeem_promo(host_id=host_id, code="bonus10")
     assert credit == Decimal("10.0000")
 
     wallet_check = await service.get_wallet(host_id)
-    assert wallet_check.balance == Decimal("10.0000")
+    assert wallet_check.promo_credits == Decimal("10.00")
+    assert wallet_check.promo_expires_at is not None
+    assert wallet_check.balance == Decimal("10.00")
 
-    # Second redemption exceeds limit
+    ledger = await plan_repo.list_credit_ledger(host_id)
+    assert len(ledger) == 1
+    assert ledger[0].event_type == "GRANT_PROMO"
+
     with pytest.raises(ValidationException, match="maximum redemptions limit"):
         await service.redeem_promo(host_id=host_id, code="bonus10")
 
-    # Non-existent promo raises NotFoundException
     with pytest.raises(NotFoundException, match="invalid or expired"):
         await service.redeem_promo(host_id=host_id, code="INVALID_CODE")
 
@@ -111,14 +124,12 @@ async def test_wallet_service_promo_redemption(db_session: AsyncSession) -> None
 async def test_wallet_service_promo_duplicate_user_and_expiry_guards(
     db_session: AsyncSession,
 ) -> None:
-    from datetime import UTC, datetime, timedelta
-
     wallet_repo = WalletRepository(session=db_session)
     service = WalletService(wallet_repo=wallet_repo)
     host_id = "test-host-wallet-srv-3"
 
     user = User(id=host_id, email="srv_promo_dup@example.com")
-    wallet = Wallet(host_id=host_id, balance=Decimal("0.0000"))
+    wallet = Wallet(host_id=host_id)
     multi_promo = PromoCode(
         code="MULTI5",
         credit_amount=Decimal("5.0000"),
@@ -139,7 +150,6 @@ async def test_wallet_service_promo_duplicate_user_and_expiry_guards(
 
     assert await service.redeem_promo(host_id=host_id, code="MULTI5") == Decimal("5.0000")
 
-    # Same user redeeming MULTI5 again fails with ConflictException and rolls back counter
     with pytest.raises(ConflictException, match="already been redeemed"):
         await service.redeem_promo(host_id=host_id, code="MULTI5")
 
@@ -147,6 +157,5 @@ async def test_wallet_service_promo_duplicate_user_and_expiry_guards(
     assert refreshed_promo is not None
     assert refreshed_promo.redemptions_count == 1
 
-    # Expired promo raises NotFoundException
     with pytest.raises(NotFoundException, match="invalid or expired"):
         await service.redeem_promo(host_id=host_id, code="OLD5")

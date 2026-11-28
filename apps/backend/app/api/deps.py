@@ -16,11 +16,18 @@ from app.core.db import get_db
 from app.core.exceptions import ForbiddenException, UnauthorizedException
 from app.integrations.cognito import get_cognito_client
 from app.models.user import User
+from app.repositories.plan_repository import PlanRepository
 from app.repositories.room_repository import RoomRepository
 from app.repositories.user_repository import UserRepository
 from app.repositories.wallet_repository import WalletRepository
 from app.services import token_blocklist
+from app.services.anti_abuse_service import AntiAbuseService
 from app.services.auth_service import AuthService
+from app.services.entitlement_guard import EntitlementGuard
+from app.services.notification_service import NotificationService
+from app.services.payment_service import PaymentService
+from app.services.plan_service import PlanService
+from app.services.receipt_service import ReceiptService
 from app.services.user_service import UserService
 from app.services.wallet_service import WalletService
 
@@ -76,36 +83,114 @@ def get_room_repository(
     return RoomRepository(session=db)
 
 
+def get_plan_repository(
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> PlanRepository:
+    """Provide PlanRepository instance bound to current AsyncSession."""
+    return PlanRepository(session=db)
+
+
 # Service dependencies
+def get_entitlement_guard(
+    plan_repo: Annotated[PlanRepository, Depends(get_plan_repository)],
+    redis_client: Annotated[aioredis.Redis, Depends(get_redis)],
+) -> EntitlementGuard:
+    """Provide Redis-cached EntitlementGuard bound to current PlanRepository."""
+    return EntitlementGuard(plan_repo=plan_repo, redis_client=redis_client)
+
+
+def get_anti_abuse_service(
+    redis_client: Annotated[aioredis.Redis, Depends(get_redis)],
+) -> AntiAbuseService:
+    """Provide AntiAbuseService wired with Redis."""
+    return AntiAbuseService(redis_client=redis_client)
+
+
+def get_notification_service(
+    redis_client: Annotated[aioredis.Redis, Depends(get_redis)],
+) -> NotificationService:
+    """Provide NotificationService wired with SES client and Redis dedup store."""
+    return NotificationService(redis_client=redis_client)
+
+
+def get_plan_service(
+    plan_repo: Annotated[PlanRepository, Depends(get_plan_repository)],
+) -> PlanService:
+    """Provide PlanService wired with PlanRepository."""
+    return PlanService(plan_repo=plan_repo)
+
+
 def get_auth_service(
     user_repo: Annotated[UserRepository, Depends(get_user_repository)],
     wallet_repo: Annotated[WalletRepository, Depends(get_wallet_repository)],
+    plan_repo: Annotated[PlanRepository, Depends(get_plan_repository)],
+    anti_abuse: Annotated[AntiAbuseService, Depends(get_anti_abuse_service)],
     redis_client: Annotated[aioredis.Redis, Depends(get_redis)],
 ) -> AuthService:
-    """Provide AuthService instance wired with user, wallet repositories, and Redis."""
+    """Provide AuthService wired with user, wallet, plan repos, anti-abuse, and Redis."""
     return AuthService(
         user_repo=user_repo,
         wallet_repo=wallet_repo,
+        plan_repo=plan_repo,
+        anti_abuse=anti_abuse,
         redis_client=redis_client,
     )
 
 
 def get_wallet_service(
     wallet_repo: Annotated[WalletRepository, Depends(get_wallet_repository)],
+    plan_repo: Annotated[PlanRepository, Depends(get_plan_repository)],
+    entitlement_guard: Annotated[EntitlementGuard, Depends(get_entitlement_guard)],
+    redis_client: Annotated[aioredis.Redis, Depends(get_redis)],
 ) -> WalletService:
-    """Provide WalletService instance wired with wallet repository."""
-    return WalletService(wallet_repo=wallet_repo)
+    """Provide WalletService wired with repositories, entitlements, and Redis."""
+    return WalletService(
+        wallet_repo=wallet_repo,
+        plan_repo=plan_repo,
+        entitlement_guard=entitlement_guard,
+        redis_client=redis_client,
+    )
+
+
+def get_receipt_service() -> ReceiptService:
+    """Provide stateless PDF ReceiptService."""
+    return ReceiptService()
+
+
+def get_payment_service(
+    wallet_repo: Annotated[WalletRepository, Depends(get_wallet_repository)],
+    plan_repo: Annotated[PlanRepository, Depends(get_plan_repository)],
+    user_repo: Annotated[UserRepository, Depends(get_user_repository)],
+    entitlement_guard: Annotated[EntitlementGuard, Depends(get_entitlement_guard)],
+    wallet_service: Annotated[WalletService, Depends(get_wallet_service)],
+    notification_service: Annotated[NotificationService, Depends(get_notification_service)],
+    redis_client: Annotated[aioredis.Redis, Depends(get_redis)],
+) -> PaymentService:
+    """Provide PaymentService wired for Stripe Checkout, Webhooks, and Auto Top-up."""
+    return PaymentService(
+        wallet_repo=wallet_repo,
+        plan_repo=plan_repo,
+        user_repo=user_repo,
+        entitlement_guard=entitlement_guard,
+        wallet_service=wallet_service,
+        notification_service=notification_service,
+        redis_client=redis_client,
+    )
 
 
 def get_user_service(
     user_repo: Annotated[UserRepository, Depends(get_user_repository)],
     room_repo: Annotated[RoomRepository, Depends(get_room_repository)],
+    plan_repo: Annotated[PlanRepository, Depends(get_plan_repository)],
+    entitlement_guard: Annotated[EntitlementGuard, Depends(get_entitlement_guard)],
     redis_client: Annotated[aioredis.Redis, Depends(get_redis)],
 ) -> UserService:
-    """Provide UserService instance wired with user/room repositories and Redis."""
+    """Provide UserService wired with user/room/plan repositories, entitlements, and Redis."""
     return UserService(
         user_repo=user_repo,
         room_repo=room_repo,
+        plan_repo=plan_repo,
+        entitlement_guard=entitlement_guard,
         redis_client=redis_client,
     )
 

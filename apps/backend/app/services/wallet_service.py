@@ -1,28 +1,117 @@
 """Wallet and Billing Business Service.
 
-Handles host balance queries, payment top-ups, and 10-second micro-billing deductions.
+Handles 3-bucket credit balance queries (with Redis live sync), wallet settings,
+top-up & usage history, per-session usage breakdown (+ CSV), PDF VAT receipts,
+promo redemptions (PROMO bucket), and priority-ordered deductions (Promo -> Plan -> Top-up).
 """
 
-from datetime import UTC, datetime
-from decimal import Decimal
-from typing import Any
+from __future__ import annotations
 
+import asyncio
+import csv
+import io
+import logging
+import re
+from datetime import UTC, datetime, timedelta
+from decimal import ROUND_HALF_UP, Decimal
+from typing import Any
+from uuid import UUID
+
+import redis.asyncio as aioredis
+from redis.exceptions import RedisError
 from sqlalchemy.exc import IntegrityError
 
 from app.core.exceptions import (
+    BadRequestException,
     ConflictException,
     NotFoundException,
     ValidationException,
 )
+from app.models.plan import CreditLedger
 from app.models.wallet import PaymentTransaction, PromoRedemption, Wallet
-from app.repositories.wallet_repository import WalletRepository
+from app.repositories.plan_repository import PlanRepository
+from app.repositories.user_repository import UserRepository
+from app.repositories.wallet_repository import ZERO_CREDITS, WalletRepository
+from app.schemas.responses.wallet import (
+    PromoRedeemResponse,
+    SessionBreakdownResponse,
+    SessionIntervalItem,
+    TopupHistoryResponse,
+    TopupTransactionItem,
+    UsageHistoryItem,
+    UsageHistoryResponse,
+    WalletDetailResponse,
+)
+from app.services.entitlement_guard import EntitlementGuard
+from app.services.receipt_service import ReceiptContext, ReceiptService
+
+logger = logging.getLogger(__name__)
+
+DEFAULT_PROMO_EXPIRY_DAYS = 30
+CREDITS_PER_USD = Decimal("100")
+TWO_DP = Decimal("0.01")
+
+
+def wallet_redis_key(host_id: str) -> str:
+    """Return Redis Hash key storing live per-second 3-bucket credit balances."""
+    return f"wallet:{host_id}:credits"
+
+
+def build_wallet_detail_response(
+    wallet: Wallet,
+    *,
+    promo_override: Decimal | None = None,
+    plan_override: Decimal | None = None,
+    topup_override: Decimal | None = None,
+) -> WalletDetailResponse:
+    """Map Wallet ORM model (with optional live Redis bucket overrides) to API schema."""
+    promo = promo_override if promo_override is not None else Decimal(wallet.promo_credits)
+    plan = plan_override if plan_override is not None else Decimal(wallet.plan_credits)
+    topup = topup_override if topup_override is not None else Decimal(wallet.topup_credits)
+    total = (promo + plan + topup).quantize(TWO_DP, rounding=ROUND_HALF_UP)
+    pack_code = wallet.auto_topup_pack.code if wallet.auto_topup_pack is not None else None
+    return WalletDetailResponse(
+        promo_credits=promo.quantize(TWO_DP, rounding=ROUND_HALF_UP),
+        promo_expires_at=wallet.promo_expires_at,
+        plan_credits=plan.quantize(TWO_DP, rounding=ROUND_HALF_UP),
+        plan_credits_expires_at=wallet.plan_credits_expires_at,
+        topup_credits=topup.quantize(TWO_DP, rounding=ROUND_HALF_UP),
+        total_credits=total,
+        auto_degrade_tts=wallet.auto_degrade_tts,
+        auto_topup_enabled=wallet.auto_topup_enabled,
+        auto_topup_threshold_credits=wallet.auto_topup_threshold_credits,
+        auto_topup_pack_code=pack_code,
+        default_payment_method_id=wallet.default_payment_method_id,
+    )
+
+
+def _extract_amount_usd(tx: PaymentTransaction) -> Decimal:
+    """Derive USD monetary amount from metadata_json or credit-denominated amount."""
+    raw = tx.metadata_json.get("amountUsd") if isinstance(tx.metadata_json, dict) else None
+    if raw is not None:
+        try:
+            return Decimal(str(raw)).quantize(TWO_DP, rounding=ROUND_HALF_UP)
+        except (ValueError, ArithmeticError):
+            logger.debug("Invalid metadata amountUsd value %r on tx %s", raw, tx.transaction_id)
+    if tx.type == "PROMO_CREDIT":
+        return ZERO_CREDITS
+    return (abs(Decimal(tx.amount)) / CREDITS_PER_USD).quantize(TWO_DP, rounding=ROUND_HALF_UP)
 
 
 class WalletService:
-    """Service encapsulating balance management, top-ups, and micro-billing deductions."""
+    """Service encapsulating 3-bucket credit management, history, receipts, and deductions."""
 
-    def __init__(self, wallet_repo: WalletRepository) -> None:
+    def __init__(
+        self,
+        wallet_repo: WalletRepository,
+        plan_repo: PlanRepository | None = None,
+        entitlement_guard: EntitlementGuard | None = None,
+        redis_client: aioredis.Redis | None = None,
+    ) -> None:
         self.wallet_repo = wallet_repo
+        self.plan_repo = plan_repo or PlanRepository(session=wallet_repo.session)
+        self.entitlement_guard = entitlement_guard
+        self.redis = redis_client
 
     async def get_wallet(self, host_id: str) -> Wallet:
         """Fetch host wallet or raise NotFoundException."""
@@ -30,6 +119,72 @@ class WalletService:
         if not wallet:
             raise NotFoundException(f"Wallet for host '{host_id}' not found")
         return wallet
+
+    async def sync_wallet_to_redis_if_active(self, host_id: str, wallet: Wallet) -> None:
+        """Update live Redis wallet Hash when a host has an active billing session."""
+        if self.redis is None:
+            return
+        key = wallet_redis_key(host_id)
+        try:
+            exists = await self.redis.exists(key)
+            if exists:
+                await self.redis.hset(
+                    key,
+                    mapping={
+                        "promo": f"{wallet.promo_credits:.2f}",
+                        "plan": f"{wallet.plan_credits:.2f}",
+                        "topup": f"{wallet.topup_credits:.2f}",
+                    },
+                )
+        except RedisError as exc:
+            logger.warning("Failed to sync Redis wallet cache for host %s: %s", host_id, exc)
+
+    async def get_wallet_detail(self, host_id: str) -> WalletDetailResponse:
+        """Return 3-bucket wallet balances, merged with live Redis session counters if active."""
+        wallet = await self.get_wallet(host_id)
+        promo_ov: Decimal | None = None
+        plan_ov: Decimal | None = None
+        topup_ov: Decimal | None = None
+
+        if self.redis is not None:
+            try:
+                live_hash = await self.redis.hgetall(wallet_redis_key(host_id))
+                if live_hash:
+                    if "promo" in live_hash:
+                        promo_ov = Decimal(str(live_hash["promo"]))
+                    if "plan" in live_hash:
+                        plan_ov = Decimal(str(live_hash["plan"]))
+                    if "topup" in live_hash:
+                        topup_ov = Decimal(str(live_hash["topup"]))
+            except (RedisError, ValueError, ArithmeticError) as exc:
+                logger.warning("Redis live wallet read failed for host %s: %s", host_id, exc)
+
+        return build_wallet_detail_response(
+            wallet,
+            promo_override=promo_ov,
+            plan_override=plan_ov,
+            topup_override=topup_ov,
+        )
+
+    async def update_settings(
+        self,
+        host_id: str,
+        *,
+        auto_degrade_tts: bool,
+    ) -> WalletDetailResponse:
+        """Update cost-protection setting auto_degrade_tts (requires PRO+ plan)."""
+        if self.entitlement_guard is not None:
+            await self.entitlement_guard.require_feature(host_id, "allowAutoDegradeTts")
+
+        wallet = await self.wallet_repo.get_by_host_id(host_id, for_update=True)
+        if wallet is None:
+            raise NotFoundException(f"Wallet for host '{host_id}' not found")
+
+        wallet.auto_degrade_tts = auto_degrade_tts
+        await self.wallet_repo.session.flush()
+        await self.wallet_repo.session.commit()
+        await self.wallet_repo.session.refresh(wallet)
+        return build_wallet_detail_response(wallet)
 
     async def top_up(
         self,
@@ -39,8 +194,9 @@ class WalletService:
         transaction_id: str,
         metadata: dict[str, Any] | None = None,
     ) -> Wallet:
-        """Credit host wallet atomically from Stripe or VietQR payment webhook."""
-        if amount <= Decimal("0.0000"):
+        """Credit host wallet TOPUP bucket atomically from Stripe or VietQR payment webhook."""
+        credit_amount = amount.quantize(TWO_DP, rounding=ROUND_HALF_UP)
+        if credit_amount <= ZERO_CREDITS:
             raise ValidationException("Top-up amount must be strictly greater than 0")
 
         # Idempotency check: prevent double-crediting
@@ -48,25 +204,43 @@ class WalletService:
         if existing_tx:
             raise ConflictException(f"Transaction '{transaction_id}' has already been processed")
 
-        # Atomically credit wallet
-        wallet = await self.wallet_repo.update_balance_atomic(
+        wallet = await self.wallet_repo.credit_bucket_atomic(
             host_id=host_id,
-            amount_delta=amount,
-            allow_negative=False,
+            bucket="TOPUP",
+            amount=credit_amount,
         )
 
-        # Record payment transaction
         tx = PaymentTransaction(
             host_id=host_id,
             transaction_id=transaction_id,
             type="TOP_UP",
             provider=provider,
-            amount=amount,
+            amount=credit_amount,
+            credits_granted=credit_amount,
+            bonus_credits=ZERO_CREDITS,
+            bucket="TOPUP",
             status="SUCCEEDED",
             metadata_json=metadata or {},
+            completed_at=datetime.now(UTC),
         )
         await self.wallet_repo.create_transaction(tx)
 
+        await self.plan_repo.record_credit_ledger(
+            CreditLedger(
+                host_id=host_id,
+                event_type="GRANT_TOPUP",
+                reference_id=transaction_id,
+                description=f"Top-up via {provider}",
+                credits_delta=credit_amount,
+                bucket_breakdown={
+                    "promo": "0.00",
+                    "plan": "0.00",
+                    "topup": f"{credit_amount:.2f}",
+                },
+                balance_after=wallet.total_credits,
+            )
+        )
+        await self.sync_wallet_to_redis_if_active(host_id, wallet)
         return wallet
 
     async def deduct_usage(
@@ -76,37 +250,42 @@ class WalletService:
         room_id: str,
         interval_index: int,
     ) -> Wallet:
-        """Atomically deduct 10-second micro-billing interval cost from host wallet."""
-        if cost < Decimal("0.0000"):
+        """Atomically deduct session usage cost in strict bucket order (Promo -> Plan -> Top-up)."""
+        if cost < ZERO_CREDITS:
             raise ValidationException("Usage cost cannot be negative")
 
-        if cost == Decimal("0.0000"):
+        credit_cost = cost.quantize(TWO_DP, rounding=ROUND_HALF_UP)
+        if credit_cost == ZERO_CREDITS:
             return await self.get_wallet(host_id)
 
-        # Atomically deduct cost
-        wallet = await self.wallet_repo.update_balance_atomic(
+        wallet, breakdown = await self.wallet_repo.deduct_credits_atomic(
             host_id=host_id,
-            amount_delta=-cost,
-            allow_negative=False,
+            amount=credit_cost,
         )
 
-        # Record micro-billing deduction transaction
         tx_id = f"micro_{room_id}_{interval_index}"
         tx = PaymentTransaction(
             host_id=host_id,
             transaction_id=tx_id,
             type="USAGE_DEDUCTION",
             provider="INTERNAL",
-            amount=-cost,
+            amount=-credit_cost,
+            credits_granted=-credit_cost,
+            bonus_credits=ZERO_CREDITS,
             status="SUCCEEDED",
-            metadata_json={"roomId": room_id, "intervalIndex": interval_index},
+            metadata_json={
+                "roomId": room_id,
+                "intervalIndex": interval_index,
+                "deductedBreakdown": {k: f"{v:.2f}" for k, v in breakdown.items()},
+            },
+            completed_at=datetime.now(UTC),
         )
         await self.wallet_repo.create_transaction(tx)
 
         return wallet
 
     async def redeem_promo(self, host_id: str, code: str) -> Decimal:
-        """Atomically redeem a promotional credit code into the host wallet."""
+        """Atomically redeem a promotional credit code into the host's PROMO bucket."""
         now = datetime.now(UTC)
         # Claim quota inside a savepoint so duplicate-user IntegrityError rolls back
         # both the redemption insert and the incremented redemptions_count cleanly.
@@ -144,9 +323,330 @@ class WalletService:
         except IntegrityError as exc:
             raise ConflictException("Promo code has already been redeemed") from exc
 
-        await self.wallet_repo.update_balance_atomic(
+        credit_amount = promo.credit_amount.quantize(TWO_DP, rounding=ROUND_HALF_UP)
+        promo_expires_at = promo.expires_at or (now + timedelta(days=DEFAULT_PROMO_EXPIRY_DAYS))
+        wallet = await self.wallet_repo.credit_bucket_atomic(
             host_id=host_id,
-            amount_delta=promo.credit_amount,
-            allow_negative=False,
+            bucket="PROMO",
+            amount=credit_amount,
+            expires_at=promo_expires_at,
         )
-        return promo.credit_amount
+
+        ref_id = f"promo_{promo.code}_{host_id}"
+        await self.wallet_repo.create_transaction(
+            PaymentTransaction(
+                host_id=host_id,
+                transaction_id=ref_id,
+                type="PROMO_CREDIT",
+                provider="SYSTEM",
+                amount=credit_amount,
+                credits_granted=credit_amount,
+                bonus_credits=ZERO_CREDITS,
+                bucket="PROMO",
+                status="SUCCEEDED",
+                metadata_json={"promoCode": promo.code, "amountUsd": "0.00"},
+                completed_at=now,
+            )
+        )
+
+        await self.plan_repo.record_credit_ledger(
+            CreditLedger(
+                host_id=host_id,
+                event_type="GRANT_PROMO",
+                reference_id=ref_id,
+                description=f"Promo code redeemed: {promo.code}",
+                credits_delta=credit_amount,
+                bucket_breakdown={
+                    "promo": f"{credit_amount:.2f}",
+                    "plan": "0.00",
+                    "topup": "0.00",
+                },
+                balance_after=wallet.total_credits,
+            )
+        )
+        await self.sync_wallet_to_redis_if_active(host_id, wallet)
+        return credit_amount
+
+    async def redeem_promo_endpoint(self, host_id: str, code: str) -> PromoRedeemResponse:
+        """Redeem promo code, commit transaction, and return structured API payload."""
+        normalized_code = code.strip().upper()
+        credits_granted = await self.redeem_promo(host_id, normalized_code)
+        await self.wallet_repo.session.commit()
+        wallet = await self.get_wallet(host_id)
+        return PromoRedeemResponse(
+            code=normalized_code,
+            credits_granted=credits_granted,
+            promo_expires_at=wallet.promo_expires_at,
+            wallet=build_wallet_detail_response(wallet),
+        )
+
+    async def list_topup_history(
+        self,
+        host_id: str,
+        *,
+        tx_type: str | None = None,
+        provider: str | None = None,
+        status: str | None = None,
+        start_date: datetime | None = None,
+        end_date: datetime | None = None,
+        page: int = 1,
+        limit: int = 20,
+    ) -> TopupHistoryResponse:
+        """Return paginated top-up, subscription, and promo credit transactions."""
+        skip = (page - 1) * limit
+        rows, total = await self.wallet_repo.list_topup_transactions(
+            host_id,
+            tx_type=tx_type,
+            provider=provider,
+            status=status,
+            start_date=start_date,
+            end_date=end_date,
+            skip=skip,
+            limit=limit,
+        )
+        items: list[TopupTransactionItem] = []
+        for tx in rows:
+            plan_code = tx.plan.code if tx.plan is not None else tx.metadata_json.get("planCode")
+            pack_code = (
+                tx.credit_pack.code
+                if tx.credit_pack is not None
+                else tx.metadata_json.get("packCode")
+            )
+            receipt_url = (
+                f"/api/v1/wallets/transactions/{tx.id}/receipt"
+                if tx.status == "SUCCEEDED"
+                else None
+            )
+            items.append(
+                TopupTransactionItem(
+                    id=str(tx.id),
+                    transaction_id=tx.transaction_id,
+                    type=tx.type,
+                    provider=tx.provider,
+                    status=tx.status,
+                    amount_usd=_extract_amount_usd(tx),
+                    credits_granted=Decimal(tx.credits_granted).quantize(TWO_DP),
+                    bonus_credits=Decimal(tx.bonus_credits).quantize(TWO_DP),
+                    bucket=tx.bucket,
+                    plan_code=str(plan_code) if plan_code else None,
+                    pack_code=str(pack_code) if pack_code else None,
+                    receipt_url=receipt_url,
+                    created_at=tx.created_at,
+                    completed_at=tx.completed_at,
+                )
+            )
+        return TopupHistoryResponse(items=items, total=total, page=page, limit=limit)
+
+    async def list_usage_history(
+        self,
+        host_id: str,
+        *,
+        event_type: str | None = None,
+        start_date: datetime | None = None,
+        end_date: datetime | None = None,
+        page: int = 1,
+        limit: int = 20,
+    ) -> UsageHistoryResponse:
+        """Return paginated immutable credit_ledger rows for the authenticated host."""
+        skip = (page - 1) * limit
+        rows, total = await self.plan_repo.list_credit_ledger_paginated(
+            host_id,
+            event_type=event_type,
+            start_date=start_date,
+            end_date=end_date,
+            skip=skip,
+            limit=limit,
+        )
+        items = [
+            UsageHistoryItem(
+                id=str(entry.id),
+                event_type=entry.event_type,
+                reference_id=entry.reference_id,
+                description=entry.description,
+                credits_delta=Decimal(entry.credits_delta).quantize(TWO_DP),
+                bucket_breakdown=dict(entry.bucket_breakdown or {}),
+                balance_after=Decimal(entry.balance_after).quantize(TWO_DP),
+                created_at=entry.created_at,
+            )
+            for entry in rows
+        ]
+        return UsageHistoryResponse(items=items, total=total, page=page, limit=limit)
+
+    async def get_session_breakdown(
+        self,
+        host_id: str,
+        room_id: str,
+    ) -> SessionBreakdownResponse:
+        """Aggregate per-second UsageLedger rows for a host-owned translation room."""
+        room = await self.wallet_repo.get_room_for_host(room_id, host_id)
+        if room is None:
+            raise NotFoundException(f"Room '{room_id}' not found")
+
+        ledgers = await self.wallet_repo.list_usage_ledgers_for_room(room_id)
+
+        total_audio_sec = Decimal("0.00")
+        total_listener_sec = 0
+        total_mt_chars = 0
+        total_tts_chars = 0
+        stt_usd = Decimal("0")
+        mt_usd = Decimal("0")
+        tts_usd = Decimal("0")
+        fanout_usd = Decimal("0")
+        total_credits = Decimal("0.00")
+        bucket_totals = {
+            "promo": Decimal("0.00"),
+            "plan": Decimal("0.00"),
+            "topup": Decimal("0.00"),
+        }
+
+        intervals: list[SessionIntervalItem] = []
+        for row in ledgers:
+            total_audio_sec += Decimal(row.audio_seconds)
+            total_listener_sec += int(row.listener_seconds)
+            total_mt_chars += int(row.mt_character_count)
+            total_tts_chars += int(row.tts_character_count)
+            stt_usd += Decimal(row.stt_cost)
+            mt_usd += Decimal(row.mt_cost)
+            tts_usd += Decimal(row.tts_cost)
+            fanout_usd += Decimal(row.fanout_cost)
+            total_credits += Decimal(row.credits_deducted)
+
+            bd = row.deducted_breakdown or {}
+            for key in ("promo", "plan", "topup"):
+                if key in bd:
+                    bucket_totals[key] += Decimal(str(bd[key]))
+
+            intervals.append(
+                SessionIntervalItem(
+                    interval_index=row.interval_index,
+                    start_time=row.start_time,
+                    end_time=row.end_time,
+                    duration_seconds=Decimal(row.duration_seconds).quantize(TWO_DP),
+                    audio_seconds=Decimal(row.audio_seconds).quantize(TWO_DP),
+                    listener_seconds=row.listener_seconds,
+                    mt_character_count=row.mt_character_count,
+                    tts_character_count=row.tts_character_count,
+                    credits_deducted=Decimal(row.credits_deducted).quantize(TWO_DP),
+                    deducted_breakdown=dict(bd),
+                )
+            )
+
+        return SessionBreakdownResponse(
+            room_id=room.id,
+            room_title=room.title,
+            total_audio_seconds=total_audio_sec.quantize(TWO_DP, rounding=ROUND_HALF_UP),
+            total_listener_seconds=total_listener_sec,
+            total_translated_chars=total_mt_chars,
+            total_tts_chars=total_tts_chars,
+            stt_credits=(stt_usd * CREDITS_PER_USD).quantize(TWO_DP, rounding=ROUND_HALF_UP),
+            mt_credits=(mt_usd * CREDITS_PER_USD).quantize(TWO_DP, rounding=ROUND_HALF_UP),
+            tts_credits=(tts_usd * CREDITS_PER_USD).quantize(TWO_DP, rounding=ROUND_HALF_UP),
+            listener_credits=(fanout_usd * CREDITS_PER_USD).quantize(
+                TWO_DP, rounding=ROUND_HALF_UP
+            ),
+            total_credits=total_credits.quantize(TWO_DP, rounding=ROUND_HALF_UP),
+            bucket_breakdown={k: f"{v:.2f}" for k, v in bucket_totals.items()},
+            intervals=intervals,
+        )
+
+    @staticmethod
+    def render_session_breakdown_csv(breakdown: SessionBreakdownResponse) -> str:
+        """Render a SessionBreakdownResponse into UTF-8 BOM CSV for Excel compatibility."""
+        buf = io.StringIO()
+        writer = csv.writer(buf)
+        writer.writerow(
+            [
+                "interval_index",
+                "start_time",
+                "end_time",
+                "duration_seconds",
+                "audio_seconds",
+                "listener_seconds",
+                "mt_characters",
+                "tts_characters",
+                "credits_deducted",
+                "promo_deducted",
+                "plan_deducted",
+                "topup_deducted",
+            ]
+        )
+        for item in breakdown.intervals:
+            bd = item.deducted_breakdown or {}
+            writer.writerow(
+                [
+                    item.interval_index,
+                    item.start_time.isoformat(),
+                    item.end_time.isoformat(),
+                    f"{item.duration_seconds:.2f}",
+                    f"{item.audio_seconds:.2f}",
+                    item.listener_seconds,
+                    item.mt_character_count,
+                    item.tts_character_count,
+                    f"{item.credits_deducted:.2f}",
+                    str(bd.get("promo", "0.00")),
+                    str(bd.get("plan", "0.00")),
+                    str(bd.get("topup", "0.00")),
+                ]
+            )
+        return "\ufeff" + buf.getvalue()
+
+    async def generate_receipt_pdf(
+        self,
+        host_id: str,
+        tx_id: UUID,
+        *,
+        user_repo: UserRepository,
+        receipt_service: ReceiptService,
+        require_vat: bool = False,
+    ) -> tuple[bytes, str]:
+        """Generate a downloadable PDF receipt (and VAT info when entitled on BUSINESS+)."""
+        tx = await self.wallet_repo.get_transaction_by_id(tx_id, host_id)
+        if tx is None:
+            raise NotFoundException("Payment transaction not found")
+        if tx.status != "SUCCEEDED":
+            raise BadRequestException("Receipt is only available for succeeded transactions")
+
+        include_vat = False
+        if self.entitlement_guard is not None:
+            if require_vat:
+                await self.entitlement_guard.require_feature(host_id, "allowVatInvoice")
+                include_vat = True
+            else:
+                resolved = await self.entitlement_guard.get_entitlements(host_id)
+                include_vat = bool(resolved.entitlements.allow_vat_invoice)
+
+        user = await user_repo.get_by_id(host_id, include_profile=True, include_wallet=True)
+        customer_email = user.email if user is not None else host_id
+        profile = user.profile if user is not None else None
+        customer_name = profile.full_name if profile is not None else customer_email
+
+        if tx.plan is not None:
+            item_desc = f"Subscription Plan: {tx.plan.name} ({tx.plan.code})"
+        elif tx.credit_pack is not None:
+            item_desc = f"Credit Pack: {tx.credit_pack.name} ({tx.credit_pack.code})"
+        else:
+            item_desc = f"{tx.type} ({tx.provider})"
+
+        ctx = ReceiptContext(
+            transaction_id=tx.transaction_id,
+            transaction_type=tx.type,
+            provider=tx.provider,
+            status=tx.status,
+            created_at=tx.created_at,
+            completed_at=tx.completed_at,
+            amount_usd=_extract_amount_usd(tx),
+            credits_granted=Decimal(tx.credits_granted).quantize(TWO_DP),
+            bonus_credits=Decimal(tx.bonus_credits).quantize(TWO_DP),
+            bucket=tx.bucket,
+            item_description=item_desc,
+            customer_name=customer_name,
+            customer_email=customer_email,
+            include_vat_info=include_vat,
+            company_name=profile.company_name if profile is not None else None,
+            tax_code=profile.tax_code if profile is not None else None,
+            company_address=profile.company_address if profile is not None else None,
+        )
+        pdf_bytes = await asyncio.to_thread(receipt_service.render_pdf, ctx)
+        safe_tx_id = re.sub(r"[^A-Za-z0-9._-]", "_", tx.transaction_id)
+        filename = f"receipt-{safe_tx_id}.pdf"
+        return pdf_bytes, filename

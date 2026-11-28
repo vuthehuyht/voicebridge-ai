@@ -9,6 +9,24 @@ export function cn(...inputs: ClassValue[]): string {
 }
 
 /**
+ * Safely parses a decimal string or number from API payloads into a finite number.
+ * Returns fallback for null, undefined, blank strings, NaN, or non-finite values.
+ */
+export function parseDecimalNumber(
+  value?: string | number | null,
+  fallback = 0
+): number {
+  if (value === null || value === undefined) {
+    return fallback;
+  }
+  if (typeof value === "string" && value.trim() === "") {
+    return fallback;
+  }
+  const parsed = typeof value === "number" ? value : Number(value);
+  return Number.isFinite(parsed) ? parsed : fallback;
+}
+
+/**
  * Formats a wallet amount in Credits (e.g. 1800 -> "1.800 Cr"). Wallet amounts are
  * always Credits; USD/VND only appear as the payment price of a top-up.
  */

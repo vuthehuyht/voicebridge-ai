@@ -10,6 +10,7 @@ dependencies = [
   "asyncpg>=0.30.0",
   "bcrypt>=4.2.1",
   "fastapi>=0.115.0",
+  "fpdf2>=2.9.0",
   "httptools>=0.6.4; sys_platform != 'win32'",
   "httpx>=0.28.0",
   "pydantic>=2.10.0",

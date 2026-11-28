@@ -1,10 +1,17 @@
 "use client";
 
-import React, { useState } from "react";
-import { Check, Play } from "lucide-react";
+import React, { useEffect, useState } from "react";
+import { Check, Lock, Play } from "lucide-react";
+import {
+  DEFAULT_FREE_ENTITLEMENTS,
+  PLAN_CODE,
+  ROOM_MODE,
+  type PlanEntitlements,
+  type RoomModeEntitlement,
+} from "@/lib/plan-api";
 import { cn } from "@/lib/utils";
 
-export type RoomMode = "BROADCAST" | "1_ON_1";
+export type RoomMode = RoomModeEntitlement;
 
 export interface CreateRoomFormPayload {
   title: string;
@@ -17,6 +24,8 @@ export interface CreateRoomFormPayload {
 interface CreateRoomCardProps {
   initialSourceLang?: string | null;
   initialTargetLangs?: string[];
+  planCode?: string;
+  entitlements?: PlanEntitlements | null;
   onCreateRoom: (payload: CreateRoomFormPayload) => void;
 }
 
@@ -43,15 +52,25 @@ const TARGET_LANGUAGES = [
   { code: "ar-SA", label: "Arabic" },
 ];
 
-const MAX_TARGET_LANGUAGES = 10;
-
 export function CreateRoomCard({
   initialSourceLang,
   initialTargetLangs,
+  planCode,
+  entitlements,
   onCreateRoom,
 }: CreateRoomCardProps) {
+  // Fail-closed to FREE entitlements until GET /api/v1/users/me confirms a higher tier.
+  const effectiveEntitlements = entitlements ?? DEFAULT_FREE_ENTITLEMENTS;
+  const allowBroadcast = effectiveEntitlements.allowedRoomModes.includes(ROOM_MODE.BROADCAST);
+  const maxTargetLanguages = effectiveEntitlements.maxTargetLangs;
+  const allowListenerDownload = effectiveEntitlements.allowListenerDownload;
+  const maxListeners = effectiveEntitlements.maxListeners;
+  const maxDurationMinutes = effectiveEntitlements.maxRoomDurationMinutes;
+
   const [title, setTitle] = useState("");
-  const [mode, setMode] = useState<RoomMode>("BROADCAST");
+  const [mode, setMode] = useState<RoomMode>(
+    allowBroadcast ? ROOM_MODE.BROADCAST : ROOM_MODE.ONE_ON_1
+  );
   const [sourceLang, setSourceLang] = useState(
     initialSourceLang && SOURCE_LANGUAGES.some((l) => l.code === initialSourceLang)
       ? initialSourceLang
@@ -68,17 +87,40 @@ export function CreateRoomCard({
         TARGET_LANGUAGES.some((lang) => lang.code === code)
     );
     if (validDefaults.length > 0) {
-      return validDefaults.slice(0, MAX_TARGET_LANGUAGES);
+      return validDefaults.slice(0, maxTargetLanguages);
     }
-    return ["en-US", "ja-JP", "ko-KR"].filter((code) => code !== resolvedSource);
+    return ["en-US", "ja-JP", "ko-KR"]
+      .filter((code) => code !== resolvedSource)
+      .slice(0, maxTargetLanguages);
   });
-  const [allowTranscriptDownload, setAllowTranscriptDownload] = useState(true);
+  const [allowTranscriptDownload, setAllowTranscriptDownload] = useState(
+    allowListenerDownload
+  );
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  // Sync form controls whenever entitlements hydrate from GET /api/v1/users/me.
+  useEffect(() => {
+    if (!allowBroadcast && mode === ROOM_MODE.BROADCAST) {
+      setMode(ROOM_MODE.ONE_ON_1);
+    }
+  }, [allowBroadcast, mode]);
+
+  useEffect(() => {
+    setTargetLangs((prev) =>
+      prev.length > maxTargetLanguages ? prev.slice(0, maxTargetLanguages) : prev
+    );
+  }, [maxTargetLanguages]);
+
+  useEffect(() => {
+    if (!allowListenerDownload) {
+      setAllowTranscriptDownload(false);
+    }
+  }, [allowListenerDownload]);
 
   const availableTargetLanguages = TARGET_LANGUAGES.filter(
     (lang) => lang.code !== sourceLang
   );
-  const isLimitReached = targetLangs.length >= MAX_TARGET_LANGUAGES;
+  const isLimitReached = targetLangs.length >= maxTargetLanguages;
 
   const handleSourceLangChange = (nextSource: string) => {
     setSourceLang(nextSource);
@@ -91,7 +133,7 @@ export function CreateRoomCard({
       if (prev.includes(code)) {
         return prev.filter((item) => item !== code);
       }
-      if (prev.length >= MAX_TARGET_LANGUAGES) {
+      if (prev.length >= maxTargetLanguages) {
         return prev;
       }
       return [...prev, code];
@@ -110,7 +152,7 @@ export function CreateRoomCard({
       mode,
       sourceLang,
       targetLangs,
-      allowTranscriptDownload,
+      allowTranscriptDownload: allowListenerDownload ? allowTranscriptDownload : false,
     });
     setTitle("");
   };
@@ -124,11 +166,17 @@ export function CreateRoomCard({
               Tạo phòng dịch mới
             </h2>
             <p className="text-xs text-muted-foreground">
-              Chọn chế độ, ngôn ngữ nguồn và tối đa 10 ngôn ngữ đích cho người nghe.
+              Chọn chế độ, ngôn ngữ nguồn và tối đa {maxTargetLanguages} ngôn ngữ đích cho người
+              nghe.
+              {maxDurationMinutes !== null && (
+                <span className="ml-1 font-medium text-amber-700">
+                  (Gói {planCode ?? PLAN_CODE.FREE}: tối đa {maxDurationMinutes} phút/phòng)
+                </span>
+              )}
             </p>
           </div>
           <span className="inline-flex items-center self-start rounded-full bg-indigo-50 px-2.5 py-1 text-xs font-semibold text-indigo-700 tabular-nums">
-            Đã chọn {targetLangs.length}/{MAX_TARGET_LANGUAGES} ngôn ngữ đích
+            Đã chọn {targetLangs.length}/{maxTargetLanguages} ngôn ngữ đích
           </span>
         </div>
 
@@ -179,40 +227,53 @@ export function CreateRoomCard({
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <button
               type="button"
-              onClick={() => setMode("BROADCAST")}
-              aria-pressed={mode === "BROADCAST"}
+              disabled={!allowBroadcast}
+              onClick={() => allowBroadcast && setMode(ROOM_MODE.BROADCAST)}
+              aria-pressed={mode === ROOM_MODE.BROADCAST}
               className={cn(
                 "flex items-start gap-3 rounded-xl p-3.5 text-left transition-all",
-                mode === "BROADCAST"
-                  ? "border-2 border-indigo-600 bg-indigo-50/50"
-                  : "border border-border bg-background hover:border-slate-300"
+                !allowBroadcast
+                  ? "cursor-not-allowed border border-border bg-muted/60 opacity-70"
+                  : mode === ROOM_MODE.BROADCAST
+                    ? "border-2 border-indigo-600 bg-indigo-50/50"
+                    : "border border-border bg-background hover:border-slate-300"
               )}
             >
               <span
                 className={cn(
                   "mt-0.5 flex h-4 w-4 shrink-0 rounded-full bg-white",
-                  mode === "BROADCAST"
+                  mode === ROOM_MODE.BROADCAST
                     ? "border-4 border-indigo-600"
                     : "border border-slate-300"
                 )}
               />
-              <div>
-                <p className="text-xs font-bold text-foreground">
-                  Broadcast (Hội trường / Webinar)
-                </p>
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-xs font-bold text-foreground">
+                    Broadcast (Hội trường / Webinar)
+                  </p>
+                  {!allowBroadcast && (
+                    <span className="inline-flex shrink-0 items-center gap-0.5 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">
+                      <Lock className="h-2.5 w-2.5" />
+                      {PLAN_CODE.PRO}+
+                    </span>
+                  )}
+                </div>
                 <p className="mt-0.5 text-[11px] text-muted-foreground">
-                  1 Host nói · Tối đa 1.000 người nghe qua QR · ~15 Cr/phút
+                  {allowBroadcast
+                    ? `1 Host nói · Tối đa ${maxListeners.toLocaleString("vi-VN")} người nghe qua QR · ~15 Cr/phút`
+                    : `1 Host nói · 100 – 1.000 người nghe qua QR · Mở khóa từ gói ${PLAN_CODE.PRO}`}
                 </p>
               </div>
             </button>
 
             <button
               type="button"
-              onClick={() => setMode("1_ON_1")}
-              aria-pressed={mode === "1_ON_1"}
+              onClick={() => setMode(ROOM_MODE.ONE_ON_1)}
+              aria-pressed={mode === ROOM_MODE.ONE_ON_1}
               className={cn(
                 "flex items-start gap-3 rounded-xl p-3.5 text-left transition-all",
-                mode === "1_ON_1"
+                mode === ROOM_MODE.ONE_ON_1
                   ? "border-2 border-indigo-600 bg-indigo-50/50"
                   : "border border-border bg-background hover:border-slate-300"
               )}
@@ -220,7 +281,7 @@ export function CreateRoomCard({
               <span
                 className={cn(
                   "mt-0.5 flex h-4 w-4 shrink-0 rounded-full bg-white",
-                  mode === "1_ON_1"
+                  mode === ROOM_MODE.ONE_ON_1
                     ? "border-4 border-indigo-600"
                     : "border border-slate-300"
                 )}
@@ -239,7 +300,7 @@ export function CreateRoomCard({
 
         <div className="space-y-2">
           <span className="block text-xs font-semibold text-foreground">
-            Ngôn ngữ đích (chọn ít nhất 1, tối đa 10)
+            Ngôn ngữ đích (chọn ít nhất 1, tối đa {maxTargetLanguages})
           </span>
           <div className="flex flex-wrap gap-2">
             {availableTargetLanguages.map((lang) => {
@@ -276,14 +337,26 @@ export function CreateRoomCard({
         </div>
 
         <div className="flex flex-col gap-4 border-t border-border/60 pt-4 sm:flex-row sm:items-center sm:justify-between">
-          <label className="flex cursor-pointer items-center gap-2.5 text-xs text-muted-foreground">
+          <label
+            className={cn(
+              "flex items-center gap-2.5 text-xs text-muted-foreground",
+              allowListenerDownload ? "cursor-pointer" : "cursor-not-allowed opacity-70"
+            )}
+          >
             <input
               type="checkbox"
-              checked={allowTranscriptDownload}
+              disabled={!allowListenerDownload}
+              checked={allowListenerDownload ? allowTranscriptDownload : false}
               onChange={(e) => setAllowTranscriptDownload(e.target.checked)}
               className="h-4 w-4 rounded border-border text-primary focus:ring-primary/20"
             />
             <span>Cho phép người nghe tải biên bản dịch (.TXT / .SRT)</span>
+            {!allowListenerDownload && (
+              <span className="inline-flex items-center gap-0.5 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">
+                <Lock className="h-2.5 w-2.5" />
+                {PLAN_CODE.BUSINESS}+
+              </span>
+            )}
           </label>
 
           <button

@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { AudioTechHero } from "@/components/auth/audio-tech-hero";
 import { RegisterForm, type RegisterFormData } from "@/components/auth/register-form";
 import { ApiError } from "@/lib/api-client";
-import { registerHost } from "@/lib/auth-api";
+import { AUTH_ERROR_CODE, registerHost } from "@/lib/auth-api";
 
 export default function RegisterPage() {
   const router = useRouter();
@@ -28,7 +28,31 @@ export default function RegisterPage() {
           setServerError("Email này đã được đăng ký. Vui lòng đăng nhập hoặc dùng email khác.");
           return;
         }
-        if (error.code === "ACCOUNT_RE_REGISTRATION_COOLDOWN") {
+        if (error.code === AUTH_ERROR_CODE.DISPOSABLE_EMAIL_BLOCKED) {
+          setServerError(
+            "Không hỗ trợ đăng ký bằng email dùng một lần. Vui lòng sử dụng email cá nhân hoặc email doanh nghiệp."
+          );
+          return;
+        }
+        if (error.status === 429 || error.code === AUTH_ERROR_CODE.RATE_LIMIT_EXCEEDED) {
+          const retryAfter =
+            typeof error.details === "object" &&
+            error.details !== null &&
+            !Array.isArray(error.details) &&
+            typeof error.details.retryAfter === "number" &&
+            Number.isFinite(error.details.retryAfter) &&
+            error.details.retryAfter > 0
+              ? error.details.retryAfter
+              : null;
+          const retryMinutes = retryAfter ? Math.max(1, Math.ceil(retryAfter / 60)) : null;
+          setServerError(
+            retryMinutes
+              ? `Bạn đã gửi quá nhiều yêu cầu đăng ký từ địa chỉ mạng này. Vui lòng thử lại sau khoảng ${retryMinutes} phút.`
+              : "Bạn đã gửi quá nhiều yêu cầu đăng ký từ địa chỉ mạng này. Vui lòng thử lại sau."
+          );
+          return;
+        }
+        if (error.code === AUTH_ERROR_CODE.ACCOUNT_RE_REGISTRATION_COOLDOWN) {
           const allowedAt =
             typeof error.details === "object" &&
             error.details !== null &&

@@ -20,8 +20,11 @@ from app.core.db import get_db
 from app.integrations.appsync import MockAppSyncClient, set_appsync_client
 from app.integrations.cognito import MockCognitoClient, set_cognito_client
 from app.integrations.s3 import MockS3Client, set_s3_client
+from app.integrations.ses import MockSesClient, set_ses_client
+from app.integrations.stripe import MockStripeClient, set_stripe_client
 from app.main import app
 from app.models.base import Base
+from app.repositories.plan_repository import PlanRepository
 
 # In-memory SQLite Async Engine for fast, 100% offline unit & integration testing
 TEST_DATABASE_URL = "sqlite+aiosqlite:///:memory:"
@@ -48,9 +51,16 @@ async def setup_test_database_and_mocks() -> AsyncGenerator[None, None]:
     set_cognito_client(MockCognitoClient())
     set_s3_client(MockS3Client())
     set_appsync_client(MockAppSyncClient())
+    set_ses_client(MockSesClient())
+    set_stripe_client(MockStripeClient())
 
     async with test_engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+
+    # Seed canonical 4 plans and 3 credit packs for all tests.
+    async with TestSessionFactory() as seed_session:
+        await PlanRepository(session=seed_session).seed_default_catalog()
+        await seed_session.commit()
 
     yield
 

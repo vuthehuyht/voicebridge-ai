@@ -1,5 +1,11 @@
 import { describe, it, expect } from "vitest";
-import { cn, formatCredits, formatCurrency, formatDuration } from "./utils";
+import {
+  cn,
+  formatCredits,
+  formatCurrency,
+  formatDuration,
+  parseDecimalNumber,
+} from "./utils";
 
 describe("utils module", () => {
   describe("cn", () => {
@@ -32,6 +38,24 @@ describe("utils module", () => {
     it("formats VND currency correctly", () => {
       const v = formatCurrency(1235000, "VND");
       expect(v).toContain("1.235.000");
+    });
+  });
+
+  describe("parseDecimalNumber", () => {
+    it("parses valid decimal strings and finite numbers", () => {
+      expect(parseDecimalNumber("1800.00")).toBe(1800);
+      expect(parseDecimalNumber("50.25")).toBe(50.25);
+      expect(parseDecimalNumber(42)).toBe(42);
+      expect(parseDecimalNumber("0")).toBe(0);
+    });
+
+    it("returns fallback for nullish, blank, NaN, or non-finite inputs", () => {
+      expect(parseDecimalNumber(null)).toBe(0);
+      expect(parseDecimalNumber(undefined, 10)).toBe(10);
+      expect(parseDecimalNumber("", 5)).toBe(5);
+      expect(parseDecimalNumber("   ", 5)).toBe(5);
+      expect(parseDecimalNumber("not-a-number", 7)).toBe(7);
+      expect(parseDecimalNumber(Number.POSITIVE_INFINITY, 3)).toBe(3);
     });
   });
 
