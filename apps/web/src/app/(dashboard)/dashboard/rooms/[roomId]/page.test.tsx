@@ -60,7 +60,7 @@ describe("HostRoomControlPage (/dashboard/rooms/[roomId])", () => {
     clearAuthSession();
   });
 
-  it("loads IDLE room, transitions START -> ACTIVE, and hot-updates target languages", async () => {
+  it("loads IDLE room, edits target languages while IDLE, then locks config after START", async () => {
     vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
       const url = String(input);
       if (url.endsWith("/api/v1/rooms/rm_ctrl_1") && (!init?.method || init.method === "GET")) {
@@ -82,7 +82,7 @@ describe("HostRoomControlPage (/dashboard/rooms/[roomId])", () => {
       if (url.endsWith("/api/v1/rooms/rm_ctrl_1/languages")) {
         return Promise.resolve(
           new Response(
-            JSON.stringify({ ...BASE_ROOM, status: "ACTIVE", targetLangs: ["en-US", "ja-JP"] }),
+            JSON.stringify({ ...BASE_ROOM, status: "IDLE", targetLangs: ["en-US", "ja-JP"] }),
             { status: 200, headers: { "Content-Type": "application/json" } }
           )
         );
@@ -96,14 +96,24 @@ describe("HostRoomControlPage (/dashboard/rooms/[roomId])", () => {
     expect(screen.getByTestId("room-status-badge")).toHaveTextContent("IDLE");
     expect(screen.getByTestId("host-mic-panel")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /kiểm tra micro/i })).toBeEnabled();
+    expect(screen.getByTestId("live-transcript-feed")).toBeInTheDocument();
+    expect(screen.queryByTestId("config-locked-badge")).not.toBeInTheDocument();
+
+    // Config is editable while IDLE
+    fireEvent.click(screen.getByRole("button", { name: "Japanese" }));
+    fireEvent.click(screen.getByRole("button", { name: "Lưu ngôn ngữ đích" }));
+    expect(await screen.findByRole("status")).toHaveTextContent(/ngôn ngữ đích/i);
 
     fireEvent.click(screen.getByRole("button", { name: /bắt đầu phiên/i }));
     await waitFor(() => {
       expect(screen.getByTestId("room-status-badge")).toHaveTextContent("ACTIVE");
     });
 
-    fireEvent.click(screen.getByRole("button", { name: "Japanese" }));
-    fireEvent.click(screen.getByRole("button", { name: "Cập nhật ngôn ngữ nóng" }));
-    expect(await screen.findByRole("status")).toHaveTextContent(/ngôn ngữ đích/i);
+    // After START the config drawer collapses and config is frozen: badge shown, no save button
+    expect(screen.getByTestId("config-locked-badge")).toHaveTextContent(/đã khóa/i);
+    fireEvent.click(screen.getByRole("button", { name: /cấu hình/i }));
+    expect(screen.queryByRole("button", { name: "Lưu ngôn ngữ đích" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Japanese" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /đang khóa tải/i })).toBeDisabled();
   });
 });

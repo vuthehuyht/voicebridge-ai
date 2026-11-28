@@ -18,7 +18,7 @@ Nền tảng dịch thuật giọng nói trực tiếp độ trễ thấp trên 
   - **TTS**: Multi-Provider Neural TTS (**Amazon Polly Neural** primary + **Azure AI Speech Neural `southeastasia`** qua `httpx.AsyncClient` cho Tiếng Việt `vi-VN`, `th-TH`, `id-ID` — Demand-driven chỉ tổng hợp cho ngôn ngữ có người bật loa).
   - **AI Meeting Summary**: Amazon Bedrock (`Claude 3.5 Haiku` / `Amazon Nova Lite` — tóm tắt nội dung lịch sử phiên dịch On-Demand).
   - **Realtime Fan-out & Auth**: AWS AppSync Events + Amazon Cognito (JWKS RS256 + HttpOnly Refresh Cookie).
-- **IaC & CI/CD**: **Terraform** đa môi trường (`infra/terraform/environments/{local,dev,prod}`) + **GitHub Actions CI** (`backend-ci`, `frontend-ci`, `infra-ci`, `pr-check`) -> Build 2 Docker Images riêng (`web` & `backend`) -> Push lên **Amazon ECR** -> Rolling Deploy không gián đoạn lên **Amazon ECS Fargate** (Single-AZ `ap-southeast-1a`).
+- **IaC & CI/CD**: **Terraform** đa môi trường (`infra/terraform/{aws,azure}/environments/{local,dev,prod}`) + **GitHub Actions CI** (`backend-ci`, `frontend-ci`, `infra-ci`, `pr-check`) -> Build 2 Docker Images riêng (`web` & `backend`) -> Push lên **Amazon ECR** -> Rolling Deploy không gián đoạn lên **Amazon ECS Fargate** (Single-AZ `ap-southeast-1a`).
 
 ---
 

@@ -169,7 +169,7 @@ async def listener_heartbeat(
     "/{room_id}/languages",
     response_model=RoomResponse,
     status_code=status.HTTP_200_OK,
-    summary="Hot-update target languages while a room is open",
+    summary="Update target languages (only while the room is IDLE; 409 once started)",
 )
 async def update_room_languages(
     room_id: str,
@@ -177,7 +177,7 @@ async def update_room_languages(
     current_user: Annotated[User, Depends(get_current_user)],
     room_service: Annotated[RoomService, Depends(get_room_service)],
 ) -> RoomResponse:
-    """Add or remove target languages dynamically and broadcast CONFIG_UPDATED."""
+    """Change target languages in the IDLE lobby and broadcast CONFIG_UPDATED."""
     return await room_service.update_languages(current_user, room_id, payload)
 
 
@@ -185,7 +185,7 @@ async def update_room_languages(
     "/{room_id}/permissions",
     response_model=RoomResponse,
     status_code=status.HTTP_200_OK,
-    summary="Hot-update listener permissions (transcript download)",
+    summary="Update listener permissions (only while the room is IDLE; 409 once started)",
 )
 async def update_room_permissions(
     room_id: str,
@@ -193,7 +193,7 @@ async def update_room_permissions(
     current_user: Annotated[User, Depends(get_current_user)],
     room_service: Annotated[RoomService, Depends(get_room_service)],
 ) -> RoomResponse:
-    """Toggle allowListenerDownload dynamically and broadcast CONFIG_UPDATED."""
+    """Toggle allowListenerDownload in the IDLE lobby and broadcast CONFIG_UPDATED."""
     return await room_service.update_permissions(current_user, room_id, payload)
 
 

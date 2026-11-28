@@ -161,7 +161,7 @@ deploy-local: ## Deploy Azure AI Speech first, then deploy AWS Local & write Azu
 	@echo "$(GREEN)==> Deploying Azure Local Environment (Speech + Budget)...$(RESET)"
 	terraform -chdir=infra/terraform/azure/environments/local apply -auto-approve
 	@echo "$(GREEN)==> Deploying AWS Local Environment & writing Azure outputs to .env.dev (Profile: $(AWS_PROFILE))...$(RESET)"
-	@AZURE_KEY=$$(terraform -chdir=infra/terraform/azure/environments/local output -raw speech_primary_key); \
+	@set -e; AZURE_KEY=$$(terraform -chdir=infra/terraform/azure/environments/local output -raw speech_primary_key); \
 	AZURE_REGION=$$(terraform -chdir=infra/terraform/azure/environments/local output -raw speech_region); \
 	AZURE_ENDPOINT=$$(terraform -chdir=infra/terraform/azure/environments/local output -raw speech_endpoint); \
 	AWS_PROFILE=$(AWS_PROFILE) TF_VAR_azure_speech_key="$$AZURE_KEY" TF_VAR_azure_speech_region="$$AZURE_REGION" TF_VAR_azure_speech_endpoint="$$AZURE_ENDPOINT" terraform -chdir=infra/terraform/aws/environments/local apply -auto-approve

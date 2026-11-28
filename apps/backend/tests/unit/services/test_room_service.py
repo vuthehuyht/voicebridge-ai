@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import (
     BadRequestException,
+    ConflictException,
     GoneException,
     PaymentRequiredException,
     TooManyRequestsException,
@@ -268,6 +269,16 @@ async def test_room_service_guest_join_presence_pruning_and_hot_config(
     assert started.status == "ACTIVE"
     assert started.started_at is not None
 
+    # Config is locked once the session has started (ACTIVE and later PAUSED)
+    with pytest.raises(ConflictException, match="locked"):
+        await service.update_languages(
+            pro_host, room.room_id, UpdateRoomLanguagesRequest(targetLangs=["en-US"])
+        )
+    with pytest.raises(ConflictException, match="locked"):
+        await service.update_permissions(
+            pro_host, room.room_id, UpdateRoomPermissionsRequest(allowListenerDownload=True)
+        )
+
     with pytest.raises(BadRequestException):
         await service.transition_state(
             pro_host, room.room_id, RoomStateActionRequest(action="START")
@@ -277,6 +288,10 @@ async def test_room_service_guest_join_presence_pruning_and_hot_config(
         pro_host, room.room_id, RoomStateActionRequest(action="PAUSE")
     )
     assert paused.status == "PAUSED"
+    with pytest.raises(ConflictException, match="locked"):
+        await service.update_languages(
+            pro_host, room.room_id, UpdateRoomLanguagesRequest(targetLangs=["en-US"])
+        )
 
     resumed = await service.transition_state(
         pro_host, room.room_id, RoomStateActionRequest(action="RESUME")
@@ -288,6 +303,14 @@ async def test_room_service_guest_join_presence_pruning_and_hot_config(
     )
     assert ended.status == "ENDED"
     assert ended.ended_at is not None
+    with pytest.raises(ConflictException, match="locked"):
+        await service.update_languages(
+            pro_host, room.room_id, UpdateRoomLanguagesRequest(targetLangs=["en-US"])
+        )
+    with pytest.raises(ConflictException, match="locked"):
+        await service.update_permissions(
+            pro_host, room.room_id, UpdateRoomPermissionsRequest(allowListenerDownload=True)
+        )
     assert any(ev["eventType"] == "ROOM_ENDED" for ev in appsync.published_events)
 
     # Capacity limit test on a fresh FREE room (maxListeners = 2 -> 429 TooManyRequestsException)

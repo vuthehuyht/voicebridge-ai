@@ -14,6 +14,7 @@ import { cn } from "@/lib/utils";
 interface HostMicPanelProps {
   roomId: string;
   roomStatus: string;
+  variant?: "card" | "toolbar";
   onAutoPaused?: (message: string) => void;
 }
 
@@ -25,7 +26,12 @@ interface WorkletAudioFrameMessage {
   timestampMs: number;
 }
 
-export function HostMicPanel({ roomId, roomStatus, onAutoPaused }: HostMicPanelProps) {
+export function HostMicPanel({
+  roomId,
+  roomStatus,
+  variant = "card",
+  onAutoPaused,
+}: HostMicPanelProps) {
   const [isMicActive, setIsMicActive] = useState(false);
   const [isSpeech, setIsSpeech] = useState(false);
   const [rmsLevel, setRmsLevel] = useState(0);
@@ -265,6 +271,97 @@ export function HostMicPanel({ roomId, roomStatus, onAutoPaused }: HostMicPanelP
 
   const isEnded = roomStatus === "ENDED" || roomStatus === "CLOSED";
   const levelPercent = Math.min(100, Math.round(rmsLevel * 300));
+
+  if (variant === "toolbar") {
+    return (
+      <div data-testid="host-mic-panel" className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2 rounded-xl border border-border bg-muted/40 px-2.5 py-1.5">
+          <button
+            type="button"
+            disabled={isEnded}
+            onClick={() => (isMicActive ? stopMicrophone() : void startMicrophone())}
+            className={cn(
+              "inline-flex h-7 items-center gap-1.5 rounded-lg px-2.5 text-xs font-semibold transition-colors disabled:opacity-50",
+              isMicActive
+                ? "bg-destructive text-white hover:opacity-90"
+                : "bg-indigo-600 text-white hover:bg-indigo-700"
+            )}
+          >
+            {isMicActive ? <MicOff className="h-3.5 w-3.5" /> : <Mic className="h-3.5 w-3.5" />}
+            <span>
+              {isMicActive
+                ? "Tắt Micro"
+                : roomStatus === "IDLE"
+                  ? "Kiểm tra Micro (0 Cr)"
+                  : "Bật Micro"}
+            </span>
+          </button>
+
+          <span
+            data-testid="vad-indicator"
+            className={cn(
+              "inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-bold",
+              !isMicActive
+                ? "bg-slate-200 text-slate-600"
+                : isSpeech
+                  ? "bg-emerald-100 text-emerald-700"
+                  : "bg-slate-200 text-slate-700"
+            )}
+          >
+            <span
+              className={cn(
+                "h-1.5 w-1.5 rounded-full",
+                isMicActive && isSpeech ? "animate-pulse bg-emerald-500" : "bg-slate-400"
+              )}
+            />
+            {!isMicActive ? "Tắt" : isSpeech ? "VAD=1" : "VAD=0"}
+          </span>
+
+          <div
+            className="hidden h-2 w-12 overflow-hidden rounded-full bg-slate-200 sm:block"
+            title="Mức âm lượng"
+          >
+            <div
+              data-testid="mic-level-bar"
+              className={cn(
+                "h-full transition-all duration-75",
+                isSpeech ? "bg-emerald-500" : "bg-indigo-400"
+              )}
+              style={{ width: `${isMicActive ? levelPercent : 0}%` }}
+            />
+          </div>
+
+          <span
+            data-testid="ws-ingest-state"
+            className="hidden items-center gap-1 text-[11px] font-semibold text-muted-foreground md:inline-flex"
+          >
+            {wsState === "CONNECTED" ? (
+              <Wifi className="h-3.5 w-3.5 text-emerald-600" />
+            ) : (
+              <WifiOff className="h-3.5 w-3.5 text-slate-400" />
+            )}
+            <span>{wsState}</span>
+          </span>
+
+          <span
+            data-testid="ring-buffer-count"
+            className="hidden font-mono text-[11px] text-muted-foreground xl:inline"
+          >
+            ACK {ackStats.lastReceivedSeq}/{ackStats.lastCommittedSeq} · {bufferedFrames}/50
+          </span>
+        </div>
+
+        {micError && (
+          <span
+            role="alert"
+            className="rounded-lg border border-destructive/30 bg-destructive/10 px-2.5 py-1 text-[11px] font-medium text-destructive"
+          >
+            {micError}
+          </span>
+        )}
+      </div>
+    );
+  }
 
   return (
     <section

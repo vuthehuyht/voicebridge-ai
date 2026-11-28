@@ -1,0 +1,109 @@
+import React from "react";
+import { fireEvent, render, screen } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
+import { LiveTranscriptFeed, type LiveTranscriptSegment } from "./live-transcript-feed";
+
+function makeSegment(overrides: Partial<LiveTranscriptSegment> = {}): LiveTranscriptSegment {
+  return {
+    segmentId: "seg_1",
+    seqStart: 1,
+    isFinal: true,
+    sourceLang: "vi-VN",
+    sourceText: "Xin chào mọi người",
+    targetLang: "en-US",
+    translatedText: "Hello everyone",
+    ...overrides,
+  };
+}
+
+const BASE_PROPS = {
+  sourceLang: "vi-VN",
+  targetLangs: ["en-US", "ja-JP"],
+  selectedLang: "en-US",
+  roomStatus: "ACTIVE",
+};
+
+describe("LiveTranscriptFeed (50/50 split-screen)", () => {
+  it("renders source pane before target pane side-by-side with source and translated text", () => {
+    render(<LiveTranscriptFeed {...BASE_PROPS} segments={[makeSegment()]} />);
+
+    const sourcePane = screen.getByTestId("source-pane");
+    const targetPane = screen.getByTestId("target-pane");
+    const sourceSeg = screen.getByTestId("segment-source");
+    const targetSeg = screen.getByTestId("segment-target");
+
+    expect(sourceSeg).toHaveTextContent("Xin chào mọi người");
+    expect(targetSeg).toHaveTextContent("Hello everyone");
+    expect(
+      sourcePane.compareDocumentPosition(targetPane) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
+  });
+
+  it("shows the source immediately and a translating placeholder until MT arrives", () => {
+    render(
+      <LiveTranscriptFeed
+        {...BASE_PROPS}
+        segments={[makeSegment({ isFinal: false, translatedText: null })]}
+      />
+    );
+
+    expect(screen.getByTestId("segment-source")).toHaveTextContent("Đang nói...");
+    expect(screen.getByTestId("segment-target")).toHaveTextContent("Đang dịch...");
+  });
+
+  it("only shows segments of the selected target language, ordered by seqStart", () => {
+    render(
+      <LiveTranscriptFeed
+        {...BASE_PROPS}
+        segments={[
+          makeSegment({ segmentId: "b", seqStart: 20, translatedText: "Second" }),
+          makeSegment({ segmentId: "a", seqStart: 10, translatedText: "First" }),
+          makeSegment({
+            segmentId: "c",
+            seqStart: 15,
+            targetLang: "ja-JP",
+            translatedText: "こんにちは",
+          }),
+        ]}
+      />
+    );
+
+    const targets = screen.getAllByTestId("segment-target").map((el) => el.textContent);
+    expect(targets).toHaveLength(2);
+    expect(targets[0]).toContain("First");
+    expect(targets[1]).toContain("Second");
+    expect(screen.queryByText("こんにちは")).not.toBeInTheDocument();
+  });
+
+  it("switches target language via pills and hides source pane in target-only view", () => {
+    const onSelectLang = vi.fn();
+    render(
+      <LiveTranscriptFeed
+        {...BASE_PROPS}
+        onSelectLang={onSelectLang}
+        segments={[makeSegment()]}
+      />
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "ja-JP" }));
+    expect(onSelectLang).toHaveBeenCalledWith("ja-JP");
+
+    fireEvent.click(screen.getByRole("button", { name: "Chỉ bản dịch" }));
+    expect(screen.queryByTestId("source-pane")).not.toBeInTheDocument();
+    expect(screen.getByTestId("segment-target")).toHaveTextContent("Hello everyone");
+    expect(screen.getByRole("button", { name: "Song ngữ" })).toBeInTheDocument();
+  });
+
+  it("shows a status-specific empty state", () => {
+    const { rerender } = render(
+      <LiveTranscriptFeed {...BASE_PROPS} roomStatus="IDLE" segments={[]} />
+    );
+    expect(screen.getByTestId("transcript-empty")).toHaveTextContent(/sảnh chờ/i);
+
+    rerender(<LiveTranscriptFeed {...BASE_PROPS} roomStatus="ACTIVE" segments={[]} />);
+    expect(screen.getByTestId("transcript-empty")).toHaveTextContent(/lắng nghe/i);
+
+    rerender(<LiveTranscriptFeed {...BASE_PROPS} roomStatus="ENDED" segments={[]} />);
+    expect(screen.getByTestId("transcript-empty")).toHaveTextContent(/kết thúc/i);
+  });
+});

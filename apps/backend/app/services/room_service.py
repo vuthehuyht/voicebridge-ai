@@ -637,18 +637,27 @@ class RoomService:
         )
 
     # ------------------------------------------------------------------
-    # EP04-S4: Hot-Config & Room State Machine
+    # EP04-S4: Pre-start config (locked once started) & Room State Machine
     # ------------------------------------------------------------------
+    @staticmethod
+    def _ensure_config_editable(room: Room) -> None:
+        """Reject config edits once the session left the IDLE lobby.
+
+        Languages and permissions feed the STT/MT/TTS pipeline snapshot taken at START, so
+        changing them mid-session (ACTIVE/PAUSED) or after it ended would desync workers.
+        """
+        if room.status != "IDLE":
+            raise ConflictException("Room configuration is locked once the session has started")
+
     async def update_languages(
         self,
         host: User,
         room_id: str,
         payload: UpdateRoomLanguagesRequest,
     ) -> RoomResponse:
-        """Hot-update active target languages while room is open (FR-203, TASK-ROOM-07)."""
+        """Update target languages while the room is still in the IDLE lobby (FR-203)."""
         room = await self._require_owned_room(host.id, room_id)
-        if room.status in ENDED_STATUSES:
-            raise BadRequestException("Cannot update languages of an ended room")
+        self._ensure_config_editable(room)
         if room.source_language in payload.target_langs:
             raise BadRequestException("Target languages must not include the source language")
         if room.mode == "1_ON_1" and len(payload.target_langs) > 1:
@@ -685,10 +694,9 @@ class RoomService:
         room_id: str,
         payload: UpdateRoomPermissionsRequest,
     ) -> RoomResponse:
-        """Hot-update listener permissions such as transcript download (TASK-ROOM-08)."""
+        """Update listener permissions such as transcript download while IDLE (TASK-ROOM-08)."""
         room = await self._require_owned_room(host.id, room_id)
-        if room.status in ENDED_STATUSES:
-            raise BadRequestException("Cannot update permissions of an ended room")
+        self._ensure_config_editable(room)
 
         if payload.allow_listener_download:
             resolved = await self.entitlement_guard.require_feature(
