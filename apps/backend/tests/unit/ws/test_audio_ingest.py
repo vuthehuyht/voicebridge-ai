@@ -1,6 +1,7 @@
 """Unit tests for AudioIngestService and AudioIngestSession (EP05-S3 / FR-302)."""
 
 import asyncio
+import json
 from typing import Any
 
 import fakeredis.aioredis
@@ -211,6 +212,7 @@ async def test_session_closes_gracefully_with_4503_on_redis_error() -> None:
     ws = _StubWebSocket(
         [
             {"type": "websocket.receive", "bytes": _make_pcm_frame(1, is_speech=True).to_bytes()},
+            {"type": "websocket.disconnect"},
         ]
     )
     session = AudioIngestSession(
@@ -285,6 +287,258 @@ async def test_session_auto_pauses_after_continuous_silence() -> None:
     auto_pause_events = [item for item in ws.sent if item["event"] == "ROOM_AUTO_PAUSED"]
     assert len(auto_pause_events) == 1
     assert auto_pause_events[0]["reason"] == "SILENCE_TIMEOUT"
+
+    await text_redis.aclose()
+    await bin_redis.aclose()
+
+
+async def test_session_streams_speech_to_transcribe_and_emits_source_transcript() -> None:
+    from app.integrations.transcribe import MockTranscribeClient
+
+    text_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    bin_redis = fakeredis.aioredis.FakeRedis(decode_responses=False)
+    service = AudioIngestService(redis_client=text_redis, binary_redis_client=bin_redis)
+    transcribe = MockTranscribeClient()
+
+    ws = _StubWebSocket(
+        [
+            {"type": "websocket.receive", "bytes": _make_pcm_frame(1, is_speech=False).to_bytes()},
+            {"type": "websocket.receive", "bytes": _make_pcm_frame(2, is_speech=True).to_bytes()},
+            {
+                "type": "websocket.receive",
+                "text": json.dumps({"type": "END_OF_SPEECH"}),
+            },
+            {"type": "websocket.disconnect"},
+        ]
+    )
+    session = AudioIngestSession(
+        room_id="rm_stt_live",
+        ingest_service=service,
+        ack_interval_seconds=5.0,
+        silence_timeout_seconds=60.0,
+        source_lang="vi",
+        transcribe_client=transcribe,
+    )
+    await session.run(ws)  # type: ignore[arg-type]
+
+    assert len(transcribe.sessions) == 1
+    stt_sess = transcribe.sessions[0]
+    assert stt_sess.language_code == "vi-VN"
+    # Only speech frame (seq=2) should be forwarded to Transcribe, not silence frame (seq=1).
+    assert len(stt_sess.sent_chunks) == 1
+    assert stt_sess.sent_chunks[0][0] == 2
+    assert stt_sess.flushed_count == 1
+    assert stt_sess.closed is True
+
+    transcript_events = [item for item in ws.sent if item.get("event") == "SOURCE_TRANSCRIPT"]
+    assert len(transcript_events) == 2
+    assert transcript_events[0]["isFinal"] is False
+    assert transcript_events[0]["sourceLang"] == "vi"
+    assert transcript_events[1]["isFinal"] is True
+    assert transcript_events[1]["seqEnd"] == 2
+    assert session.last_committed_seq == 2
+    assert await service.read_last_committed_seq("rm_stt_live", 0) == 2
+
+    await text_redis.aclose()
+    await bin_redis.aclose()
+
+
+async def test_session_keeps_buffering_when_transcribe_start_fails() -> None:
+    from app.integrations.transcribe import MockTranscribeClient
+
+    text_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    bin_redis = fakeredis.aioredis.FakeRedis(decode_responses=False)
+    service = AudioIngestService(redis_client=text_redis, binary_redis_client=bin_redis)
+    transcribe = MockTranscribeClient()
+    transcribe.raise_on_start = RuntimeError("Transcribe service unavailable")
+
+    ws = _StubWebSocket(
+        [
+            {"type": "websocket.receive", "bytes": _make_pcm_frame(1, is_speech=True).to_bytes()},
+            {"type": "websocket.disconnect"},
+        ]
+    )
+    session = AudioIngestSession(
+        room_id="rm_stt_err",
+        ingest_service=service,
+        ack_interval_seconds=5.0,
+        silence_timeout_seconds=60.0,
+        source_lang="en",
+        transcribe_client=transcribe,
+    )
+    await session.run(ws)  # type: ignore[arg-type]
+
+    assert session.frames_ingested == 1
+    assert session.last_received_seq == 1
+    err_events = [item for item in ws.sent if item.get("event") == "ERROR"]
+    assert any(item.get("code") == "STT_STREAM_ERROR" for item in err_events)
+
+    await text_redis.aclose()
+    await bin_redis.aclose()
+
+
+async def test_session_translates_source_transcript_into_subtitle_segments_and_debounces() -> None:
+    from app.integrations.transcribe import MockTranscribeClient
+    from app.integrations.translate import MockTranslateClient
+
+    text_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    bin_redis = fakeredis.aioredis.FakeRedis(decode_responses=False)
+    service = AudioIngestService(redis_client=text_redis, binary_redis_client=bin_redis)
+    transcribe = MockTranscribeClient()
+    translate = MockTranslateClient()
+
+    class _DelayedDisconnectWs(_StubWebSocket):
+        async def receive(self) -> dict[str, Any]:
+            item = await super().receive()
+            if item.get("type") == "websocket.disconnect":
+                await asyncio.sleep(0.05)
+            return item
+
+    ws = _DelayedDisconnectWs(
+        [
+            {"type": "websocket.receive", "bytes": _make_pcm_frame(1, is_speech=True).to_bytes()},
+            {"type": "websocket.receive", "bytes": _make_pcm_frame(2, is_speech=True).to_bytes()},
+            {
+                "type": "websocket.receive",
+                "text": json.dumps({"type": "END_OF_SPEECH"}),
+            },
+            {"type": "websocket.disconnect"},
+        ]
+    )
+    session = AudioIngestSession(
+        room_id="rm_mt_live",
+        ingest_service=service,
+        ack_interval_seconds=5.0,
+        silence_timeout_seconds=60.0,
+        source_lang="vi-VN",
+        target_langs=["en-US", "ja-JP"],
+        transcribe_client=transcribe,
+        translate_client=translate,
+    )
+    await session.run(ws)  # type: ignore[arg-type]
+
+    subtitle_events = [item for item in ws.sent if item.get("event") == "SUBTITLE_SEGMENT"]
+    # Partial #1 (2 targets) + Partial #2 debounced (<300ms, <3 words) + Final (2 targets) = 4
+    assert len(subtitle_events) == 4
+    final_subs = [item for item in subtitle_events if item["isFinal"] is True]
+    assert {item["targetLang"] for item in final_subs} == {"en-US", "ja-JP"}
+    assert all(item["ttsAudioUrl"] is None for item in final_subs)
+
+    await text_redis.aclose()
+    await bin_redis.aclose()
+
+
+async def test_session_commits_final_segment_to_store_appsync_and_subtitle_hub() -> None:
+    from app.integrations.appsync import MockAppSyncClient
+    from app.integrations.transcribe import MockTranscribeClient
+    from app.integrations.translate import MockTranslateClient
+    from app.services.live_transcript_store import LiveTranscriptStore
+    from app.ws.subtitle_hub import RoomSubtitleHub
+
+    text_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    bin_redis = fakeredis.aioredis.FakeRedis(decode_responses=False)
+    service = AudioIngestService(redis_client=text_redis, binary_redis_client=bin_redis)
+    transcribe = MockTranscribeClient()
+    translate = MockTranslateClient()
+    store = LiveTranscriptStore(redis_client=text_redis)
+    appsync = MockAppSyncClient()
+    hub = RoomSubtitleHub()
+    listener_sub = hub.subscribe("rm_fanout", "en-US")
+
+    class _DelayedDisconnectWs(_StubWebSocket):
+        async def receive(self) -> dict[str, Any]:
+            item = await super().receive()
+            if item.get("type") == "websocket.disconnect":
+                await asyncio.sleep(0.05)
+            return item
+
+    ws = _DelayedDisconnectWs(
+        [
+            {"type": "websocket.receive", "bytes": _make_pcm_frame(1, is_speech=True).to_bytes()},
+            {
+                "type": "websocket.receive",
+                "text": json.dumps({"type": "END_OF_SPEECH"}),
+            },
+            {"type": "websocket.disconnect"},
+        ]
+    )
+    session = AudioIngestSession(
+        room_id="rm_fanout",
+        ingest_service=service,
+        ack_interval_seconds=5.0,
+        silence_timeout_seconds=60.0,
+        source_lang="vi-VN",
+        target_langs=["en-US"],
+        transcribe_client=transcribe,
+        translate_client=translate,
+        live_transcript_store=store,
+        appsync_client=appsync,
+        subtitle_hub=hub,
+    )
+    await session.run(ws)  # type: ignore[arg-type]
+
+    stored = await store.list_segments("rm_fanout", lang="en-US")
+    assert len(stored) == 1
+    assert stored[0]["isFinal"] is True
+    assert str(stored[0]["translatedText"]).startswith("[en-US] ")
+    assert len(appsync.published_events) >= 1
+    assert appsync.published_events[-1]["targetLang"] == "en-US"
+    hub_items = []
+    while not listener_sub.queue.empty():
+        hub_items.append(listener_sub.queue.get_nowait())
+    assert any(item["isFinal"] is True for item in hub_items)
+
+    await text_redis.aclose()
+    await bin_redis.aclose()
+
+
+async def test_session_clears_broken_stt_session_after_first_send_audio_error() -> None:
+    from app.integrations.transcribe import MockTranscribeClient
+
+    text_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    bin_redis = fakeredis.aioredis.FakeRedis(decode_responses=False)
+    service = AudioIngestService(redis_client=text_redis, binary_redis_client=bin_redis)
+    transcribe = MockTranscribeClient()
+
+    ws = _StubWebSocket(
+        [
+            {"type": "websocket.receive", "bytes": _make_pcm_frame(1, is_speech=True).to_bytes()},
+            {"type": "websocket.receive", "bytes": _make_pcm_frame(2, is_speech=True).to_bytes()},
+            {"type": "websocket.receive", "bytes": _make_pcm_frame(3, is_speech=True).to_bytes()},
+            {"type": "websocket.disconnect"},
+        ]
+    )
+    session = AudioIngestSession(
+        room_id="rm_stt_broken",
+        ingest_service=service,
+        ack_interval_seconds=5.0,
+        silence_timeout_seconds=60.0,
+        source_lang="vi",
+        transcribe_client=transcribe,
+    )
+    orig_start = transcribe.start_stream
+
+    async def failing_start(**kwargs: Any) -> Any:
+        sess = await orig_start(**kwargs)
+
+        async def broken_send(*_a: Any, **_kw: Any) -> None:
+            raise RuntimeError("HTTP/2 stream reset")
+
+        sess.send_audio = broken_send  # type: ignore[method-assign]
+        return sess
+
+    transcribe.start_stream = failing_start  # type: ignore[method-assign]
+
+    await session.run(ws)  # type: ignore[arg-type]
+
+    assert session.frames_ingested == 3
+    stt_errors = [
+        item
+        for item in ws.sent
+        if item.get("event") == "ERROR" and item.get("code") == "STT_STREAM_ERROR"
+    ]
+    assert len(stt_errors) == 1
+    assert transcribe.sessions[0].closed is True
 
     await text_redis.aclose()
     await bin_redis.aclose()

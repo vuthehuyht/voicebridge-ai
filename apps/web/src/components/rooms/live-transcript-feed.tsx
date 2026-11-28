@@ -61,13 +61,18 @@ export function LiveTranscriptFeed({
   const stickSourceRef = useRef(true);
   const stickTargetRef = useRef(true);
 
-  const visibleSegments = useMemo(
-    () =>
-      segments
-        .filter((segment) => segment.targetLang === selectedLang)
-        .sort((a, b) => a.seqStart - b.seqStart),
-    [segments, selectedLang]
-  );
+  const visibleSegments = useMemo(() => {
+    const translatedIds = new Set(
+      segments.filter((segment) => segment.targetLang === selectedLang).map((s) => s.segmentId)
+    );
+    return segments
+      .filter(
+        (segment) =>
+          segment.targetLang === selectedLang ||
+          (!segment.targetLang && !translatedIds.has(segment.segmentId))
+      )
+      .sort((a, b) => a.seqStart - b.seqStart);
+  }, [segments, selectedLang]);
 
   useEffect(() => {
     stickSourceRef.current = true;

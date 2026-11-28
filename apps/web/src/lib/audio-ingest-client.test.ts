@@ -181,4 +181,117 @@ describe("AudioIngestClient", () => {
 
     client.disconnect();
   });
+
+  it("dispatches SOURCE_TRANSCRIPT partial and final events via onSourceTranscript", () => {
+    const sockets: FakeWebSocket[] = [];
+    const onSourceTranscript = vi.fn();
+
+    const client = new AudioIngestClient({
+      roomId: "rm_stt",
+      token: "jwt_host_token",
+      wsBaseUrl: "ws://localhost:8000",
+      webSocketFactory: (url) => {
+        const ws = new FakeWebSocket(url);
+        sockets.push(ws);
+        return ws as unknown as WebSocket;
+      },
+      callbacks: { onSourceTranscript },
+    });
+
+    client.connect();
+    sockets[0].emitOpen();
+
+    sockets[0].emitJson({
+      event: "SOURCE_TRANSCRIPT",
+      segmentId: "seg-1",
+      seqStart: 1,
+      seqEnd: 2,
+      isFinal: false,
+      sourceLang: "vi-VN",
+      text: "Xin chào",
+      ts: 1700000001000,
+    });
+    sockets[0].emitJson({
+      event: "SOURCE_TRANSCRIPT",
+      segmentId: "seg-1",
+      seqStart: 1,
+      seqEnd: 4,
+      isFinal: true,
+      sourceLang: "vi-VN",
+      text: "Xin chào mọi người",
+      ts: 1700000002000,
+    });
+
+    expect(onSourceTranscript).toHaveBeenCalledTimes(2);
+    expect(onSourceTranscript).toHaveBeenNthCalledWith(1, {
+      segmentId: "seg-1",
+      seqStart: 1,
+      seqEnd: 2,
+      isFinal: false,
+      sourceLang: "vi-VN",
+      text: "Xin chào",
+      ts: 1700000001000,
+    });
+    expect(onSourceTranscript).toHaveBeenNthCalledWith(2, {
+      segmentId: "seg-1",
+      seqStart: 1,
+      seqEnd: 4,
+      isFinal: true,
+      sourceLang: "vi-VN",
+      text: "Xin chào mọi người",
+      ts: 1700000002000,
+    });
+
+    client.disconnect();
+  });
+
+  it("dispatches SUBTITLE_SEGMENT events via onSubtitleSegment", () => {
+    const sockets: FakeWebSocket[] = [];
+    const onSubtitleSegment = vi.fn();
+
+    const client = new AudioIngestClient({
+      roomId: "rm_mt",
+      token: "jwt_host_token",
+      wsBaseUrl: "ws://localhost:8000",
+      webSocketFactory: (url) => {
+        const ws = new FakeWebSocket(url);
+        sockets.push(ws);
+        return ws as unknown as WebSocket;
+      },
+      callbacks: { onSubtitleSegment },
+    });
+
+    client.connect();
+    sockets[0].emitOpen();
+    sockets[0].emitJson({
+      event: "SUBTITLE_SEGMENT",
+      roomId: "rm_mt",
+      segmentId: "seg-9",
+      seqStart: 5,
+      seqEnd: 8,
+      isFinal: true,
+      sourceLang: "vi-VN",
+      sourceText: "Xin chào",
+      targetLang: "en-US",
+      translatedText: "Hello",
+      ttsAudioUrl: null,
+      ts: 1700000003000,
+    });
+
+    expect(onSubtitleSegment).toHaveBeenCalledWith({
+      roomId: "rm_mt",
+      segmentId: "seg-9",
+      seqStart: 5,
+      seqEnd: 8,
+      isFinal: true,
+      sourceLang: "vi-VN",
+      sourceText: "Xin chào",
+      targetLang: "en-US",
+      translatedText: "Hello",
+      ttsAudioUrl: null,
+      ts: 1700000003000,
+    });
+
+    client.disconnect();
+  });
 });

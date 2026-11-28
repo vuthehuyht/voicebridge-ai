@@ -11,6 +11,7 @@ from tests.conftest import TestSessionFactory
 
 from app.api.deps import get_binary_redis, get_redis
 from app.core.security import create_access_token, create_ephemeral_listener_token
+from app.integrations.transcribe import MockTranscribeClient, set_transcribe_client
 from app.main import app
 from app.models.room import Room
 from app.models.user import User
@@ -35,6 +36,7 @@ async def _seed_host_and_room(
     room_id: str = "rm_ws_1",
     room_code: str = "WS1-001",
     status: str = "ACTIVE",
+    target_languages: list[str] | None = None,
 ) -> str:
     async with TestSessionFactory() as session:
         user = User(
@@ -51,7 +53,7 @@ async def _seed_host_and_room(
             title="WS Ingest Room",
             mode="BROADCAST",
             source_language="vi-VN",
-            target_languages=["en-US"],
+            target_languages=target_languages or ["en-US"],
             host_token_hash="test_hash",
             status=status,
         )
@@ -89,6 +91,7 @@ async def test_ws_ingest_accepts_active_host_sends_handshake_ack_and_streams_bin
     ws_test_env: WsTestEnv,
 ) -> None:
     client, _text_redis, bin_redis = ws_test_env
+    set_transcribe_client(MockTranscribeClient(auto_emit_on_audio=False))
     token = await _seed_host_and_room(status="ACTIVE")
 
     frame = BinaryAudioFrame(
@@ -208,3 +211,179 @@ async def test_ws_ingest_enforces_auth_ownership_suspended_and_not_found_close_c
         with client.websocket_connect(f"/ws/v1/rooms/rm_missing/ingest?token={other_token}") as ws:
             ws.receive_json()
     assert exc_not_found.value.code == WS_CLOSE_NOT_FOUND
+
+
+async def test_ws_ingest_streams_source_transcript_events(ws_test_env: WsTestEnv) -> None:
+    client, _text_redis, _bin_redis = ws_test_env
+    token = await _seed_host_and_room(
+        host_id="host_stt_int",
+        room_id="rm_stt_int",
+        room_code="STT-INT-1",
+    )
+
+    frame = BinaryAudioFrame(
+        seq_id=1,
+        timestamp_ms=1_700_000_001_000,
+        codec=CODEC_PCM_16KHZ,
+        flags=FLAG_VAD_SPEECH,
+        audio_payload=b"\x01\x02" * 160,
+    ).to_bytes()
+
+    received: list[dict[str, object]] = []
+    with client.websocket_connect(f"/ws/v1/rooms/rm_stt_int/ingest?token={token}") as ws:
+        # Initial STREAM_ACK on connect
+        initial_ack = ws.receive_json()
+        assert initial_ack["event"] == "STREAM_ACK"
+
+        ws.send_bytes(frame)
+        ws.send_json({"type": "END_OF_SPEECH"})
+
+        # Read until we observe final SOURCE_TRANSCRIPT and final SUBTITLE_SEGMENT
+        for _ in range(12):
+            msg = ws.receive_json()
+            received.append(msg)
+            final_subtitles = [
+                m for m in received if m.get("event") == "SUBTITLE_SEGMENT" and m.get("isFinal")
+            ]
+            if final_subtitles:
+                break
+
+    partials = [
+        m for m in received if m.get("event") == "SOURCE_TRANSCRIPT" and m.get("isFinal") is False
+    ]
+    finals = [
+        m for m in received if m.get("event") == "SOURCE_TRANSCRIPT" and m.get("isFinal") is True
+    ]
+    final_subs = [
+        m for m in received if m.get("event") == "SUBTITLE_SEGMENT" and m.get("isFinal") is True
+    ]
+    assert len(partials) >= 1
+    assert len(finals) == 1
+    assert finals[0]["sourceLang"] == "vi-VN"
+    assert finals[0]["seqEnd"] == 1
+    assert len(final_subs) == 1
+    assert final_subs[0]["targetLang"] == "en-US"
+    assert str(final_subs[0]["translatedText"]).startswith("[en-US] ")
+    assert final_subs[0]["ttsAudioUrl"] is None
+
+
+async def test_ws_subscribe_streams_live_subtitles_and_supports_switch_lang(
+    ws_test_env: WsTestEnv,
+) -> None:
+    client, _text_redis, _bin_redis = ws_test_env
+    host_token = await _seed_host_and_room(
+        host_id="host_sub_1",
+        room_id="rm_sub_1",
+        room_code="SUB-1",
+        target_languages=["en-US", "ja-JP"],
+    )
+    listener_token = create_ephemeral_listener_token(
+        listener_id="lst_sub_1",
+        room_id="rm_sub_1",
+        display_name="Minh",
+        preferred_lang="en-US",
+    )
+    wrong_room_token = create_ephemeral_listener_token(
+        listener_id="lst_wrong",
+        room_id="rm_other",
+        display_name="Other",
+        preferred_lang="en-US",
+    )
+
+    with pytest.raises(WebSocketDisconnect) as exc_wrong:
+        with client.websocket_connect(
+            f"/ws/v1/rooms/rm_sub_1/subscribe?token={wrong_room_token}&lang=en-US"
+        ) as ws:
+            ws.receive_json()
+    assert exc_wrong.value.code == WS_CLOSE_FORBIDDEN
+
+    with (
+        client.websocket_connect(
+            f"/ws/v1/rooms/rm_sub_1/subscribe?token={listener_token}&lang=en-US"
+        ) as sub_ws,
+        client.websocket_connect(f"/ws/v1/rooms/rm_sub_1/ingest?token={host_token}") as host_ws,
+    ):
+        subscribed = sub_ws.receive_json()
+        assert subscribed == {"event": "SUBSCRIBED", "roomId": "rm_sub_1", "lang": "en-US"}
+
+        initial_ack = host_ws.receive_json()
+        assert initial_ack["event"] == "STREAM_ACK"
+
+        frame = BinaryAudioFrame(
+            seq_id=1,
+            timestamp_ms=1_700_000_002_000,
+            codec=CODEC_PCM_16KHZ,
+            flags=FLAG_VAD_SPEECH,
+            audio_payload=b"\x01\x02" * 160,
+        ).to_bytes()
+        host_ws.send_bytes(frame)
+        host_ws.send_json({"type": "END_OF_SPEECH"})
+
+        sub_events: list[dict[str, object]] = []
+        for _ in range(4):
+            ev = sub_ws.receive_json()
+            sub_events.append(ev)
+            if ev.get("event") == "SUBTITLE_SEGMENT" and ev.get("isFinal") is True:
+                break
+
+        assert any(
+            e.get("event") == "SUBTITLE_SEGMENT"
+            and e.get("targetLang") == "en-US"
+            and e.get("isFinal") is True
+            for e in sub_events
+        )
+
+        sub_ws.send_json({"type": "SWITCH_LANG", "lang": "ja-JP"})
+        switched = sub_ws.receive_json()
+        assert switched == {"event": "SUBSCRIBED", "roomId": "rm_sub_1", "lang": "ja-JP"}
+
+        sub_ws.send_json({"type": "SWITCH_LANG", "lang": "xx-BAD"})
+        err_lang = sub_ws.receive_json()
+        assert err_lang["event"] == "ERROR"
+        assert err_lang["code"] == "UNSUPPORTED_LANGUAGE"
+
+        sub_ws.send_json({"type": "PING"})
+        pong = sub_ws.receive_json()
+        assert pong["event"] == "PONG"
+
+
+async def test_ws_subscribe_enforces_auth_and_ended_room_close_codes(
+    ws_test_env: WsTestEnv,
+) -> None:
+    client, _text_redis, _bin_redis = ws_test_env
+    await _seed_host_and_room(
+        host_id="host_sub_ended",
+        room_id="rm_sub_ended",
+        room_code="SUB-END",
+        status="ENDED",
+    )
+    ended_listener = create_ephemeral_listener_token(
+        listener_id="lst_end",
+        room_id="rm_sub_ended",
+        display_name="Late",
+        preferred_lang="en-US",
+    )
+    other_host_token = await _seed_host_and_room(
+        host_id="other_host_sub",
+        room_id="rm_other_sub",
+        room_code="OTH-SUB",
+    )
+
+    with pytest.raises(WebSocketDisconnect) as exc_unauth:
+        with client.websocket_connect("/ws/v1/rooms/rm_sub_ended/subscribe") as ws:
+            ws.receive_json()
+    assert exc_unauth.value.code == WS_CLOSE_UNAUTHORIZED
+
+    with pytest.raises(WebSocketDisconnect) as exc_missing:
+        with client.websocket_connect(
+            f"/ws/v1/rooms/rm_missing/subscribe?token={other_host_token}"
+        ) as ws:
+            ws.receive_json()
+    assert exc_missing.value.code == WS_CLOSE_NOT_FOUND
+
+    with pytest.raises(WebSocketDisconnect) as exc_ended:
+        with client.websocket_connect(
+            f"/ws/v1/rooms/rm_sub_ended/subscribe?token={ended_listener}"
+        ) as ws:
+            ws.receive_json()
+    assert exc_ended.value.code == WS_CLOSE_CONFLICT

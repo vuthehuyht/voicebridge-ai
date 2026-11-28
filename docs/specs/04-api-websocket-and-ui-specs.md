@@ -102,13 +102,13 @@ Toàn bộ các endpoint của Host yêu cầu Header `Authorization: Bearer <Co
 
 ### 2.3. Phân hệ Lịch sử Bản dịch, Tải xuống & Tóm tắt AI (`Transcripts & AI Summary`)
 
-| Method | Endpoint | Quyền | Mô tả & Payload chính |
-| :---: | :--- | :---: | :--- |
-| `GET` | `/api/v1/rooms/{roomId}/transcripts` | Host / Listener | **Đồng bộ lịch sử phụ đề** khi vào phòng muộn hoặc F5 trang (`FR-402`).<br>- **Query**: `?lang=ja-JP&afterSeq=0&limit=200`<br>- **Response (`200`)**: Danh sách các câu `Final` lấy từ Redis live buffer (khi phòng đang ACTIVE) hoặc từ `master.json` trên S3 (khi phòng đã kết thúc). |
-| `GET` | `/api/v1/rooms/{roomId}/transcripts/export` | Host / Listener* | **Tải file biên bản dịch** (`FR-406`). *(Listener chỉ tải được nếu `allowListenerDownload == true`)*.<br>- **Query**: `?format=srt|vtt|txt|md|csv&lang=ja-JP`<br>- **Response (`200`)**: `{"downloadUrl": "https://s3.../presigned-url...", "expiresInSec": 3600}` |
-| `POST` | `/api/v1/rooms/{roomId}/summary` | **Chỉ Host** | **Kích hoạt AI Tóm tắt Nội dung** qua Amazon Bedrock (`FR-407`).<br>- Nếu đã có (`summaryStatus == READY`): Trả về ngay bản tóm tắt, không trừ tiền.<br>- Nếu chưa có: Gọi Bedrock sinh tóm tắt đa ngôn ngữ, lưu S3 `summary.json`, trừ phí 1 lần vào ví Host.<br>- **Response (`200`)**: Xem cấu trúc JSON ở **Mục 3.4**. |
-| `GET` | `/api/v1/rooms/{roomId}/summary` | Host / Listener* | **Xem bản Tóm tắt AI đã tạo** (`?lang=vi-VN`). Trả về `404` nếu Host chưa từng bấm tạo tóm tắt cho phòng này. |
-| `DELETE` | `/api/v1/rooms/{roomId}/transcripts` | **Chỉ Host** | **Xóa biên bản dịch & AI Summary trên S3** (`FR-107`, GDPR/PDPA) theo yêu cầu quyền riêng tư của Host. |
+| Method | Endpoint | Quyền | Trạng thái | Mô tả & Payload chính |
+| :---: | :--- | :---: | :---: | :--- |
+| `GET` | `/api/v1/rooms/{roomId}/transcripts` | Host / Listener | `DONE` *(Live Redis Buffer)* | **Đồng bộ lịch sử phụ đề** khi vào phòng muộn hoặc F5 trang (`FR-402`).<br>- **Query**: `?lang=ja-JP&afterSeq=0&limit=200`<br>- **Response (`200`)**: Danh sách các câu `Final` lấy từ Redis live buffer (khi phòng đang ACTIVE) hoặc từ `master.json` trên S3 (khi phòng đã kết thúc). |
+| `GET` | `/api/v1/rooms/{roomId}/transcripts/export` | Host / Listener* | `TODO` | **Tải file biên bản dịch** (`FR-406`). *(Listener chỉ tải được nếu `allowListenerDownload == true`)*.<br>- **Query**: `?format=srt\|vtt\|txt\|md\|csv&lang=ja-JP`<br>- **Response (`200`)**: `{"downloadUrl": "https://s3.../presigned-url...", "expiresInSec": 3600}` |
+| `POST` | `/api/v1/rooms/{roomId}/summary` | **Chỉ Host** | `TODO` | **Kích hoạt AI Tóm tắt Nội dung** qua Amazon Bedrock (`FR-407`).<br>- Nếu đã có (`summaryStatus == READY`): Trả về ngay bản tóm tắt, không trừ tiền.<br>- Nếu chưa có: Gọi Bedrock sinh tóm tắt đa ngôn ngữ, lưu S3 `summary.json`, trừ phí 1 lần vào ví Host.<br>- **Response (`200`)**: Xem cấu trúc JSON ở **Mục 3.4**. |
+| `GET` | `/api/v1/rooms/{roomId}/summary` | Host / Listener* | `TODO` | **Xem bản Tóm tắt AI đã tạo** (`?lang=vi-VN`). Trả về `404` nếu Host chưa từng bấm tạo tóm tắt cho phòng này. |
+| `DELETE` | `/api/v1/rooms/{roomId}/transcripts` | **Chỉ Host** | `TODO` | **Xóa biên bản dịch & AI Summary trên S3** (`FR-107`, GDPR/PDPA) theo yêu cầu quyền riêng tư của Host. |
 
 ### 2.4. Phân hệ Gói Dịch vụ, Ví Credit 3 Ngăn, Nạp tiền & Lịch sử (`Plans, Subscriptions, Wallets & Billing`)
 
@@ -190,7 +190,19 @@ Tất cả các endpoint ghi/sửa/xóa dưới đây bắt buộc gửi trườ
   "reason": "TASK_DRAINING"
 }
 
-// 3. Cập nhật số dư Credit 3 ngăn & cảnh báo trực tiếp cho Host mỗi giây (FR-504, FR-507)
+// 3. Phụ đề gốc realtime từ Amazon Transcribe Streaming hiển thị ngay ở ô Source cho Host (EP06-S1)
+{
+  "event": "SOURCE_TRANSCRIPT",
+  "segmentId": "seg_00042",
+  "seqStart": 1400,
+  "seqEnd": 1435,
+  "isFinal": false,
+  "sourceLang": "vi-VN",
+  "text": "Xin chào mọi người",
+  "ts": 1700000001000
+}
+
+// 4. Cập nhật số dư Credit 3 ngăn & cảnh báo trực tiếp cho Host mỗi giây (FR-504, FR-507)
 {
   "event": "BILLING_TICK",
   "totalCredits": 420.50,
@@ -202,8 +214,11 @@ Tất cả các endpoint ghi/sửa/xóa dưới đây bắt buộc gửi trườ
 }
 ```
 
-### 3.2. Luồng 2: Listener Fan-out qua AWS AppSync Events
-- **Topic Kênh Ngôn ngữ**: `rooms/{roomId}/lang/{langCode}` (ví dụ: `rooms/rm_123/lang/vi-VN`)
+### 3.2. Luồng 2: Listener Fan-out qua Backend WebSocket & AWS AppSync Events
+- **Backend Subscribe Endpoint (`EP06-S4`)**: `WS /ws/v1/rooms/{roomId}/subscribe?token={jwt}&lang={langCode}` (hỗ trợ Ephemeral Listener JWT hoặc Host JWT; từ chối `4409` nếu phòng đã `ENDED`; validate `lang` theo `room.target_languages`).
+  - Server -> Client: `{"event": "SUBSCRIBED", "roomId": "...", "lang": "..."}`, `SUBTITLE_SEGMENT`, `PONG`, hoặc `{"event": "ERROR", "code": "UNSUPPORTED_LANGUAGE", ...}`.
+  - Client -> Server: `{"type": "SWITCH_LANG", "lang": "..."}` (chuyển kênh tức thời không ngắt WS) và `{"type": "PING"}`.
+- **AppSync Topic Kênh Ngôn ngữ**: `rooms/{roomId}/lang/{langCode}` (ví dụ: `rooms/rm_123/lang/vi-VN`)
 - **Payload Bản tin Phụ đề & Âm thanh (`SUBTITLE_EVENT`)**:
 
 ```json
@@ -305,8 +320,8 @@ Hệ thống Web App (`apps/web`) bao gồm **6 màn hình chính** được thi
 | :--- | :--- | :---: | :---: | :--- |
 | **SCR-01** | `/login`, `/register`, `/verify-otp`, `/forgot-password`, `/reset-password` | Host | `DONE` *(Email/OTP)* | - Form đăng nhập / đăng ký (`PasswordMeter`), xác thực OTP 6 số (`OtpInput6`), quên & đặt lại mật khẩu kết nối đầy đủ Backend Cognito API + Silent Refresh.<br>- Nút Google/Apple SSO (`SocialSsoButtons`) đã có UI, chờ nối OAuth2 (`EP02-S4`). |
 | **SCR-02** | `/dashboard` | Host | `DONE` | - Đã nối dữ liệu thật (`GET /users/me`, `GET /credit-packs`, `GET/POST /rooms`), hiển thị ví 3 ngăn (`WalletCard`), tạo phòng kèm passcode (`PRO+`) & tự mở `RoomShareQrModal`. |
-| **SCR-03** | `/dashboard/rooms/[roomId]` | Host / Speaker | `IN_PROGRESS` *(Room Control, Config Lock, AudioWorklet/WS Ingest & 50/50 Split Transcript UI Done; chờ nối AppSync live subtitles & Billing Tick ở EPIC-06/07)* | **Màn hình Điều khiển & Phát biểu Trực tiếp**:<br>- **Đã có (`EP04-S2..S4`, `EP05-S1..S3`)**: Top Bar gọn (trạng thái, sĩ số, thời lượng, burn rate, `HostMicPanel` toolbar kèm Mic Check local `0 Cr` ở `IDLE`, `WS /ws/v1/rooms/{roomId}/ingest`, Ring Buffer 5s, ACK 500ms, Silence Auto-Pause 15p), cấu hình ngôn ngữ đích & quyền tải biên bản chỉ sửa được ở `IDLE` (khóa kèm badge `Đã khóa sau khi bắt đầu` sau `START`), khung `LiveTranscriptFeed` chia đôi **50/50 split-screen (`Source` trái \| `Target` phải)**, Modal Chia sẻ QR.<br>- **Còn lại (`EPIC-06/07`)**: Nối AppSync live subtitles, đồng hồ Credit từng giây (`BILLING_TICK`) & Co-Host Speakers (`BUSINESS+`). |
-| **SCR-04** | `/r/[roomCode]` | Listener (Mobile / Web) | `IN_PROGRESS` *(Guest Join, Consent, Presence & 50/50 Split Transcript UI Done; chờ nối AppSync live subtitles & Audio Queue ở EPIC-06)* | **Màn hình Người nghe (Không cần đăng nhập)**:<br>- **Đã có (`EP04-S3`)**: Form join, banner AI Consent 1 dòng (`FR-107`), Ephemeral JWT 4h, bật/tắt TTS demand (tự tắt khi đổi sang ngôn ngữ không hỗ trợ TTS) & heartbeat 15s, giao diện full-viewport với `LiveTranscriptFeed` chia đôi **50/50 split-screen (`Source` trái \| `Target` phải)**, chuyển ngôn ngữ đích tức thời và nút chuyển `Song ngữ` / `Chỉ bản dịch`.<br>- **Còn lại (`EPIC-06`)**: Nối AppSync live subtitles & Adaptive Audio Queue. |
+| **SCR-03** | `/dashboard/rooms/[roomId]` | Host / Speaker | `IN_PROGRESS` *(Room Control, Config Lock, Dual Audio Input Mic/Tab, Streaming STT + Parallel N-Language MT -> Source/Target Panes Done; chờ nối TTS/AppSync & Billing Tick ở EP06-S3..S5/EPIC-07)* | **Màn hình Điều khiển & Phát biểu Trực tiếp**:<br>- **Đã có (`EP04-S2..S4`, `EP05-S1..S3`, `EP06-S1..S2`)**: Top Bar gọn (trạng thái, sĩ số, thời lượng, burn rate, `HostMicPanel` toolbar hỗ trợ chọn nguồn **Micro** (`getUserMedia`) hoặc **Tab trình duyệt** (`getDisplayMedia`), Mic Check local `0 Cr` ở `IDLE`, `WS /ws/v1/rooms/{roomId}/ingest`, Ring Buffer 5s, ACK 500ms, Silence Auto-Pause 15p), Streaming STT (`integrations/transcribe.py`) đẩy `SOURCE_TRANSCRIPT` vào ô **Source** + Parallel N-Language MT (`integrations/translate.py` + `PartialTranslationDebouncer` 300ms/3 từ) đẩy `SUBTITLE_SEGMENT` realtime vào ô **Target**, cấu hình ngôn ngữ đích & quyền tải biên bản chỉ sửa được ở `IDLE` (khóa kèm badge `Đã khóa sau khi bắt đầu` sau `START`), khung `LiveTranscriptFeed` chia đôi **50/50 split-screen (`Source` trái \| `Target` phải)**, Modal Chia sẻ QR.<br>- **Còn lại (`EP06-S3..S5`, `EPIC-07`)**: Nối Multi-Provider TTS + AppSync (`EP06-S3..S5`), đồng hồ Credit từng giây (`BILLING_TICK`) & Co-Host Speakers (`BUSINESS+`). |
+| **SCR-04** | `/r/[roomCode]` | Listener (Mobile / Web) | `IN_PROGRESS` *(Guest Join, Consent, Presence, Live Subtitles Fan-out, Instant Lang Switch & History Sync Done; chờ nối TTS Audio Queue ở EP06-S3/S5)* | **Màn hình Người nghe (Không cần đăng nhập)**:<br>- **Đã có (`EP04-S3`, `EP06-S4`)**: Form join, banner AI Consent 1 dòng (`FR-107`), Ephemeral JWT 4h, bật/tắt TTS demand (tự tắt khi đổi sang ngôn ngữ không hỗ trợ TTS) & heartbeat 15s, `SubtitleSubscriber` (`WS /ws/v1/rooms/{roomId}/subscribe`) nhận phụ đề realtime + đổi ngôn ngữ tức thời (`SWITCH_LANG`) + đồng bộ lịch sử `GET /rooms/{id}/transcripts` khi vào muộn/F5, giao diện full-viewport với `LiveTranscriptFeed` chia đôi **50/50 split-screen (`Source` trái \| `Target` phải)** và nút chuyển `Song ngữ` / `Chỉ bản dịch`.<br>- **Còn lại (`EP06-S3/S5`)**: Nối Multi-Provider TTS (`ttsAudioUrl`) & Adaptive Audio Queue. |
 | **SCR-05** | `/dashboard/rooms/[roomId]/history` | Host & Listener* | `TODO` | **Màn hình Chi tiết Lịch sử Dịch, Tải xuống, AI Summary & Analytics**:<br>- **Tab 1 — Nội dung Bản dịch (Full Transcript)**: Xem lại theo từng câu, tìm kiếm, đổi ngôn ngữ, nút tải theo `exportFormats` của gói, và nút **Xóa biên bản** (`FR-107`, chỉ Host).<br>- **Tab 2 — Tóm tắt Nội dung AI (AI Meeting Summary)**: Nút **"✨ Tóm tắt AI"** (`15 Cr` Pro / `25 Cr` Business+, xem lại `0 Cr`); hiển thị Overview, Key Takeaways `[mm:ss]` nhảy tới câu tương ứng, Action Items.<br>- **Tab 3 — Phân tích & Chi phí Phiên (Chỉ Host)**: Biểu đồ phân bố ngôn ngữ, đỉnh người nghe (`Session Analytics` + xuất CSV/PDF theo gói) và bóc tách Credit tiêu thụ theo từng giây. |
 | **SCR-06** | `/dashboard/billing` | Host | `DONE` *(Stripe Sandbox + Elements; chờ VietQR)* | Gồm **4 Tab**: (1) **Gói dịch vụ** (so sánh 4 gói `FREE`/`PRO`/`BUSINESS`/`ENTERPRISE`, Nâng cấp/Hủy gia hạn), (2) **Mua thêm Credit** (`PACK_S`/`M`/`L` kèm `+Bonus%`, Promo Code, Auto Degrade TTS, Saved Cards qua Stripe Elements & Auto Top-up), (3) **Lịch sử Nạp tiền** (`payment_transactions` + tải PDF/VAT), (4) **Lịch sử Sử dụng Credit** (`credit_ledger` + Modal đối soát từng interval & xuất CSV). |
 | **SCR-ADM-01** | `/admin` | System Admin | `TODO` | **Admin Executive & Ops Dashboard (`ADM-01`)**: KPI Doanh thu (Stripe/VietQR), COGS, Gross Margin % (cảnh báo `< 55%`), Credit cấp/dùng/hết hạn, phòng `ACTIVE`, người nghe online & biểu đồ độ trễ `P95`. |

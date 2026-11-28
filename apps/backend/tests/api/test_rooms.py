@@ -318,3 +318,91 @@ async def test_rooms_api_idor_token_isolation_passcode_rate_limit_and_410_gone(
             headers=eph_headers,
         )
     ).status_code == 410
+
+
+async def test_list_room_transcripts_for_host_and_listener(
+    async_client: AsyncClient,
+    db_session: AsyncSession,
+) -> None:
+    from app.api.deps import get_redis
+    from app.main import app
+    from app.services.live_transcript_store import LiveTranscriptRecord, LiveTranscriptStore
+
+    host_headers = await _create_authed_host(
+        db_session,
+        host_id="host_transcripts",
+        plan_code="PRO",
+        credits=Decimal("500.00"),
+    )
+    create_res = await async_client.post(
+        "/api/v1/rooms",
+        json={
+            "title": "Transcript Sync Room",
+            "mode": "BROADCAST",
+            "sourceLang": "vi-VN",
+            "targetLangs": ["en-US"],
+        },
+        headers=host_headers,
+    )
+    assert create_res.status_code == 201
+    room_id = create_res.json()["roomId"]
+    room_code = create_res.json()["roomCode"]
+
+    start_res = await async_client.post(
+        f"/api/v1/rooms/{room_id}/state",
+        json={"action": "START"},
+        headers=host_headers,
+    )
+    assert start_res.status_code == 200
+
+    redis_provider = app.dependency_overrides[get_redis]
+    redis_client = await redis_provider()
+    store = LiveTranscriptStore(redis_client=redis_client)
+    await store.append_final_segment(
+        room_id,
+        LiveTranscriptRecord(
+            segment_id="seg-1",
+            seq_start=1,
+            seq_end=2,
+            source_lang="vi-VN",
+            source_text="Xin chào",
+            translations={"en-US": "Hello"},
+            ts=1000,
+        ),
+    )
+    await store.append_final_segment(
+        room_id,
+        LiveTranscriptRecord(
+            segment_id="seg-2",
+            seq_start=3,
+            seq_end=4,
+            source_lang="vi-VN",
+            source_text="Hẹn gặp lại",
+            translations={"en-US": "See you again"},
+            ts=2000,
+        ),
+    )
+
+    host_sync = await async_client.get(
+        f"/api/v1/rooms/{room_id}/transcripts?lang=en-US",
+        headers=host_headers,
+    )
+    assert host_sync.status_code == 200
+    assert len(host_sync.json()["segments"]) == 2
+
+    join_res = await async_client.post(
+        "/api/v1/rooms/join",
+        json={"roomCode": room_code, "displayName": "Guest Sync", "preferredLang": "en-US"},
+    )
+    assert join_res.status_code == 200
+    eph_headers = {"Authorization": f"Bearer {join_res.json()['ephemeralToken']}"}
+
+    listener_sync = await async_client.get(
+        f"/api/v1/rooms/{room_id}/transcripts?lang=en-US&afterSeq=1",
+        headers=eph_headers,
+    )
+    assert listener_sync.status_code == 200
+    segs = listener_sync.json()["segments"]
+    assert len(segs) == 1
+    assert segs[0]["segmentId"] == "seg-2"
+    assert segs[0]["translatedText"] == "See you again"

@@ -1,6 +1,6 @@
 import React from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import HostRoomControlPage from "./page";
 import { clearAuthSession, saveAuthSession } from "@/lib/auth-storage";
 
@@ -115,5 +115,148 @@ describe("HostRoomControlPage (/dashboard/rooms/[roomId])", () => {
     expect(screen.queryByRole("button", { name: "Lưu ngôn ngữ đích" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Japanese" })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: /đang khóa tải/i })).toBeDisabled();
+  });
+
+  it("renders live SOURCE_TRANSCRIPT partial and final segments in Source pane", async () => {
+    const originalMediaDevices = navigator.mediaDevices;
+    const originalAudioContext = globalThis.AudioContext;
+    const originalWorkletNode = globalThis.AudioWorkletNode;
+    const originalWebSocket = globalThis.WebSocket;
+
+    let activeSocket: {
+      readyState: number;
+      onopen: (() => void) | null;
+      onmessage: ((ev: MessageEvent) => void) | null;
+      onclose: ((ev: CloseEvent) => void) | null;
+      send: ReturnType<typeof vi.fn>;
+      close: ReturnType<typeof vi.fn>;
+    } | null = null;
+
+    vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
+      const url = String(input);
+      if (url.includes("/transcripts")) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ roomId: "rm_ctrl_1", lang: "en-US", segments: [] }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          })
+        );
+      }
+      return Promise.resolve(
+        new Response(JSON.stringify({ ...BASE_ROOM, status: "ACTIVE" }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        })
+      );
+    });
+
+    Object.defineProperty(navigator, "mediaDevices", {
+      configurable: true,
+      value: {
+        getUserMedia: vi.fn().mockResolvedValue({
+          getTracks: () => [{ stop: vi.fn() }],
+        }),
+      },
+    });
+    globalThis.AudioContext = class {
+      state = "running";
+      destination = {};
+      audioWorklet = { addModule: vi.fn().mockResolvedValue(undefined) };
+      createMediaStreamSource = vi.fn(() => ({ connect: vi.fn() }));
+      createGain = vi.fn(() => ({ gain: { value: 0 }, connect: vi.fn() }));
+      close = vi.fn().mockResolvedValue(undefined);
+    } as unknown as typeof AudioContext;
+    globalThis.AudioWorkletNode = class {
+      port = { onmessage: null };
+      connect = vi.fn();
+      disconnect = vi.fn();
+    } as unknown as typeof AudioWorkletNode;
+    globalThis.WebSocket = vi.fn().mockImplementation(() => {
+      activeSocket = {
+        readyState: 1,
+        onopen: null,
+        onmessage: null,
+        onclose: null,
+        send: vi.fn(),
+        close: vi.fn(),
+      };
+      return activeSocket;
+    }) as unknown as typeof WebSocket;
+
+    render(<HostRoomControlPage />);
+    expect(await screen.findByText("Product Launch")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /Bật Micro/i }));
+
+    await waitFor(() => {
+      expect(activeSocket).not.toBeNull();
+    });
+    act(() => {
+      activeSocket!.onopen?.();
+      activeSocket!.onmessage?.({
+        data: JSON.stringify({
+          event: "SOURCE_TRANSCRIPT",
+          segmentId: "seg-live-1",
+          seqStart: 1,
+          seqEnd: 2,
+          isFinal: false,
+          sourceLang: "vi-VN",
+          text: "Xin chào",
+          ts: 1700000001000,
+        }),
+      } as MessageEvent);
+    });
+
+    expect(await screen.findByText("Xin chào")).toBeInTheDocument();
+    expect(screen.getByText("Đang dịch...")).toBeInTheDocument();
+
+    act(() => {
+      activeSocket!.onmessage?.({
+        data: JSON.stringify({
+          event: "SOURCE_TRANSCRIPT",
+          segmentId: "seg-live-1",
+          seqStart: 1,
+          seqEnd: 3,
+          isFinal: true,
+          sourceLang: "vi-VN",
+          text: "Xin chào mọi người",
+          ts: 1700000002000,
+        }),
+      } as MessageEvent);
+    });
+
+    expect(await screen.findByText("Xin chào mọi người")).toBeInTheDocument();
+    expect(screen.queryByText("Xin chào")).not.toBeInTheDocument();
+
+    act(() => {
+      activeSocket!.onmessage?.({
+        data: JSON.stringify({
+          event: "SUBTITLE_SEGMENT",
+          roomId: "rm_ctrl_1",
+          segmentId: "seg-live-1",
+          seqStart: 1,
+          seqEnd: 3,
+          isFinal: true,
+          sourceLang: "vi-VN",
+          sourceText: "Xin chào mọi người",
+          targetLang: "en-US",
+          translatedText: "Hello everyone",
+          ttsAudioUrl: null,
+          ts: 1700000002000,
+        }),
+      } as MessageEvent);
+    });
+
+    expect(await screen.findByText("Hello everyone")).toBeInTheDocument();
+    expect(screen.queryByText("Đang dịch...")).not.toBeInTheDocument();
+    expect(screen.getAllByText("Xin chào mọi người")).toHaveLength(1);
+
+    Object.defineProperty(navigator, "mediaDevices", {
+      configurable: true,
+      value: originalMediaDevices,
+    });
+    globalThis.AudioContext = originalAudioContext;
+    globalThis.AudioWorkletNode = originalWorkletNode;
+    globalThis.WebSocket = originalWebSocket;
   });
 });

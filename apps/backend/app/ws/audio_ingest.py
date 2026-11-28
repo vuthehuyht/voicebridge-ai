@@ -23,7 +23,13 @@ import redis.asyncio as aioredis
 from fastapi import WebSocket, WebSocketDisconnect
 from redis.exceptions import RedisError
 
+from app.integrations.appsync import AppSyncClient
+from app.integrations.transcribe import TranscribeClient, TranscribeStreamSession
+from app.integrations.translate import TranslateClient
 from app.schemas.ws_protocol import SUPPORTED_CODECS, BinaryAudioFrame
+from app.services.live_transcript_store import LiveTranscriptRecord, LiveTranscriptStore
+from app.services.translation_pipeline import RealtimeTranslationPipeline
+from app.ws.subtitle_hub import RoomSubtitleHub
 
 logger = logging.getLogger(__name__)
 
@@ -213,6 +219,22 @@ class AudioIngestService:
         except ValueError:
             return fallback
 
+    async def commit_segment(self, room_id: str, seq_end: int) -> int:
+        """Advance last_committed_seq monotonically when an STT segment reaches Final."""
+        current = await self.read_last_committed_seq(room_id, 0)
+        new_seq = max(current, seq_end)
+        if new_seq <= current:
+            return current
+        state_key = ingest_state_hash_key(room_id)
+        try:
+            pipe = self._redis.pipeline(transaction=False)
+            pipe.hset(state_key, "last_committed_seq", str(new_seq))
+            pipe.expire(state_key, self._state_ttl_seconds)
+            await pipe.execute()
+        except RedisError:
+            return current
+        return new_seq
+
     async def read_cached_room_status(self, room_id: str) -> str | None:
         """Read cached live room status synced by RoomService, or None if absent/unreachable."""
         try:
@@ -237,6 +259,13 @@ class AudioIngestSession:
         on_silence_timeout: Callable[[], Awaitable[None]] | None = None,
         initial_last_received_seq: int = 0,
         initial_last_committed_seq: int = 0,
+        source_lang: str = "en",
+        target_langs: list[str] | None = None,
+        transcribe_client: TranscribeClient | None = None,
+        translate_client: TranslateClient | None = None,
+        live_transcript_store: LiveTranscriptStore | None = None,
+        appsync_client: AppSyncClient | None = None,
+        subtitle_hub: RoomSubtitleHub | None = None,
     ) -> None:
         self._room_id = room_id
         self._ingest_service = ingest_service
@@ -245,6 +274,18 @@ class AudioIngestSession:
         self._silence_timeout_seconds = max(0.1, silence_timeout_seconds)
         self._max_frame_bytes = max_frame_bytes
         self._on_silence_timeout = on_silence_timeout
+        self._source_lang = source_lang
+        self._target_langs = list(target_langs or [])
+        self._transcribe_client = transcribe_client
+        self._live_transcript_store = live_transcript_store
+        self._appsync_client = appsync_client
+        self._subtitle_hub = subtitle_hub
+        self._translation_pipeline = (
+            RealtimeTranslationPipeline(translate_client=translate_client)
+            if translate_client is not None and self._target_langs
+            else None
+        )
+        self._stt_session: TranscribeStreamSession | None = None
 
         self.last_received_seq = initial_last_received_seq
         self.last_committed_seq = initial_last_committed_seq
@@ -351,6 +392,32 @@ class AudioIngestSession:
                     self.frames_ingested += 1
                 if frame.is_speech:
                     self._last_speech_monotonic = time.monotonic()
+                    if self._stt_session is not None:
+                        try:
+                            await self._stt_session.send_audio(
+                                frame.audio_payload,
+                                seq_id=frame.seq_id,
+                                timestamp_ms=frame.timestamp_ms,
+                            )
+                        except Exception as exc:
+                            logger.warning(
+                                "STT send_audio failed for room %s: %s",
+                                self._room_id,
+                                exc,
+                            )
+                            failed_session = self._stt_session
+                            self._stt_session = None
+                            with contextlib.suppress(Exception):
+                                await failed_session.close()
+                            with contextlib.suppress(Exception):
+                                await self._send_json(
+                                    websocket,
+                                    {
+                                        "event": "ERROR",
+                                        "code": "STT_STREAM_ERROR",
+                                        "message": "Speech-to-text temporarily unavailable",
+                                    },
+                                )
                 continue
 
             raw_text: str | None = message.get("text")
@@ -395,6 +462,15 @@ class AudioIngestSession:
 
         if control_type == "END_OF_SPEECH":
             self.end_of_speech_count += 1
+            if self._stt_session is not None:
+                try:
+                    await self._stt_session.flush_utterance()
+                except Exception as exc:
+                    logger.warning(
+                        "STT flush_utterance failed for room %s: %s",
+                        self._room_id,
+                        exc,
+                    )
             await self._send_ack(websocket)
             return
 
@@ -453,12 +529,149 @@ class AudioIngestSession:
                     )
                 return
 
+    async def _stt_consume_loop(self, websocket: WebSocket) -> None:
+        if self._stt_session is None:
+            return
+        try:
+            async for seg in self._stt_session.events():
+                if seg.is_final:
+                    self.last_committed_seq = await self._ingest_service.commit_segment(
+                        self._room_id,
+                        seg.seq_end,
+                    )
+                await self._send_json(
+                    websocket,
+                    {
+                        "event": "SOURCE_TRANSCRIPT",
+                        "segmentId": seg.segment_id,
+                        "seqStart": seg.seq_start,
+                        "seqEnd": seg.seq_end,
+                        "isFinal": seg.is_final,
+                        "sourceLang": self._source_lang,
+                        "text": seg.text,
+                        "ts": seg.timestamp_ms,
+                    },
+                )
+                translations: dict[str, str] = {}
+                if self._translation_pipeline is not None and self._target_langs:
+                    try:
+                        translations = await self._translation_pipeline.translate_segment(
+                            segment_id=seg.segment_id,
+                            text=seg.text,
+                            is_final=seg.is_final,
+                            source_lang=self._source_lang,
+                            target_langs=self._target_langs,
+                        )
+                    except Exception as exc:
+                        logger.warning(
+                            "MT pipeline failed for room %s segment %s: %s",
+                            self._room_id,
+                            seg.segment_id,
+                            exc,
+                        )
+                        translations = {}
+                    appsync_tasks = []
+                    for target_lang, translated_text in translations.items():
+                        subtitle_payload: dict[str, object] = {
+                            "event": "SUBTITLE_SEGMENT",
+                            "roomId": self._room_id,
+                            "segmentId": seg.segment_id,
+                            "seqStart": seg.seq_start,
+                            "seqEnd": seg.seq_end,
+                            "isFinal": seg.is_final,
+                            "sourceLang": self._source_lang,
+                            "sourceText": seg.text,
+                            "targetLang": target_lang,
+                            "translatedText": translated_text,
+                            "ttsAudioUrl": None,
+                            "ts": seg.timestamp_ms,
+                        }
+                        await self._send_json(websocket, subtitle_payload)
+                        if self._subtitle_hub is not None:
+                            await self._subtitle_hub.publish(
+                                self._room_id,
+                                target_lang,
+                                subtitle_payload,
+                            )
+                        if self._appsync_client is not None:
+                            appsync_tasks.append(
+                                self._appsync_client.publish_subtitle_event(
+                                    room_id=self._room_id,
+                                    target_lang=target_lang,
+                                    event_type="SUBTITLE_SEGMENT",
+                                    payload=subtitle_payload,
+                                )
+                            )
+                    if appsync_tasks:
+                        outcomes = await asyncio.gather(*appsync_tasks, return_exceptions=True)
+                        for outcome in outcomes:
+                            if isinstance(outcome, BaseException):
+                                logger.warning(
+                                    "AppSync fan-out failed for room %s: %s",
+                                    self._room_id,
+                                    outcome,
+                                )
+                if seg.is_final and self._live_transcript_store is not None:
+                    await self._live_transcript_store.append_final_segment(
+                        self._room_id,
+                        LiveTranscriptRecord(
+                            segment_id=seg.segment_id,
+                            seq_start=seg.seq_start,
+                            seq_end=seg.seq_end,
+                            source_lang=self._source_lang,
+                            source_text=seg.text,
+                            translations=translations,
+                            ts=seg.timestamp_ms,
+                        ),
+                    )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.warning("STT output stream interrupted for room %s: %s", self._room_id, exc)
+            failed_session = self._stt_session
+            self._stt_session = None
+            if failed_session is not None:
+                with contextlib.suppress(Exception):
+                    await failed_session.close()
+            with contextlib.suppress(Exception):
+                await self._send_json(
+                    websocket,
+                    {
+                        "event": "ERROR",
+                        "code": "STT_STREAM_ERROR",
+                        "message": "Streaming speech-to-text stream interrupted",
+                    },
+                )
+
     async def run(self, websocket: WebSocket) -> None:
-        """Send initial watermark ACK and run receive, ACK, and watchdog coroutines."""
+        """Send initial watermark ACK and run receive, ACK, STT, and watchdog coroutines."""
         self._last_speech_monotonic = time.monotonic()
         # Immediately synchronize sequence watermarks so reconnecting/resuming clients
         # continue monotonically above the server's persisted last_received_seq.
         await self._send_ack(websocket)
+
+        stt_task: asyncio.Task[None] | None = None
+        if self._transcribe_client is not None:
+            try:
+                self._stt_session = await self._transcribe_client.start_stream(
+                    room_id=self._room_id,
+                    language_code=self._source_lang,
+                )
+                stt_task = asyncio.create_task(
+                    self._stt_consume_loop(websocket),
+                    name=f"ws-ingest-stt-{self._room_id}",
+                )
+            except Exception as exc:
+                logger.warning("Failed to start STT stream for room %s: %s", self._room_id, exc)
+                with contextlib.suppress(Exception):
+                    await self._send_json(
+                        websocket,
+                        {
+                            "event": "ERROR",
+                            "code": "STT_STREAM_ERROR",
+                            "message": "Streaming speech-to-text unavailable",
+                        },
+                    )
 
         receive_task = asyncio.create_task(
             self._receive_loop(websocket),
@@ -481,10 +694,19 @@ class AudioIngestSession:
                 with contextlib.suppress(asyncio.CancelledError, WebSocketDisconnect):
                     await task
             for task in done:
-                exc = task.exception()
-                if exc is not None and not isinstance(exc, (WebSocketDisconnect, RuntimeError)):
-                    raise exc
+                task_exc = task.exception()
+                if task_exc is not None and not isinstance(
+                    task_exc, (WebSocketDisconnect, RuntimeError)
+                ):
+                    raise task_exc
         finally:
+            if self._stt_session is not None:
+                with contextlib.suppress(Exception):
+                    await self._stt_session.close()
+            if stt_task is not None and not stt_task.done():
+                stt_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await stt_task
             for task in tasks:
                 if not task.done():
                     task.cancel()

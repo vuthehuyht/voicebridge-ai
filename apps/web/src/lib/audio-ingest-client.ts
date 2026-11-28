@@ -21,9 +21,35 @@ export interface StreamAckPayload {
   lastCommittedSeq: number;
 }
 
+export interface SourceTranscriptPayload {
+  segmentId: string;
+  seqStart: number;
+  seqEnd: number;
+  isFinal: boolean;
+  sourceLang: string;
+  text: string;
+  ts: number;
+}
+
+export interface SubtitleSegmentPayload {
+  roomId: string;
+  segmentId: string;
+  seqStart: number;
+  seqEnd: number;
+  isFinal: boolean;
+  sourceLang: string;
+  sourceText: string;
+  targetLang: string;
+  translatedText: string;
+  ttsAudioUrl: string | null;
+  ts: number;
+}
+
 export interface AudioIngestClientCallbacks {
   onStateChange?: (state: IngestConnectionState) => void;
   onAck?: (ack: StreamAckPayload, bufferedFrames: number) => void;
+  onSourceTranscript?: (payload: SourceTranscriptPayload) => void;
+  onSubtitleSegment?: (payload: SubtitleSegmentPayload) => void;
   onAutoPaused?: (message: string) => void;
   onError?: (message: string) => void;
 }
@@ -297,6 +323,52 @@ export class AudioIngestClient {
         },
         this.ringBuffer.size
       );
+      return;
+    }
+
+    if (eventType === "SOURCE_TRANSCRIPT") {
+      const text = String(parsed.text ?? "").trim();
+      if (!text) {
+        return;
+      }
+      const seqStart = Number(parsed.seqStart ?? 0);
+      const seqEnd = Number(parsed.seqEnd ?? seqStart);
+      const ts = Number(parsed.ts ?? Date.now());
+      this.callbacks.onSourceTranscript?.({
+        segmentId: String(parsed.segmentId ?? `seg-${seqStart}`),
+        seqStart: Number.isFinite(seqStart) ? seqStart : 0,
+        seqEnd: Number.isFinite(seqEnd) ? seqEnd : 0,
+        isFinal: Boolean(parsed.isFinal),
+        sourceLang: String(parsed.sourceLang ?? ""),
+        text,
+        ts: Number.isFinite(ts) ? ts : Date.now(),
+      });
+      return;
+    }
+
+    if (eventType === "SUBTITLE_SEGMENT") {
+      const sourceText = String(parsed.sourceText ?? "").trim();
+      const translatedText = String(parsed.translatedText ?? "").trim();
+      const targetLang = String(parsed.targetLang ?? "").trim();
+      if (!sourceText || !translatedText || !targetLang) {
+        return;
+      }
+      const seqStart = Number(parsed.seqStart ?? 0);
+      const seqEnd = Number(parsed.seqEnd ?? seqStart);
+      const ts = Number(parsed.ts ?? Date.now());
+      this.callbacks.onSubtitleSegment?.({
+        roomId: String(parsed.roomId ?? this.roomId),
+        segmentId: String(parsed.segmentId ?? `seg-${seqStart}`),
+        seqStart: Number.isFinite(seqStart) ? seqStart : 0,
+        seqEnd: Number.isFinite(seqEnd) ? seqEnd : 0,
+        isFinal: Boolean(parsed.isFinal),
+        sourceLang: String(parsed.sourceLang ?? ""),
+        sourceText,
+        targetLang,
+        translatedText,
+        ttsAudioUrl: parsed.ttsAudioUrl ? String(parsed.ttsAudioUrl) : null,
+        ts: Number.isFinite(ts) ? ts : Date.now(),
+      });
       return;
     }
 

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import {
@@ -18,18 +18,43 @@ import {
   Users,
 } from "lucide-react";
 import { HostMicPanel } from "@/components/rooms/host-mic-panel";
-import { LiveTranscriptFeed } from "@/components/rooms/live-transcript-feed";
+import {
+  LiveTranscriptFeed,
+  type LiveTranscriptSegment,
+} from "@/components/rooms/live-transcript-feed";
 import { RoomShareQrModal } from "@/components/rooms/room-share-qr-modal";
 import { ApiError } from "@/lib/api-client";
+import type {
+  SourceTranscriptPayload,
+  SubtitleSegmentPayload,
+} from "@/lib/audio-ingest-client";
 import {
   type RoomItem,
   type RoomStateAction,
   getRoom,
+  getRoomTranscripts,
   transitionRoomState,
   updateRoomLanguages,
   updateRoomPermissions,
 } from "@/lib/room-api";
 import { cn, formatCredits, parseDecimalNumber } from "@/lib/utils";
+
+const MAX_SEGMENTS_PER_LANG = 200;
+
+function trimSegmentsPerLang(segments: LiveTranscriptSegment[]): LiveTranscriptSegment[] {
+  const byLang = new Map<string, LiveTranscriptSegment[]>();
+  for (const seg of segments) {
+    const bucket = byLang.get(seg.targetLang) ?? [];
+    bucket.push(seg);
+    byLang.set(seg.targetLang, bucket);
+  }
+  const result: LiveTranscriptSegment[] = [];
+  for (const bucket of byLang.values()) {
+    bucket.sort((a, b) => a.seqStart - b.seqStart);
+    result.push(...bucket.slice(-MAX_SEGMENTS_PER_LANG));
+  }
+  return result;
+}
 
 const AVAILABLE_TARGET_LANGS = [
   { code: "vi-VN", label: "Tiếng Việt" },
@@ -59,6 +84,76 @@ export default function HostRoomControlPage() {
 
   const [selectedLangs, setSelectedLangs] = useState<string[]>([]);
   const [previewLang, setPreviewLang] = useState("");
+  const [liveSegments, setLiveSegments] = useState<LiveTranscriptSegment[]>([]);
+
+  const handleSourceTranscript = useCallback((payload: SourceTranscriptPayload) => {
+    const timestampLabel = new Date(payload.ts).toLocaleTimeString("vi-VN", {
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+    });
+    setLiveSegments((prev) => {
+      const nextSegment: LiveTranscriptSegment = {
+        segmentId: payload.segmentId,
+        seqStart: payload.seqStart,
+        isFinal: payload.isFinal,
+        sourceLang: payload.sourceLang,
+        sourceText: payload.text,
+        targetLang: "",
+        translatedText: null,
+        timestampLabel,
+      };
+      const idx = prev.findIndex((item) => item.segmentId === payload.segmentId);
+      if (idx === -1) {
+        return trimSegmentsPerLang([...prev, nextSegment]);
+      }
+      // Update sourceText across all language rows for this segmentId.
+      return trimSegmentsPerLang(
+        prev.map((item) =>
+          item.segmentId === payload.segmentId
+            ? {
+                ...item,
+                seqStart: payload.seqStart,
+                isFinal: payload.isFinal,
+                sourceLang: payload.sourceLang || item.sourceLang,
+                sourceText: payload.text,
+                timestampLabel,
+              }
+            : item
+        )
+      );
+    });
+  }, []);
+
+  const handleSubtitleSegment = useCallback((payload: SubtitleSegmentPayload) => {
+    const timestampLabel = new Date(payload.ts).toLocaleTimeString("vi-VN", {
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+    });
+    setLiveSegments((prev) => {
+      const nextSegment: LiveTranscriptSegment = {
+        segmentId: payload.segmentId,
+        seqStart: payload.seqStart,
+        isFinal: payload.isFinal,
+        sourceLang: payload.sourceLang,
+        sourceText: payload.sourceText,
+        targetLang: payload.targetLang,
+        translatedText: payload.translatedText,
+        timestampLabel,
+      };
+      const idx = prev.findIndex(
+        (item) =>
+          item.segmentId === payload.segmentId && item.targetLang === payload.targetLang
+      );
+      if (idx === -1) {
+        return trimSegmentsPerLang([...prev, nextSegment]);
+      }
+      const updated = [...prev];
+      updated[idx] = nextSegment;
+      return trimSegmentsPerLang(updated);
+    });
+  }, []);
 
   useEffect(() => {
     if (!roomId) {
@@ -92,6 +187,54 @@ export default function HostRoomControlPage() {
       cancelled = true;
     };
   }, [roomId]);
+
+  // Hydrate Final history for the active preview language on F5 or language switch.
+  const activePreviewLangForSync = previewLang || room?.targetLangs[0] || "";
+  const roomStatusForSync = room?.status;
+  useEffect(() => {
+    if (!roomId || !activePreviewLangForSync || !roomStatusForSync || roomStatusForSync === "IDLE") {
+      return;
+    }
+    let cancelled = false;
+    void getRoomTranscripts(roomId, { lang: activePreviewLangForSync })
+      .then((history) => {
+        if (cancelled || history.segments.length === 0) {
+          return;
+        }
+        setLiveSegments((prev) => {
+          const merged = [...prev];
+          for (const seg of history.segments) {
+            const nextSeg: LiveTranscriptSegment = {
+              segmentId: seg.segmentId,
+              seqStart: seg.seqStart,
+              isFinal: seg.isFinal,
+              sourceLang: seg.sourceLang,
+              sourceText: seg.sourceText,
+              targetLang: seg.targetLang,
+              translatedText: seg.translatedText,
+              timestampLabel: new Date(seg.ts).toLocaleTimeString("vi-VN", {
+                hour: "2-digit",
+                minute: "2-digit",
+                second: "2-digit",
+              }),
+            };
+            const idx = merged.findIndex(
+              (item) => item.segmentId === seg.segmentId && item.targetLang === seg.targetLang
+            );
+            if (idx === -1) {
+              merged.push(nextSeg);
+            } else if (!merged[idx].isFinal && nextSeg.isFinal) {
+              merged[idx] = nextSeg;
+            }
+          }
+          return trimSegmentsPerLang(merged);
+        });
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [activePreviewLangForSync, roomId, roomStatusForSync]);
 
   const handleStateAction = async (action: RoomStateAction) => {
     if (!room || isActionBusy) {
@@ -284,6 +427,8 @@ export default function HostRoomControlPage() {
               roomId={room.roomId}
               roomStatus={room.status}
               variant="toolbar"
+              onSourceTranscript={handleSourceTranscript}
+              onSubtitleSegment={handleSubtitleSegment}
               onAutoPaused={(message) => {
                 setRoom((prev) => (prev ? { ...prev, status: "PAUSED" } : prev));
                 setStatusMessage(message);
@@ -449,7 +594,7 @@ export default function HostRoomControlPage() {
 
       {/* Main 50/50 Split-Screen Transcript Workspace (~85% of viewport height) */}
       <LiveTranscriptFeed
-        segments={[]}
+        segments={liveSegments}
         sourceLang={room.sourceLang}
         targetLangs={room.targetLangs}
         selectedLang={activePreviewLang}

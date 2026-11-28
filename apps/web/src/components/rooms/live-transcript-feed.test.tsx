@@ -106,4 +106,46 @@ describe("LiveTranscriptFeed (50/50 split-screen)", () => {
     rerender(<LiveTranscriptFeed {...BASE_PROPS} roomStatus="ENDED" segments={[]} />);
     expect(screen.getByTestId("transcript-empty")).toHaveTextContent(/kết thúc/i);
   });
+
+  it("shows source-only placeholder only when selectedLang lacks translation without duplicating", () => {
+    render(
+      <LiveTranscriptFeed
+        {...BASE_PROPS}
+        selectedLang="ja-JP"
+        segments={[
+          makeSegment({
+            segmentId: "seg-1",
+            targetLang: "",
+            sourceText: "Xin chào",
+            translatedText: null,
+          }),
+          makeSegment({
+            segmentId: "seg-1",
+            targetLang: "en-US",
+            sourceText: "Xin chào",
+            translatedText: "Hello",
+          }),
+          makeSegment({
+            segmentId: "seg-2",
+            targetLang: "",
+            sourceText: "Tạm biệt",
+            translatedText: null,
+          }),
+          makeSegment({
+            segmentId: "seg-2",
+            targetLang: "ja-JP",
+            sourceText: "Tạm biệt",
+            translatedText: "さようなら",
+          }),
+        ]}
+      />
+    );
+
+    const sources = screen.getAllByTestId("segment-source").map((el) => el.textContent);
+    expect(sources).toHaveLength(2);
+    expect(sources[0]).toContain("Xin chào");
+    expect(sources[1]).toContain("Tạm biệt");
+    expect(screen.getByText("Đang dịch...")).toBeInTheDocument();
+    expect(screen.getByText("さようなら")).toBeInTheDocument();
+  });
 });

@@ -1,21 +1,27 @@
 "use client";
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { Activity, Mic, MicOff, Wifi, WifiOff } from "lucide-react";
+import { Activity, Mic, MicOff, Monitor, Wifi, WifiOff } from "lucide-react";
 import {
   AudioIngestClient,
   type IngestConnectionState,
+  type SourceTranscriptPayload,
   type StreamAckPayload,
+  type SubtitleSegmentPayload,
 } from "@/lib/audio-ingest-client";
 import { silentRefreshSession } from "@/lib/auth-refresh";
 import { getAuthSession } from "@/lib/auth-storage";
 import { cn } from "@/lib/utils";
+
+export type AudioInputSource = "mic" | "tab";
 
 interface HostMicPanelProps {
   roomId: string;
   roomStatus: string;
   variant?: "card" | "toolbar";
   onAutoPaused?: (message: string) => void;
+  onSourceTranscript?: (payload: SourceTranscriptPayload) => void;
+  onSubtitleSegment?: (payload: SubtitleSegmentPayload) => void;
 }
 
 interface WorkletAudioFrameMessage {
@@ -31,7 +37,10 @@ export function HostMicPanel({
   roomStatus,
   variant = "card",
   onAutoPaused,
+  onSourceTranscript,
+  onSubtitleSegment,
 }: HostMicPanelProps) {
+  const [inputSource, setInputSource] = useState<AudioInputSource>("mic");
   const [isMicActive, setIsMicActive] = useState(false);
   const [isSpeech, setIsSpeech] = useState(false);
   const [rmsLevel, setRmsLevel] = useState(0);
@@ -53,6 +62,11 @@ export function HostMicPanel({
   roomStatusRef.current = roomStatus;
   const onAutoPausedRef = useRef(onAutoPaused);
   onAutoPausedRef.current = onAutoPaused;
+  const onSourceTranscriptRef = useRef(onSourceTranscript);
+  onSourceTranscriptRef.current = onSourceTranscript;
+  const onSubtitleSegmentRef = useRef(onSubtitleSegment);
+  onSubtitleSegmentRef.current = onSubtitleSegment;
+  const wasSpeechRef = useRef(false);
 
   const disconnectIngest = useCallback(() => {
     if (ingestClientRef.current) {
@@ -86,6 +100,7 @@ export function HostMicPanel({
     setIsMicActive(false);
     setIsSpeech(false);
     setRmsLevel(0);
+    wasSpeechRef.current = false;
   }, [disconnectIngest]);
 
   const resolveFreshToken = useCallback(async (): Promise<string | null> => {
@@ -111,6 +126,12 @@ export function HostMicPanel({
           setAckStats(ack);
           setBufferedFrames(remainingBuffered);
         },
+        onSourceTranscript: (payload) => {
+          onSourceTranscriptRef.current?.(payload);
+        },
+        onSubtitleSegment: (payload) => {
+          onSubtitleSegmentRef.current?.(payload);
+        },
         onAutoPaused: (message) => {
           setMicError(message);
           onAutoPausedRef.current?.(message);
@@ -129,12 +150,20 @@ export function HostMicPanel({
       return;
     }
     setMicError(null);
-    if (
-      typeof navigator === "undefined" ||
-      !navigator.mediaDevices ||
-      typeof navigator.mediaDevices.getUserMedia !== "function"
-    ) {
+    if (typeof navigator === "undefined" || !navigator.mediaDevices) {
+      setMicError(
+        inputSource === "tab"
+          ? "Trình duyệt không hỗ trợ chia sẻ âm thanh từ Tab."
+          : "Trình duyệt không hỗ trợ thu âm từ Microphone."
+      );
+      return;
+    }
+    if (inputSource === "mic" && typeof navigator.mediaDevices.getUserMedia !== "function") {
       setMicError("Trình duyệt không hỗ trợ thu âm từ Microphone.");
+      return;
+    }
+    if (inputSource === "tab" && typeof navigator.mediaDevices.getDisplayMedia !== "function") {
+      setMicError("Trình duyệt không hỗ trợ chia sẻ âm thanh từ Tab.");
       return;
     }
     if (typeof AudioContext === "undefined") {
@@ -144,6 +173,7 @@ export function HostMicPanel({
 
     isStartingRef.current = true;
     const generation = ++captureGenerationRef.current;
+    let rawDisplayStream: MediaStream | null = null;
     let stream: MediaStream | null = null;
     let audioContext: AudioContext | null = null;
 
@@ -158,17 +188,43 @@ export function HostMicPanel({
         }
         stream = null;
       }
+      if (rawDisplayStream) {
+        for (const track of rawDisplayStream.getTracks()) {
+          track.stop();
+        }
+        rawDisplayStream = null;
+      }
     };
 
     try {
-      stream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          channelCount: 1,
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true,
-        },
-      });
+      if (inputSource === "tab") {
+        rawDisplayStream = await navigator.mediaDevices.getDisplayMedia({
+          video: true,
+          audio: true,
+        });
+        for (const videoTrack of rawDisplayStream.getVideoTracks()) {
+          videoTrack.stop();
+        }
+        const audioTracks = rawDisplayStream.getAudioTracks();
+        if (audioTracks.length === 0) {
+          cleanupLocal();
+          setMicError("Tab được chọn chưa bật chia sẻ âm thanh (hãy chọn 'Share tab audio').");
+          return;
+        }
+        stream = new MediaStream(audioTracks);
+        audioTracks[0].onended = () => {
+          stopMicrophone();
+        };
+      } else {
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: {
+            channelCount: 1,
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+          },
+        });
+      }
       if (generation !== captureGenerationRef.current) {
         cleanupLocal();
         return;
@@ -211,8 +267,12 @@ export function HostMicPanel({
           client.sendAudioFrame(new Uint8Array(data.pcmBuffer), data.isSpeech, {
             timestampMs: data.timestampMs,
           });
+          if (wasSpeechRef.current && !data.isSpeech) {
+            client.sendEndOfSpeech();
+          }
           setBufferedFrames(client.ringBuffer.size);
         }
+        wasSpeechRef.current = data.isSpeech;
       };
 
       source.connect(workletNode);
@@ -234,10 +294,11 @@ export function HostMicPanel({
       cleanupLocal();
       if (generation === captureGenerationRef.current) {
         stopMicrophone();
+        const label = inputSource === "tab" ? "Tab trình duyệt" : "Microphone";
         setMicError(
           error instanceof Error
-            ? `Không thể truy cập Microphone: ${error.message}`
-            : "Không thể truy cập Microphone. Vui lòng kiểm tra quyền trình duyệt."
+            ? `Không thể truy cập ${label}: ${error.message}`
+            : `Không thể truy cập ${label}. Vui lòng kiểm tra quyền trình duyệt.`
         );
       }
     } finally {
@@ -245,7 +306,7 @@ export function HostMicPanel({
         isStartingRef.current = false;
       }
     }
-  }, [connectIngest, isMicActive, stopMicrophone]);
+  }, [connectIngest, inputSource, isMicActive, stopMicrophone]);
 
   // Synchronize WebSocket ingest lifecycle with room status transitions.
   useEffect(() => {
@@ -276,6 +337,43 @@ export function HostMicPanel({
     return (
       <div data-testid="host-mic-panel" className="flex flex-wrap items-center gap-2">
         <div className="flex flex-wrap items-center gap-2 rounded-xl border border-border bg-muted/40 px-2.5 py-1.5">
+          <div
+            role="group"
+            aria-label="Nguồn âm thanh đầu vào"
+            className="inline-flex items-center rounded-lg border border-border bg-background p-0.5"
+          >
+            <button
+              type="button"
+              disabled={isMicActive || isEnded}
+              aria-pressed={inputSource === "mic"}
+              onClick={() => setInputSource("mic")}
+              className={cn(
+                "inline-flex h-6 items-center gap-1 rounded-md px-2 text-[11px] font-semibold transition-colors disabled:opacity-50",
+                inputSource === "mic"
+                  ? "bg-indigo-600 text-white"
+                  : "text-muted-foreground hover:text-foreground"
+              )}
+            >
+              <Mic className="h-3 w-3" />
+              <span>Micro</span>
+            </button>
+            <button
+              type="button"
+              disabled={isMicActive || isEnded}
+              aria-pressed={inputSource === "tab"}
+              onClick={() => setInputSource("tab")}
+              className={cn(
+                "inline-flex h-6 items-center gap-1 rounded-md px-2 text-[11px] font-semibold transition-colors disabled:opacity-50",
+                inputSource === "tab"
+                  ? "bg-indigo-600 text-white"
+                  : "text-muted-foreground hover:text-foreground"
+              )}
+            >
+              <Monitor className="h-3 w-3" />
+              <span>Tab trình duyệt</span>
+            </button>
+          </div>
+
           <button
             type="button"
             disabled={isEnded}
@@ -287,13 +385,25 @@ export function HostMicPanel({
                 : "bg-indigo-600 text-white hover:bg-indigo-700"
             )}
           >
-            {isMicActive ? <MicOff className="h-3.5 w-3.5" /> : <Mic className="h-3.5 w-3.5" />}
+            {isMicActive ? (
+              <MicOff className="h-3.5 w-3.5" />
+            ) : inputSource === "tab" ? (
+              <Monitor className="h-3.5 w-3.5" />
+            ) : (
+              <Mic className="h-3.5 w-3.5" />
+            )}
             <span>
               {isMicActive
-                ? "Tắt Micro"
-                : roomStatus === "IDLE"
-                  ? "Kiểm tra Micro (0 Cr)"
-                  : "Bật Micro"}
+                ? inputSource === "tab"
+                  ? "Dừng Tab"
+                  : "Tắt Micro"
+                : inputSource === "tab"
+                  ? roomStatus === "IDLE"
+                    ? "Thử âm Tab (0 Cr)"
+                    : "Thu âm Tab"
+                  : roomStatus === "IDLE"
+                    ? "Kiểm tra Micro (0 Cr)"
+                    : "Bật Micro"}
             </span>
           </button>
 
@@ -385,29 +495,75 @@ export function HostMicPanel({
           </div>
         </div>
 
-        <button
-          type="button"
-          disabled={isEnded}
-          onClick={() => (isMicActive ? stopMicrophone() : void startMicrophone())}
-          className={cn(
-            "inline-flex h-10 items-center gap-2 self-start rounded-xl px-4 text-xs font-semibold transition-colors disabled:opacity-50",
-            isMicActive
-              ? "bg-destructive text-white hover:opacity-90"
-              : "bg-indigo-600 text-white hover:bg-indigo-700"
-          )}
-        >
-          {isMicActive ? (
-            <>
-              <MicOff className="h-4 w-4" />
-              <span>Tắt Microphone</span>
-            </>
-          ) : (
-            <>
-              <Mic className="h-4 w-4" />
-              <span>{roomStatus === "IDLE" ? "Kiểm tra Micro (0 Cr)" : "Bật Micro & Truyền âm thanh"}</span>
-            </>
-          )}
-        </button>
+        <div className="flex flex-wrap items-center gap-2 self-start">
+          <div
+            role="group"
+            aria-label="Nguồn âm thanh đầu vào"
+            className="inline-flex items-center rounded-xl border border-border bg-muted/40 p-1"
+          >
+            <button
+              type="button"
+              disabled={isMicActive || isEnded}
+              aria-pressed={inputSource === "mic"}
+              onClick={() => setInputSource("mic")}
+              className={cn(
+                "inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs font-semibold transition-colors disabled:opacity-50",
+                inputSource === "mic"
+                  ? "bg-indigo-600 text-white"
+                  : "text-muted-foreground hover:text-foreground"
+              )}
+            >
+              <Mic className="h-3.5 w-3.5" />
+              <span>Micro</span>
+            </button>
+            <button
+              type="button"
+              disabled={isMicActive || isEnded}
+              aria-pressed={inputSource === "tab"}
+              onClick={() => setInputSource("tab")}
+              className={cn(
+                "inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs font-semibold transition-colors disabled:opacity-50",
+                inputSource === "tab"
+                  ? "bg-indigo-600 text-white"
+                  : "text-muted-foreground hover:text-foreground"
+              )}
+            >
+              <Monitor className="h-3.5 w-3.5" />
+              <span>Tab trình duyệt</span>
+            </button>
+          </div>
+
+          <button
+            type="button"
+            disabled={isEnded}
+            onClick={() => (isMicActive ? stopMicrophone() : void startMicrophone())}
+            className={cn(
+              "inline-flex h-10 items-center gap-2 rounded-xl px-4 text-xs font-semibold transition-colors disabled:opacity-50",
+              isMicActive
+                ? "bg-destructive text-white hover:opacity-90"
+                : "bg-indigo-600 text-white hover:bg-indigo-700"
+            )}
+          >
+            {isMicActive ? (
+              <>
+                <MicOff className="h-4 w-4" />
+                <span>{inputSource === "tab" ? "Dừng chia sẻ Tab" : "Tắt Microphone"}</span>
+              </>
+            ) : inputSource === "tab" ? (
+              <>
+                <Monitor className="h-4 w-4" />
+                <span>
+                  {roomStatus === "IDLE" ? "Kiểm tra âm Tab (0 Cr)" : "Thu âm Tab trình duyệt"}
+                </span>
+              </>
+            ) : (
+              <>
+                <Mic className="h-4 w-4" />
+                <span>{roomStatus === "IDLE" ? "Kiểm tra Micro (0 Cr)" : "Bật Micro & Truyền âm thanh"}</span>
+              </>
+            )}
+          </button>
+        </div>
       </div>
 
       {micError && (

@@ -72,6 +72,31 @@ describe("GuestRoomJoinPage (/r/[roomCode])", () => {
           )
         );
       }
+      if (url.includes("/api/v1/rooms/rm_guest_1/transcripts")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              roomId: "rm_guest_1",
+              lang: "en-US",
+              segments: [
+                {
+                  segmentId: "seg-hist-1",
+                  seqStart: 1,
+                  seqEnd: 2,
+                  isFinal: true,
+                  sourceLang: "vi-VN",
+                  sourceText: "Chào mừng hội thảo",
+                  targetLang: "en-US",
+                  translatedText: "Welcome to the seminar",
+                  ttsAudioUrl: null,
+                  ts: 1700000000000,
+                },
+              ],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          )
+        );
+      }
       if (url.endsWith("/api/v1/rooms/rm_guest_1/heartbeat")) {
         return Promise.resolve(
           new Response(
@@ -103,7 +128,7 @@ describe("GuestRoomJoinPage (/r/[roomCode])", () => {
 
     expect(await screen.findByRole("status")).toHaveTextContent(/Đã kết nối vào phòng #849-201/i);
     expect(screen.getByTestId("live-transcript-feed")).toBeInTheDocument();
-    expect(screen.getByTestId("transcript-empty")).toHaveTextContent(/lắng nghe/i);
+    expect(await screen.findByText("Welcome to the seminar")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: /đang tắt loa/i }));
     await waitFor(() => {
