@@ -6,6 +6,7 @@ readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
   "aioboto3>=13.2.0",
+  "amazon-transcribe>=0.6.4",
   "alembic>=1.14.0",
   "asyncpg>=0.30.0",
   "bcrypt>=4.2.1",
@@ -72,6 +73,7 @@ plugins = ["pydantic.mypy"]
 [[tool.mypy.overrides]]
 module = [
   "aioboto3.*",
+  "amazon_transcribe.*",
   "botocore.*",
   "asyncpg.*",
   "fakeredis.*",

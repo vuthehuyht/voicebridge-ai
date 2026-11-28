@@ -218,3 +218,47 @@ export async function transitionRoomState(
     body: JSON.stringify({ action }),
   });
 }
+
+export interface RoomTranscriptSegment {
+  segmentId: string;
+  seqStart: number;
+  seqEnd: number;
+  isFinal: boolean;
+  sourceLang: string;
+  sourceText: string;
+  targetLang: string;
+  translatedText: string | null;
+  ttsAudioUrl: string | null;
+  ts: number;
+}
+
+export interface RoomTranscriptListResponse {
+  roomId: string;
+  lang: string;
+  segments: RoomTranscriptSegment[];
+}
+
+export async function getRoomTranscripts(
+  roomId: string,
+  options?: { lang?: string; afterSeq?: number; limit?: number },
+  ephemeralToken?: string
+): Promise<RoomTranscriptListResponse> {
+  const params = new URLSearchParams();
+  if (options?.lang) {
+    params.set("lang", options.lang);
+  }
+  if (typeof options?.afterSeq === "number" && options.afterSeq > 0) {
+    params.set("afterSeq", String(options.afterSeq));
+  }
+  if (typeof options?.limit === "number") {
+    params.set("limit", String(options.limit));
+  }
+  const qs = params.toString();
+  const path = `/api/v1/rooms/${encodeURIComponent(roomId)}/transcripts${qs ? `?${qs}` : ""}`;
+  return apiRequest<RoomTranscriptListResponse>(path, {
+    method: "GET",
+    auth: !ephemeralToken,
+    headers: ephemeralToken ? { Authorization: `Bearer ${ephemeralToken}` } : undefined,
+    skipAuthRefresh: Boolean(ephemeralToken),
+  });
+}

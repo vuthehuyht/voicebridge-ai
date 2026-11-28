@@ -1,11 +1,15 @@
 """FastAPI WebSocket Router for Binary Audio Ingest (/ws/v1/rooms/{roomId}/ingest)."""
 
+import asyncio
+import contextlib
+import json
 import logging
+import time
 import uuid
 from typing import Annotated
 
 import redis.asyncio as aioredis
-from fastapi import APIRouter, Depends, Query, WebSocket
+from fastapi import APIRouter, Depends, Query, WebSocket, WebSocketDisconnect
 from redis.exceptions import RedisError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -17,14 +21,20 @@ from app.core.exceptions import (
     ServiceUnavailableException,
     UnauthorizedException,
 )
+from app.core.security import decode_ephemeral_listener_token
+from app.integrations.appsync import get_appsync_client
+from app.integrations.transcribe import get_transcribe_client
+from app.integrations.translate import get_translate_client
 from app.repositories.plan_repository import PlanRepository
 from app.repositories.room_repository import RoomRepository
 from app.repositories.user_repository import UserRepository
 from app.repositories.wallet_repository import WalletRepository
 from app.schemas.requests.room import RoomStateActionRequest
 from app.services.entitlement_guard import EntitlementGuard
+from app.services.live_transcript_store import LiveTranscriptStore
 from app.services.room_service import RoomService
 from app.ws.audio_ingest import AudioIngestService, AudioIngestSession
+from app.ws.subtitle_hub import get_subtitle_hub
 
 logger = logging.getLogger(__name__)
 
@@ -177,6 +187,16 @@ async def websocket_audio_ingest(
         on_silence_timeout=pause_room_on_silence,
         initial_last_received_seq=initial_state.last_received_seq,
         initial_last_committed_seq=initial_state.last_committed_seq,
+        source_lang=room.source_language,
+        target_langs=list(room.target_languages),
+        transcribe_client=get_transcribe_client(),
+        translate_client=get_translate_client(),
+        live_transcript_store=LiveTranscriptStore(
+            redis_client=redis_client,
+            ttl_seconds=settings.state_ttl_seconds,
+        ),
+        appsync_client=get_appsync_client(),
+        subtitle_hub=get_subtitle_hub(),
     )
     logger.info("Audio ingest WS connected for room %s by host %s", room_id, host_user.id)
     try:
@@ -189,3 +209,161 @@ async def websocket_audio_ingest(
             session.frames_ingested,
             session.last_received_seq,
         )
+
+
+@router.websocket("/ws/v1/rooms/{room_id}/subscribe")
+async def websocket_subtitle_subscribe(
+    websocket: WebSocket,
+    room_id: str,
+    redis_client: Annotated[aioredis.Redis, Depends(get_redis)],
+    session_factory: Annotated[
+        async_sessionmaker[AsyncSession], Depends(get_ws_session_factory)
+    ],
+    token: Annotated[str | None, Query()] = None,
+    lang: Annotated[str | None, Query()] = None,
+) -> None:
+    """Subscribe a Listener or Host to live `SUBTITLE_SEGMENT` fan-out for a room."""
+    resolved_token = _extract_bearer_token(websocket, token)
+    if not resolved_token:
+        await _reject_with_close_code(websocket, WS_CLOSE_UNAUTHORIZED, "Unauthorized")
+        return
+
+    default_lang: str | None = None
+    is_listener = False
+    try:
+        claims = decode_ephemeral_listener_token(resolved_token)
+        if claims.get("room_id") != room_id:
+            await _reject_with_close_code(websocket, WS_CLOSE_FORBIDDEN, "Forbidden")
+            return
+        raw_lang = claims.get("preferred_lang")
+        default_lang = str(raw_lang) if raw_lang else None
+        is_listener = True
+    except (UnauthorizedException, ValueError):
+        is_listener = False
+
+    async with session_factory() as db:
+        room_repo = RoomRepository(session=db)
+        if not is_listener:
+            user_repo = UserRepository(session=db)
+            try:
+                host_user = await authenticate_ws_host(
+                    token=resolved_token,
+                    redis_client=redis_client,
+                    user_repo=user_repo,
+                )
+            except UnauthorizedException:
+                await _reject_with_close_code(websocket, WS_CLOSE_UNAUTHORIZED, "Unauthorized")
+                return
+            except ForbiddenException:
+                await _reject_with_close_code(websocket, WS_CLOSE_FORBIDDEN, "Account suspended")
+                return
+            except ServiceUnavailableException:
+                await _reject_with_close_code(
+                    websocket,
+                    WS_CLOSE_SERVICE_UNAVAILABLE,
+                    "Auth state unavailable",
+                )
+                return
+
+        room = await room_repo.get_by_id(room_id)
+        if room is None:
+            await _reject_with_close_code(websocket, WS_CLOSE_NOT_FOUND, "Room not found")
+            return
+        if not is_listener and room.host_id != host_user.id:
+            await _reject_with_close_code(websocket, WS_CLOSE_FORBIDDEN, "Forbidden")
+            return
+        if room.status == "ENDED":
+            await _reject_with_close_code(
+                websocket,
+                WS_CLOSE_CONFLICT,
+                "Room has already ended",
+            )
+            return
+
+        target_langs = list(room.target_languages)
+        allowed_langs = set(target_langs) if target_langs else {room.source_language}
+        fallback_lang = (
+            default_lang
+            if default_lang and default_lang in allowed_langs
+            else (target_langs[0] if target_langs else room.source_language)
+        )
+        resolved_lang = lang if lang and lang in allowed_langs else fallback_lang
+
+    await websocket.accept()
+    hub = get_subtitle_hub()
+    subscriber = hub.subscribe(room_id, resolved_lang)
+    send_lock = asyncio.Lock()
+
+    async def _send_json(payload: dict[str, object]) -> None:
+        async with send_lock:
+            await websocket.send_json(payload)
+
+    await _send_json(
+        {
+            "event": "SUBSCRIBED",
+            "roomId": room_id,
+            "lang": resolved_lang,
+        }
+    )
+
+    async def _send_loop() -> None:
+        while True:
+            payload = await subscriber.queue.get()
+            await _send_json(payload)
+
+    async def _recv_loop() -> None:
+        while True:
+            message = await websocket.receive()
+            if message.get("type") == "websocket.disconnect":
+                return
+            raw_text = message.get("text")
+            if not raw_text:
+                continue
+            try:
+                data = json.loads(raw_text)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(data, dict):
+                continue
+            msg_type = str(data.get("type") or "").upper()
+            if msg_type == "PING":
+                await _send_json({"event": "PONG", "ts": int(time.time() * 1000)})
+            elif msg_type == "SWITCH_LANG":
+                next_lang = str(data.get("lang") or "").strip()
+                if not next_lang or next_lang not in allowed_langs:
+                    await _send_json(
+                        {
+                            "event": "ERROR",
+                            "code": "UNSUPPORTED_LANGUAGE",
+                            "message": f"Unsupported target language: {next_lang or 'missing'}",
+                        }
+                    )
+                    continue
+                hub.switch_lang(subscriber, next_lang)
+                await _send_json(
+                    {
+                        "event": "SUBSCRIBED",
+                        "roomId": room_id,
+                        "lang": next_lang,
+                    }
+                )
+
+    send_task = asyncio.create_task(_send_loop(), name=f"ws-sub-send-{room_id}")
+    recv_task = asyncio.create_task(_recv_loop(), name=f"ws-sub-recv-{room_id}")
+    try:
+        done, pending = await asyncio.wait(
+            {send_task, recv_task},
+            return_when=asyncio.FIRST_COMPLETED,
+        )
+        for task in pending:
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, WebSocketDisconnect):
+                await task
+        for task in done:
+            task_exc = task.exception()
+            if task_exc is not None and not isinstance(
+                task_exc, (WebSocketDisconnect, RuntimeError)
+            ):
+                raise task_exc
+    finally:
+        hub.unsubscribe(room_id, subscriber)

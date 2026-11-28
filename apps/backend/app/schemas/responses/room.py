@@ -110,3 +110,30 @@ class HeartbeatResponse(BaseModel):
     ttl_seconds: int = Field(alias="ttlSeconds")
 
     model_config = ConfigDict(populate_by_name=True, serialize_by_alias=True)
+
+
+class TranscriptSegmentResponse(BaseModel):
+    """One Final subtitle segment returned from live Redis buffer or S3 archive."""
+
+    segment_id: str = Field(alias="segmentId")
+    seq_start: int = Field(alias="seqStart")
+    seq_end: int = Field(alias="seqEnd")
+    is_final: bool = Field(alias="isFinal")
+    source_lang: str = Field(alias="sourceLang")
+    source_text: str = Field(alias="sourceText")
+    target_lang: str = Field(alias="targetLang")
+    translated_text: str | None = Field(alias="translatedText")
+    tts_audio_url: str | None = Field(default=None, alias="ttsAudioUrl")
+    ts: int
+
+    model_config = ConfigDict(populate_by_name=True, serialize_by_alias=True)
+
+
+class RoomTranscriptListResponse(BaseModel):
+    """Paginated live transcript history for late-joining listeners and F5 reloads."""
+
+    room_id: str = Field(alias="roomId")
+    lang: str
+    segments: list[TranscriptSegmentResponse]
+
+    model_config = ConfigDict(populate_by_name=True, serialize_by_alias=True)

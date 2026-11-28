@@ -1,0 +1,172 @@
+"""Unit tests for Amazon Transcribe Streaming integration and offline mock."""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from amazon_transcribe.model import Alternative, Result, Transcript, TranscriptEvent
+
+from app.integrations.transcribe import (
+    AwsTranscribeStreamSession,
+    MockTranscribeClient,
+    TranscriptSegmentEvent,
+    get_transcribe_client,
+    normalize_transcribe_language_code,
+    set_transcribe_client,
+)
+
+
+class _FakeInputStream:
+    def __init__(self) -> None:
+        self.chunks: list[bytes] = []
+        self.ended = False
+
+    async def send_audio_event(self, *, audio_chunk: bytes) -> None:
+        self.chunks.append(audio_chunk)
+
+    async def end_stream(self) -> None:
+        self.ended = True
+
+
+class _FakeOutputStream:
+    def __init__(self, items: list[Any]) -> None:
+        self._items = items
+
+    def __aiter__(self) -> _FakeOutputStream:
+        self._idx = 0
+        return self
+
+    async def __anext__(self) -> Any:
+        if self._idx >= len(self._items):
+            raise StopAsyncIteration
+        item = self._items[self._idx]
+        self._idx += 1
+        return item
+
+
+def test_normalize_transcribe_language_code() -> None:
+    assert normalize_transcribe_language_code("vi") == "vi-VN"
+    assert normalize_transcribe_language_code("en") == "en-US"
+    assert normalize_transcribe_language_code("ja") == "ja-JP"
+    assert normalize_transcribe_language_code("en-GB") == "en-GB"
+    assert normalize_transcribe_language_code("unknown") == "en-US"
+
+
+@pytest.mark.asyncio
+async def test_mock_transcribe_client_emits_partial_and_final() -> None:
+    client = MockTranscribeClient()
+    session = await client.start_stream(room_id="room-1", language_code="vi")
+
+    await session.send_audio(b"\x01\x02", seq_id=10, timestamp_ms=1000)
+    await session.send_audio(b"\x03\x04", seq_id=11, timestamp_ms=1100)
+    await session.flush_utterance()
+    await session.close()
+
+    emitted: list[TranscriptSegmentEvent] = []
+    async for ev in session.events():
+        emitted.append(ev)
+
+    assert len(emitted) == 3
+    assert emitted[0].is_final is False
+    assert emitted[0].seq_start == 10
+    assert emitted[0].seq_end == 10
+    assert emitted[1].is_final is False
+    assert emitted[1].seq_start == 10
+    assert emitted[1].seq_end == 11
+    assert emitted[2].is_final is True
+    assert emitted[2].seq_start == 10
+    assert emitted[2].seq_end == 11
+    assert emitted[2].language_code == "vi-VN"
+
+
+@pytest.mark.asyncio
+async def test_aws_transcribe_stream_session_parses_transcript_events() -> None:
+    input_stream = _FakeInputStream()
+    partial_event = TranscriptEvent(
+        transcript=Transcript(
+            results=[
+                Result(
+                    result_id="res-1",
+                    is_partial=True,
+                    alternatives=[Alternative(transcript="xin", items=[], entities=[])],
+                )
+            ]
+        )
+    )
+    final_event = TranscriptEvent(
+        transcript=Transcript(
+            results=[
+                Result(
+                    result_id="res-1",
+                    is_partial=False,
+                    alternatives=[Alternative(transcript="xin chào", items=[], entities=[])],
+                )
+            ]
+        )
+    )
+    fake_stream = SimpleNamespace(
+        input_stream=input_stream,
+        output_stream=_FakeOutputStream([partial_event, final_event]),
+    )
+
+    session = AwsTranscribeStreamSession(stream=fake_stream, language_code="vi-VN")
+    await session.send_audio(b"\x10\x20", seq_id=5, timestamp_ms=500)
+    await session.send_audio(b"\x30\x40", seq_id=6, timestamp_ms=600)
+    await session.flush_utterance()
+
+    events = [ev async for ev in session.events()]
+    await session.close()
+
+    assert len(events) == 2
+    assert events[0] == TranscriptSegmentEvent(
+        segment_id="res-1",
+        text="xin",
+        is_final=False,
+        seq_start=5,
+        seq_end=6,
+        timestamp_ms=600,
+        language_code="vi-VN",
+    )
+    assert events[1] == TranscriptSegmentEvent(
+        segment_id="res-1",
+        text="xin chào",
+        is_final=True,
+        seq_start=5,
+        seq_end=6,
+        timestamp_ms=600,
+        language_code="vi-VN",
+    )
+    assert input_stream.ended is True
+    assert len(input_stream.chunks) == 3  # 2 audio chunks + 1 silence flush
+
+
+def test_get_transcribe_client_uses_singleton_override() -> None:
+    custom = MockTranscribeClient(auto_emit_on_audio=False)
+    set_transcribe_client(custom)
+    assert get_transcribe_client() is custom
+
+
+def test_get_transcribe_client_uses_aws_in_production_without_static_keys(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    from app.integrations import transcribe as transcribe_mod
+    from app.integrations.transcribe import AwsTranscribeClient
+
+    monkeypatch.setattr(transcribe_mod, "_transcribe_instance", None)
+    monkeypatch.setattr(
+        transcribe_mod,
+        "get_settings",
+        lambda: SimpleNamespace(
+            env="production",
+            aws_region="ap-southeast-1",
+            aws_access_key_id=None,
+            aws_secret_access_key=None,
+        ),
+    )
+    client = get_transcribe_client()
+    assert isinstance(client, AwsTranscribeClient)
+    set_transcribe_client(MockTranscribeClient())

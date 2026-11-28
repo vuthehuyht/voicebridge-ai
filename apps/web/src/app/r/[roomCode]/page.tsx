@@ -1,19 +1,55 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { useParams } from "next/navigation";
 import { Headphones, Info, Loader2, Lock, Users, Volume2, VolumeX } from "lucide-react";
 import { ApiError } from "@/lib/api-client";
-import { LiveTranscriptFeed } from "@/components/rooms/live-transcript-feed";
+import type { SubtitleSegmentPayload } from "@/lib/audio-ingest-client";
+import {
+  LiveTranscriptFeed,
+  type LiveTranscriptSegment,
+} from "@/components/rooms/live-transcript-feed";
 import {
   type JoinRoomResponse,
   type RoomCheckResponse,
   checkRoomCode,
+  getRoomTranscripts,
   joinRoom,
   sendListenerHeartbeat,
 } from "@/lib/room-api";
+import { SubtitleSubscriber } from "@/lib/subtitle-subscriber";
 
 const HEARTBEAT_INTERVAL_MS = 15_000;
+const MAX_SEGMENTS_PER_LANG = 200;
+
+function mergeTranscriptSegments(
+  prev: LiveTranscriptSegment[],
+  incoming: LiveTranscriptSegment[]
+): LiveTranscriptSegment[] {
+  const merged = [...prev];
+  for (const seg of incoming) {
+    const idx = merged.findIndex(
+      (item) => item.segmentId === seg.segmentId && item.targetLang === seg.targetLang
+    );
+    if (idx === -1) {
+      merged.push(seg);
+    } else if (seg.isFinal || !merged[idx].isFinal) {
+      merged[idx] = seg;
+    }
+  }
+  const byLang = new Map<string, LiveTranscriptSegment[]>();
+  for (const item of merged) {
+    const bucket = byLang.get(item.targetLang) ?? [];
+    bucket.push(item);
+    byLang.set(item.targetLang, bucket);
+  }
+  const result: LiveTranscriptSegment[] = [];
+  for (const bucket of byLang.values()) {
+    bucket.sort((a, b) => a.seqStart - b.seqStart);
+    result.push(...bucket.slice(-MAX_SEGMENTS_PER_LANG));
+  }
+  return result;
+}
 
 function safeDecodeRoomCode(raw: string): string {
   try {
@@ -41,6 +77,39 @@ export default function GuestRoomJoinPage() {
   const [ttsEnabled, setTtsEnabled] = useState(false);
   const [activeListeners, setActiveListeners] = useState<number>(0);
   const [roomEndedNotice, setRoomEndedNotice] = useState<string | null>(null);
+  const [liveSegments, setLiveSegments] = useState<LiveTranscriptSegment[]>([]);
+  const subscriberRef = useRef<SubtitleSubscriber | null>(null);
+  const historyReqIdRef = useRef(0);
+  const isMountedRef = useRef(true);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  const upsertLiveSegment = useCallback((payload: SubtitleSegmentPayload) => {
+    const timestampLabel = new Date(payload.ts).toLocaleTimeString("vi-VN", {
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+    });
+    setLiveSegments((prev) =>
+      mergeTranscriptSegments(prev, [
+        {
+          segmentId: payload.segmentId,
+          seqStart: payload.seqStart,
+          isFinal: payload.isFinal,
+          sourceLang: payload.sourceLang,
+          sourceText: payload.sourceText,
+          targetLang: payload.targetLang,
+          translatedText: payload.translatedText,
+          timestampLabel,
+        },
+      ])
+    );
+  }, []);
 
   useEffect(() => {
     if (!rawRoomCode) {
@@ -81,6 +150,74 @@ export default function GuestRoomJoinPage() {
       cancelled = true;
     };
   }, [rawRoomCode]);
+
+  // Subscribe to realtime SUBTITLE_SEGMENT fan-out and hydrate prior Final segments on join/F5.
+  useEffect(() => {
+    if (!joinedSession || roomEndedNotice) {
+      return;
+    }
+    const initialLang = preferredLang || joinedSession.preferredLang;
+    let cancelled = false;
+
+    const hydrateHistory = async () => {
+      const reqId = ++historyReqIdRef.current;
+      try {
+        const history = await getRoomTranscripts(
+          joinedSession.roomId,
+          { lang: initialLang },
+          joinedSession.ephemeralToken
+        );
+        if (cancelled || !isMountedRef.current || reqId !== historyReqIdRef.current) {
+          return;
+        }
+        setLiveSegments((prev) =>
+          mergeTranscriptSegments(
+            prev,
+            history.segments.map((seg) => ({
+              segmentId: seg.segmentId,
+              seqStart: seg.seqStart,
+              isFinal: seg.isFinal,
+              sourceLang: seg.sourceLang,
+              sourceText: seg.sourceText,
+              targetLang: seg.targetLang,
+              translatedText: seg.translatedText,
+              timestampLabel: new Date(seg.ts).toLocaleTimeString("vi-VN", {
+                hour: "2-digit",
+                minute: "2-digit",
+                second: "2-digit",
+              }),
+            }))
+          )
+        );
+      } catch {
+        // Non-fatal: live WebSocket subtitles continue even if history sync fails.
+      }
+    };
+    void hydrateHistory();
+
+    const subscriber = new SubtitleSubscriber({
+      roomId: joinedSession.roomId,
+      token: joinedSession.ephemeralToken,
+      lang: initialLang,
+      callbacks: {
+        onSubtitleSegment: (payload) => {
+          upsertLiveSegment(payload);
+        },
+      },
+    });
+    subscriberRef.current = subscriber;
+    subscriber.connect();
+
+    return () => {
+      cancelled = true;
+      subscriber.disconnect();
+      if (subscriberRef.current === subscriber) {
+        subscriberRef.current = null;
+      }
+    };
+    // Intentionally keyed on joinedSession & roomEndedNotice so language switches reuse the open WS.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [joinedSession, roomEndedNotice, upsertLiveSegment]);
 
   // Keep presence alive every 15s while connected; stop immediately if the room ends.
   useEffect(() => {
@@ -149,6 +286,38 @@ export default function GuestRoomJoinPage() {
     if (!joinedSession || roomEndedNotice) {
       return;
     }
+    subscriberRef.current?.switchLanguage(nextLang);
+    const reqId = ++historyReqIdRef.current;
+    void getRoomTranscripts(
+      joinedSession.roomId,
+      { lang: nextLang },
+      joinedSession.ephemeralToken
+    )
+      .then((history) => {
+        if (!isMountedRef.current || reqId !== historyReqIdRef.current) {
+          return;
+        }
+        setLiveSegments((prev) =>
+          mergeTranscriptSegments(
+            prev,
+            history.segments.map((seg) => ({
+              segmentId: seg.segmentId,
+              seqStart: seg.seqStart,
+              isFinal: seg.isFinal,
+              sourceLang: seg.sourceLang,
+              sourceText: seg.sourceText,
+              targetLang: seg.targetLang,
+              translatedText: seg.translatedText,
+              timestampLabel: new Date(seg.ts).toLocaleTimeString("vi-VN", {
+                hour: "2-digit",
+                minute: "2-digit",
+                second: "2-digit",
+              }),
+            }))
+          )
+        );
+      })
+      .catch(() => undefined);
     try {
       const res = await sendListenerHeartbeat(
         joinedSession.roomId,
@@ -269,7 +438,7 @@ export default function GuestRoomJoinPage() {
         {/* Full-Height 50/50 Split-Screen Transcript Workspace */}
         <div className="mx-auto flex min-h-0 w-full max-w-[1600px] flex-1 p-3 sm:p-4">
           <LiveTranscriptFeed
-            segments={[]}
+            segments={liveSegments}
             sourceLang={activeRoom.sourceLang}
             targetLangs={activeRoom.targetLangs.map((l) => l.code)}
             selectedLang={activeLang}

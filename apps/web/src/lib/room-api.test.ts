@@ -3,6 +3,7 @@ import { clearAuthSession, saveAuthSession } from "@/lib/auth-storage";
 import {
   checkRoomCode,
   createRoom,
+  getRoomTranscripts,
   joinRoom,
   listRooms,
   sendListenerHeartbeat,
@@ -85,8 +86,9 @@ describe("room-api", () => {
     await updateRoomLanguages("rm_1", ["en-US", "ja-JP"]);
     await updateRoomPermissions("rm_1", true);
     await transitionRoomState("rm_1", "START");
+    await getRoomTranscripts("rm_1", { lang: "en-US", afterSeq: 5 }, "eph-tok");
 
-    expect(fetchSpy).toHaveBeenCalledTimes(8);
+    expect(fetchSpy).toHaveBeenCalledTimes(9);
     // Verify Host endpoints include Authorization: Bearer host-jwt-123
     const createCallInit = fetchSpy.mock.calls[0]?.[1];
     const createHeaders = new Headers(createCallInit?.headers);
