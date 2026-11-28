@@ -33,6 +33,7 @@ from app.repositories.plan_repository import PlanRepository
 from app.repositories.wallet_repository import ZERO_CREDITS, WalletRepository
 from app.services.entitlement_guard import EntitlementGuard
 from app.services.notification_service import NotificationEvent, NotificationService
+from app.services.wallet_service import WalletService
 
 logger = logging.getLogger(__name__)
 
@@ -200,6 +201,12 @@ class CreditSweepWorker:
                 plan_repo = PlanRepository(session=session)
                 wallet_repo = WalletRepository(session=session)
                 guard = EntitlementGuard(plan_repo=plan_repo, redis_client=self.redis)
+                wallet_svc = WalletService(
+                    wallet_repo=wallet_repo,
+                    plan_repo=plan_repo,
+                    entitlement_guard=guard,
+                    redis_client=self.redis,
+                )
 
                 # Discover candidate host IDs as scalars so no stale ORM rows enter identity_map.
                 expired_promo_host_ids = await wallet_repo.list_host_ids_with_expired_promo(
@@ -250,6 +257,7 @@ class CreditSweepWorker:
                             )
                         )
                         await session.commit()
+                        await wallet_svc.sync_wallet_to_redis_if_active(locked.host_id, locked)
                         summary.expired_promos += 1
                     except Exception as exc:
                         await session.rollback()

@@ -5,6 +5,7 @@ from datetime import UTC, datetime, timedelta
 from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.integrations.stripe import MockStripeClient, get_stripe_client
 from app.repositories.plan_repository import PlanRepository
 
 
@@ -63,6 +64,7 @@ async def test_subscriptions_me_and_cancel_flow(
     assert pro_plan is not None and sub is not None
     sub.plan_id = pro_plan.id
     sub.payment_provider = "STRIPE"
+    sub.external_subscription_id = "sub_stripe_cancel_001"
     sub.current_period_start = datetime.now(UTC)
     sub.current_period_end = datetime.now(UTC) + timedelta(days=30)
     await db_session.commit()
@@ -73,6 +75,10 @@ async def test_subscriptions_me_and_cancel_flow(
     assert cancel_body["planCode"] == "PRO"
     assert cancel_body["cancelAtPeriodEnd"] is True
     assert cancel_body["scheduledPlanCode"] == "FREE"
+
+    stripe_client = get_stripe_client()
+    assert isinstance(stripe_client, MockStripeClient)
+    assert ("sub_stripe_cancel_001", True) in stripe_client.cancel_at_period_end_updates
 
 
 async def test_subscription_checkout_endpoint(async_client: AsyncClient) -> None:

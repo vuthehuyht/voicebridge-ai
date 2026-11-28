@@ -118,7 +118,7 @@ async def test_auto_topup_failure_pauses_flag_and_records_failed_tx() -> None:
         assert wallet.auto_topup_enabled is False
         assert wallet.topup_credits == Decimal("100.00")
         txs = await wallet_repo.list_transactions("host_auto_fail")
-        assert any(tx.type == "AUTO_TOPUP" and tx.status == "FAILED" for tx in txs)
+        assert any(tx.type == "AUTO_TOP_UP" and tx.status == "FAILED" for tx in txs)
 
     await redis.aclose()
 

@@ -149,7 +149,7 @@ class AutoTopupWorker:
                         PaymentTransaction(
                             host_id=host_id,
                             transaction_id=tx_ref,
-                            type="AUTO_TOPUP",
+                            type="AUTO_TOP_UP",
                             provider="STRIPE",
                             amount=total_credits,
                             credits_granted=Decimal("0.00"),
@@ -189,7 +189,7 @@ class AutoTopupWorker:
                     PaymentTransaction(
                         host_id=host_id,
                         transaction_id=tx_ref,
-                        type="AUTO_TOPUP",
+                        type="AUTO_TOP_UP",
                         provider="STRIPE",
                         amount=total_credits,
                         credits_granted=total_credits,

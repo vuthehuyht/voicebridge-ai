@@ -84,7 +84,11 @@ class LoginRequest(_EmailRequestBase):
 class LogoutRequest(BaseModel):
     """Payload for signing out the current device or every device."""
 
-    global_sign_out: bool = Field(default=False, alias="global")
+    global_sign_out: bool = Field(
+        default=False,
+        validation_alias=AliasChoices("globalSignOut", "global", "global_sign_out"),
+        serialization_alias="globalSignOut",
+    )
 
     model_config = ConfigDict(populate_by_name=True)
 

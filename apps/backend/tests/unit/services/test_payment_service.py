@@ -18,7 +18,11 @@ from app.models.wallet import Wallet
 from app.repositories.plan_repository import PlanRepository
 from app.repositories.user_repository import UserRepository
 from app.repositories.wallet_repository import WalletRepository
-from app.schemas.requests.wallet import SubscriptionCheckoutRequest, WalletTopupRequest
+from app.schemas.requests.wallet import (
+    SubscriptionCheckoutRequest,
+    UpdateAutoTopupRequest,
+    WalletTopupRequest,
+)
 from app.services.entitlement_guard import EntitlementGuard
 from app.services.payment_service import PaymentService
 from app.services.wallet_service import WalletService
@@ -204,4 +208,42 @@ async def test_webhook_defers_unpaid_checkout_and_cancels_superseded_subscriptio
     paid_res = await svc.handle_stripe_webhook(paid_payload, None)
     assert paid_res.processed is True
     assert "sub_old_pro" in stripe.cancelled_subscriptions
+    await redis.aclose()
+
+
+async def test_update_auto_topup_accepts_owned_payment_method_and_blocks_foreign_card(
+    db_session: AsyncSession,
+) -> None:
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    stripe = MockStripeClient()
+    svc = _make_service(db_session, stripe, redis)
+
+    host = await _create_host(
+        db_session, host_id="host_pm_select", stripe_customer_id="cus_own_1"
+    )
+    own_pm = stripe.register_mock_card("cus_own_1", brand="visa", last4="9999")
+    foreign_pm = stripe.register_mock_card("cus_other_2", brand="visa", last4="8888")
+
+    with pytest.raises(ForbiddenException):
+        await svc.update_auto_topup(
+            host,
+            UpdateAutoTopupRequest(
+                enabled=True,
+                thresholdCredits=Decimal("500.00"),
+                packCode="PACK_S",
+                paymentMethodId=foreign_pm.id,
+            ),
+        )
+
+    updated = await svc.update_auto_topup(
+        host,
+        UpdateAutoTopupRequest(
+            enabled=True,
+            thresholdCredits=Decimal("500.00"),
+            packCode="PACK_S",
+            paymentMethodId=own_pm.id,
+        ),
+    )
+    assert updated.auto_topup_enabled is True
+    assert updated.default_payment_method_id == own_pm.id
     await redis.aclose()

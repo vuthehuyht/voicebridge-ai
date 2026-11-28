@@ -107,6 +107,13 @@ class StripeClientProtocol(Protocol):
 
     async def cancel_subscription(self, subscription_id: str) -> None: ...
 
+    async def set_subscription_cancel_at_period_end(
+        self,
+        subscription_id: str,
+        *,
+        cancel_at_period_end: bool = True,
+    ) -> None: ...
+
     async def create_off_session_payment_intent(
         self,
         *,
@@ -354,6 +361,18 @@ class StripeClient:
     async def cancel_subscription(self, subscription_id: str) -> None:
         await self._request("DELETE", f"/v1/subscriptions/{subscription_id}")
 
+    async def set_subscription_cancel_at_period_end(
+        self,
+        subscription_id: str,
+        *,
+        cancel_at_period_end: bool = True,
+    ) -> None:
+        await self._request(
+            "POST",
+            f"/v1/subscriptions/{subscription_id}",
+            data={"cancel_at_period_end": "true" if cancel_at_period_end else "false"},
+        )
+
     async def create_off_session_payment_intent(
         self,
         *,
@@ -397,6 +416,7 @@ class MockStripeClient:
         self._payment_methods: dict[str, list[StripePaymentMethod]] = {}
         self._pm_owner: dict[str, str] = {}
         self.cancelled_subscriptions: list[str] = []
+        self.cancel_at_period_end_updates: list[tuple[str, bool]] = []
         self._fail_next_off_session: bool = False
 
     def reset(self) -> None:
@@ -405,6 +425,7 @@ class MockStripeClient:
         self._payment_methods.clear()
         self._pm_owner.clear()
         self.cancelled_subscriptions.clear()
+        self.cancel_at_period_end_updates.clear()
         self._fail_next_off_session = False
 
     def set_fail_next_off_session(self, should_fail: bool = True) -> None:
@@ -526,6 +547,14 @@ class MockStripeClient:
 
     async def cancel_subscription(self, subscription_id: str) -> None:
         self.cancelled_subscriptions.append(subscription_id)
+
+    async def set_subscription_cancel_at_period_end(
+        self,
+        subscription_id: str,
+        *,
+        cancel_at_period_end: bool = True,
+    ) -> None:
+        self.cancel_at_period_end_updates.append((subscription_id, cancel_at_period_end))
 
     async def create_off_session_payment_intent(
         self,

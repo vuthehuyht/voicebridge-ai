@@ -3,6 +3,7 @@
 from decimal import ROUND_HALF_UP, Decimal
 
 from app.core.exceptions import BadRequestException, NotFoundException
+from app.integrations.stripe import StripeClientProtocol, get_stripe_client
 from app.models.plan import Plan, Subscription
 from app.repositories.plan_repository import PlanRepository
 from app.schemas.entitlements import PlanEntitlements
@@ -21,8 +22,13 @@ TWO_DP = Decimal("0.01")
 class PlanService:
     """Service serving public plan catalog, host credit packs (+bonus), and subscriptions."""
 
-    def __init__(self, plan_repo: PlanRepository) -> None:
+    def __init__(
+        self,
+        plan_repo: PlanRepository,
+        stripe_client: StripeClientProtocol | None = None,
+    ) -> None:
         self.plan_repo = plan_repo
+        self._stripe_override = stripe_client
 
     async def list_plans(self) -> PlanListResponse:
         """Return all active subscription plans with parsed entitlements."""
@@ -140,6 +146,16 @@ class PlanService:
             raise NotFoundException("Default FREE plan is not configured")
 
         if not subscription.cancel_at_period_end or subscription.scheduled_plan_id != free_plan.id:
+            # Propagate cancellation to Stripe so the card is not renewed at cycle end.
+            if (
+                subscription.payment_provider == "STRIPE"
+                and subscription.external_subscription_id
+            ):
+                stripe = self._stripe_override or get_stripe_client()
+                await stripe.set_subscription_cancel_at_period_end(
+                    subscription.external_subscription_id,
+                    cancel_at_period_end=True,
+                )
             subscription.cancel_at_period_end = True
             subscription.scheduled_plan_id = free_plan.id
             subscription.scheduled_plan = free_plan
