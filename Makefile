@@ -108,12 +108,16 @@ build-docker: build-docker-fe build-docker-be ## Build both Frontend and Backend
 # Local Development Servers
 # =============================================================================
 
-.PHONY: dev-fe dev-be
+.PHONY: dev-fe dev-be db-migrate
 dev-fe: ## Run Next.js frontend development server (Port 3000)
 	cd apps/web && pnpm dev
 
 dev-be: ## Run FastAPI backend development server (Port 8000)
 	cd apps/backend && uv run uvicorn app.main:app --reload --port 8000
+
+db-migrate: ## Run Alembic database migrations up to head
+	@echo "$(GREEN)==> Running Alembic database migrations (apps/backend)...$(RESET)"
+	cd apps/backend && uv run alembic upgrade head
 
 # =============================================================================
 # Terraform Infrastructure Validation & Management
@@ -144,6 +148,7 @@ plan-local: ## Plan Terraform deployment for Local environment
 deploy-local: ## Deploy Local environment (DevBox EC2, S3, Cognito, AppSync, auto-generate .env)
 	@echo "$(GREEN)==> Deploying Local Environment (Profile: $(AWS_PROFILE))...$(RESET)"
 	AWS_PROFILE=$(AWS_PROFILE) terraform -chdir=infra/terraform/environments/local apply -auto-approve
+	@echo "$(YELLOW)==> Once DevBox PostgreSQL finishes booting (~30s), run: make db-migrate$(RESET)"
 
 destroy-local: ## Destroy Local environment resources
 	@echo "$(RED)==> Destroying Local Environment (Profile: $(AWS_PROFILE))...$(RESET)"
