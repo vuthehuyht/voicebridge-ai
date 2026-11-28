@@ -27,8 +27,8 @@ ws-translation-realtime/
 │   │   ├── Dockerfile                # Multi-stage node:20-alpine image (~120MB) cho ECS Service "web"
 │   │   ├── src/app/                  # Route groups: (auth) [DONE], (dashboard) [Preview], live rooms [Planned]
 │   │   ├── src/components/           # auth/*, dashboard/*, layout/* kèm Vitest tests co-located
-│   │   ├── src/lib/                  # api-client, api-base, auth-api, auth-refresh, auth-logout, auth-storage
-│   │   └── src/worklets/             # [Planned] AudioWorklet PCM 16kHz + Silero VAD + Local Ring Buffer
+│   │   ├── src/lib/                  # api-client, api-base, auth-*, room-api, audio-protocol, audio-resampler, audio-ring-buffer, audio-ingest-client
+│   │   └── public/worklets/          # pcm-capture-processor.js (AudioWorklet PCM 16kHz 100ms + Energy RMS VAD) [DONE]
 │   │
 │   └── backend/                      # Python 3.12 (FastAPI + asyncio/uvloop + Pydantic v2)
 │       ├── Dockerfile                # Multi-stage python:3.12-slim + uv cho ECS Service "backend"
@@ -43,7 +43,7 @@ ws-translation-realtime/
 │       │   ├── schemas/              # requests/, responses/, entitlements.py, ws_protocol.py (16-byte >IQBBH frame)
 │       │   ├── services/             # auth, user, plan, wallet, payment, receipt, entitlement_guard, anti_abuse, notification, token_blocklist
 │       │   ├── integrations/         # cognito, cognito_jwks, s3, ses, stripe, appsync (+ offline mocks)
-│       │   ├── ws/                   # [Planned] WebSocket Audio Ingest & Graceful Handover Handler
+│       │   ├── ws/                   # router.py, audio_ingest.py (WS Binary Audio Ingest, Redis Stream 10s, ACK 500ms, Auto-Pause) [DONE]
 │       │   └── workers/              # credit_sweep_worker.py [DONE], auto_topup_worker.py [DONE]; Per-Second Billing & S3 Compiler [Planned]
 │       ├── alembic/                  # Database Migrations (0001..0005_credit_plans_and_ledger)
 │       ├── tests/                    # Pytest-asyncio suite (api/ & unit/ mirroring app/)
@@ -165,11 +165,22 @@ Tất cả các endpoint ghi/sửa/xóa dưới đây bắt buộc gửi trườ
 - **Chiều Server -> Client (Text JSON Frame)**:
 
 ```json
-// 1. Xác nhận ACK mỗi 500ms để phục vụ Failover (< 300ms timeout)
+// 1. Xác nhận ACK ngay lúc handshake và định kỳ mỗi 500ms để đồng bộ seq & phục vụ Failover (< 300ms timeout)
 {
   "event": "STREAM_ACK",
   "lastReceivedSeq": 1420,
   "lastCommittedSeq": 1395
+}
+
+// 1b. Phản hồi PING/PONG & thông báo lỗi giao thức / bộ đệm Redis (EP05-S3)
+{ "event": "PONG", "ts": 1764325200123 }
+{ "event": "ERROR", "code": "INVALID_AUDIO_FRAME", "message": "..." }
+
+// 1c. Tự động tạm dừng sau 15 phút im lặng liên tục (TASK-AUD-08, đóng socket mã 4408)
+{
+  "event": "ROOM_AUTO_PAUSED",
+  "reason": "SILENCE_TIMEOUT",
+  "message": "Phòng họp đã tự động tạm dừng do không phát hiện tiếng nói trong 15 phút để bảo vệ số dư ví."
 }
 
 // 2. Yêu cầu chuyển giao kết nối không gián đoạn khi Scale-in / Rolling Update (FR-602)
@@ -294,7 +305,7 @@ Hệ thống Web App (`apps/web`) bao gồm **6 màn hình chính** được thi
 | :--- | :--- | :---: | :---: | :--- |
 | **SCR-01** | `/login`, `/register`, `/verify-otp`, `/forgot-password`, `/reset-password` | Host | `DONE` *(Email/OTP)* | - Form đăng nhập / đăng ký (`PasswordMeter`), xác thực OTP 6 số (`OtpInput6`), quên & đặt lại mật khẩu kết nối đầy đủ Backend Cognito API + Silent Refresh.<br>- Nút Google/Apple SSO (`SocialSsoButtons`) đã có UI, chờ nối OAuth2 (`EP02-S4`). |
 | **SCR-02** | `/dashboard` | Host | `DONE` | - Đã nối dữ liệu thật (`GET /users/me`, `GET /credit-packs`, `GET/POST /rooms`), hiển thị ví 3 ngăn (`WalletCard`), tạo phòng kèm passcode (`PRO+`) & tự mở `RoomShareQrModal`. |
-| **SCR-03** | `/dashboard/rooms/[roomId]` | Host / Speaker | `IN_PROGRESS` *(Room Control & Hot-Config Done; chờ AudioWorklet/Live Subtitles ở EPIC-05/06)* | **Màn hình Điều khiển & Phát biểu Trực tiếp**:<br>- **Đã có (`EP04-S2..S4`)**: Trạng thái `IDLE` Lobby (`0 Cr`), điều khiển `START`/`PAUSE`/`RESUME`/`END_ROOM`, cập nhật nóng ngôn ngữ đích & quyền tải biên bản, Modal Chia sẻ QR, hiển thị sĩ số & burn rate x2 (`1-on-1`).<br>- **Còn lại (`EPIC-05/06/07`)**: Mic Check waveform + VAD, đồng hồ Credit từng giây, khung phụ đề trực tiếp & Co-Host Speakers (`BUSINESS+`). |
+| **SCR-03** | `/dashboard/rooms/[roomId]` | Host / Speaker | `IN_PROGRESS` *(Room Control, Hot-Config & AudioWorklet/WS Ingest Done; chờ Live Subtitles & Billing Tick ở EPIC-06/07)* | **Màn hình Điều khiển & Phát biểu Trực tiếp**:<br>- **Đã có (`EP04-S2..S4`, `EP05-S1..S3`)**: Trạng thái `IDLE` Lobby (`0 Cr`) kèm Mic Check local (`AudioWorklet` PCM 16kHz + đèn VAD + mức âm lượng), kết nối `WS /ws/v1/rooms/{roomId}/ingest` (16-byte binary header, Ring Buffer 5s, ACK 500ms, Silence Auto-Pause 15p), điều khiển `START`/`PAUSE`/`RESUME`/`END_ROOM`, cập nhật nóng ngôn ngữ đích & quyền tải biên bản, Modal Chia sẻ QR, hiển thị sĩ số & burn rate x2 (`1-on-1`).<br>- **Còn lại (`EPIC-06/07`)**: Đồng hồ Credit từng giây (`BILLING_TICK`), khung phụ đề trực tiếp & Co-Host Speakers (`BUSINESS+`). |
 | **SCR-04** | `/r/[roomCode]` | Listener (Mobile / Web) | `IN_PROGRESS` *(Guest Join, Consent & Presence Done; chờ Live Subtitles/Audio Queue ở EPIC-06)* | **Màn hình Người nghe (Không cần đăng nhập)**:<br>- **Đã có (`EP04-S3`)**: Banner AI Consent (`FR-107`), kiểm tra mã phòng, nhập tên/passcode/ngôn ngữ, Ephemeral JWT 4h, bật/tắt TTS demand & heartbeat 15s.<br>- **Còn lại (`EPIC-06`)**: AppSync live subtitles, Adaptive Audio Queue, chế độ Song ngữ/Đơn ngữ. |
 | **SCR-05** | `/dashboard/rooms/[roomId]/history` | Host & Listener* | `TODO` | **Màn hình Chi tiết Lịch sử Dịch, Tải xuống, AI Summary & Analytics**:<br>- **Tab 1 — Nội dung Bản dịch (Full Transcript)**: Xem lại theo từng câu, tìm kiếm, đổi ngôn ngữ, nút tải theo `exportFormats` của gói, và nút **Xóa biên bản** (`FR-107`, chỉ Host).<br>- **Tab 2 — Tóm tắt Nội dung AI (AI Meeting Summary)**: Nút **"✨ Tóm tắt AI"** (`15 Cr` Pro / `25 Cr` Business+, xem lại `0 Cr`); hiển thị Overview, Key Takeaways `[mm:ss]` nhảy tới câu tương ứng, Action Items.<br>- **Tab 3 — Phân tích & Chi phí Phiên (Chỉ Host)**: Biểu đồ phân bố ngôn ngữ, đỉnh người nghe (`Session Analytics` + xuất CSV/PDF theo gói) và bóc tách Credit tiêu thụ theo từng giây. |
 | **SCR-06** | `/dashboard/billing` | Host | `DONE` *(Stripe Sandbox + Elements; chờ VietQR)* | Gồm **4 Tab**: (1) **Gói dịch vụ** (so sánh 4 gói `FREE`/`PRO`/`BUSINESS`/`ENTERPRISE`, Nâng cấp/Hủy gia hạn), (2) **Mua thêm Credit** (`PACK_S`/`M`/`L` kèm `+Bonus%`, Promo Code, Auto Degrade TTS, Saved Cards qua Stripe Elements & Auto Top-up), (3) **Lịch sử Nạp tiền** (`payment_transactions` + tải PDF/VAT), (4) **Lịch sử Sử dụng Credit** (`credit_ledger` + Modal đối soát từng interval & xuất CSV). |

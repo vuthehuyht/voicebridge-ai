@@ -1,0 +1,184 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { AudioIngestClient } from "./audio-ingest-client";
+import { unpackAudioFrame } from "./audio-protocol";
+
+class FakeWebSocket {
+  static readonly CONNECTING = 0;
+  static readonly OPEN = 1;
+  static readonly CLOSING = 2;
+  static readonly CLOSED = 3;
+
+  readonly url: string;
+  binaryType = "blob";
+  readyState = FakeWebSocket.CONNECTING;
+  sent: Array<Uint8Array | string> = [];
+
+  onopen: (() => void) | null = null;
+  onmessage: ((event: MessageEvent) => void) | null = null;
+  onerror: (() => void) | null = null;
+  onclose: ((event: CloseEvent) => void) | null = null;
+
+  constructor(url: string) {
+    this.url = url;
+  }
+
+  send(data: Uint8Array | string): void {
+    this.sent.push(data);
+  }
+
+  close(code = 1000, reason = ""): void {
+    this.readyState = FakeWebSocket.CLOSED;
+    this.onclose?.({ code, reason } as CloseEvent);
+  }
+
+  emitOpen(): void {
+    this.readyState = FakeWebSocket.OPEN;
+    this.onopen?.();
+  }
+
+  emitJson(payload: Record<string, unknown>): void {
+    this.onmessage?.({ data: JSON.stringify(payload) } as MessageEvent);
+  }
+
+  emitClose(code: number, reason = ""): void {
+    this.readyState = FakeWebSocket.CLOSED;
+    this.onclose?.({ code, reason } as CloseEvent);
+  }
+}
+
+describe("AudioIngestClient", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("sends packed binary frames, prunes ring buffer on STREAM_ACK, and replays unacked frames on reconnect", () => {
+    vi.useFakeTimers();
+    const sockets: FakeWebSocket[] = [];
+    const onAck = vi.fn();
+
+    const client = new AudioIngestClient({
+      roomId: "rm_123",
+      token: "jwt_host_token",
+      wsBaseUrl: "ws://localhost:8000",
+      reconnectBaseDelayMs: 100,
+      webSocketFactory: (url) => {
+        const ws = new FakeWebSocket(url);
+        sockets.push(ws);
+        return ws as unknown as WebSocket;
+      },
+      callbacks: { onAck },
+    });
+
+    client.connect();
+    expect(sockets).toHaveLength(1);
+    expect(sockets[0].url).toContain("/ws/v1/rooms/rm_123/ingest?token=jwt_host_token");
+    sockets[0].emitOpen();
+
+    const seq1 = client.sendAudioFrame(new Uint8Array(3200), true);
+    const seq2 = client.sendAudioFrame(new Uint8Array(3200), false);
+    expect(seq1).toBe(1);
+    expect(seq2).toBe(2);
+    expect(sockets[0].sent).toHaveLength(2);
+    expect(unpackAudioFrame(sockets[0].sent[0] as Uint8Array).isSpeech).toBe(true);
+    expect(unpackAudioFrame(sockets[0].sent[1] as Uint8Array).isSpeech).toBe(false);
+    expect(client.ringBuffer.size).toBe(2);
+
+    // Server commits seq 1 -> seq 1 pruned, seq 2 remains in ring buffer
+    sockets[0].emitJson({
+      event: "STREAM_ACK",
+      lastReceivedSeq: 2,
+      lastCommittedSeq: 1,
+    });
+    expect(client.ringBuffer.size).toBe(1);
+    expect(onAck).toHaveBeenCalledWith({ lastReceivedSeq: 2, lastCommittedSeq: 1 }, 1);
+
+    // Unexpected disconnect triggers reconnect and replays unacknowledged seq 2
+    sockets[0].emitClose(1006, "Abnormal closure");
+    expect(client.connectionState).toBe("RECONNECTING");
+    vi.advanceTimersByTime(100);
+    expect(sockets).toHaveLength(2);
+    expect(sockets[1].url).toContain("lastCommittedSeq=1");
+
+    sockets[1].emitOpen();
+    expect(sockets[1].sent).toHaveLength(1);
+    expect(unpackAudioFrame(sockets[1].sent[0] as Uint8Array).seqId).toBe(2);
+
+    client.disconnect();
+  });
+
+  it("stops reconnecting and notifies UI when ROOM_AUTO_PAUSED is received", () => {
+    const sockets: FakeWebSocket[] = [];
+    const onAutoPaused = vi.fn();
+
+    const client = new AudioIngestClient({
+      roomId: "rm_silent",
+      token: "jwt_host_token",
+      wsBaseUrl: "ws://localhost:8000",
+      webSocketFactory: (url) => {
+        const ws = new FakeWebSocket(url);
+        sockets.push(ws);
+        return ws as unknown as WebSocket;
+      },
+      callbacks: { onAutoPaused },
+    });
+
+    client.connect();
+    sockets[0].emitOpen();
+    sockets[0].emitJson({
+      event: "ROOM_AUTO_PAUSED",
+      reason: "SILENCE_TIMEOUT",
+      message: "Tạm dừng sau 15 phút im lặng",
+    });
+    sockets[0].emitClose(4408, "Silence timeout");
+
+    expect(client.connectionState).toBe("AUTO_PAUSED");
+    expect(onAutoPaused).toHaveBeenCalledWith("Tạm dừng sau 15 phút im lặng");
+  });
+
+  it("syncs seqCounter from server handshake STREAM_ACK and refreshes token via getToken on reconnect", async () => {
+    vi.useFakeTimers();
+    const sockets: FakeWebSocket[] = [];
+    const getToken = vi
+      .fn<() => Promise<string | null>>()
+      .mockResolvedValueOnce("tok-1")
+      .mockResolvedValueOnce("tok-2");
+
+    const client = new AudioIngestClient({
+      roomId: "rm_resume",
+      getToken,
+      wsBaseUrl: "ws://localhost:8000",
+      reconnectBaseDelayMs: 100,
+      webSocketFactory: (url) => {
+        const ws = new FakeWebSocket(url);
+        sockets.push(ws);
+        return ws as unknown as WebSocket;
+      },
+    });
+
+    client.connect();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sockets).toHaveLength(1);
+    expect(sockets[0].url).toContain("token=tok-1");
+    sockets[0].emitOpen();
+
+    // Server sends initial handshake STREAM_ACK reflecting prior session seq=1200
+    sockets[0].emitJson({
+      event: "STREAM_ACK",
+      lastReceivedSeq: 1200,
+      lastCommittedSeq: 1190,
+    });
+
+    // Next frame must continue monotonically at 1201 (not 1)
+    const nextSeq = client.sendAudioFrame(new Uint8Array(3200), true);
+    expect(nextSeq).toBe(1201);
+    expect(unpackAudioFrame(sockets[0].sent[0] as Uint8Array).seqId).toBe(1201);
+
+    // Transient 4503 drop refreshes token via getToken() -> tok-2
+    sockets[0].emitClose(4503, "Audio buffer unavailable");
+    await vi.advanceTimersByTimeAsync(100);
+    expect(sockets).toHaveLength(2);
+    expect(sockets[1].url).toContain("token=tok-2");
+
+    client.disconnect();
+  });
+});

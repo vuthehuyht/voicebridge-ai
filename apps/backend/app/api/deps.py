@@ -34,13 +34,14 @@ from app.services.user_service import UserService
 from app.services.wallet_service import WalletService
 
 _redis_client: aioredis.Redis | None = None
+_binary_redis_client: aioredis.Redis | None = None
 
 REDIS_CONNECT_TIMEOUT_SECONDS = 2.0
 REDIS_SOCKET_TIMEOUT_SECONDS = 2.0
 
 
 async def get_redis() -> aioredis.Redis:
-    """Yield or initialize singleton async Redis client."""
+    """Yield or initialize singleton async Redis client (UTF-8 decoded)."""
     global _redis_client
     if _redis_client is None:
         settings = get_settings()
@@ -55,12 +56,30 @@ async def get_redis() -> aioredis.Redis:
     return _redis_client
 
 
+async def get_binary_redis() -> aioredis.Redis:
+    """Yield or initialize singleton async Redis client storing raw binary payloads."""
+    global _binary_redis_client
+    if _binary_redis_client is None:
+        settings = get_settings()
+        _binary_redis_client = aioredis.from_url(
+            settings.redis.url,
+            decode_responses=False,
+            socket_connect_timeout=REDIS_CONNECT_TIMEOUT_SECONDS,
+            socket_timeout=REDIS_SOCKET_TIMEOUT_SECONDS,
+            retry_on_timeout=False,
+        )
+    return _binary_redis_client
+
+
 async def close_redis_connection() -> None:
-    """Close singleton async Redis connection pool on application shutdown."""
-    global _redis_client
+    """Close singleton async Redis connection pools on application shutdown."""
+    global _redis_client, _binary_redis_client
     if _redis_client is not None:
         await _redis_client.aclose()
         _redis_client = None
+    if _binary_redis_client is not None:
+        await _binary_redis_client.aclose()
+        _binary_redis_client = None
 
 
 # Repository dependencies
@@ -371,3 +390,19 @@ async def get_room_actor(
     if user.status != "ACTIVE":
         raise ForbiddenException("User account is not active or is suspended")
     return RoomActorContext(host_id=user.id)
+
+
+async def authenticate_ws_host(
+    token: str | None,
+    redis_client: aioredis.Redis,
+    user_repo: UserRepository,
+) -> User:
+    """Authenticate a Host WebSocket connection reusing Bearer JWT + blocklist checks."""
+    authorization = f"Bearer {token.strip()}" if token and token.strip() else None
+    context = await _build_token_context(redis_client, authorization, verify_exp=True)
+    user = await user_repo.get_by_id(context.subject)
+    if not user:
+        raise UnauthorizedException("User does not exist or has been removed")
+    if user.status != "ACTIVE":
+        raise ForbiddenException("User account is not active or is suspended")
+    return user

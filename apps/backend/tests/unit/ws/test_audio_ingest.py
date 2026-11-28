@@ -1,0 +1,290 @@
+"""Unit tests for AudioIngestService and AudioIngestSession (EP05-S3 / FR-302)."""
+
+import asyncio
+from typing import Any
+
+import fakeredis.aioredis
+import pytest
+from fastapi import WebSocketDisconnect
+from redis.exceptions import ConnectionError as RedisConnectionError
+
+from app.schemas.ws_protocol import CODEC_PCM_16KHZ, FLAG_VAD_SPEECH, BinaryAudioFrame
+from app.ws.audio_ingest import (
+    WS_CLOSE_ROOM_NOT_ACTIVE,
+    WS_CLOSE_SERVICE_UNAVAILABLE,
+    WS_CLOSE_SILENCE_TIMEOUT,
+    AudioIngestService,
+    AudioIngestSession,
+    audio_buffer_stream_key,
+    ingest_state_hash_key,
+    room_config_hash_key,
+)
+
+
+class _StubWebSocket:
+    """Minimal async WebSocket test double for driving AudioIngestSession."""
+
+    def __init__(self, incoming: list[dict[str, Any]]) -> None:
+        self._incoming: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+        for item in incoming:
+            self._incoming.put_nowait(item)
+        self.sent: list[dict[str, Any]] = []
+        self.closed_code: int | None = None
+        self.closed_reason: str | None = None
+
+    async def receive(self) -> dict[str, Any]:
+        return await self._incoming.get()
+
+    async def send_json(self, data: dict[str, Any]) -> None:
+        self.sent.append(data)
+
+    async def close(self, code: int = 1000, reason: str | None = None) -> None:
+        self.closed_code = code
+        self.closed_reason = reason
+        self._incoming.put_nowait({"type": "websocket.disconnect", "code": code})
+
+
+def _make_pcm_frame(seq_id: int, *, is_speech: bool = True) -> BinaryAudioFrame:
+    return BinaryAudioFrame(
+        seq_id=seq_id,
+        timestamp_ms=1764325200000 + seq_id * 100,
+        codec=CODEC_PCM_16KHZ,
+        flags=FLAG_VAD_SPEECH if is_speech else 0,
+        audio_payload=b"\x01\x02" * 1600,
+    )
+
+
+async def test_ingest_frame_buffers_in_redis_stream_preserves_committed_seq_and_deduplicates() -> (
+    None
+):
+    text_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    bin_redis = fakeredis.aioredis.FakeRedis(decode_responses=False)
+    service = AudioIngestService(
+        redis_client=text_redis,
+        binary_redis_client=bin_redis,
+        stream_maxlen=10,
+    )
+
+    # Simulate EPIC-06 AI pipeline advancing last_committed_seq in Redis.
+    await text_redis.hset(ingest_state_hash_key("rm_1"), "last_committed_seq", "50")
+
+    seq, accepted = await service.ingest_frame(
+        "rm_1",
+        _make_pcm_frame(51, is_speech=True),
+        last_received_seq=50,
+    )
+    assert seq == 51
+    assert accepted is True
+
+    # Replaying seq 51 must be ignored idempotently.
+    seq_dup, accepted_dup = await service.ingest_frame(
+        "rm_1",
+        _make_pcm_frame(51, is_speech=True),
+        last_received_seq=seq,
+    )
+    assert seq_dup == 51
+    assert accepted_dup is False
+
+    entries = await bin_redis.xrange(audio_buffer_stream_key("rm_1"))
+    assert len(entries) == 1
+    _, fields = entries[0]
+    assert fields[b"seq"] == b"51"
+    assert fields[b"vad"] == b"1"
+    assert len(fields[b"data"]) == 3200
+
+    # Per-frame writes must NOT clobber last_committed_seq advanced by AI pipeline.
+    state = await text_redis.hgetall(ingest_state_hash_key("rm_1"))
+    assert state["last_received_seq"] == "51"
+    assert state["last_committed_seq"] == "50"
+    assert "last_speech_at_ms" in state
+
+    await text_redis.aclose()
+    await bin_redis.aclose()
+
+
+async def test_owner_lock_enforces_single_active_speaker_and_releases_cleanly() -> None:
+    text_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    bin_redis = fakeredis.aioredis.FakeRedis(decode_responses=False)
+    service = AudioIngestService(redis_client=text_redis, binary_redis_client=bin_redis)
+
+    assert await service.acquire_owner_lock("rm_lock", "owner-1") is True
+    assert await service.acquire_owner_lock("rm_lock", "owner-2") is False
+    assert await service.refresh_owner_lock("rm_lock", "owner-1") is True
+    assert await service.refresh_owner_lock("rm_lock", "owner-2") is False
+
+    # Wrong owner cannot release lock
+    await service.release_owner_lock("rm_lock", "owner-2")
+    assert await service.acquire_owner_lock("rm_lock", "owner-2") is False
+
+    await service.release_owner_lock("rm_lock", "owner-1")
+    assert await service.acquire_owner_lock("rm_lock", "owner-2") is True
+
+    await text_redis.aclose()
+    await bin_redis.aclose()
+
+
+async def test_ingest_frame_rejects_unknown_codec_and_empty_payload() -> None:
+    text_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    bin_redis = fakeredis.aioredis.FakeRedis(decode_responses=False)
+    service = AudioIngestService(redis_client=text_redis, binary_redis_client=bin_redis)
+
+    bad_codec = BinaryAudioFrame(
+        seq_id=1,
+        timestamp_ms=1000,
+        codec=0x99,
+        flags=0,
+        audio_payload=b"\x01\x02",
+    )
+    with pytest.raises(ValueError, match="Unsupported audio codec"):
+        await service.ingest_frame("rm_1", bad_codec, last_received_seq=0)
+
+    empty_payload = BinaryAudioFrame(
+        seq_id=1,
+        timestamp_ms=1000,
+        codec=CODEC_PCM_16KHZ,
+        flags=0,
+        audio_payload=b"",
+    )
+    with pytest.raises(ValueError, match="cannot be empty"):
+        await service.ingest_frame("rm_1", empty_payload, last_received_seq=0)
+
+    await text_redis.aclose()
+    await bin_redis.aclose()
+
+
+async def test_session_sends_initial_and_periodic_ack_and_handles_ping_and_end_of_speech() -> None:
+    text_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    bin_redis = fakeredis.aioredis.FakeRedis(decode_responses=False)
+    service = AudioIngestService(redis_client=text_redis, binary_redis_client=bin_redis)
+
+    ws = _StubWebSocket(
+        [
+            {"type": "websocket.receive", "bytes": _make_pcm_frame(11, is_speech=True).to_bytes()},
+            {"type": "websocket.receive", "text": '{"type": "PING"}'},
+            {"type": "websocket.receive", "text": '{"type": "END_OF_SPEECH"}'},
+        ]
+    )
+    session = AudioIngestSession(
+        room_id="rm_ack",
+        ingest_service=service,
+        ack_interval_seconds=0.05,
+        silence_timeout_seconds=60.0,
+        initial_last_received_seq=10,
+        initial_last_committed_seq=8,
+    )
+
+    async def disconnect_later() -> None:
+        await asyncio.sleep(0.12)
+        ws._incoming.put_nowait({"type": "websocket.disconnect", "code": 1000})
+
+    killer = asyncio.create_task(disconnect_later())
+    await session.run(ws)  # type: ignore[arg-type]
+    await killer
+
+    # First message must be the immediate handshake STREAM_ACK with server watermarks.
+    assert ws.sent[0] == {
+        "event": "STREAM_ACK",
+        "lastReceivedSeq": 10,
+        "lastCommittedSeq": 8,
+    }
+    events = [item["event"] for item in ws.sent]
+    assert "PONG" in events
+    acks = [item for item in ws.sent if item["event"] == "STREAM_ACK"]
+    assert len(acks) >= 3
+    assert acks[-1]["lastReceivedSeq"] == 11
+    assert session.end_of_speech_count == 1
+
+    await text_redis.aclose()
+    await bin_redis.aclose()
+
+
+async def test_session_closes_gracefully_with_4503_on_redis_error() -> None:
+    text_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    bin_redis = fakeredis.aioredis.FakeRedis(decode_responses=False)
+    service = AudioIngestService(redis_client=text_redis, binary_redis_client=bin_redis)
+
+    async def fail_ingest(*_args: Any, **_kwargs: Any) -> tuple[int, bool]:
+        raise RedisConnectionError("ElastiCache timeout")
+
+    service.ingest_frame = fail_ingest  # type: ignore[method-assign]
+
+    ws = _StubWebSocket(
+        [
+            {"type": "websocket.receive", "bytes": _make_pcm_frame(1, is_speech=True).to_bytes()},
+        ]
+    )
+    session = AudioIngestSession(
+        room_id="rm_redis_err",
+        ingest_service=service,
+        ack_interval_seconds=5.0,
+        silence_timeout_seconds=60.0,
+    )
+    await session.run(ws)  # type: ignore[arg-type]
+
+    assert ws.closed_code == WS_CLOSE_SERVICE_UNAVAILABLE
+    error_events = [item for item in ws.sent if item["event"] == "ERROR"]
+    assert error_events and error_events[0]["code"] == "AUDIO_BUFFER_UNAVAILABLE"
+
+    await text_redis.aclose()
+    await bin_redis.aclose()
+
+
+async def test_session_closes_when_room_status_changes_externally_in_redis() -> None:
+    text_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    bin_redis = fakeredis.aioredis.FakeRedis(decode_responses=False)
+    service = AudioIngestService(redis_client=text_redis, binary_redis_client=bin_redis)
+
+    await text_redis.hset(room_config_hash_key("rm_ext_pause"), "status", "PAUSED")
+
+    ws = _StubWebSocket([])
+    session = AudioIngestSession(
+        room_id="rm_ext_pause",
+        ingest_service=service,
+        ack_interval_seconds=5.0,
+        silence_timeout_seconds=0.2,
+    )
+    await session.run(ws)  # type: ignore[arg-type]
+
+    assert ws.closed_code == WS_CLOSE_ROOM_NOT_ACTIVE
+
+    await text_redis.aclose()
+    await bin_redis.aclose()
+
+
+async def test_session_auto_pauses_after_continuous_silence() -> None:
+    text_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    bin_redis = fakeredis.aioredis.FakeRedis(decode_responses=False)
+    service = AudioIngestService(redis_client=text_redis, binary_redis_client=bin_redis)
+
+    paused = False
+
+    async def on_timeout() -> None:
+        nonlocal paused
+        paused = True
+
+    ws = _StubWebSocket(
+        [
+            {"type": "websocket.receive", "bytes": _make_pcm_frame(1, is_speech=False).to_bytes()},
+        ]
+    )
+    session = AudioIngestSession(
+        room_id="rm_silent",
+        ingest_service=service,
+        ack_interval_seconds=5.0,
+        silence_timeout_seconds=0.15,
+        on_silence_timeout=on_timeout,
+    )
+
+    try:
+        await session.run(ws)  # type: ignore[arg-type]
+    except WebSocketDisconnect:
+        pass
+
+    assert paused is True
+    assert ws.closed_code == WS_CLOSE_SILENCE_TIMEOUT
+    auto_pause_events = [item for item in ws.sent if item["event"] == "ROOM_AUTO_PAUSED"]
+    assert len(auto_pause_events) == 1
+    assert auto_pause_events[0]["reason"] == "SILENCE_TIMEOUT"
+
+    await text_redis.aclose()
+    await bin_redis.aclose()

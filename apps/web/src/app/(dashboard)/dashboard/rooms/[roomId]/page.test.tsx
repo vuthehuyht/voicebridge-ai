@@ -94,6 +94,8 @@ describe("HostRoomControlPage (/dashboard/rooms/[roomId])", () => {
 
     expect(await screen.findByText("Product Launch")).toBeInTheDocument();
     expect(screen.getByTestId("room-status-badge")).toHaveTextContent("IDLE");
+    expect(screen.getByTestId("host-mic-panel")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /kiểm tra micro/i })).toBeEnabled();
 
     fireEvent.click(screen.getByRole("button", { name: /bắt đầu phiên/i }));
     await waitFor(() => {

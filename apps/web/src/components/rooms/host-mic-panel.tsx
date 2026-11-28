@@ -1,0 +1,401 @@
+"use client";
+
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import { Activity, Mic, MicOff, Wifi, WifiOff } from "lucide-react";
+import {
+  AudioIngestClient,
+  type IngestConnectionState,
+  type StreamAckPayload,
+} from "@/lib/audio-ingest-client";
+import { silentRefreshSession } from "@/lib/auth-refresh";
+import { getAuthSession } from "@/lib/auth-storage";
+import { cn } from "@/lib/utils";
+
+interface HostMicPanelProps {
+  roomId: string;
+  roomStatus: string;
+  onAutoPaused?: (message: string) => void;
+}
+
+interface WorkletAudioFrameMessage {
+  type: "AUDIO_FRAME";
+  pcmBuffer: ArrayBuffer;
+  isSpeech: boolean;
+  rmsLevel: number;
+  timestampMs: number;
+}
+
+export function HostMicPanel({ roomId, roomStatus, onAutoPaused }: HostMicPanelProps) {
+  const [isMicActive, setIsMicActive] = useState(false);
+  const [isSpeech, setIsSpeech] = useState(false);
+  const [rmsLevel, setRmsLevel] = useState(0);
+  const [wsState, setWsState] = useState<IngestConnectionState>("DISCONNECTED");
+  const [ackStats, setAckStats] = useState<StreamAckPayload>({
+    lastReceivedSeq: 0,
+    lastCommittedSeq: 0,
+  });
+  const [bufferedFrames, setBufferedFrames] = useState(0);
+  const [micError, setMicError] = useState<string | null>(null);
+
+  const streamRef = useRef<MediaStream | null>(null);
+  const audioContextRef = useRef<AudioContext | null>(null);
+  const workletNodeRef = useRef<AudioWorkletNode | null>(null);
+  const ingestClientRef = useRef<AudioIngestClient | null>(null);
+  const isStartingRef = useRef(false);
+  const captureGenerationRef = useRef(0);
+  const roomStatusRef = useRef(roomStatus);
+  roomStatusRef.current = roomStatus;
+  const onAutoPausedRef = useRef(onAutoPaused);
+  onAutoPausedRef.current = onAutoPaused;
+
+  const disconnectIngest = useCallback(() => {
+    if (ingestClientRef.current) {
+      ingestClientRef.current.disconnect();
+      ingestClientRef.current = null;
+    }
+    setWsState("DISCONNECTED");
+    setBufferedFrames(0);
+  }, []);
+
+  const stopMicrophone = useCallback(() => {
+    // Bump generation so any in-flight startMicrophone() await aborts & cleans up immediately.
+    captureGenerationRef.current += 1;
+    isStartingRef.current = false;
+    disconnectIngest();
+    if (workletNodeRef.current) {
+      workletNodeRef.current.port.onmessage = null;
+      workletNodeRef.current.disconnect();
+      workletNodeRef.current = null;
+    }
+    if (audioContextRef.current) {
+      void audioContextRef.current.close();
+      audioContextRef.current = null;
+    }
+    if (streamRef.current) {
+      for (const track of streamRef.current.getTracks()) {
+        track.stop();
+      }
+      streamRef.current = null;
+    }
+    setIsMicActive(false);
+    setIsSpeech(false);
+    setRmsLevel(0);
+  }, [disconnectIngest]);
+
+  const resolveFreshToken = useCallback(async (): Promise<string | null> => {
+    let session = getAuthSession();
+    if (!session?.tokens.accessToken) {
+      session = await silentRefreshSession();
+    }
+    return session?.tokens.accessToken ?? null;
+  }, []);
+
+  const connectIngest = useCallback(() => {
+    if (ingestClientRef.current) {
+      return;
+    }
+    const client = new AudioIngestClient({
+      roomId,
+      getToken: resolveFreshToken,
+      callbacks: {
+        onStateChange: (nextState) => {
+          setWsState(nextState);
+        },
+        onAck: (ack, remainingBuffered) => {
+          setAckStats(ack);
+          setBufferedFrames(remainingBuffered);
+        },
+        onAutoPaused: (message) => {
+          setMicError(message);
+          onAutoPausedRef.current?.(message);
+        },
+        onError: (message) => {
+          setMicError(message);
+        },
+      },
+    });
+    ingestClientRef.current = client;
+    client.connect();
+  }, [resolveFreshToken, roomId]);
+
+  const startMicrophone = useCallback(async () => {
+    if (isStartingRef.current || isMicActive) {
+      return;
+    }
+    setMicError(null);
+    if (
+      typeof navigator === "undefined" ||
+      !navigator.mediaDevices ||
+      typeof navigator.mediaDevices.getUserMedia !== "function"
+    ) {
+      setMicError("Trình duyệt không hỗ trợ thu âm từ Microphone.");
+      return;
+    }
+    if (typeof AudioContext === "undefined") {
+      setMicError("Trình duyệt không hỗ trợ Web Audio API.");
+      return;
+    }
+
+    isStartingRef.current = true;
+    const generation = ++captureGenerationRef.current;
+    let stream: MediaStream | null = null;
+    let audioContext: AudioContext | null = null;
+
+    const cleanupLocal = () => {
+      if (audioContext) {
+        void audioContext.close();
+        audioContext = null;
+      }
+      if (stream) {
+        for (const track of stream.getTracks()) {
+          track.stop();
+        }
+        stream = null;
+      }
+    };
+
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          channelCount: 1,
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+      });
+      if (generation !== captureGenerationRef.current) {
+        cleanupLocal();
+        return;
+      }
+
+      audioContext = new AudioContext();
+      if (audioContext.state === "suspended") {
+        await audioContext.resume();
+      }
+      if (generation !== captureGenerationRef.current) {
+        cleanupLocal();
+        return;
+      }
+
+      if (!audioContext.audioWorklet) {
+        cleanupLocal();
+        setMicError("Trình duyệt không hỗ trợ AudioWorklet để thu âm PCM 16kHz.");
+        return;
+      }
+
+      await audioContext.audioWorklet.addModule("/worklets/pcm-capture-processor.js");
+      if (generation !== captureGenerationRef.current) {
+        cleanupLocal();
+        return;
+      }
+
+      const source = audioContext.createMediaStreamSource(stream);
+      const workletNode = new AudioWorkletNode(audioContext, "pcm-capture-processor");
+
+      workletNode.port.onmessage = (event: MessageEvent<WorkletAudioFrameMessage>) => {
+        const data = event.data;
+        if (!data || data.type !== "AUDIO_FRAME") {
+          return;
+        }
+        setIsSpeech(data.isSpeech);
+        setRmsLevel(data.rmsLevel);
+
+        const client = ingestClientRef.current;
+        if (client) {
+          client.sendAudioFrame(new Uint8Array(data.pcmBuffer), data.isSpeech, {
+            timestampMs: data.timestampMs,
+          });
+          setBufferedFrames(client.ringBuffer.size);
+        }
+      };
+
+      source.connect(workletNode);
+      // Keep the audio graph alive without routing raw microphone audio back to speakers.
+      const silentGain = audioContext.createGain();
+      silentGain.gain.value = 0;
+      workletNode.connect(silentGain);
+      silentGain.connect(audioContext.destination);
+
+      streamRef.current = stream;
+      audioContextRef.current = audioContext;
+      workletNodeRef.current = workletNode;
+      setIsMicActive(true);
+
+      if (roomStatusRef.current === "ACTIVE") {
+        connectIngest();
+      }
+    } catch (error) {
+      cleanupLocal();
+      if (generation === captureGenerationRef.current) {
+        stopMicrophone();
+        setMicError(
+          error instanceof Error
+            ? `Không thể truy cập Microphone: ${error.message}`
+            : "Không thể truy cập Microphone. Vui lòng kiểm tra quyền trình duyệt."
+        );
+      }
+    } finally {
+      if (generation === captureGenerationRef.current) {
+        isStartingRef.current = false;
+      }
+    }
+  }, [connectIngest, isMicActive, stopMicrophone]);
+
+  // Synchronize WebSocket ingest lifecycle with room status transitions.
+  useEffect(() => {
+    if (!isMicActive) {
+      return;
+    }
+    if (roomStatus === "ACTIVE") {
+      connectIngest();
+      return;
+    }
+    disconnectIngest();
+    if (roomStatus === "ENDED" || roomStatus === "CLOSED") {
+      stopMicrophone();
+    }
+  }, [connectIngest, disconnectIngest, isMicActive, roomStatus, stopMicrophone]);
+
+  // Release microphone & WebSocket cleanly on unmount.
+  useEffect(() => {
+    return () => {
+      stopMicrophone();
+    };
+  }, [stopMicrophone]);
+
+  const isEnded = roomStatus === "ENDED" || roomStatus === "CLOSED";
+  const levelPercent = Math.min(100, Math.round(rmsLevel * 300));
+
+  return (
+    <section
+      data-testid="host-mic-panel"
+      className="rounded-2xl border border-border bg-card p-6 shadow-sm"
+    >
+      <div className="flex flex-col gap-3 border-b border-border pb-4 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex items-center gap-2">
+          <Activity className="h-4 w-4 text-indigo-600" />
+          <div>
+            <h2 className="text-base font-bold text-foreground">
+              Thu âm Microphone & Luồng WebSocket PCM 16kHz
+            </h2>
+            <p className="text-xs text-muted-foreground">
+              {roomStatus === "IDLE"
+                ? "Chế độ Lobby Mic Check cục bộ (0 Cr) — kiểm tra micro & đèn VAD trước khi bấm START."
+                : roomStatus === "ACTIVE"
+                  ? "Đang sẵn sàng truyền khung âm thanh nhị phân 100ms kèm Ring Buffer 5s lên hệ thống."
+                  : "Luồng truyền âm thanh tạm ngắt khi phòng không ở trạng thái ACTIVE."}
+            </p>
+          </div>
+        </div>
+
+        <button
+          type="button"
+          disabled={isEnded}
+          onClick={() => (isMicActive ? stopMicrophone() : void startMicrophone())}
+          className={cn(
+            "inline-flex h-10 items-center gap-2 self-start rounded-xl px-4 text-xs font-semibold transition-colors disabled:opacity-50",
+            isMicActive
+              ? "bg-destructive text-white hover:opacity-90"
+              : "bg-indigo-600 text-white hover:bg-indigo-700"
+          )}
+        >
+          {isMicActive ? (
+            <>
+              <MicOff className="h-4 w-4" />
+              <span>Tắt Microphone</span>
+            </>
+          ) : (
+            <>
+              <Mic className="h-4 w-4" />
+              <span>{roomStatus === "IDLE" ? "Kiểm tra Micro (0 Cr)" : "Bật Micro & Truyền âm thanh"}</span>
+            </>
+          )}
+        </button>
+      </div>
+
+      {micError && (
+        <div
+          role="alert"
+          className="mt-4 rounded-xl border border-destructive/30 bg-destructive/10 px-4 py-2.5 text-xs font-medium text-destructive"
+        >
+          {micError}
+        </div>
+      )}
+
+      <div className="mt-4 grid grid-cols-1 gap-4 md:grid-cols-3">
+        {/* VAD Indicator & Audio Level */}
+        <div className="rounded-xl border border-border bg-muted/30 p-4">
+          <div className="flex items-center justify-between text-xs font-semibold text-muted-foreground">
+            <span>Trạng thái VAD</span>
+            <span
+              data-testid="vad-indicator"
+              className={cn(
+                "inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-bold",
+                !isMicActive
+                  ? "bg-slate-200 text-slate-600"
+                  : isSpeech
+                    ? "bg-emerald-100 text-emerald-700"
+                    : "bg-slate-200 text-slate-700"
+              )}
+            >
+              <span
+                className={cn(
+                  "h-2 w-2 rounded-full",
+                  isMicActive && isSpeech ? "bg-emerald-500 animate-pulse" : "bg-slate-400"
+                )}
+              />
+              {!isMicActive ? "Micro tắt" : isSpeech ? "Đang nói (VAD=1)" : "Im lặng (VAD=0)"}
+            </span>
+          </div>
+          <div className="mt-3 h-2.5 w-full overflow-hidden rounded-full bg-slate-200">
+            <div
+              data-testid="mic-level-bar"
+              className={cn(
+                "h-full transition-all duration-75",
+                isSpeech ? "bg-emerald-500" : "bg-indigo-400"
+              )}
+              style={{ width: `${isMicActive ? levelPercent : 0}%` }}
+            />
+          </div>
+        </div>
+
+        {/* WebSocket Ingest Connection */}
+        <div className="rounded-xl border border-border bg-muted/30 p-4">
+          <div className="flex items-center justify-between text-xs font-semibold text-muted-foreground">
+            <span>Kết nối Audio Ingest</span>
+            {wsState === "CONNECTED" ? (
+              <Wifi className="h-4 w-4 text-emerald-600" />
+            ) : (
+              <WifiOff className="h-4 w-4 text-slate-400" />
+            )}
+          </div>
+          <p data-testid="ws-ingest-state" className="mt-2 text-sm font-bold text-foreground">
+            {wsState}
+          </p>
+          <p className="mt-0.5 text-[11px] text-muted-foreground">
+            PCM 16kHz · 16-byte Big-Endian · ACK 500ms
+          </p>
+        </div>
+
+        {/* Sequence Watermarks & 5s Ring Buffer */}
+        <div className="rounded-xl border border-border bg-muted/30 p-4">
+          <p className="text-xs font-semibold text-muted-foreground">
+            Đồng bộ ACK & Ring Buffer 5s
+          </p>
+          <div className="mt-2 flex items-baseline justify-between text-xs">
+            <span className="text-muted-foreground">Received / Committed:</span>
+            <span data-testid="ack-seq-stats" className="font-mono font-bold text-foreground">
+              {ackStats.lastReceivedSeq} / {ackStats.lastCommittedSeq}
+            </span>
+          </div>
+          <div className="mt-1 flex items-baseline justify-between text-xs">
+            <span className="text-muted-foreground">Local Ring Buffer:</span>
+            <span data-testid="ring-buffer-count" className="font-mono font-semibold text-indigo-700">
+              {bufferedFrames} / 50 frames
+            </span>
+          </div>
+        </div>
+      </div>
+    </section>
+  );
+}
