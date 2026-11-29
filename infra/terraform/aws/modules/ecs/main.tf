@@ -28,17 +28,11 @@ locals {
   # Map infrastructure env name "prod" to backend Settings Literal "production"
   app_env = var.environment == "prod" ? "production" : var.environment
 
-  backend_secrets = concat(
-    var.database_url_secret_arn != "" ? [
-      { name = "DATABASE_URL", valueFrom = var.database_url_secret_arn }
-    ] : [],
-    var.jwt_secret_key_secret_arn != "" ? [
-      { name = "JWT_SECRET_KEY", valueFrom = var.jwt_secret_key_secret_arn }
-    ] : [],
-    var.azure_speech_key_secret_arn != "" ? [
-      { name = "AZURE_SPEECH_KEY", valueFrom = var.azure_speech_key_secret_arn }
-    ] : []
-  )
+  # All runtime secrets live in ONE JSON secret per env (Secrets Manager bills per secret);
+  # ECS injects each key at task start via the "<arn>:<json-key>::" valueFrom syntax.
+  backend_secrets = [
+    for key in var.app_secret_keys : { name = key, valueFrom = "${var.app_secrets_arn}:${key}::" }
+  ]
 
   azure_env = concat(
     var.azure_speech_region != "" ? [{ name = "AZURE_SPEECH_REGION", value = var.azure_speech_region }] : [],
@@ -79,7 +73,9 @@ resource "aws_ecs_task_definition" "backend" {
         { name = "COGNITO_USER_POOL_ID", value = var.cognito_user_pool_id },
         { name = "COGNITO_CLIENT_ID", value = var.cognito_client_id },
         { name = "CORS_ORIGINS", value = jsonencode(var.cors_origins) },
-        { name = "COOKIE_SECURE", value = tostring(var.cookie_secure) }
+        { name = "COOKIE_SECURE", value = tostring(var.cookie_secure) },
+        # Base for Stripe Checkout success/cancel redirects (defaults to localhost otherwise)
+        { name = "FRONTEND_BASE_URL", value = var.frontend_base_url }
       ])
       secrets = local.backend_secrets
       logConfiguration = {

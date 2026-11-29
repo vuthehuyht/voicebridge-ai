@@ -112,12 +112,13 @@ module "alb" {
 module "iam" {
   source = "./modules/iam"
 
-  project_name        = var.project_name
-  environment         = var.environment
-  dynamodb_table_arns = module.dynamodb.all_table_arns
-  s3_bucket_arn       = module.s3_cloudfront.bucket_arn
-  appsync_api_arn     = module.appsync.api_arn
-  secret_arns         = [aws_secretsmanager_secret.jwt_secret_key.arn]
+  project_name          = var.project_name
+  environment           = var.environment
+  dynamodb_table_arns   = module.dynamodb.all_table_arns
+  s3_bucket_arn         = module.s3_cloudfront.bucket_arn
+  appsync_api_arn       = module.appsync.api_arn
+  secret_arns           = [aws_secretsmanager_secret.app.arn]
+  cognito_user_pool_arn = module.cognito.user_pool_arn
 }
 
 # 11. Amazon ECS Fargate Cluster & Services
@@ -130,13 +131,15 @@ resource "random_password" "jwt_secret" {
   special = false
 }
 
-resource "aws_secretsmanager_secret" "jwt_secret_key" {
-  name = "${var.project_name}-${var.environment}-jwt-secret-key"
+# Single JSON secret per env (Secrets Manager bills per secret); ECS injects each key.
+resource "aws_secretsmanager_secret" "app" {
+  name                    = "${var.project_name}-${var.environment}-app-secrets"
+  recovery_window_in_days = 0
 }
 
-resource "aws_secretsmanager_secret_version" "jwt_secret_key" {
-  secret_id     = aws_secretsmanager_secret.jwt_secret_key.id
-  secret_string = random_password.jwt_secret.result
+resource "aws_secretsmanager_secret_version" "app" {
+  secret_id     = aws_secretsmanager_secret.app.id
+  secret_string = jsonencode({ JWT_SECRET_KEY = random_password.jwt_secret.result })
 }
 
 module "ecs" {
@@ -155,12 +158,14 @@ module "ecs" {
 
   backend_desired_count = var.backend_desired_count
 
-  redis_url                 = "${module.elasticache.redis_url}/0"
-  s3_bucket_name            = module.s3_cloudfront.bucket_name
-  appsync_graphql_url       = module.appsync.graphql_url
-  cognito_user_pool_id      = module.cognito.user_pool_id
-  cognito_client_id         = module.cognito.user_pool_client_id
-  cors_origins              = [local.default_origin]
-  cookie_secure             = false
-  jwt_secret_key_secret_arn = aws_secretsmanager_secret.jwt_secret_key.arn
+  redis_url            = "${module.elasticache.redis_url}/0"
+  s3_bucket_name       = module.s3_cloudfront.bucket_name
+  appsync_graphql_url  = module.appsync.graphql_url
+  cognito_user_pool_id = module.cognito.user_pool_id
+  cognito_client_id    = module.cognito.user_pool_client_id
+  cors_origins         = [local.default_origin]
+  cookie_secure        = false
+  app_secrets_arn      = aws_secretsmanager_secret.app.arn
+  app_secret_keys      = ["JWT_SECRET_KEY"]
+  frontend_base_url    = local.default_origin
 }

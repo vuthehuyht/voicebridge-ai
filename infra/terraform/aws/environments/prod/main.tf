@@ -174,54 +174,54 @@ resource "random_password" "jwt_secret" {
   special = false
 }
 
-resource "aws_secretsmanager_secret" "database_url" {
-  name       = "${var.project_name}-${var.environment}-database-url"
-  kms_key_id = aws_kms_key.prod.arn
-}
-
-resource "aws_secretsmanager_secret_version" "database_url" {
-  secret_id     = aws_secretsmanager_secret.database_url.id
-  secret_string = module.rds.database_url
-}
-
-resource "aws_secretsmanager_secret" "jwt_secret_key" {
-  name       = "${var.project_name}-${var.environment}-jwt-secret-key"
-  kms_key_id = aws_kms_key.prod.arn
-}
-
-resource "aws_secretsmanager_secret_version" "jwt_secret_key" {
-  secret_id     = aws_secretsmanager_secret.jwt_secret_key.id
-  secret_string = random_password.jwt_secret.result
-}
-
-resource "aws_secretsmanager_secret" "azure_speech_key" {
-  count      = nonsensitive(var.azure_speech_key != "") ? 1 : 0
-  name       = "${var.project_name}-${var.environment}-azure-speech-key"
-  kms_key_id = aws_kms_key.prod.arn
-}
-
-resource "aws_secretsmanager_secret_version" "azure_speech_key" {
-  count         = nonsensitive(var.azure_speech_key != "") ? 1 : 0
-  secret_id     = aws_secretsmanager_secret.azure_speech_key[0].id
-  secret_string = var.azure_speech_key
-}
-
+# Single JSON secret per env: Secrets Manager bills $0.40/secret/month, so all runtime
+# secrets share one secret and ECS injects each key individually.
 locals {
-  azure_speech_key_secret_arn = length(aws_secretsmanager_secret.azure_speech_key) > 0 ? aws_secretsmanager_secret.azure_speech_key[0].arn : ""
+  has_azure_speech_key      = nonsensitive(var.azure_speech_key != "")
+  has_stripe_secret_key     = nonsensitive(var.stripe_secret_key != "")
+  has_stripe_webhook_secret = nonsensitive(var.stripe_webhook_secret != "")
+
+  # Optional keys are only added when set so ECS never injects an empty value.
+  app_secret_keys = concat(
+    ["DATABASE_URL", "JWT_SECRET_KEY"],
+    local.has_azure_speech_key ? ["AZURE_SPEECH_KEY"] : [],
+    local.has_stripe_secret_key ? ["STRIPE_SECRET_KEY"] : [],
+    local.has_stripe_webhook_secret ? ["STRIPE_WEBHOOK_SECRET"] : []
+  )
+
+  app_secrets = merge(
+    {
+      DATABASE_URL   = module.rds.database_url
+      JWT_SECRET_KEY = random_password.jwt_secret.result
+    },
+    local.has_azure_speech_key ? { AZURE_SPEECH_KEY = var.azure_speech_key } : {},
+    local.has_stripe_secret_key ? { STRIPE_SECRET_KEY = var.stripe_secret_key } : {},
+    local.has_stripe_webhook_secret ? { STRIPE_WEBHOOK_SECRET = var.stripe_webhook_secret } : {}
+  )
+}
+
+resource "aws_secretsmanager_secret" "app" {
+  name                    = "${var.project_name}-${var.environment}-app-secrets"
+  description             = "Backend runtime secrets (JSON: ${join(", ", local.app_secret_keys)})"
+  recovery_window_in_days = 7
+  kms_key_id              = aws_kms_key.prod.arn
+}
+
+resource "aws_secretsmanager_secret_version" "app" {
+  secret_id     = aws_secretsmanager_secret.app.id
+  secret_string = jsonencode(local.app_secrets)
 }
 # 13. IAM Execution & Backend Task Roles
 module "iam" {
   source = "../../modules/iam"
 
-  project_name    = var.project_name
-  environment     = var.environment
-  s3_bucket_arn   = module.s3_cloudfront.bucket_arn
-  appsync_api_arn = module.appsync.api_arn
-  secret_arns = concat([
-    aws_secretsmanager_secret.database_url.arn,
-    aws_secretsmanager_secret.jwt_secret_key.arn,
-  ], nonsensitive(var.azure_speech_key != "") ? [local.azure_speech_key_secret_arn] : [])
-  kms_key_arn = aws_kms_key.prod.arn
+  project_name          = var.project_name
+  environment           = var.environment
+  s3_bucket_arn         = module.s3_cloudfront.bucket_arn
+  appsync_api_arn       = module.appsync.api_arn
+  secret_arns           = [aws_secretsmanager_secret.app.arn]
+  kms_key_arn           = aws_kms_key.prod.arn
+  cognito_user_pool_arn = module.cognito.user_pool_arn
 }
 
 # 14. Application Load Balancer (Backend FastAPI REST + WebSocket Ingest)
@@ -318,28 +318,28 @@ module "waf" {
 module "ecs" {
   source = "../../modules/ecs"
 
-  project_name                = var.project_name
-  environment                 = var.environment
-  aws_region                  = var.aws_region
-  private_subnet_ids          = module.vpc.private_compute_subnet_ids
-  ecs_backend_sg_id           = module.security.ecs_backend_sg_id
-  backend_target_group_arn    = module.alb.backend_target_group_arn
-  execution_role_arn          = module.iam.execution_role_arn
-  backend_task_role_arn       = module.iam.backend_task_role_arn
-  backend_image               = "${module.ecr.backend_repository_url}:${var.backend_image_tag}"
-  redis_url                   = "${module.elasticache.redis_url}/0"
-  s3_bucket_name              = module.s3_cloudfront.bucket_name
-  appsync_graphql_url         = module.appsync.graphql_url
-  cognito_user_pool_id        = module.cognito.user_pool_id
-  cognito_client_id           = module.cognito.user_pool_client_id
-  cors_origins                = local.effective_cors_origins
-  cookie_secure               = true
-  database_url_secret_arn     = aws_secretsmanager_secret.database_url.arn
-  jwt_secret_key_secret_arn   = aws_secretsmanager_secret.jwt_secret_key.arn
-  azure_speech_region         = var.azure_speech_region
-  azure_speech_endpoint       = var.azure_speech_endpoint
-  azure_speech_key_secret_arn = local.azure_speech_key_secret_arn
-  backend_desired_count       = var.backend_desired_count
+  project_name             = var.project_name
+  environment              = var.environment
+  aws_region               = var.aws_region
+  private_subnet_ids       = module.vpc.private_compute_subnet_ids
+  ecs_backend_sg_id        = module.security.ecs_backend_sg_id
+  backend_target_group_arn = module.alb.backend_target_group_arn
+  execution_role_arn       = module.iam.execution_role_arn
+  backend_task_role_arn    = module.iam.backend_task_role_arn
+  backend_image            = "${module.ecr.backend_repository_url}:${var.backend_image_tag}"
+  redis_url                = "${module.elasticache.redis_url}/0"
+  s3_bucket_name           = module.s3_cloudfront.bucket_name
+  appsync_graphql_url      = module.appsync.graphql_url
+  cognito_user_pool_id     = module.cognito.user_pool_id
+  cognito_client_id        = module.cognito.user_pool_client_id
+  cors_origins             = local.effective_cors_origins
+  cookie_secure            = true
+  azure_speech_region      = var.azure_speech_region
+  azure_speech_endpoint    = var.azure_speech_endpoint
+  app_secrets_arn          = aws_secretsmanager_secret.app.arn
+  frontend_base_url        = local.default_app_origin
+  app_secret_keys          = local.app_secret_keys
+  backend_desired_count    = var.backend_desired_count
 }
 
 # 14. ECS Backend Auto-scaling Target & CPU Tracking Policy
