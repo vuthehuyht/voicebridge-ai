@@ -218,9 +218,25 @@ Tất cả các endpoint ghi/sửa/xóa dưới đây bắt buộc gửi trườ
 ```
 
 ### 3.2. Luồng 2: Listener Fan-out qua Backend WebSocket & AWS AppSync Events
-- **Backend Subscribe Endpoint (`EP06-S4`)**: `WS /ws/v1/rooms/{roomId}/subscribe?token={jwt}&lang={langCode}` (hỗ trợ Ephemeral Listener JWT hoặc Host JWT; từ chối `4409` nếu phòng đã `ENDED`; validate `lang` theo `room.target_languages`).
-  - Server -> Client: `{"event": "SUBSCRIBED", "roomId": "...", "lang": "..."}`, `SUBTITLE_SEGMENT`, `PONG`, hoặc `{"event": "ERROR", "code": "UNSUPPORTED_LANGUAGE", ...}`.
-  - Client -> Server: `{"type": "SWITCH_LANG", "lang": "..."}` (chuyển kênh tức thời không ngắt WS) và `{"type": "PING"}`.
+- **Backend Subscribe Endpoint (`EP06-S4`)**: `WS /ws/v1/rooms/{roomId}/subscribe?token={jwt}&lang={langCode}[&afterSeq={seq}]` (hỗ trợ Ephemeral Listener JWT hoặc Host JWT; từ chối `4409` nếu phòng đã `ENDED`; validate `lang` theo `room.target_languages`). Endpoint chạy được trên **mọi** ECS Task nhờ Room Subtitle Bus (Redis Pub/Sub + `room:{roomId}:transcript_log`, xem `03-system-architecture-and-techstack.md` mục 2.4).
+  - `afterSeq` (tuỳ chọn): `seqStart` lớn nhất của câu `Final` client đã có. Khi có, server lấy bù các câu `Final` có `seqStart > afterSeq` (tối đa `500`) trước khi vào luồng realtime. Bỏ trống khi vào phòng lần đầu (client hydrate lịch sử qua REST `GET /transcripts`).
+  - Server -> Client:
+    - `{"event": "SUBSCRIBED", "roomId": "...", "lang": "...", "lastSeq": 1400, "catchUpCount": 12}`
+    - `SUBTITLE_SEGMENT` (realtime) hoặc `SUBTITLE_SEGMENT` kèm `"replay": true` (câu lấy bù, luôn `isFinal: true`, không có `ttsAudioUrl`).
+    - `{"event": "CATCHUP_TRUNCATED", "nextAfterSeq": 5300}`: còn câu chưa lấy bù, client tải tiếp qua REST `GET /transcripts?afterSeq=5300`.
+    - `PONG`, hoặc `{"event": "ERROR", "code": "UNSUPPORTED_LANGUAGE", ...}`.
+  - Client -> Server: `{"type": "SWITCH_LANG", "lang": "..."}` (chuyển kênh tức thời không ngắt WS; client hydrate lại lịch sử ngôn ngữ mới qua REST) và `{"type": "PING"}` mỗi `20s` (không nhận frame nào trong `45s` → client chủ động reconnect).
+  - Client luôn gộp câu theo `segmentId` (server có thể gửi trùng) và reconnect **không giới hạn số lần** với backoff full jitter (trần `10s`), kèm `afterSeq` mới nhất.
+  - **Mã đóng WebSocket**:
+
+| Mã | Ý nghĩa | Hành vi client |
+| :---: | :--- | :--- |
+| `1013` | Listener quá chậm, hàng đợi đầy câu `Final` | Reconnect ngay kèm `afterSeq` |
+| `4401` | Token không hợp lệ / hết hạn | Làm mới token một lần rồi nối lại; vẫn lỗi → yêu cầu tham gia lại |
+| `4403` | Không có quyền với phòng | Dừng, báo lỗi |
+| `4404` | Không tìm thấy phòng | Dừng, báo lỗi |
+| `4409` | Phòng đã `ENDED` | Dừng, tải bản chốt qua REST/S3 |
+| Khác (`1001`, `1006`, `4503`…) | Sự cố tạm thời (deploy, Task chết, mạng) | Reconnect kèm `afterSeq` |
 - **AppSync Topic Kênh Ngôn ngữ**: `rooms/{roomId}/lang/{langCode}` (ví dụ: `rooms/rm_123/lang/vi-VN`)
 - **Payload Bản tin Phụ đề & Âm thanh (`SUBTITLE_EVENT`)**:
 

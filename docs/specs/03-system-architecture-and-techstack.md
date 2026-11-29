@@ -15,7 +15,7 @@
 ### 1.1. Nguyên lý Thiết kế Cốt lõi
 1. **Tách biệt hoàn toàn tầng Ingest (Nhận âm thanh) và tầng Fan-out (Phát kết quả)**:
    - **Tầng Ingest & AI Orchestration**: Sử dụng cụm container **Amazon ECS Fargate** (State-recoverable qua Redis) để duy trì kết nối gRPC/HTTP2 streaming liên tục với các dịch vụ AI của AWS.
-   - **Tầng Fan-out (1.000 người nghe/phòng)**: Sử dụng hoàn toàn dịch vụ Serverless **AWS AppSync Events** (cho phụ đề JSON realtime) kết hợp **Amazon CloudFront + S3** (cho các đoạn âm thanh TTS). Nhờ đó, kết nối của 1.000 người nghe không bao giờ bị ảnh hưởng khi tầng Compute phía sau co giãn hoặc gặp sự cố.
+   - **Tầng Fan-out (1.000 người nghe/phòng)**: Sử dụng hoàn toàn dịch vụ Serverless **AWS AppSync Events** (cho phụ đề JSON realtime) kết hợp **Amazon CloudFront + S3** (cho các đoạn âm thanh TTS). Nhờ đó, kết nối của 1.000 người nghe không bao giờ bị ảnh hưởng khi tầng Compute phía sau co giãn hoặc gặp sự cố. *(Lộ trình: trước khi AppSync được cắm vào ở giai đoạn 5, Listener nhận phụ đề qua WebSocket backend với Room Subtitle Bus chạy được trên mọi ECS Task — xem mục 2.4.)*
 2. **Triển khai Single-AZ (1 Availability Zone) tối ưu chi phí và độ trễ**:
    - Toàn bộ các thành phần Compute & In-memory State trong VPC (**ECS Fargate Tasks** và **ElastiCache Redis**) được đặt chung trong **1 Availability Zone duy nhất** (ví dụ: `ap-southeast-1a`).
    - Triệt tiêu **100% chi phí băng thông chéo AZ (Cross-AZ Data Transfer = $0)** khi Worker liên tục ghi/đọc Audio Ring Buffer trên Redis, đồng thời đạt độ trễ mạng nội bộ `< 1ms`.
@@ -111,6 +111,93 @@ Khi `ECS Task #1` đang xử lý câu nói dở dang của Speaker mà bị cras
 - **Quy tắc Scale Out**: Thêm `+2 Tasks` ngay khi `Average ActiveStreamsPerTask >= 20` hoặc `CPU Utilization >= 60%` trong 60 giây.
 - **Quy tắc Scale In**: Giảm `-1 Task` khi `Average ActiveStreamsPerTask <= 5` liên tục trong 10 phút.
 
+### 2.4. Kịch bản 3: Fan-out Phụ đề qua nhiều ECS Task & Listener Reconnect không mất câu (Room Subtitle Bus — Giai đoạn 1)
+
+> Đây là giai đoạn 1 trong lộ trình "zero downtime, không mất data trong meeting": **(1) Subtitle Bus + Listener resume** → (2) Host ingest handover (SIGTERM, reconnect vô hạn, buffer theo thời gian) → (3) Chốt data sau sự cố (billing, transcript, trạng thái phòng) → (4) Infra best-effort (ElastiCache replica + failover, ALB) → (5) Cắm AppSync Events vào `SubtitlePublisher` cho phòng Broadcast lớn. Trong giai đoạn 1–4, Listener nhận phụ đề qua WebSocket của backend (`/ws/v1/rooms/{roomId}/subscribe`); AppSync (mục 1.1) là đích đến của giai đoạn 5 và dùng lại nguyên phần log + resume dưới đây.
+
+#### 2.4.1. Vấn đề cần giải quyết
+- **Fan-out chỉ chạy trong 1 process**: `RoomSubtitleHub` (`app/ws/subtitle_hub.py`) là pub/sub in-memory. Với `backend_desired_count >= 2`, Listener được ALB đưa vào Task khác với Task đang chạy ingest của Host sẽ không nhận được phụ đề nào.
+- **Reconnect không có con trỏ resume**: Listener rớt kết nối rồi nối lại sẽ mất vĩnh viễn các câu phát ra trong lúc mất kết nối.
+- **Cửa sổ mất câu khi Task chết**: Ingest hiện commit `last_committed_seq` **trước** khi ghi câu `Final` vào log. Task chết giữa hai bước → audio không được replay (đã commit) nhưng câu cũng không có trong log.
+- **Listener chậm bị mất câu âm thầm**: Hàng đợi 256 phần tử của mỗi subscriber bỏ phần tử cũ nhất khi đầy, kể cả câu `Final`.
+- **Log hiện tại**: Redis List `room:{roomId}:live_transcripts` đọc toàn bộ (`LRANGE 0 -1`) mỗi lần truy vấn và chỉ gia hạn TTL khi có câu mới (phòng `PAUSED` lâu hơn TTL sẽ mất lịch sử).
+
+#### 2.4.2. Mục tiêu, Ngoài phạm vi & Anti-goal
+- **Mục tiêu**:
+  - Listener nối vào **bất kỳ** Task nào cũng nhận đủ mọi câu `Final` của phòng.
+  - Sau **bất kỳ** sự cố nào trong phạm vi (FE mất mạng, Task phục vụ Listener chết/deploy, Task ingest chết, kết nối Pub/Sub của một Task bị rớt, Listener chậm), client **tự động lấy bù** toàn bộ câu `Final` đã lỡ, không cần thao tác tay. Lịch sử hiển thị không bị xoá khi reconnect.
+  - Vào phòng muộn hoặc F5 vẫn thấy toàn bộ lịch sử của phòng đang hoạt động (giữ hành vi `FR-402` hiện có).
+- **Ngoài phạm vi giai đoạn 1**: replay câu `Partial` (`isFinal=false`, chỉ có giá trị tức thời); phát lại âm thanh TTS của các câu đã lỡ (chỉ lấy bù văn bản); handover phía Host (giai đoạn 2); Redis HA / Redis sập toàn bộ (giai đoạn 4); AppSync (giai đoạn 5).
+- **Anti-goal**: Một Listener chậm hoặc lỗi không bao giờ được làm chậm hay chặn việc phát phụ đề cho các Listener khác.
+
+#### 2.4.3. Nguyên tắc thiết kế: Durable Log + Live Bus at-most-once + Cursor Catch-up
+- **Log bền (nguồn sự thật)**: mọi câu `Final` được ghi vào Redis **trước khi** được coi là đã xử lý. Log không bao giờ mất câu trong phạm vi Redis còn sống.
+- **Bus realtime có thể mất tin**: Redis Pub/Sub chỉ để giao câu nhanh (`< 50ms`); tin bị lỡ được bù từ log. Đây cũng chính là ngữ nghĩa của AppSync Events (không có replay), nên đổi transport ở giai đoạn 5 không phải sửa logic lấy bù.
+- **Con trỏ (cursor)**: dùng `seqStart` của câu `Final` — đã tăng đơn điệu theo phòng (seq audio của Host, giữ liên tục qua reconnect/handover) và là khoá lọc mà `GET /api/v1/rooms/{roomId}/transcripts?afterSeq=` đang dùng. Không thêm ID mới.
+- **Giao ít nhất một lần, hiển thị đúng một lần**: server có thể gửi trùng; client gộp theo `segmentId` (câu `Final` ghi đè `Partial`, bản tin TTS follow-up chỉ bổ sung `ttsAudioUrl`).
+
+#### 2.4.4. Thành phần Backend
+1. **`TranscriptLog`** (thay `LiveTranscriptStore`):
+   - Redis `ZSET` `room:{roomId}:transcript_log`, `score = seqStart`, `member` = JSON `{segmentId, seqStart, seqEnd, sourceLang, sourceText, translations{lang: text}, ts}`.
+   - Ghi kiểu **upsert theo `seqStart`**: `ZREMRANGEBYSCORE key seqStart seqStart` + `ZADD key seqStart member` trong cùng `MULTI` (ghi lại cùng một câu sau retry không tạo bản trùng).
+   - Đọc: `ZRANGEBYSCORE key (afterSeq +inf LIMIT 0 limit` (`O(log N + M)` thay vì đọc cả List).
+   - TTL `12h` (bằng `room:{roomId}:meta`), gia hạn ở **mỗi lần ghi câu và mỗi lần chuyển trạng thái phòng** (`PAUSE`/`RESUME`/`START`). Bộ biên dịch S3 (`FR-306`, `master.json`) khi được xây dựng sẽ đọc từ key này.
+   - **Tương thích khi rolling deploy**: trong 1 release, đường đọc fallback sang List cũ `room:{roomId}:live_transcripts` nếu `ZSET` rỗng; release kế tiếp xoá fallback.
+2. **Sửa thứ tự commit trong ingest (chống mất câu)**: khi có câu `Final`: dịch N ngôn ngữ (`asyncio.gather`) → **một `MULTI`**: upsert `transcript_log` + `HSET last_committed_seq` → publish lên bus → (nền) TTS. Dịch lỗi vẫn ghi log với `translations = {}` (client hiển thị văn bản gốc).
+   - Task chết **trước** `MULTI`: seq chưa commit → failover ở mục 2.1 replay audio → câu được tạo lại.
+   - Task chết **sau** `MULTI`, trước khi publish: Listener không nhận realtime nhưng lấy bù được từ log.
+   - Cắt bớt `audio_buffer` (trim stream) là dọn dẹp best-effort, chạy sau `MULTI`.
+3. **`SubtitlePublisher`** (interface) — `publish(room_id, event)`:
+   - Bản giai đoạn 1: `RedisPubSubSubtitlePublisher` → `PUBLISH room:{roomId}:subtitles <json>` (1 kênh/phòng, payload mang `targetLang`; Task lọc theo ngôn ngữ cục bộ).
+   - Bản giai đoạn 5: `AppSyncSubtitlePublisher` → topic `rooms/{roomId}/lang/{langCode}`.
+   - Sự kiện đi qua bus: `SUBTITLE_SEGMENT` (Partial, Final, TTS follow-up) và sự kiện điều khiển `ROOM_ENDED`.
+   - Session ingest **chỉ publish qua bus**, không publish thẳng vào hub cục bộ nữa (một đường giao duy nhất, kể cả Listener ở cùng Task, tránh gửi trùng).
+4. **`SubtitleRelay`** (1 instance/Task, khởi động trong lifespan):
+   - Giữ **một** kết nối Redis Pub/Sub cho cả Task. Hub cục bộ có subscriber đầu tiên của một phòng → `SUBSCRIBE room:{roomId}:subtitles`; subscriber cuối rời đi → `UNSUBSCRIBE` (đếm tham chiếu).
+   - Nhận tin → `RoomSubtitleHub.publish(room, lang, payload)` để fan-out cho các WebSocket nối vào Task này. `RoomSubtitleHub` giữ vai trò fan-out cục bộ, không còn là nguồn phát.
+   - Nhận `ROOM_ENDED` → đóng mọi subscriber cục bộ của phòng với mã `4409`.
+   - **Kết nối Pub/Sub bị rớt**: reconnect có backoff, `SUBSCRIBE` lại toàn bộ phòng đang có subscriber, rồi đẩy sự kiện nội bộ `RESYNC` tới mọi subscriber cục bộ → mỗi WebSocket tự lấy bù từ log theo `last_sent_final_seq` của nó (mục 2.4.5).
+5. **State trong RAM của mỗi subscriber** (chấp nhận được vì gắn với chính kết nối đó; mất kết nối thì client đã có cursor riêng): `lang`, hàng đợi, `last_sent_final_seq`.
+6. **Listener chậm**: khi hàng đợi đầy, bỏ các `Partial` đang chờ trước; nếu vẫn đầy vì `Final` → đóng WebSocket với mã `1013 Try Again Later`. Client reconnect ngay và lấy bù, các Listener khác không bị ảnh hưởng.
+
+#### 2.4.5. Bắt tay `/subscribe` không hở khoảng trống (gap-free handshake)
+1. Xác thực và kiểm tra phòng/ngôn ngữ như hiện tại.
+2. **Đăng ký vào hub trước** (`hub.subscribe(room, lang)` → relay `SUBSCRIBE`), để mọi tin realtime phát ra trong lúc lấy bù đều được giữ lại trong hàng đợi.
+3. **Lấy bù** nếu có `afterSeq`: đọc `transcript_log` với `seqStart > afterSeq`, tối đa `500` câu, gửi từng câu dưới dạng `SUBTITLE_SEGMENT` kèm `"replay": true` theo ngôn ngữ đang chọn, cập nhật `last_sent_final_seq`. Nếu còn nhiều hơn → gửi `CATCHUP_TRUNCATED` với `nextAfterSeq`; client tải phần còn lại qua REST `GET /transcripts`.
+4. Gửi `SUBSCRIBED` kèm `lastSeq` (= `last_sent_final_seq`) và `catchUpCount`.
+5. Xả hàng đợi rồi vào vòng lặp realtime; **bỏ qua** các câu `Final` có `seqStart <= last_sent_final_seq` (đã gửi khi lấy bù).
+- Vào phòng lần đầu (không có `afterSeq`): bỏ qua bước 3. Client mở WebSocket trước, giữ các tin đến, rồi hydrate lịch sử qua REST (`FR-402`) và gộp theo `segmentId`.
+- `SWITCH_LANG`: không replay qua WebSocket; client hydrate lại lịch sử ngôn ngữ mới qua REST.
+
+#### 2.4.6. Hành vi Client (`apps/web/src/lib/subtitle-subscriber.ts` + trang Listener/Host)
+- **Cursor**: `lastFinalSeq` = `seqStart` lớn nhất trong các câu `Final` đã nhận (realtime, replay hoặc REST). Gửi `afterSeq=lastFinalSeq` ở mọi lần reconnect.
+- **Reconnect không giới hạn số lần**: `delay = random(0, min(10s, 300ms × 2^n))` (full jitter), reset khi nhận `SUBSCRIBED`. Thử lại **ngay** khi trình duyệt phát `online` hoặc tab chuyển về `visible`.
+- **Mã đóng không retry**: `4403` (không có quyền), `4404` (không có phòng), `4409` (phòng đã `ENDED` → tải bản chốt qua REST/S3). `4401` → làm mới token một lần rồi nối lại; vẫn lỗi thì báo "phiên đã hết hạn, vui lòng tham gia lại". `1013` và mọi mã khác → retry.
+- **Heartbeat**: `PING` mỗi `20s`; không nhận được frame nào trong `45s` → chủ động đóng và reconnect (phát hiện kết nối treo nửa vời, đồng thời giữ kết nối sống dưới idle timeout `60s` của ALB).
+- **UI**: không xoá phụ đề đã có khi reconnect; hiện trạng thái "Đang kết nối lại…" trong lúc mất kết nối; gộp câu theo `segmentId`.
+
+#### 2.4.7. Ma trận sự cố & kết quả dữ liệu
+
+| Sự cố | Điều xảy ra | Kết quả |
+| :--- | :--- | :--- |
+| Listener mất mạng vài giây đến vài phút | Reconnect có jitter, gửi `afterSeq` | Lấy bù đủ câu `Final` (trong TTL log, phòng chưa `ENDED`) |
+| Task đang phục vụ Listener chết hoặc deploy | WS đóng `1006`/`1001` → ALB đưa sang Task khác | Lấy bù đủ, không cần sticky session |
+| Task đang chạy ingest của Host chết | Host failover (mục 2.1); Listener ở Task khác giữ nguyên WS | Không mất câu nhờ thứ tự `MULTI` trước, publish sau |
+| Kết nối Pub/Sub của một Task bị rớt | Relay subscribe lại + `RESYNC` cục bộ | Server tự lấy bù cho từng Listener |
+| Listener quá chậm | Đóng `1013` | Listener đó reconnect + lấy bù; người khác không bị ảnh hưởng |
+| Phòng `ENDED` trong lúc Listener mất kết nối | Reconnect nhận `4409` | Client tải bản chốt qua REST/S3 |
+| Redis sập toàn bộ | Ngoài phạm vi giai đoạn 1 (xem giai đoạn 4) | Phụ đề dừng; ingest trả `4503` như hiện tại |
+
+#### 2.4.8. Tham số mặc định & Kiểm thử
+- **Tham số** (đặt trong `core/config.py`): giới hạn lấy bù `500` câu/lần; TTL log `12h`; `PING` `20s` / timeout `45s`; trần backoff `10s`; hàng đợi subscriber `256`.
+- **Kiểm thử bắt buộc**:
+  - Đa instance: hai cặp `RoomSubtitleHub` + `SubtitleRelay` dùng chung một `fakeredis` (có Pub/Sub); Listener ở instance B nhận câu do session ingest ở instance A publish.
+  - Reconnect kèm `afterSeq` nhận đủ, đúng thứ tự, không trùng các câu đã lỡ; trường hợp `CATCHUP_TRUNCATED`.
+  - Giả lập lỗi giữa bước dịch và `MULTI` → seq không bị commit; giữa `MULTI` và publish → câu vẫn lấy bù được.
+  - Hàng đợi đầy → `Partial` bị bỏ trước, `Final` đầy → đóng `1013`.
+  - Relay rớt kết nối Pub/Sub → subscribe lại + `RESYNC` lấy bù.
+  - FE: backoff không giới hạn có jitter, các mã không retry, heartbeat timeout, giữ lịch sử khi reconnect, gộp theo `segmentId`.
+
 ---
 
 ## 3. Thiết kế Giao thức & Cấu trúc Dữ liệu (Data Structures & Schemas)
@@ -144,6 +231,8 @@ Speaker Client gửi các frame âm thanh mỗi `100ms` (PCM 16kHz, 16-bit, Mono
 | `room:{roomId}:meta` | `HASH` | 12h | Lưu thông tin nhanh của phòng: `hostId`, `mode`, `sourceLang`, `targetLangs` (JSON), `status`, `activeWorkerId`. |
 | `room:{roomId}:audio_buffer` | `STREAM` | 60s | Lưu cuốn chiếu tối đa `100` entries gần nhất (`MAXLEN ~ 100`, tương ứng 10 giây âm thanh) gồm `seq_id`, `timestamp`, `pcm_bytes` để phục vụ Hot-Failover. |
 | `room:{roomId}:checkpoint` | `HASH` | 12h | Lưu `last_received_seq` và `last_committed_seq` (mốc frame của câu `Final` gần nhất đã dịch xong). |
+| `room:{roomId}:transcript_log` | `ZSET` | 12h | Log bền các câu `Final` của phòng đang hoạt động (`score = seqStart`, member = JSON câu gốc + mọi bản dịch). Nguồn lấy bù cho Listener reconnect / vào muộn / F5 (mục 2.4). Gia hạn TTL ở mỗi lần ghi và mỗi lần chuyển trạng thái phòng. Thay thế List `room:{roomId}:live_transcripts` (giữ fallback đọc trong 1 release). |
+| `room:{roomId}:subtitles` | Pub/Sub channel | — | Bus realtime at-most-once phát `SUBTITLE_SEGMENT` / `ROOM_ENDED` tới mọi ECS Task có Listener của phòng (mục 2.4). |
 | `room:{roomId}:tts_count` | `HASH` | 12h | Lưu số người nghe đang bật loa theo từng ngôn ngữ (ví dụ: `{"en-US": 42, "ja-JP": 15, "ko-KR": 0}`). Worker đọc key này trước khi gọi Polly. |
 | `host:{hostId}:entitlements` | `STRING` (JSON) | 15m | Cache `planCode` và object `entitlements` của gói Subscription hiện tại phục vụ `EntitlementGuard` (`< 1ms`), tự invalidate khi nâng/hạ gói. |
 | `wallet:{hostId}:credits` | `HASH` | 24h | Số dư Credit 3 ngăn thời gian thực (`promo`, `plan`, `topup`, `total`), trừ realtime mỗi 1 giây theo Per-Second Metering và flush ACID xuống PostgreSQL. |
