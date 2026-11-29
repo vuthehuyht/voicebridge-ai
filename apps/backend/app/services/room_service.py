@@ -83,6 +83,7 @@ from app.schemas.responses.room import (
     RoomResponse,
 )
 from app.services.entitlement_guard import EntitlementGuard
+from app.services.live_transcript_store import LiveTranscriptStore
 
 logger = logging.getLogger(__name__)
 
@@ -833,6 +834,8 @@ class RoomService:
                 },
             )
 
+        await self._refresh_live_transcript_ttl(room.id)
+
         active_count = (
             0 if room.status in ENDED_STATUSES else await self._prune_and_count_listeners(room.id)
         )
@@ -1202,6 +1205,17 @@ class RoomService:
             total_since_start = max(0, int(now.timestamp() - fallback_start.timestamp()))
             return max(0, total_since_start - already_accumulated_sec)
         return 0
+
+    async def _refresh_live_transcript_ttl(self, room_id: str) -> None:
+        # The transcript is deliberately excluded from _cleanup_room_redis on END_ROOM: it is
+        # the only copy of the meeting until the S3 export (FR-406) has run.
+        if self.redis is None:
+            return
+        store = LiveTranscriptStore(
+            redis_client=self.redis,
+            ttl_seconds=get_settings().audio_ingest.transcript_ttl_seconds,
+        )
+        await store.refresh_ttl(room_id)
 
     async def _cleanup_room_redis(self, room_id: str) -> None:
         if self.redis is None:

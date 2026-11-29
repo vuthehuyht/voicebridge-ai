@@ -385,3 +385,37 @@ async def test_room_service_guest_join_presence_pruning_and_hot_config(
         )
 
     await redis.aclose()
+
+
+async def test_room_state_transitions_keep_live_transcript_alive(db_session: AsyncSession) -> None:
+    # A long PAUSE or the gap before the S3 export must not let the only copy of the
+    # transcript expire, so every transition (incl. END_ROOM) refreshes it to 12h.
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    service = RoomService(
+        room_repo=RoomRepository(db_session),
+        wallet_repo=WalletRepository(db_session),
+        entitlement_guard=EntitlementGuard(
+            plan_repo=PlanRepository(db_session), redis_client=redis
+        ),
+        redis_client=redis,
+        appsync_client=MockAppSyncClient(),
+    )
+    host = await _seed_host(
+        db_session, host_id="host-ttl", plan_code="PRO", credits=Decimal("500.00")
+    )
+    room = await service.create_room(
+        host,
+        CreateRoomRequest(
+            title="TTL Room", mode="1_ON_1", sourceLang="vi-VN", targetLangs=["en-US"]
+        ),
+    )
+    key = f"room:{room.room_id}:live_transcripts"
+    await redis.rpush(key, json.dumps({"segmentId": "seg-1", "seqStart": 1}))
+
+    for action in ("START", "PAUSE", "RESUME", "END_ROOM"):
+        await redis.expire(key, 30)
+        await service.transition_state(host, room.room_id, RoomStateActionRequest(action=action))
+        assert await redis.ttl(key) > 43000, action
+
+    assert await redis.llen(key) == 1
+    await redis.aclose()

@@ -4,8 +4,13 @@ from __future__ import annotations
 
 import fakeredis.aioredis
 import pytest
+from redis.exceptions import RedisError
 
-from app.services.live_transcript_store import LiveTranscriptRecord, LiveTranscriptStore
+from app.services.live_transcript_store import (
+    DEFAULT_LIVE_TRANSCRIPT_TTL_SECONDS,
+    LiveTranscriptRecord,
+    LiveTranscriptStore,
+)
 
 
 @pytest.mark.asyncio
@@ -49,3 +54,54 @@ async def test_live_transcript_store_appends_and_filters_by_seq_and_lang() -> No
     assert after_1_ja[0]["translatedText"] is None
 
     await redis.aclose()
+
+
+@pytest.mark.asyncio
+async def test_live_transcript_store_defaults_to_twelve_hour_ttl() -> None:
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    store = LiveTranscriptStore(redis_client=redis)
+
+    await store.append_final_segment(
+        "rm_ttl",
+        LiveTranscriptRecord(
+            segment_id="seg-1",
+            seq_start=1,
+            seq_end=2,
+            source_lang="vi-VN",
+            source_text="Xin chào",
+            translations={},
+            ts=1000,
+        ),
+    )
+
+    assert DEFAULT_LIVE_TRANSCRIPT_TTL_SECONDS == 12 * 3600
+    ttl = await redis.ttl("room:rm_ttl:live_transcripts")
+    assert DEFAULT_LIVE_TRANSCRIPT_TTL_SECONDS - 5 <= ttl <= DEFAULT_LIVE_TRANSCRIPT_TTL_SECONDS
+    await redis.aclose()
+
+
+@pytest.mark.asyncio
+async def test_live_transcript_store_refresh_ttl_extends_existing_key_only() -> None:
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    store = LiveTranscriptStore(redis_client=redis, ttl_seconds=7200)
+    await redis.rpush("room:rm_paused:live_transcripts", "{}")
+    await redis.expire("room:rm_paused:live_transcripts", 30)
+
+    await store.refresh_ttl("rm_paused")
+    await store.refresh_ttl("rm_missing")
+
+    assert await redis.ttl("room:rm_paused:live_transcripts") > 7000
+    # EXPIRE on a missing key must not create an empty transcript.
+    assert await redis.exists("room:rm_missing:live_transcripts") == 0
+    await redis.aclose()
+
+
+@pytest.mark.asyncio
+async def test_live_transcript_store_refresh_ttl_swallows_redis_errors() -> None:
+    class _BrokenRedis:
+        async def expire(self, *_args: object, **_kwargs: object) -> bool:
+            raise RedisError("connection reset")
+
+    store = LiveTranscriptStore(redis_client=_BrokenRedis())  # type: ignore[arg-type]
+
+    await store.refresh_ttl("rm_1")

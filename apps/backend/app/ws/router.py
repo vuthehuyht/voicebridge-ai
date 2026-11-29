@@ -201,7 +201,7 @@ async def websocket_audio_ingest(
         translate_client=get_translate_client(),
         live_transcript_store=LiveTranscriptStore(
             redis_client=redis_client,
-            ttl_seconds=settings.state_ttl_seconds,
+            ttl_seconds=settings.transcript_ttl_seconds,
         ),
         appsync_client=get_appsync_client(),
         subtitle_hub=get_subtitle_hub(),

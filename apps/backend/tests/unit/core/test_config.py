@@ -55,6 +55,7 @@ def test_nested_domain_properties() -> None:
     assert settings.audio_ingest.ack_interval_ms == 500
     assert settings.audio_ingest.silence_auto_pause_seconds == 900
     assert settings.audio_ingest.max_frame_bytes == 16384
+    assert settings.audio_ingest.transcript_ttl_seconds == 43200
 
 
 def test_custom_environment_variable_override() -> None:
