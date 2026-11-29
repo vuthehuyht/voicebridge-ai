@@ -11,9 +11,9 @@ DO NOT read all specification files at once. Read ONLY the document relevant to 
 | Feature Epics & Sub-Epics Breakdown (`EPIC-01` .. `EPIC-09`, `EP01-S1` .. `EP09-S6`) & Current Status | [epics-and-sub-epics.md](file:///D:/code/ws-translation-realtime/docs/tasks/epics-and-sub-epics.md) |
 | Implementation Roadmap, 10 Execution Phases & Granular Task Breakdown (`TASK-AUTH-01` .. `TASK-UI-13`) | [implementation-tasks-roadmap.md](file:///D:/code/ws-translation-realtime/docs/tasks/implementation-tasks-roadmap.md) |
 | 4 Fixed Plans, 3-Bucket Credit Wallet (`1 USD = 100 Cr`), Per-Second Billing, Entitlements, Stripe/VietQR, Host/Listener permissions | [01-business-requirements-and-billing.md](file:///D:/code/ws-translation-realtime/docs/specs/01-business-requirements-and-billing.md) |
-| Detailed business logic & Acceptance Criteria for all 47 features (`FR-101` .. `FR-609`, incl. Admin Portal) | [02-functional-specifications.md](file:///D:/code/ws-translation-realtime/docs/specs/02-functional-specifications.md) |
+| Detailed business logic & Acceptance Criteria for all 48 features (`FR-101` .. `FR-609`, incl. Admin Portal & `FR-409` transcript share links) | [02-functional-specifications.md](file:///D:/code/ws-translation-realtime/docs/specs/02-functional-specifications.md) |
 | AWS Single-AZ architecture, Redis keys, 10 PostgreSQL tables, Failover/Handover, Terraform & GitHub Actions CI/CD | [03-system-architecture-and-techstack.md](file:///D:/code/ws-translation-realtime/docs/specs/03-system-architecture-and-techstack.md) |
-| Monorepo structure, REST API (`/api/v1/*`), WebSocket JSON payloads, S3 schemas (`master.json`, `summary.json`), 6 UI screens | [04-api-websocket-and-ui-specs.md](file:///D:/code/ws-translation-realtime/docs/specs/04-api-websocket-and-ui-specs.md) |
+| Monorepo structure, REST API (`/api/v1/*`), WebSocket JSON payloads, S3 schemas (`master.json`, `summary.json`), 7 UI screens | [04-api-websocket-and-ui-specs.md](file:///D:/code/ws-translation-realtime/docs/specs/04-api-websocket-and-ui-specs.md) |
 
 ---
 
@@ -37,7 +37,7 @@ ws-translation-realtime/
 ├── .github/workflows/deploy.yml      # CD: label-gated (deploy:dev / deploy:prod) -> backend ECR/ECS + frontend Amplify
 ├── apps/
 │   ├── web/                          # Next.js 15 (hosted on AWS Amplify Hosting)
-│   │   ├── src/app/                  # UI Screens SCR-01..SCR-06
+│   │   ├── src/app/                  # UI Screens SCR-01..SCR-07
 │   │   ├── src/worklets/             # AudioWorklet PCM 16kHz + Local Ring Buffer (5s) + VAD
 │   │   └── src/lib/                  # API Client, AppSync Subscriber, Adaptive Audio Queue
 │   └── backend/                      # FastAPI + asyncio/uvloop Docker (Port 8000)
@@ -89,7 +89,7 @@ ws-translation-realtime/
   - Enforce feature gates via `EntitlementGuard` backed by `plans.entitlements` (Redis-cached).
   - Payment webhooks MUST verify `HMAC-SHA256` signatures and enforce PostgreSQL `payment_transactions.transaction_id` unique constraint to prevent double-crediting.
   - Exclude any audio frames or characters from billing metrics if an AWS AI service returns a `5xx` error.
-- **On-Demand AI Summary (`FR-407`)**: Only the Host can trigger `POST /api/v1/transcripts/{roomId}/summary`. Check `summary_status == "READY"` on PostgreSQL first; return cached `summary_s3_key` for free (`$0`) if present. Otherwise, invoke Bedrock once, save to S3 (90-day retention), update `room_transcripts`, and deduct the Host's wallet once.
+- **On-Demand AI Summary (`FR-407`)**: Only the Host can trigger `POST /api/v1/rooms/{roomId}/summary`; share-link viewers (`FR-409`) can only read a cached summary and never trigger Bedrock. Check `summary_status == "READY"` on PostgreSQL first; return cached `summary_s3_key` for free (`$0`) if present. Otherwise, invoke Bedrock once, save to S3 (90-day retention), update `room_transcripts`, and deduct the Host's wallet once.
 
 ### 4.4. Local Development & Offline Testing Strategy
 - Wrap all external AWS AI/Event services (`Transcribe`, `Translate`, `Polly`, `Bedrock`, `AppSync`) in `app/integrations/`.

@@ -2,7 +2,7 @@
 
 - **Mã tài liệu**: `DOC-04-API-UI`
 - **Phiên bản**: `2.2` (Bổ sung bộ REST API `/api/v1/admin/*` & 6 màn hình System Admin Portal `SCR-ADM-01..06`)
-- **Ngày cập nhật**: 2026-11-19
+- **Ngày cập nhật**: 2026-11-29
 - **Stack Kỹ thuật**:
   - **Frontend**: `Next.js 15 (App Router, TypeScript, TailwindCSS)`
   - **Backend**: `Python 3.12+ (FastAPI + asyncio/uvloop + Pydantic v2 + SQLAlchemy 2.0 Async)`
@@ -111,7 +111,19 @@ Toàn bộ các endpoint của Host yêu cầu Header `Authorization: Bearer <Co
 | `GET` | `/api/v1/rooms/{roomId}/transcripts/export` | Host / Listener* | `TODO` | **Tải file biên bản dịch** (`FR-406`). *(Listener chỉ tải được nếu `allowListenerDownload == true`)*.<br>- **Query**: `?format=srt\|vtt\|txt\|md\|csv&lang=ja-JP`<br>- **Response (`200`)**: `{"downloadUrl": "https://s3.../presigned-url...", "expiresInSec": 3600}` |
 | `POST` | `/api/v1/rooms/{roomId}/summary` | **Chỉ Host** | `TODO` | **Kích hoạt AI Tóm tắt Nội dung** qua Amazon Bedrock (`FR-407`).<br>- Nếu đã có (`summaryStatus == READY`): Trả về ngay bản tóm tắt, không trừ tiền.<br>- Nếu chưa có: Gọi Bedrock sinh tóm tắt đa ngôn ngữ, lưu S3 `summary.json`, trừ phí 1 lần vào ví Host.<br>- **Response (`200`)**: Xem cấu trúc JSON ở **Mục 3.4**. |
 | `GET` | `/api/v1/rooms/{roomId}/summary` | Host / Listener* | `TODO` | **Xem bản Tóm tắt AI đã tạo** (`?lang=vi-VN`). Trả về `404` nếu Host chưa từng bấm tạo tóm tắt cho phòng này. |
-| `DELETE` | `/api/v1/rooms/{roomId}/transcripts` | **Chỉ Host** | `TODO` | **Xóa biên bản dịch & AI Summary trên S3** (`FR-107`, GDPR/PDPA) theo yêu cầu quyền riêng tư của Host. |
+| `DELETE` | `/api/v1/rooms/{roomId}/transcripts` | **Chỉ Host** | `TODO` | **Xóa biên bản dịch & AI Summary trên S3** (`FR-107`, GDPR/PDPA) theo yêu cầu quyền riêng tư của Host; đặt `exportStatus = DELETED` và thu hồi mọi link chia sẻ của phòng. |
+| `POST` | `/api/v1/rooms/{roomId}/share-links` | **Chỉ Host** | `TODO` | **Tạo link chia sẻ xem lại biên bản** (`FR-409`). Chỉ khi phòng `ENDED` (`409 ROOM_NOT_ENDED`).<br>- **Body**: `{"expiresInDays": 7, "includeSummary": true, "allowDownload": false}` (`expiresInDays` ∈ `1 \| 7 \| 30 \| null`; `null` = tới khi biên bản hết hạn; luôn bị giới hạn bởi `room_transcripts.expires_at`).<br>- **Response (`201`)**: `{"id": "...", "url": "https://<domain>/s/<token>", "tokenHint": "a1B2", "includeSummary": true, "allowDownload": false, "expiresAt": "...", "createdAt": "..."}` — `url` chỉ trả **một lần**.<br>- **Lỗi**: `403 UPGRADE_REQUIRED` (`allowDownload` khi gói < `BUSINESS`), `409 SHARE_LINK_LIMIT_REACHED` (đã có `10` link còn hiệu lực). |
+| `GET` | `/api/v1/rooms/{roomId}/share-links` | **Chỉ Host** | `TODO` | **Danh sách link chia sẻ** của phòng (không bao giờ trả token): `[{"id", "tokenHint", "includeSummary", "allowDownload", "expiresAt", "revokedAt", "accessCount", "lastAccessedAt", "createdAt"}]`. |
+| `DELETE` | `/api/v1/rooms/{roomId}/share-links/{linkId}` | **Chỉ Host** | `TODO` | **Thu hồi link chia sẻ** (đặt `revoked_at`, `204`). Có hiệu lực ngay ở request kế tiếp. |
+
+**Endpoint công khai qua link chia sẻ** (`FR-409`, không cần đăng nhập; token nằm trong path, không ghi vào log ứng dụng; giới hạn `60 request/phút/IP`). Token sai, đã thu hồi hoặc hết hạn đều trả `404 SHARE_LINK_NOT_FOUND`; mỗi request hợp lệ cập nhật `accessCount` / `lastAccessedAt` (best-effort).
+
+| Method | Endpoint | Mô tả & Payload chính |
+| :---: | :--- | :--- |
+| `GET` | `/api/v1/shared/{token}` | Metadata để dựng trang `SCR-07`: `{"roomTitle", "sourceLang", "targetLangs", "startedAt", "endedAt", "totalDurationSec", "exportStatus", "summaryAvailable", "includeSummary", "allowDownload", "exportFormats", "linkExpiresAt"}` (`exportFormats` = định dạng được tải theo gói Host, rỗng nếu `allowDownload = false`). |
+| `GET` | `/api/v1/shared/{token}/transcripts` | Biên bản theo ngôn ngữ, cùng query và response với `GET /rooms/{roomId}/transcripts` (`?lang=&afterSeq=&limit=`). |
+| `GET` | `/api/v1/shared/{token}/summary` | Tóm tắt AI (`?lang=`), cùng cấu trúc mục 3.4. `404` nếu link không bật `includeSummary` hoặc Host chưa tạo tóm tắt. Không bao giờ kích hoạt Bedrock, không phát sinh Credit. |
+| `GET` | `/api/v1/shared/{token}/export` | Tải file (`?format=&lang=`), trả S3 Pre-signed URL như `GET /rooms/{roomId}/transcripts/export`. `403` nếu link không bật `allowDownload` hoặc định dạng nằm ngoài `exportFormats` của gói Host. |
 
 ### 2.4. Phân hệ Gói Dịch vụ, Ví Credit 3 Ngăn, Nạp tiền & Lịch sử (`Plans, Subscriptions, Wallets & Billing`)
 
@@ -262,7 +274,7 @@ Tất cả các endpoint ghi/sửa/xóa dưới đây bắt buộc gửi trườ
 > **Lưu ý**: Khi `isFinal == false` (câu đang nói dở), `ttsAudioUrl` luôn là `null`. Khi `isFinal == true` và ngôn ngữ đó có người bật loa (`tts_count > 0`), `ttsAudioUrl` sẽ chứa đường dẫn CloudFront CDN để Client đưa vào hàng đợi phát âm thanh thích ứng (`FR-405`).
 
 ### 3.3. Cấu trúc JSON Lưu trữ Bản dịch Chuẩn trên S3 (`master.json`)
-Được tạo bởi `export_worker.py` ngay khi phòng kết thúc (`END_ROOM`):
+Được tạo bởi `workers/transcript_export_worker.py` sau khi phòng kết thúc (`END_ROOM` ghi outbox `room_transcripts.export_status = PENDING`, xem `03` mục 2.5):
 
 ```json
 {
@@ -292,7 +304,7 @@ Tất cả các endpoint ghi/sửa/xóa dưới đây bắt buộc gửi trườ
 ```
 
 ### 3.4. Cấu trúc JSON Bản Tóm tắt AI trên S3 (`summary.json` — `FR-407`)
-Được tạo bởi `ai_summary.py` (gọi **Amazon Bedrock**) khi Host bấm nút *"Tóm tắt nội dung bằng AI"*:
+Được tạo bởi `services/ai_summary_service.py` (gọi **Amazon Bedrock** qua `integrations/bedrock.py`) khi Host bấm nút *"Tóm tắt nội dung bằng AI"*:
 
 ```json
 {
@@ -333,7 +345,7 @@ Tất cả các endpoint ghi/sửa/xóa dưới đây bắt buộc gửi trườ
 
 ## 4. Danh mục Màn hình Giao diện (`Next.js App Router UI/UX Screens`)
 
-Hệ thống Web App (`apps/web`) bao gồm **6 màn hình chính** được thiết kế tối ưu cho cả Desktop và Mobile:
+Hệ thống Web App (`apps/web`) bao gồm **7 màn hình chính** được thiết kế tối ưu cho cả Desktop và Mobile:
 
 | Mã MH | Đường dẫn (`Route`) | Đối tượng | Trạng thái | Các thành phần giao diện cốt lõi (UI Components) |
 | :--- | :--- | :---: | :---: | :--- |
@@ -341,8 +353,9 @@ Hệ thống Web App (`apps/web`) bao gồm **6 màn hình chính** được thi
 | **SCR-02** | `/dashboard` | Host | `DONE` | - Đã nối dữ liệu thật (`GET /users/me`, `GET /credit-packs`, `GET/POST /rooms`), hiển thị ví 3 ngăn (`WalletCard`), tạo phòng kèm passcode (`PRO+`) & tự mở `RoomShareQrModal`. |
 | **SCR-03** | `/dashboard/rooms/[roomId]` | Host / Speaker | `IN_PROGRESS` *(Room Control, Config Lock, Dual Audio Input Mic/Tab, Streaming STT + Parallel N-Language MT -> Source/Target Panes, AppSync Fan-out & Multi-Provider TTS Done; chờ Billing Tick ở EPIC-07)* | **Màn hình Điều khiển & Phát biểu Trực tiếp**:<br>- **Đã có (`EP04-S2..S4`, `EP05-S1..S3`, `EP06-S1..S4`)**: Top Bar gọn (trạng thái, sĩ số, thời lượng, burn rate, `HostMicPanel` toolbar hỗ trợ chọn nguồn **Micro** (`getUserMedia`) hoặc **Tab trình duyệt** (`getDisplayMedia`), Mic Check local `0 Cr` ở `IDLE`, `WS /ws/v1/rooms/{roomId}/ingest`, Ring Buffer 5s, ACK 500ms, Silence Auto-Pause 15p), Streaming STT (`integrations/transcribe.py`) đẩy `SOURCE_TRANSCRIPT` vào ô **Source** + Parallel N-Language MT (`integrations/translate.py` + `PartialTranslationDebouncer` 300ms/3 từ) đẩy `SUBTITLE_SEGMENT` realtime vào ô **Target** kèm `ttsAudioUrl` thật (Polly/Azure Speech qua `RealtimeTtsPipeline`, chỉ tổng hợp khi `tts_count > 0`) fan-out qua AppSync Events, cấu hình ngôn ngữ đích & quyền tải biên bản chỉ sửa được ở `IDLE` (khóa kèm badge `Đã khóa sau khi bắt đầu` sau `START`), khung `LiveTranscriptFeed` chia đôi **50/50 split-screen (`Source` trái \| `Target` phải)**, Modal Chia sẻ QR.<br>- **Còn lại (`EPIC-07`, `EP04-S5`)**: Đồng hồ Credit từng giây (`BILLING_TICK`) & Co-Host Speakers (`BUSINESS+`). |
 | **SCR-04** | `/r/[roomCode]` | Listener (Mobile / Web) | `IN_PROGRESS` *(Guest Join, Consent, Presence, Live Subtitles Fan-out, Instant Lang Switch, History Sync & Multi-Provider TTS Audio Queue Done; còn Co-Host/White-label ở `EP04-S5`)* | **Màn hình Người nghe (Không cần đăng nhập)**:<br>- **Đã có (`EP04-S3`, `EP06-S3..S4`)**: Form join, banner AI Consent 1 dòng (`FR-107`), Ephemeral JWT 4h, bật/tắt TTS demand (tự tắt khi đổi sang ngôn ngữ không hỗ trợ TTS) & heartbeat 15s, `SubtitleSubscriber` (`WS /ws/v1/rooms/{roomId}/subscribe`) nhận phụ đề realtime + đổi ngôn ngữ tức thời (`SWITCH_LANG`) + đồng bộ lịch sử `GET /rooms/{id}/transcripts` khi vào muộn/F5, giao diện full-viewport với `LiveTranscriptFeed` chia đôi **50/50 split-screen (`Source` trái \| `Target` phải)** và nút chuyển `Song ngữ` / `Chỉ bản dịch`, `AdaptiveAudioQueue` phát `ttsAudioUrl` tuần tự (tăng tốc `1.2x` khi hàng đợi dồn, `FR-405`).<br>- **Còn lại (`EP04-S5`)**: Branding/White-label. |
-| **SCR-05** | `/dashboard/rooms/[roomId]/history` | Host & Listener* | `TODO` | **Màn hình Chi tiết Lịch sử Dịch, Tải xuống, AI Summary & Analytics**:<br>- **Tab 1 — Nội dung Bản dịch (Full Transcript)**: Xem lại theo từng câu, tìm kiếm, đổi ngôn ngữ, nút tải theo `exportFormats` của gói, và nút **Xóa biên bản** (`FR-107`, chỉ Host).<br>- **Tab 2 — Tóm tắt Nội dung AI (AI Meeting Summary)**: Nút **"✨ Tóm tắt AI"** (`15 Cr` Pro / `25 Cr` Business+, xem lại `0 Cr`); hiển thị Overview, Key Takeaways `[mm:ss]` nhảy tới câu tương ứng, Action Items.<br>- **Tab 3 — Phân tích & Chi phí Phiên (Chỉ Host)**: Biểu đồ phân bố ngôn ngữ, đỉnh người nghe (`Session Analytics` + xuất CSV/PDF theo gói) và bóc tách Credit tiêu thụ theo từng giây. |
+| **SCR-05** | `/dashboard/rooms/[roomId]/history` | Host | `TODO` | **Màn hình Chi tiết Lịch sử Dịch, Tải xuống, AI Summary & Analytics**:<br>- **Tab 1 — Nội dung Bản dịch (Full Transcript)**: Xem lại theo từng câu, tìm kiếm, đổi ngôn ngữ, nút tải theo `exportFormats` của gói, nút **Xóa biên bản** (`FR-107`) và nút **Chia sẻ** mở hộp thoại tạo link (hạn dùng, kèm Tóm tắt AI, cho tải file) + danh sách link đã tạo (lượt mở, lần mở gần nhất, nút Thu hồi) (`FR-409`).<br>- **Tab 2 — Tóm tắt Nội dung AI (AI Meeting Summary)**: Nút **"✨ Tóm tắt AI"** (`15 Cr` Pro / `25 Cr` Business+, xem lại `0 Cr`); hiển thị Overview, Key Takeaways `[mm:ss]` nhảy tới câu tương ứng, Action Items.<br>- **Tab 3 — Phân tích & Chi phí Phiên (Chỉ Host)**: Biểu đồ phân bố ngôn ngữ, đỉnh người nghe (`Session Analytics` + xuất CSV/PDF theo gói) và bóc tách Credit tiêu thụ theo từng giây. |
 | **SCR-06** | `/dashboard/billing` | Host | `DONE` *(Stripe Sandbox + Elements; chờ VietQR)* | Gồm **4 Tab**: (1) **Gói dịch vụ** (so sánh 4 gói `FREE`/`PRO`/`BUSINESS`/`ENTERPRISE`, Nâng cấp/Hủy gia hạn), (2) **Mua thêm Credit** (`PACK_S`/`M`/`L` kèm `+Bonus%`, Promo Code, Auto Degrade TTS, Saved Cards qua Stripe Elements & Auto Top-up), (3) **Lịch sử Nạp tiền** (`payment_transactions` + tải PDF/VAT), (4) **Lịch sử Sử dụng Credit** (`credit_ledger` + Modal đối soát từng interval & xuất CSV). |
+| **SCR-07** | `/s/[shareToken]` | Bất kỳ ai có link (không cần tài khoản) | `TODO` | **Trang Xem lại Biên bản qua Link Chia sẻ** (`FR-409`, chỉ đọc, `noindex`, `Referrer-Policy: no-referrer`):<br>- Header: tên phòng, thời gian, thời lượng, hạn dùng của link; banner quyền riêng tư.<br>- **Tab Biên bản**: xem theo từng câu, đổi ngôn ngữ, chế độ song ngữ, tìm kiếm; nút tải theo `exportFormats` khi link bật `allowDownload`.<br>- **Tab Tóm tắt AI** (chỉ hiện khi `includeSummary` và đã có tóm tắt): Overview, Key Takeaways `[mm:ss]` nhảy tới câu tương ứng, Action Items. Không có nút tạo tóm tắt.<br>- `exportStatus` chưa `READY`: vẫn hiển thị biên bản và báo "Đang hoàn tất biên bản"; link không hợp lệ → màn hình "Link không tồn tại hoặc đã hết hạn". |
 | **SCR-ADM-01** | `/admin` | System Admin | `TODO` | **Admin Executive & Ops Dashboard (`ADM-01`)**: KPI Doanh thu (Stripe/VietQR), COGS, Gross Margin % (cảnh báo `< 55%`), Credit cấp/dùng/hết hạn, phòng `ACTIVE`, người nghe online & biểu đồ độ trễ `P95`. |
 | **SCR-ADM-02** | `/admin/hosts`, `/admin/hosts/[id]` | System Admin | `TODO` | **Quản lý Host & Anti-Abuse (`ADM-02`)**: Danh sách lọc/tìm Host, Hồ sơ 360°, nút Khóa/Mở khóa, Gán gói tay B2B, Cộng/Trừ Credit theo ngăn (bắt buộc Confirm + lý do) & quản lý blocklist email rác. |
 | **SCR-ADM-03** | `/admin/plans-pricing` | System Admin | `TODO` | **Quản trị Gói, Entitlements & Bảng giá Động (`ADM-03`)**: Chỉnh 4 gói cố định + JSON `entitlements`, chỉnh 3 Top-up Packs, bảng đơn giá Credit động & tỷ giá `USD -> VND` kèm lịch sử phiên bản giá. |

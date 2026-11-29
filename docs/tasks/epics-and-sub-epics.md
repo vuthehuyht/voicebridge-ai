@@ -1,7 +1,7 @@
 # Phân rã Epic & Sub-Epic Theo Tính năng Chính (Feature Epics & Sub-Epics Breakdown)
 
 - **Mã tài liệu**: `DOC-06-EPICS`
-- **Phiên bản**: `1.5` (Đồng bộ tiến độ EPIC-03 Plans/3-Bucket Wallet/Stripe/Auto Top-up/History/PDF & Spec Alignment — 9 Epics / 41 Sub-Epics)
+- **Phiên bản**: `1.5` (Đồng bộ tiến độ EPIC-03 Plans/3-Bucket Wallet/Stripe/Auto Top-up/History/PDF & Spec Alignment — 9 Epics / 42 Sub-Epics)
 - **Ngày cập nhật**: `2026-11-28`
 - **Đồng bộ theo commit mới nhất**: `260e58c` (`feat(billing): complete EPIC-03 plans, 3-bucket wallet, Stripe payments, and auto top-up (#28)`)
 - **Tài liệu liên quan**:
@@ -13,7 +13,7 @@
 
 ---
 
-## 1. Tổng quan Ma trận Epic (9 Epics — 41 Sub-Epics)
+## 1. Tổng quan Ma trận Epic (9 Epics — 42 Sub-Epics)
 
 Quy ước trạng thái & mức độ ưu tiên:
 - **Trạng thái**: `DONE` (hoàn tất code + test + merge) | `IN_PROGRESS` (hoàn thiện một phần) | `TODO` (chưa triển khai).
@@ -31,7 +31,7 @@ Quy ước trạng thái & mức độ ưu tiên:
 | **EPIC-05** | Thu âm Client & Tầng Ingest WebSocket Nhị phân | 3 | `MOD-03` (`FR-301`..`FR-302`), `SCR-03` | `DONE` (3/3 Done) |
 | **EPIC-06** | Pipeline AI Dịch thuật Realtime & Trải nghiệm Người nghe | 5 | `MOD-03` (`FR-303`..`FR-306`), `MOD-04` (`FR-401`..`FR-405`), `SCR-03`, `SCR-04` | `IN_PROGRESS` (4/5 Done; còn hoàn thiện Host Studio `BILLING_TICK` ở `EP06-S5`) |
 | **EPIC-07** | Động cơ Tính cước Theo Từng Giây & Kiểm soát Cạn Credit | 3 | `MOD-05` (`FR-504`..`FR-507`) | `TODO` |
-| **EPIC-08** | Biên bản Dịch thuật, AI Tóm tắt & Session Analytics | 4 | `MOD-04` (`FR-402`, `FR-406`..`FR-408`), `SCR-05` | `TODO` |
+| **EPIC-08** | Biên bản Dịch thuật, AI Tóm tắt, Chia sẻ & Session Analytics | 5 | `MOD-04` (`FR-402`, `FR-406`..`FR-409`), `SCR-05`, `SCR-07` | `TODO` |
 | **EPIC-09** | Độ sẵn sàng cao, Failover 0ms, Giám sát & Cổng Quản trị Admin (`ADM-01..06`) | 6 | `MOD-06` (`FR-601`..`FR-609`), `SCR-ADM-01..06` | `TODO` |
 
 ---
@@ -173,15 +173,16 @@ flowchart TD
 
 ### EPIC-08: Biên bản Dịch thuật, AI Tóm tắt & Session Analytics (Transcripts Export, Bedrock Summary & Analytics)
 
-- **Mục tiêu**: Đồng bộ lịch sử khi F5/vào muộn, tự động đóng gói biên bản đa định dạng lên S3 theo retention từng gói (`7/30/90/365 ngày` + 14 ngày ân hạn khi hạ gói), quyền xóa biên bản GDPR, tạo tóm tắt AI đa ngôn ngữ qua Bedrock (`0 Cr` cache) và thống kê phân tích phiên.
-- **Tham chiếu**: `MOD-04` (`FR-402`, `FR-406`..`FR-408`), `FR-107`, `SCR-05`.
+- **Mục tiêu**: Đồng bộ lịch sử khi F5/vào muộn, tự động đóng gói biên bản đa định dạng lên S3 theo retention từng gói (`7/30/90/365 ngày` + 14 ngày ân hạn khi hạ gói), quyền xóa biên bản GDPR, link chia sẻ xem lại biên bản sau phiên cho người không có tài khoản, tạo tóm tắt AI đa ngôn ngữ qua Bedrock (`0 Cr` cache) và thống kê phân tích phiên.
+- **Tham chiếu**: `MOD-04` (`FR-402`, `FR-406`..`FR-409`), `FR-107`, `SCR-05`, `SCR-07`.
 
 | Mã Sub-Epic | Tên Sub-Epic | Ưu tiên | Scope & Deliverables chính | Tasks liên quan | Trạng thái |
 | :--- | :--- | :---: | :--- | :--- | :---: |
-| **EP08-S1** | Đồng bộ Lịch sử Phụ đề Trực tiếp & Sau phiên | `P0` | `GET /api/v1/rooms/{id}/transcripts?lang=&afterSeq=&limit=` đọc từ Redis `live_transcripts` (khi ACTIVE) hoặc S3 `master.json` (khi ENDED), ghép nối mượt không trùng câu. | `TASK-TRN-01` | `TODO` |
-| **EP08-S2** | S3 Transcript Compiler Worker, Export Pre-signed URL & Xóa GDPR | `P0` *(txt/srt)* / `P1` *(vtt/csv/GDPR)* | Background worker `workers/export_task.py` xuất `master.json`, `.txt`/`.md`, `.srt`, `.vtt`, `.csv` (UTF-8 BOM) lên S3 kèm `room_transcripts.expires_at` theo gói; API `GET /rooms/{id}/transcripts/export` kiểm tra `exportFormats` & `allowListenerDownload`; `DELETE /rooms/{id}/transcripts` (GDPR). | `TASK-TRN-02..06` | `TODO` |
+| **EP08-S1** | Đồng bộ Lịch sử Phụ đề Trực tiếp & Sau phiên | `P0` | `GET /api/v1/rooms/{id}/transcripts?lang=&afterSeq=&limit=` đọc từ Redis `transcript_log` (khi ACTIVE, hoặc ENDED nhưng export chưa `READY`) hoặc S3 `master.json` (khi export `READY`), ghép nối mượt không trùng câu. | `TASK-TRN-01` | `TODO` |
+| **EP08-S2** | S3 Transcript Compiler Worker, Export Pre-signed URL & Xóa GDPR | `P0` *(txt/srt)* / `P1` *(vtt/csv/GDPR)* | Outbox `room_transcripts.export_status` ghi cùng transaction `END_ROOM` + worker `workers/transcript_export_worker.py` (retry, `SKIP LOCKED`, chạy trên mọi ECS Task — `03` mục 2.5) xuất `master.json`, `.txt`/`.md`, `.srt`, `.vtt`, `.csv` (UTF-8 BOM) lên S3 kèm `room_transcripts.expires_at` theo gói; API `GET /rooms/{id}/transcripts/export` kiểm tra `exportFormats` & `allowListenerDownload`; `DELETE /rooms/{id}/transcripts` (GDPR). | `TASK-TRN-02..06` | `TODO` |
 | **EP08-S3** | On-Demand AI Meeting Summary (Amazon Bedrock) & Cache `0 Cr` | `P1` | Integration `integrations/bedrock.py`, `POST /rooms/{id}/summary` (check `aiSummaryLevel`: `PRO` `15 Cr` / `BUSINESS+` `25 Cr`, trả cache `0 Cr` nếu `READY`, ghi `credit_ledger`, gửi SES notification), `GET /rooms/{id}/summary`. | `TASK-TRN-07..10` | `TODO` |
 | **EP08-S4** | Màn hình Lịch sử Dịch, Tóm tắt AI & Session Analytics (`SCR-05`) | `P1` *(Transcript/Summary)* / `P2` *(Analytics PDF)* | Trang `/dashboard/rooms/[roomId]/history` 3 tab: Full Transcript (tìm kiếm, đổi ngôn ngữ, tải theo gói, xóa GDPR), AI Summary (nhảy mốc `[mm:ss]`), và Session Analytics & Credit Breakdown (`GET /rooms/{id}/analytics`, xuất CSV `BUSINESS+` / PDF `ENTERPRISE`). | `TASK-UI-10`, `FR-408` | `TODO` |
+| **EP08-S5** | Link Chia sẻ Xem lại Biên bản sau Phiên (`SCR-07`) | `P1` | Bảng `transcript_share_links` (migration `0006`, token chỉ lưu SHA-256), APIs Host `POST/GET /rooms/{id}/share-links` + `DELETE /rooms/{id}/share-links/{linkId}`, APIs công khai `GET /shared/{token}` + `/transcripts` + `/summary` + `/export` (`404` đồng nhất, rate limit `60/phút/IP`), thu hồi toàn bộ link khi xoá/hết hạn biên bản, hộp thoại Chia sẻ trong `SCR-05` và trang công khai `/s/[shareToken]`. | `TASK-TRN-11`, `TASK-UI-14`, `FR-409` | `TODO` |
 
 ---
 
