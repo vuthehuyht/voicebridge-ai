@@ -17,3 +17,8 @@ output "private_db_subnet_ids" {
   description = "List of private database subnet IDs for ElastiCache Subnet Group"
   value       = [aws_subnet.private_db_a.id, aws_subnet.private_db_b.id]
 }
+
+output "vpc_cidr_block" {
+  description = "CIDR block of the VPC (trusted proxy range for X-Forwarded-For)"
+  value       = aws_vpc.main.cidr_block
+}

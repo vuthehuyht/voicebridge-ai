@@ -119,3 +119,8 @@ variable "ses_sender_email" {
   type        = string
   default     = ""
 }
+
+variable "trusted_proxy_cidrs" {
+  description = "Comma-separated CIDRs allowed to set X-Forwarded-* headers (the VPC CIDR where the ALB runs)"
+  type        = string
+}

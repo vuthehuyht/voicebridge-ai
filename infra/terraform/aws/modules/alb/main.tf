@@ -41,7 +41,16 @@ resource "aws_lb_target_group" "backend" {
   }
 }
 
-# HTTP Listener on port 80 (Redirects to HTTPS:443 when ACM cert is configured, else forwards to backend)
+locals {
+  # Only these prefixes reach the backend; everything else (internet scanners probing
+  # /wp-content, /.env, /actuator, ...) is answered by the ALB without touching ECS.
+  backend_path_patterns = ["/api/*", "/ws/*"]
+  not_found_body        = jsonencode({ error = { code = "NOT_FOUND", message = "Not Found" } })
+  # Rules attach to the listener that actually serves traffic.
+  app_listener_arn = var.enable_https ? aws_lb_listener.https[0].arn : aws_lb_listener.http.arn
+}
+
+# HTTP Listener on port 80 (Redirects to HTTPS:443 when ACM cert is configured, else serves traffic)
 resource "aws_lb_listener" "http" {
   load_balancer_arn = aws_lb.main.arn
   port              = 80
@@ -62,8 +71,12 @@ resource "aws_lb_listener" "http" {
   dynamic "default_action" {
     for_each = var.enable_https ? [] : [1]
     content {
-      type             = "forward"
-      target_group_arn = aws_lb_target_group.backend.arn
+      type = "fixed-response"
+      fixed_response {
+        content_type = "application/json"
+        message_body = local.not_found_body
+        status_code  = "404"
+      }
     }
   }
 }
@@ -78,7 +91,33 @@ resource "aws_lb_listener" "https" {
   certificate_arn   = var.acm_certificate_arn
 
   default_action {
+    type = "fixed-response"
+    fixed_response {
+      content_type = "application/json"
+      message_body = local.not_found_body
+      status_code  = "404"
+    }
+  }
+}
+
+# Path allow-list: REST API and WebSocket ingest/subscribe go to the FastAPI target group.
+resource "aws_lb_listener_rule" "backend_paths" {
+  listener_arn = local.app_listener_arn
+  priority     = 10
+
+  action {
     type             = "forward"
     target_group_arn = aws_lb_target_group.backend.arn
+  }
+
+  condition {
+    path_pattern {
+      values = local.backend_path_patterns
+    }
+  }
+
+  tags = {
+    Name        = "${var.project_name}-${var.environment}-backend-paths"
+    Environment = var.environment
   }
 }

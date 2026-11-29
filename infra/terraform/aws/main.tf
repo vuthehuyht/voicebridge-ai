@@ -168,4 +168,5 @@ module "ecs" {
   app_secrets_arn      = aws_secretsmanager_secret.app.arn
   app_secret_keys      = ["JWT_SECRET_KEY"]
   frontend_base_url    = local.default_origin
+  trusted_proxy_cidrs  = module.vpc.vpc_cidr_block
 }

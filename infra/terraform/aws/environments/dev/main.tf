@@ -327,4 +327,5 @@ module "ecs" {
   app_secret_keys          = local.app_secret_keys
   backend_desired_count    = var.backend_desired_count
   ses_sender_email         = local.ses_sender_email
+  trusted_proxy_cidrs      = module.vpc.vpc_cidr_block
 }
