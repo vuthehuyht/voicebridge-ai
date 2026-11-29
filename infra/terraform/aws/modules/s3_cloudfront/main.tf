@@ -111,6 +111,7 @@ resource "aws_cloudfront_distribution" "media" {
   comment             = "CDN for ${var.project_name} TTS audio chunks"
   price_class         = "PriceClass_100"
   default_root_object = ""
+  aliases             = var.custom_domain != "" ? [var.custom_domain] : []
 
   origin {
     domain_name              = aws_s3_bucket.media.bucket_regional_domain_name
@@ -146,7 +147,10 @@ resource "aws_cloudfront_distribution" "media" {
   }
 
   viewer_certificate {
-    cloudfront_default_certificate = true
+    cloudfront_default_certificate = var.acm_certificate_arn == ""
+    acm_certificate_arn            = var.acm_certificate_arn != "" ? var.acm_certificate_arn : null
+    ssl_support_method             = var.acm_certificate_arn != "" ? "sni-only" : null
+    minimum_protocol_version       = var.acm_certificate_arn != "" ? "TLSv1.2_2021" : "TLSv1"
   }
 
   tags = {

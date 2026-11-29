@@ -57,18 +57,7 @@ resource "aws_iam_role_policy" "ecs_execution_secrets" {
   })
 }
 
-# 2. ECS Web Task Role (Minimal frontend runtime permissions)
-resource "aws_iam_role" "ecs_web_task_role" {
-  name               = "${var.project_name}-${var.environment}-ecs-web-task-role"
-  assume_role_policy = data.aws_iam_policy_document.ecs_tasks_assume.json
-
-  tags = {
-    Name        = "${var.project_name}-${var.environment}-ecs-web-task-role"
-    Environment = var.environment
-  }
-}
-
-# 3. ECS Backend Task Role (Least-privilege AWS AI pipeline permissions)
+# 2. ECS Backend Task Role (Least-privilege AWS AI pipeline permissions)
 resource "aws_iam_role" "ecs_backend_task_role" {
   name               = "${var.project_name}-${var.environment}-ecs-backend-task-role"
   assume_role_policy = data.aws_iam_policy_document.ecs_tasks_assume.json

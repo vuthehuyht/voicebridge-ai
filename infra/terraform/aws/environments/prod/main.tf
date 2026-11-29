@@ -26,6 +26,21 @@ provider "aws" {
   }
 }
 
+# CloudFront ACM certificates must be provisioned in us-east-1
+provider "aws" {
+  alias   = "us_east_1"
+  region  = "us-east-1"
+  profile = var.aws_profile != "" ? var.aws_profile : null
+
+  default_tags {
+    tags = {
+      Project     = var.project_name
+      Environment = var.environment
+      ManagedBy   = "Terraform"
+    }
+  }
+}
+
 # 1. AWS KMS Customer Managed Key for Production At-Rest Encryption
 resource "aws_kms_key" "prod" {
   description             = "KMS Key for ${var.project_name} Production database and storage encryption"
@@ -96,19 +111,45 @@ module "elasticache" {
   node_type          = "cache.t4g.small"
 }
 
-# 7. S3 Media Bucket + CloudFront CDN (OAC & Lifecycle)
-module "s3_cloudfront" {
-  source = "../../modules/s3_cloudfront"
+locals {
+  app_domain             = var.root_domain
+  api_domain             = var.root_domain != "" ? "api.${var.root_domain}" : ""
+  cdn_domain             = var.root_domain != "" ? "cdn.${var.root_domain}" : ""
+  alb_acm_arn            = var.root_domain != "" ? module.dns_acm[0].alb_certificate_arn : var.acm_certificate_arn
+  cdn_acm_arn            = var.root_domain != "" ? module.dns_acm[0].cloudfront_certificate_arn : ""
+  has_https              = var.root_domain != "" || var.acm_certificate_arn != ""
+  default_app_origin     = local.app_domain != "" ? "https://${local.app_domain}" : "https://${module.alb.alb_dns_name}"
+  effective_cors_origins = length(var.cors_origins) > 0 ? var.cors_origins : [local.default_app_origin]
+}
+
+# 7. Route 53 ACM Certificates (ap-southeast-1 for ALB, us-east-1 for CloudFront)
+module "dns_acm" {
+  count  = var.root_domain != "" ? 1 : 0
+  source = "../../modules/dns_acm"
+
+  providers = {
+    aws           = aws
+    aws.us_east_1 = aws.us_east_1
+  }
 
   project_name = var.project_name
   environment  = var.environment
+  root_domain  = var.root_domain
+  api_domain   = local.api_domain
+  cdn_domain   = local.cdn_domain
 }
 
-# 10. Amazon Cognito User Pool for Host Auth (after ALB/domain locals below)
-locals {
-  default_app_origin     = var.app_domain != "" ? "https://${var.app_domain}" : "https://${module.alb.alb_dns_name}"
-  effective_cors_origins = length(var.cors_origins) > 0 ? var.cors_origins : [local.default_app_origin]
+# 8. S3 Media Bucket + CloudFront CDN (OAC & Lifecycle)
+module "s3_cloudfront" {
+  source = "../../modules/s3_cloudfront"
+
+  project_name        = var.project_name
+  environment         = var.environment
+  custom_domain       = local.cdn_domain
+  acm_certificate_arn = local.cdn_acm_arn
 }
+
+# 9. Amazon Cognito User Pool for Host Auth (after ALB/domain locals above)
 
 module "cognito" {
   source = "../../modules/cognito"
@@ -153,6 +194,21 @@ resource "aws_secretsmanager_secret_version" "jwt_secret_key" {
   secret_string = random_password.jwt_secret.result
 }
 
+resource "aws_secretsmanager_secret" "azure_speech_key" {
+  count      = nonsensitive(var.azure_speech_key != "") ? 1 : 0
+  name       = "${var.project_name}-${var.environment}-azure-speech-key"
+  kms_key_id = aws_kms_key.prod.arn
+}
+
+resource "aws_secretsmanager_secret_version" "azure_speech_key" {
+  count         = nonsensitive(var.azure_speech_key != "") ? 1 : 0
+  secret_id     = aws_secretsmanager_secret.azure_speech_key[0].id
+  secret_string = var.azure_speech_key
+}
+
+locals {
+  azure_speech_key_secret_arn = length(aws_secretsmanager_secret.azure_speech_key) > 0 ? aws_secretsmanager_secret.azure_speech_key[0].arn : ""
+}
 # 13. IAM Execution & Backend Task Roles
 module "iam" {
   source = "../../modules/iam"
@@ -161,14 +217,14 @@ module "iam" {
   environment     = var.environment
   s3_bucket_arn   = module.s3_cloudfront.bucket_arn
   appsync_api_arn = module.appsync.api_arn
-  secret_arns = [
+  secret_arns = concat([
     aws_secretsmanager_secret.database_url.arn,
     aws_secretsmanager_secret.jwt_secret_key.arn,
-  ]
+  ], nonsensitive(var.azure_speech_key != "") ? [local.azure_speech_key_secret_arn] : [])
   kms_key_arn = aws_kms_key.prod.arn
 }
 
-# 14. Application Load Balancer
+# 14. Application Load Balancer (Backend FastAPI REST + WebSocket Ingest)
 module "alb" {
   source = "../../modules/alb"
 
@@ -177,10 +233,64 @@ module "alb" {
   vpc_id              = module.vpc.vpc_id
   public_subnet_ids   = module.vpc.public_subnet_ids
   security_group_id   = module.security.alb_sg_id
-  acm_certificate_arn = var.acm_certificate_arn
+  acm_certificate_arn = local.alb_acm_arn
+  enable_https        = local.has_https
 }
 
-# 15. AWS WAFv2 WebACL Protection for Production ALB
+# 15. Route 53 Alias Records for Backend ALB & CloudFront CDN
+resource "aws_route53_record" "api_a" {
+  count   = var.root_domain != "" ? 1 : 0
+  zone_id = module.dns_acm[0].zone_id
+  name    = local.api_domain
+  type    = "A"
+
+  alias {
+    name                   = module.alb.alb_dns_name
+    zone_id                = module.alb.alb_zone_id
+    evaluate_target_health = true
+  }
+}
+
+resource "aws_route53_record" "api_aaaa" {
+  count   = var.root_domain != "" ? 1 : 0
+  zone_id = module.dns_acm[0].zone_id
+  name    = local.api_domain
+  type    = "AAAA"
+
+  alias {
+    name                   = module.alb.alb_dns_name
+    zone_id                = module.alb.alb_zone_id
+    evaluate_target_health = true
+  }
+}
+
+resource "aws_route53_record" "cdn_a" {
+  count   = var.root_domain != "" ? 1 : 0
+  zone_id = module.dns_acm[0].zone_id
+  name    = local.cdn_domain
+  type    = "A"
+
+  alias {
+    name                   = module.s3_cloudfront.cloudfront_domain_name
+    zone_id                = module.s3_cloudfront.cloudfront_hosted_zone_id
+    evaluate_target_health = false
+  }
+}
+
+resource "aws_route53_record" "cdn_aaaa" {
+  count   = var.root_domain != "" ? 1 : 0
+  zone_id = module.dns_acm[0].zone_id
+  name    = local.cdn_domain
+  type    = "AAAA"
+
+  alias {
+    name                   = module.s3_cloudfront.cloudfront_domain_name
+    zone_id                = module.s3_cloudfront.cloudfront_hosted_zone_id
+    evaluate_target_health = false
+  }
+}
+
+# 16. AWS WAFv2 WebACL Protection for Production ALB
 module "waf" {
   source = "../../modules/waf"
 
@@ -190,34 +300,32 @@ module "waf" {
   rate_limit_per_5min = 2000
 }
 
-# 16. Production ECS Fargate Cluster & Services
+# 17. Production ECS Fargate Cluster & Backend Service (Frontend hosted on AWS Amplify)
 module "ecs" {
   source = "../../modules/ecs"
 
-  project_name              = var.project_name
-  environment               = var.environment
-  aws_region                = var.aws_region
-  private_subnet_ids        = module.vpc.private_compute_subnet_ids
-  ecs_web_sg_id             = module.security.ecs_web_sg_id
-  ecs_backend_sg_id         = module.security.ecs_backend_sg_id
-  web_target_group_arn      = module.alb.web_target_group_arn
-  backend_target_group_arn  = module.alb.backend_target_group_arn
-  execution_role_arn        = module.iam.execution_role_arn
-  web_task_role_arn         = module.iam.web_task_role_arn
-  backend_task_role_arn     = module.iam.backend_task_role_arn
-  web_image                 = "${module.ecr.web_repository_url}:${var.web_image_tag}"
-  backend_image             = "${module.ecr.backend_repository_url}:${var.backend_image_tag}"
-  redis_url                 = "${module.elasticache.redis_url}/0"
-  s3_bucket_name            = module.s3_cloudfront.bucket_name
-  appsync_graphql_url       = module.appsync.graphql_url
-  cognito_user_pool_id      = module.cognito.user_pool_id
-  cognito_client_id         = module.cognito.user_pool_client_id
-  cors_origins              = local.effective_cors_origins
-  cookie_secure             = true
-  database_url_secret_arn   = aws_secretsmanager_secret.database_url.arn
-  jwt_secret_key_secret_arn = aws_secretsmanager_secret.jwt_secret_key.arn
-  web_desired_count         = var.web_desired_count
-  backend_desired_count     = var.backend_desired_count
+  project_name                = var.project_name
+  environment                 = var.environment
+  aws_region                  = var.aws_region
+  private_subnet_ids          = module.vpc.private_compute_subnet_ids
+  ecs_backend_sg_id           = module.security.ecs_backend_sg_id
+  backend_target_group_arn    = module.alb.backend_target_group_arn
+  execution_role_arn          = module.iam.execution_role_arn
+  backend_task_role_arn       = module.iam.backend_task_role_arn
+  backend_image               = "${module.ecr.backend_repository_url}:${var.backend_image_tag}"
+  redis_url                   = "${module.elasticache.redis_url}/0"
+  s3_bucket_name              = module.s3_cloudfront.bucket_name
+  appsync_graphql_url         = module.appsync.graphql_url
+  cognito_user_pool_id        = module.cognito.user_pool_id
+  cognito_client_id           = module.cognito.user_pool_client_id
+  cors_origins                = local.effective_cors_origins
+  cookie_secure               = true
+  database_url_secret_arn     = aws_secretsmanager_secret.database_url.arn
+  jwt_secret_key_secret_arn   = aws_secretsmanager_secret.jwt_secret_key.arn
+  azure_speech_region         = var.azure_speech_region
+  azure_speech_endpoint       = var.azure_speech_endpoint
+  azure_speech_key_secret_arn = local.azure_speech_key_secret_arn
+  backend_desired_count       = var.backend_desired_count
 }
 
 # 14. ECS Backend Auto-scaling Target & CPU Tracking Policy

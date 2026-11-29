@@ -40,22 +40,10 @@ variable "redis_node_type" {
   default     = "cache.t4g.micro"
 }
 
-variable "web_image" {
-  description = "ECR image URI for Frontend container"
-  type        = string
-  default     = "" # If empty, defaults to repository URL:latest
-}
-
 variable "backend_image" {
   description = "ECR image URI for Backend container"
   type        = string
   default     = "" # If empty, defaults to repository URL:latest
-}
-
-variable "web_desired_count" {
-  description = "Desired number of tasks for Web service (defaults to 0 for initial bootstrap before ECR push)"
-  type        = number
-  default     = 0
 }
 
 variable "backend_desired_count" {

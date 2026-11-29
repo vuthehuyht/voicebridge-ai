@@ -1,22 +1,10 @@
-# ECR Repository for Frontend Web (Next.js 15 Standalone)
-resource "aws_ecr_repository" "web" {
-  name                 = "${var.project_name}/web"
-  image_tag_mutability = "MUTABLE"
-
-  image_scanning_configuration {
-    scan_on_push = true
-  }
-
-  tags = {
-    Name        = "${var.project_name}-web-ecr"
-    Environment = var.environment
-  }
-}
-
 # ECR Repository for Backend (FastAPI + uvloop)
 resource "aws_ecr_repository" "backend" {
-  name                 = "${var.project_name}/backend"
-  image_tag_mutability = "MUTABLE"
+  # Env-scoped name so dev and prod can share one AWS account without colliding.
+  name = "${var.project_name}/${var.environment}/backend"
+  # Immutable sha-<7> tags guarantee a deployed tag always maps to the same image.
+  image_tag_mutability = "IMMUTABLE"
+  force_delete         = var.environment != "prod"
 
   image_scanning_configuration {
     scan_on_push = true
@@ -46,11 +34,6 @@ locals {
       }
     ]
   })
-}
-
-resource "aws_ecr_lifecycle_policy" "web" {
-  repository = aws_ecr_repository.web.name
-  policy     = local.lifecycle_policy
 }
 
 resource "aws_ecr_lifecycle_policy" "backend" {

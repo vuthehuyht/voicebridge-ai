@@ -4,18 +4,18 @@ output "alb_dns_name" {
 }
 
 output "web_app_url" {
-  description = "Public URL for Next.js Web Application"
-  value       = "http://${module.alb.alb_dns_name}"
+  description = "Public URL for Next.js Web Application (Amplify)"
+  value       = local.default_app_origin
 }
 
 output "backend_api_url" {
   description = "Public REST API base URL"
-  value       = "http://${module.alb.alb_dns_name}/api/v1"
+  value       = local.api_domain != "" ? "https://${local.api_domain}/api/v1" : "${local.has_https ? "https" : "http"}://${module.alb.alb_dns_name}/api/v1"
 }
 
 output "backend_ws_url" {
   description = "Public WebSocket Ingest base URL"
-  value       = "ws://${module.alb.alb_dns_name}/ws/v1"
+  value       = local.api_domain != "" ? "wss://${local.api_domain}/ws/v1" : "${local.has_https ? "wss" : "ws"}://${module.alb.alb_dns_name}/ws/v1"
 }
 
 output "rds_endpoint" {
@@ -30,6 +30,11 @@ output "redis_endpoint" {
 
 output "cloudfront_domain" {
   description = "CloudFront CDN domain for media assets"
+  value       = local.cdn_domain != "" ? local.cdn_domain : module.s3_cloudfront.cloudfront_domain_name
+}
+
+output "cloudfront_distribution_domain_name" {
+  description = "Underlying CloudFront distribution domain name (*.cloudfront.net)"
   value       = module.s3_cloudfront.cloudfront_domain_name
 }
 
@@ -51,9 +56,4 @@ output "appsync_endpoint_url" {
 output "ecr_backend_repository_url" {
   description = "ECR Repository URL for Backend Docker image"
   value       = module.ecr.backend_repository_url
-}
-
-output "ecr_web_repository_url" {
-  description = "ECR Repository URL for Web Docker image"
-  value       = module.ecr.web_repository_url
 }

@@ -174,39 +174,62 @@ destroy-local: ## Destroy AWS Local first, then Azure Local environment resource
 	terraform -chdir=infra/terraform/azure/environments/local destroy -auto-approve
 
 # =============================================================================
-# Deployment: Dev Environment (Custom VPC, RDS, ElastiCache, ECS Fargate, ALB)
+# Deployment: Dev Environment (Azure AI Speech F0 first, then AWS VPC, RDS, ECS, ALB)
 # =============================================================================
 
 .PHONY: plan-dev deploy-dev destroy-dev
-plan-dev: ## Plan Terraform deployment for Dev environment
-	@echo "$(YELLOW)==> Planning Dev Environment (Profile: $(AWS_PROFILE))...$(RESET)"
-	AWS_PROFILE=$(AWS_PROFILE) terraform -chdir=infra/terraform/aws/environments/dev plan
+plan-dev: ## Plan Dev environment (Azure AI Speech first, then AWS)
+	@echo "$(YELLOW)==> Planning Azure Dev Environment...$(RESET)"
+	terraform -chdir=infra/terraform/azure/environments/dev plan
+	@echo "$(YELLOW)==> Planning AWS Dev Environment (Profile: $(AWS_PROFILE))...$(RESET)"
+	@AZURE_KEY=$$(terraform -chdir=infra/terraform/azure/environments/dev output -raw speech_primary_key 2>/dev/null || true); \
+	AZURE_REGION=$$(terraform -chdir=infra/terraform/azure/environments/dev output -raw speech_region 2>/dev/null || true); \
+	AZURE_ENDPOINT=$$(terraform -chdir=infra/terraform/azure/environments/dev output -raw speech_endpoint 2>/dev/null || true); \
+	AWS_PROFILE=$(AWS_PROFILE) TF_VAR_azure_speech_key="$$AZURE_KEY" TF_VAR_azure_speech_region="$$AZURE_REGION" TF_VAR_azure_speech_endpoint="$$AZURE_ENDPOINT" terraform -chdir=infra/terraform/aws/environments/dev plan
 
-deploy-dev: ## Deploy Dev environment on AWS
-	@echo "$(GREEN)==> Deploying Dev Environment (Profile: $(AWS_PROFILE))...$(RESET)"
-	AWS_PROFILE=$(AWS_PROFILE) terraform -chdir=infra/terraform/aws/environments/dev apply -auto-approve
+deploy-dev: ## Deploy Azure AI Speech first, then deploy AWS Dev with Azure key in Secrets Manager
+	@echo "$(GREEN)==> Deploying Azure Dev Environment (Speech F0 + Budget)...$(RESET)"
+	terraform -chdir=infra/terraform/azure/environments/dev apply -auto-approve
+	@echo "$(GREEN)==> Deploying AWS Dev Environment (Profile: $(AWS_PROFILE))...$(RESET)"
+	@set -e; AZURE_KEY=$$(terraform -chdir=infra/terraform/azure/environments/dev output -raw speech_primary_key); \
+	AZURE_REGION=$$(terraform -chdir=infra/terraform/azure/environments/dev output -raw speech_region); \
+	AZURE_ENDPOINT=$$(terraform -chdir=infra/terraform/azure/environments/dev output -raw speech_endpoint); \
+	AWS_PROFILE=$(AWS_PROFILE) TF_VAR_azure_speech_key="$$AZURE_KEY" TF_VAR_azure_speech_region="$$AZURE_REGION" TF_VAR_azure_speech_endpoint="$$AZURE_ENDPOINT" terraform -chdir=infra/terraform/aws/environments/dev apply -auto-approve
 
-destroy-dev: ## Destroy Dev environment resources
-	@echo "$(RED)==> Destroying Dev Environment (Profile: $(AWS_PROFILE))...$(RESET)"
+destroy-dev: ## Destroy AWS Dev first, then Azure Dev environment resources
+	@echo "$(RED)==> Destroying AWS Dev Environment (Profile: $(AWS_PROFILE))...$(RESET)"
 	AWS_PROFILE=$(AWS_PROFILE) terraform -chdir=infra/terraform/aws/environments/dev destroy -auto-approve
+	@echo "$(RED)==> Destroying Azure Dev Environment...$(RESET)"
+	terraform -chdir=infra/terraform/azure/environments/dev destroy -auto-approve
 
 # =============================================================================
-# Deployment: Prod Environment (Multi-AZ RDS, Autoscaling ECS, WAFv2, CloudWatch)
+# Deployment: Prod Environment (Azure AI Speech S0 first, then AWS Multi-AZ RDS, ECS, WAFv2)
 # =============================================================================
 
 .PHONY: plan-prod deploy-prod destroy-prod
-plan-prod: ## Plan Terraform deployment for Production environment
-	@echo "$(YELLOW)==> Planning Production Environment (Profile: $(AWS_PROFILE))...$(RESET)"
-	AWS_PROFILE=$(AWS_PROFILE) terraform -chdir=infra/terraform/aws/environments/prod plan
+plan-prod: ## Plan Production environment (Azure AI Speech first, then AWS)
+	@echo "$(YELLOW)==> Planning Azure Production Environment...$(RESET)"
+	terraform -chdir=infra/terraform/azure/environments/prod plan
+	@echo "$(YELLOW)==> Planning AWS Production Environment (Profile: $(AWS_PROFILE))...$(RESET)"
+	@AZURE_KEY=$$(terraform -chdir=infra/terraform/azure/environments/prod output -raw speech_primary_key 2>/dev/null || true); \
+	AZURE_REGION=$$(terraform -chdir=infra/terraform/azure/environments/prod output -raw speech_region 2>/dev/null || true); \
+	AZURE_ENDPOINT=$$(terraform -chdir=infra/terraform/azure/environments/prod output -raw speech_endpoint 2>/dev/null || true); \
+	AWS_PROFILE=$(AWS_PROFILE) TF_VAR_azure_speech_key="$$AZURE_KEY" TF_VAR_azure_speech_region="$$AZURE_REGION" TF_VAR_azure_speech_endpoint="$$AZURE_ENDPOINT" terraform -chdir=infra/terraform/aws/environments/prod plan
 
-deploy-prod: ## Deploy Production environment on AWS (interactive confirmation required)
-	@echo "$(GREEN)==> Deploying Production Environment (Profile: $(AWS_PROFILE))...$(RESET)"
-	AWS_PROFILE=$(AWS_PROFILE) terraform -chdir=infra/terraform/aws/environments/prod apply
+deploy-prod: ## Deploy Azure AI Speech first, then AWS Production (interactive confirmation required)
+	@echo "$(GREEN)==> Deploying Azure Production Environment (Speech S0)...$(RESET)"
+	terraform -chdir=infra/terraform/azure/environments/prod apply
+	@echo "$(GREEN)==> Deploying AWS Production Environment (Profile: $(AWS_PROFILE))...$(RESET)"
+	@set -e; AZURE_KEY=$$(terraform -chdir=infra/terraform/azure/environments/prod output -raw speech_primary_key); \
+	AZURE_REGION=$$(terraform -chdir=infra/terraform/azure/environments/prod output -raw speech_region); \
+	AZURE_ENDPOINT=$$(terraform -chdir=infra/terraform/azure/environments/prod output -raw speech_endpoint); \
+	AWS_PROFILE=$(AWS_PROFILE) TF_VAR_azure_speech_key="$$AZURE_KEY" TF_VAR_azure_speech_region="$$AZURE_REGION" TF_VAR_azure_speech_endpoint="$$AZURE_ENDPOINT" terraform -chdir=infra/terraform/aws/environments/prod apply
 
-destroy-prod: ## Destroy Production environment resources (interactive confirmation required)
-	@echo "$(RED)==> Destroying Production Environment (Profile: $(AWS_PROFILE))...$(RESET)"
+destroy-prod: ## Destroy AWS Production first, then Azure Production (interactive confirmation required)
+	@echo "$(RED)==> Destroying AWS Production Environment (Profile: $(AWS_PROFILE))...$(RESET)"
 	AWS_PROFILE=$(AWS_PROFILE) terraform -chdir=infra/terraform/aws/environments/prod destroy
-
+	@echo "$(RED)==> Destroying Azure Production Environment...$(RESET)"
+	terraform -chdir=infra/terraform/azure/environments/prod destroy
 # =============================================================================
 # Deployment: Azure AI Speech (Neural TTS for vi-VN, th-TH, id-ID)
 # =============================================================================

@@ -32,6 +32,9 @@ WORKDIR /app
 
 COPY --from=builder --chown=appuser:appgroup /opt/venv /opt/venv
 COPY --chown=appuser:appgroup app ./app
+# Shipped so CD can run `alembic upgrade head` as a one-off ECS task before each rollout
+COPY --chown=appuser:appgroup alembic ./alembic
+COPY --chown=appuser:appgroup alembic.ini ./
 
 USER appuser
 
