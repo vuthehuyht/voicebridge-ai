@@ -1,0 +1,93 @@
+"""Demand-Driven Multi-Provider TTS Pipeline (FR-305 / EP06-S3).
+
+Synthesizes speech only for `Final` segments, and only for target languages with at
+least one listener's speaker currently on (`HGET room:{roomId}:tts_count {lang} > 0`),
+uploading each result to S3 under the `tts/` prefix (24h lifecycle).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+
+from app.integrations.s3 import S3Client
+from app.integrations.tts import TTSClient
+
+logger = logging.getLogger(__name__)
+
+
+class RealtimeTtsPipeline:
+    """Gate TTS synthesis on active listener demand and upload results to S3."""
+
+    def __init__(self, *, tts_client: TTSClient, s3_client: S3Client, redis_client) -> None:
+        self._tts_client = tts_client
+        self._s3_client = s3_client
+        self._redis = redis_client
+
+    @staticmethod
+    def _tts_count_key(room_id: str) -> str:
+        return f"room:{room_id}:tts_count"
+
+    async def synthesize_segment(
+        self,
+        *,
+        room_id: str,
+        segment_id: str,
+        translations: dict[str, str],
+        is_final: bool,
+    ) -> dict[str, str]:
+        """Synthesize and upload TTS audio for `translations` with active listeners."""
+        if not is_final or not translations:
+            return {}
+
+        counts = await self._redis.hgetall(self._tts_count_key(room_id))
+
+        pending_langs: list[str] = []
+        pending_tasks = []
+        for lang, text in translations.items():
+            if not text.strip():
+                continue
+            try:
+                count = int(counts.get(lang, 0) or 0)
+            except (TypeError, ValueError):
+                count = 0
+            if count <= 0:
+                continue
+            pending_langs.append(lang)
+            pending_tasks.append(self._tts_client.synthesize(text=text, lang=lang))
+
+        if not pending_tasks:
+            return {}
+
+        outcomes = await asyncio.gather(*pending_tasks, return_exceptions=True)
+        result: dict[str, str] = {}
+        for lang, outcome in zip(pending_langs, outcomes, strict=True):
+            if isinstance(outcome, BaseException):
+                logger.warning(
+                    "TTS synthesis failed for room=%s segment=%s lang=%s: %s",
+                    room_id,
+                    segment_id,
+                    lang,
+                    outcome,
+                )
+                continue
+            if outcome is None:
+                continue
+            try:
+                url = await self._s3_client.upload_bytes(
+                    f"tts/{room_id}/{segment_id}_{lang}.mp3",
+                    outcome,
+                    content_type="audio/mpeg",
+                )
+            except Exception:
+                logger.warning(
+                    "TTS upload failed for room=%s segment=%s lang=%s",
+                    room_id,
+                    segment_id,
+                    lang,
+                    exc_info=True,
+                )
+                continue
+            result[lang] = url
+
+        return result

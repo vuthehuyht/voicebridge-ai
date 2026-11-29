@@ -1,0 +1,114 @@
+"""Unit tests for RealtimeTtsPipeline (demand-driven TTS gating + S3 upload, FR-305)."""
+
+from __future__ import annotations
+
+import fakeredis.aioredis
+import pytest
+
+from app.integrations.s3 import MockS3Client
+from app.integrations.tts import MockTTSClient
+from app.services.tts_pipeline import RealtimeTtsPipeline
+
+
+@pytest.mark.asyncio
+async def test_synthesizes_only_languages_with_active_tts_listeners() -> None:
+    redis_client = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    await redis_client.hset("room:rm_1:tts_count", mapping={"en-US": 2, "ja-JP": 0})
+    tts = MockTTSClient()
+    s3 = MockS3Client()
+    pipeline = RealtimeTtsPipeline(tts_client=tts, s3_client=s3, redis_client=redis_client)
+
+    result = await pipeline.synthesize_segment(
+        room_id="rm_1",
+        segment_id="seg-1",
+        translations={"en-US": "Hello", "ja-JP": "Konnichiwa"},
+        is_final=True,
+    )
+
+    assert set(result.keys()) == {"en-US"}
+    assert result["en-US"].endswith("tts/rm_1/seg-1_en-US.mp3")
+    assert {c["lang"] for c in tts.calls} == {"en-US"}
+    await redis_client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_never_synthesizes_partial_segments() -> None:
+    redis_client = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    await redis_client.hset("room:rm_2:tts_count", mapping={"en-US": 5})
+    tts = MockTTSClient()
+    pipeline = RealtimeTtsPipeline(
+        tts_client=tts, s3_client=MockS3Client(), redis_client=redis_client
+    )
+
+    result = await pipeline.synthesize_segment(
+        room_id="rm_2",
+        segment_id="seg-2",
+        translations={"en-US": "Hello"},
+        is_final=False,
+    )
+
+    assert result == {}
+    assert tts.calls == []
+    await redis_client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_missing_tts_count_key_treated_as_zero() -> None:
+    redis_client = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    tts = MockTTSClient()
+    pipeline = RealtimeTtsPipeline(
+        tts_client=tts, s3_client=MockS3Client(), redis_client=redis_client
+    )
+
+    result = await pipeline.synthesize_segment(
+        room_id="rm_no_key",
+        segment_id="seg-3",
+        translations={"en-US": "Hello"},
+        is_final=True,
+    )
+
+    assert result == {}
+    await redis_client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_one_language_failure_does_not_block_another() -> None:
+    redis_client = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    await redis_client.hset("room:rm_3:tts_count", mapping={"en-US": 1, "ja-JP": 1})
+    tts = MockTTSClient(raise_for_langs={"ja-JP"})
+    pipeline = RealtimeTtsPipeline(
+        tts_client=tts, s3_client=MockS3Client(), redis_client=redis_client
+    )
+
+    result = await pipeline.synthesize_segment(
+        room_id="rm_3",
+        segment_id="seg-4",
+        translations={"en-US": "Hello", "ja-JP": "Konnichiwa"},
+        is_final=True,
+    )
+
+    assert set(result.keys()) == {"en-US"}
+    await redis_client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_provider_returning_none_is_treated_as_no_audio() -> None:
+    redis_client = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    await redis_client.hset("room:rm_4:tts_count", mapping={"en-US": 1})
+
+    class _NoneTTS(MockTTSClient):
+        async def synthesize(self, *, text: str, lang: str) -> bytes | None:
+            await super().synthesize(text=text, lang=lang)
+            return None
+
+    pipeline = RealtimeTtsPipeline(
+        tts_client=_NoneTTS(), s3_client=MockS3Client(), redis_client=redis_client
+    )
+    result = await pipeline.synthesize_segment(
+        room_id="rm_4",
+        segment_id="seg-5",
+        translations={"en-US": "Hello"},
+        is_final=True,
+    )
+    assert result == {}
+    await redis_client.aclose()
