@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator
 from contextlib import suppress
 from dataclasses import dataclass
@@ -61,34 +62,34 @@ class TranscriptSegmentEvent:
     language_code: str
 
 
-class TranscribeStreamSession:
+class TranscribeStreamSession(ABC):
     """Interface for an active bidirectional streaming STT session."""
 
-    async def send_audio(self, pcm_bytes: bytes, *, seq_id: int, timestamp_ms: int) -> None:
-        raise NotImplementedError
+    @abstractmethod
+    async def send_audio(self, pcm_bytes: bytes, *, seq_id: int, timestamp_ms: int) -> None: ...
 
+    @abstractmethod
     async def flush_utterance(self) -> None:
         """Signal end-of-speech for the current utterance without closing the session."""
-        raise NotImplementedError
 
-    def events(self) -> AsyncIterator[TranscriptSegmentEvent]:
-        raise NotImplementedError
+    @abstractmethod
+    def events(self) -> AsyncIterator[TranscriptSegmentEvent]: ...
 
-    async def close(self) -> None:
-        raise NotImplementedError
+    @abstractmethod
+    async def close(self) -> None: ...
 
 
-class TranscribeClient:
+class TranscribeClient(ABC):
     """Factory interface for opening streaming STT sessions."""
 
+    @abstractmethod
     async def start_stream(
         self,
         *,
         room_id: str,
         language_code: str,
         sample_rate_hz: int = 16000,
-    ) -> TranscribeStreamSession:
-        raise NotImplementedError
+    ) -> TranscribeStreamSession: ...
 
 
 class AwsTranscribeStreamSession(TranscribeStreamSession):

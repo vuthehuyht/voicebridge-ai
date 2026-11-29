@@ -6,6 +6,7 @@ with automatic offline mock support for local and test environments.
 
 import logging
 import os
+from abc import ABC, abstractmethod
 from typing import Any
 
 import aioboto3
@@ -18,35 +19,35 @@ from app.core.exceptions import BadGatewayException
 logger = logging.getLogger(__name__)
 
 
-class S3Client:
+class S3Client(ABC):
     """Interface for Amazon S3 asset operations."""
 
+    @abstractmethod
     async def generate_presigned_upload_url(
         self,
         s3_key: str,
         content_type: str,
         max_size_bytes: int = 2097152,
         expires_in: int = 900,
-    ) -> dict[str, Any]:
-        raise NotImplementedError
+    ) -> dict[str, Any]: ...
 
-    async def generate_presigned_download_url(self, s3_key: str, expires_in: int = 3600) -> str:
-        raise NotImplementedError
+    @abstractmethod
+    async def generate_presigned_download_url(self, s3_key: str, expires_in: int = 3600) -> str: ...
 
-    async def object_exists(self, s3_key: str) -> bool:
-        raise NotImplementedError
+    @abstractmethod
+    async def object_exists(self, s3_key: str) -> bool: ...
 
+    @abstractmethod
     async def upload_bytes(
         self,
         s3_key: str,
         data: bytes,
         content_type: str = "application/octet-stream",
-    ) -> str:
-        raise NotImplementedError
+    ) -> str: ...
 
+    @abstractmethod
     async def delete_prefix(self, prefix: str) -> int:
         """Delete all objects stored under the given key prefix and return count deleted."""
-        raise NotImplementedError
 
     def build_cdn_url(self, s3_key: str) -> str:
         """Build the public CDN URL for an uploaded S3 object key."""

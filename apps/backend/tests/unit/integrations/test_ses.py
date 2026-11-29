@@ -57,3 +57,18 @@ async def test_aws_ses_client_send_email_success_and_error() -> None:
             html_body="<p>Hi</p>",
             text_body="Hi",
         )
+
+
+def test_sesclient_is_abstract_and_implemented_by_every_client() -> None:
+    # The ABC contract makes a missing method fail at instantiation instead of mid-request.
+    import inspect
+
+    import pytest
+
+    from app.integrations.ses import AwsSesClient, MockSesClient, SesClient
+
+    with pytest.raises(TypeError):
+        SesClient()  # type: ignore[abstract]
+    for impl in (MockSesClient, AwsSesClient):
+        assert issubclass(impl, SesClient)
+        assert not inspect.isabstract(impl)

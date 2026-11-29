@@ -21,3 +21,18 @@ async def test_appsync_subtitle_event_fanout() -> None:
         payload=payload,
     )
     assert success is True
+
+
+def test_appsyncclient_is_abstract_and_implemented_by_every_client() -> None:
+    # The ABC contract makes a missing method fail at instantiation instead of mid-request.
+    import inspect
+
+    import pytest
+
+    from app.integrations.appsync import AppSyncClient, MockAppSyncClient
+
+    with pytest.raises(TypeError):
+        AppSyncClient()  # type: ignore[abstract]
+    for impl in (MockAppSyncClient,):
+        assert issubclass(impl, AppSyncClient)
+        assert not inspect.isabstract(impl)

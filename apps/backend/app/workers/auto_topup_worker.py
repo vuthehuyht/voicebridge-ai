@@ -16,7 +16,7 @@ import redis.asyncio as aioredis
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.exceptions import AppException
-from app.integrations.stripe import StripeClientProtocol, get_stripe_client
+from app.integrations.stripe import BaseStripeClient, get_stripe_client
 from app.models.plan import CreditLedger
 from app.models.wallet import PaymentTransaction
 from app.repositories.plan_repository import PlanRepository
@@ -47,7 +47,7 @@ class AutoTopupWorker:
         *,
         session_factory: async_sessionmaker[AsyncSession],
         redis_client: aioredis.Redis,
-        stripe_client: StripeClientProtocol | None = None,
+        stripe_client: BaseStripeClient | None = None,
     ) -> None:
         self._session_factory = session_factory
         self._redis = redis_client

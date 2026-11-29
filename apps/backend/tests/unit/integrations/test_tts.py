@@ -164,3 +164,22 @@ async def test_azure_speech_client_fails_fast_without_making_a_request_when_unco
     assert await missing_endpoint.synthesize(text="xin chao", lang="vi-VN") is None
 
     assert calls == []
+
+
+def test_ttsclient_is_abstract_and_implemented_by_every_client() -> None:
+    # The ABC contract makes a missing method fail at instantiation instead of mid-request.
+    import inspect
+
+    from app.integrations.tts import (
+        AzureSpeechTTSClient,
+        MockTTSClient,
+        MultiProviderTTSClient,
+        PollyTTSClient,
+        TTSClient,
+    )
+
+    with pytest.raises(TypeError):
+        TTSClient()  # type: ignore[abstract]
+    for impl in (MockTTSClient, PollyTTSClient, AzureSpeechTTSClient, MultiProviderTTSClient):
+        assert issubclass(impl, TTSClient)
+        assert not inspect.isabstract(impl)
