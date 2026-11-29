@@ -1,9 +1,13 @@
 import React from "react";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { render, screen } from "@testing-library/react";
 import { SiteFooter } from "./site-footer";
 
 describe("SiteFooter", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
   it("renders brand info, product links, support contact, legal links, and copyright", () => {
     render(<SiteFooter />);
 
@@ -29,6 +33,10 @@ describe("SiteFooter", () => {
       screen.getByRole("link", { name: /support@voicebridge\.ai/i })
     ).toHaveAttribute("href", "mailto:support@voicebridge.ai");
     expect(
+      screen.getByRole("link", { name: "Trung tâm trợ giúp" })
+    ).toHaveAttribute("href", "/help");
+    expect(screen.queryByText(/Sắp ra mắt/)).toBeNull();
+    expect(
       screen.getByRole("link", { name: "Điều khoản sử dụng" })
     ).toHaveAttribute("href", "/terms");
     expect(
@@ -37,5 +45,13 @@ describe("SiteFooter", () => {
     expect(
       screen.getByText(/© 2026 VoiceBridge AI\. All rights reserved\./i)
     ).toBeInTheDocument();
+  });
+
+  it("uses NEXT_PUBLIC_SUPPORT_EMAIL for the support contact link when set", () => {
+    vi.stubEnv("NEXT_PUBLIC_SUPPORT_EMAIL", "support@dev.voicesbridgeai.shop");
+    render(<SiteFooter />);
+    expect(
+      screen.getByRole("link", { name: /support@dev\.voicesbridgeai\.shop/i })
+    ).toHaveAttribute("href", "mailto:support@dev.voicesbridgeai.shop");
   });
 });

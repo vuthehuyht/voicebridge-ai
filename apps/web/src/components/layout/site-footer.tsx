@@ -1,6 +1,7 @@
 import React from "react";
 import Link from "next/link";
 import { AudioWaveform, Globe2, Mail, ShieldCheck } from "lucide-react";
+import { getSupportEmail } from "@/lib/support-email";
 
 const PRODUCT_FEATURES = [
   { href: "/products/realtime-translation", label: "Phiên dịch trực tiếp" },
@@ -10,6 +11,8 @@ const PRODUCT_FEATURES = [
 ];
 
 export function SiteFooter() {
+  const supportEmail = getSupportEmail();
+
   return (
     <footer className="border-t border-border bg-card/90">
       <div className="mx-auto max-w-7xl px-4 py-10 sm:px-6 lg:px-8">
@@ -65,21 +68,20 @@ export function SiteFooter() {
               <ul className="space-y-2 text-xs text-muted-foreground">
                 <li>
                   <a
-                    href="mailto:support@voicebridge.ai"
+                    href={`mailto:${supportEmail}`}
                     className="inline-flex items-center gap-1.5 transition-colors hover:text-foreground"
                   >
                     <Mail className="h-3.5 w-3.5" />
-                    <span>support@voicebridge.ai</span>
+                    <span>{supportEmail}</span>
                   </a>
                 </li>
                 <li>
-                  <span
-                    aria-disabled="true"
-                    title="Trung tâm trợ giúp đang được hoàn thiện"
-                    className="cursor-not-allowed text-muted-foreground/70"
+                  <Link
+                    href="/help"
+                    className="transition-colors hover:text-foreground"
                   >
-                    Trung tâm trợ giúp (Sắp ra mắt)
-                  </span>
+                    Trung tâm trợ giúp
+                  </Link>
                 </li>
               </ul>
             </div>
