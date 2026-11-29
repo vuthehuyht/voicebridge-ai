@@ -114,3 +114,9 @@ variable "stripe_webhook_secret" {
   default     = ""
   sensitive   = true
 }
+
+variable "ses_sandbox_recipient_emails" {
+  description = "Recipient addresses to verify while SES is in sandbox (set in the gitignored terraform.tfvars, not in code)"
+  type        = list(string)
+  default     = []
+}

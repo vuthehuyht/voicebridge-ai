@@ -201,6 +201,7 @@ module "iam" {
   appsync_api_arn       = module.appsync.api_arn
   secret_arns           = [aws_secretsmanager_secret.app.arn]
   cognito_user_pool_arn = module.cognito.user_pool_arn
+  ses_sender_email      = local.ses_sender_email
 }
 
 # 11. Application Load Balancer (Backend FastAPI REST + WebSocket Ingest)
@@ -214,6 +215,22 @@ module "alb" {
   security_group_id   = module.security.alb_sg_id
   acm_certificate_arn = local.alb_acm_arn
   enable_https        = local.has_https
+}
+
+# Transactional email (OTP, password reset, receipts) via Amazon SES with DKIM/SPF/DMARC.
+module "ses" {
+  count  = var.root_domain != "" ? 1 : 0
+  source = "../../modules/ses"
+
+  project_name             = var.project_name
+  environment              = var.environment
+  mail_domain              = local.app_domain
+  route53_zone_id          = module.dns_acm[0].zone_id
+  sandbox_recipient_emails = var.ses_sandbox_recipient_emails
+}
+
+locals {
+  ses_sender_email = var.root_domain != "" ? module.ses[0].sender_email : ""
 }
 
 # Frontend: AWS Amplify Hosting (Next.js SSR). Releases are triggered by deploy.yml.
@@ -309,4 +326,5 @@ module "ecs" {
   frontend_base_url        = local.default_app_origin
   app_secret_keys          = local.app_secret_keys
   backend_desired_count    = var.backend_desired_count
+  ses_sender_email         = local.ses_sender_email
 }
