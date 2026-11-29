@@ -1,0 +1,129 @@
+import React from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { render, screen, waitFor } from "@testing-library/react";
+import DashboardPage from "./page";
+import { DEFAULT_FREE_ENTITLEMENTS } from "@/lib/plan-api";
+
+const pushMock = vi.fn();
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({ push: pushMock }),
+}));
+
+const FAKE_SESSION = {
+  tokens: { accessToken: "tok", idToken: "idtok", expiresIn: 3600, tokenType: "Bearer" },
+  user: {
+    id: "host-1",
+    email: "host@example.com",
+    role: "HOST",
+    status: "ACTIVE",
+    fullName: "Pro Host",
+    avatarUrl: null,
+    defaultSourceLang: "vi-VN",
+    defaultTargetLangs: ["en-US"],
+    timezone: "Asia/Ho_Chi_Minh",
+  },
+  expiresAt: Date.now() + 3_600_000,
+};
+
+vi.mock("@/components/dashboard/dashboard-session-context", () => ({
+  useDashboardSession: () => FAKE_SESSION,
+}));
+
+const getMeMock = vi.fn();
+vi.mock("@/lib/user-api", () => ({
+  getMe: () => getMeMock(),
+}));
+
+const listCreditPacksMock = vi.fn();
+vi.mock("@/lib/plan-api", async () => {
+  const actual =
+    await vi.importActual<typeof import("@/lib/plan-api")>("@/lib/plan-api");
+  return {
+    ...actual,
+    listCreditPacks: () => listCreditPacksMock(),
+  };
+});
+
+vi.mock("@/lib/room-api", () => ({
+  listRooms: vi.fn().mockResolvedValue({ items: [] }),
+  createRoom: vi.fn(),
+}));
+
+vi.mock("@/components/dashboard/wallet-card", () => ({
+  WalletCard: ({
+    balance,
+    planCode,
+  }: {
+    balance: number;
+    planCode: string;
+  }) => (
+    <div data-testid="wallet-card">
+      balance:{balance} plan:{planCode}
+    </div>
+  ),
+}));
+
+vi.mock("@/components/dashboard/create-room-card", () => ({
+  CreateRoomCard: ({ planCode }: { planCode: string }) => (
+    <div data-testid="create-room-card">plan:{planCode}</div>
+  ),
+}));
+
+vi.mock("@/components/dashboard/recent-rooms-list", () => ({
+  RecentRoomsList: ({ rooms }: { rooms: unknown[] }) => (
+    <div data-testid="recent-rooms-list">count:{rooms.length}</div>
+  ),
+}));
+
+describe("DashboardPage (/dashboard)", () => {
+  beforeEach(() => {
+    listCreditPacksMock.mockResolvedValue({ topupBonusPct: 0, packs: [] });
+  });
+
+  afterEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("greets the authenticated host and wires wallet/create-room/recent-rooms from GET /me", async () => {
+    getMeMock.mockResolvedValue({
+      wallet: {
+        balance: "500.00",
+        totalCredits: "500.00",
+        promoCredits: "0.00",
+        promoExpiresAt: null,
+        planCredits: "500.00",
+        planCreditsExpiresAt: null,
+        topupCredits: "0.00",
+        autoTopupEnabled: false,
+      },
+      subscription: { planCode: "PRO", planName: "Pro" },
+      entitlements: DEFAULT_FREE_ENTITLEMENTS,
+    });
+
+    render(<DashboardPage />);
+
+    expect(
+      screen.getByRole("heading", { name: "Xin chào, Pro Host" })
+    ).toBeInTheDocument();
+
+    await waitFor(() => {
+      expect(screen.getByTestId("wallet-card")).toHaveTextContent("balance:500");
+    });
+    expect(screen.getByTestId("wallet-card")).toHaveTextContent("plan:PRO");
+    expect(screen.getByTestId("create-room-card")).toHaveTextContent("plan:PRO");
+    expect(screen.getByTestId("recent-rooms-list")).toBeInTheDocument();
+  });
+
+  it("shows a retry-able error banner and fails closed to FREE entitlements when GET /me fails", async () => {
+    getMeMock.mockRejectedValue(new Error("network down"));
+
+    render(<DashboardPage />);
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      /Không thể đồng bộ thông tin ví Credit/
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId("wallet-card")).toHaveTextContent("plan:FREE");
+    });
+  });
+});
