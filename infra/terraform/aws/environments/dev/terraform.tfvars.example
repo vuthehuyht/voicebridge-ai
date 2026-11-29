@@ -9,3 +9,4 @@ root_domain           = "voicesbridgeai.shop"
 cors_origins          = []
 stripe_publishable_key = "" # e.g. pk_test_xxx; empty disables card checkout UI
 # amplify_github_access_token = "" # Only needed when Terraform creates a new Amplify app (use TF_VAR_amplify_github_access_token)
+# Stripe secrets: never commit them; export TF_VAR_stripe_secret_key / TF_VAR_stripe_webhook_secret instead

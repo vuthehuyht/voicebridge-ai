@@ -8,7 +8,12 @@ from decimal import Decimal
 from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.integrations.stripe import MockStripeClient, get_stripe_client
+from app.integrations.stripe import (
+    MockStripeClient,
+    UnconfiguredStripeClient,
+    get_stripe_client,
+    set_stripe_client,
+)
 from app.models.room import Room, UsageLedger
 from app.models.wallet import PaymentTransaction, PromoCode
 from app.repositories.plan_repository import PlanRepository
@@ -301,3 +306,21 @@ async def test_stripe_topup_saved_cards_and_auto_topup_business_flow(
     assert wallet is not None
     assert wallet.default_payment_method_id is None
     assert wallet.auto_topup_enabled is False
+
+
+async def test_topup_returns_503_when_stripe_is_not_configured(
+    async_client: AsyncClient,
+) -> None:
+    token, _ = await _register_and_login(async_client, "wallet_nostripe@example.com")
+    set_stripe_client(UnconfiguredStripeClient())
+
+    resp = await async_client.post(
+        "/api/v1/wallets/topup",
+        json={"packCode": "PACK_S", "provider": "STRIPE"},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert resp.status_code == 503
+    body = resp.json()
+    assert body["error"]["code"] == "SERVICE_UNAVAILABLE"
+    assert body["error"]["message"] == "Payment provider is not configured"

@@ -141,6 +141,17 @@ resource "aws_iam_policy" "backend_ai_and_data_policy" {
           Resource = [
             "${var.appsync_api_arn}/*"
           ]
+        },
+        # Only the IAM-authenticated admin APIs need grants; public user-pool APIs
+        # (SignUp, InitiateAuth, ChangePassword, ...) are authorized by client ID / access token.
+        {
+          Sid    = "AllowCognitoAdminUserOps"
+          Effect = "Allow"
+          Action = [
+            "cognito-idp:AdminGetUser",
+            "cognito-idp:AdminUserGlobalSignOut"
+          ]
+          Resource = [var.cognito_user_pool_arn]
         }
       ],
       length(var.dynamodb_table_arns) > 0 ? [

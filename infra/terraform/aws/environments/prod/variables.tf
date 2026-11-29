@@ -106,3 +106,17 @@ variable "stripe_publishable_key" {
   type        = string
   default     = ""
 }
+
+variable "stripe_secret_key" {
+  description = "Stripe secret key (sk_test_ for dev, sk_live_ for prod). Set via TF_VAR_stripe_secret_key; empty makes payment endpoints return 503"
+  type        = string
+  default     = ""
+  sensitive   = true
+}
+
+variable "stripe_webhook_secret" {
+  description = "Stripe webhook signing secret (whsec_) for /api/v1/webhooks/payment/stripe. Set via TF_VAR_stripe_webhook_secret"
+  type        = string
+  default     = ""
+  sensitive   = true
+}

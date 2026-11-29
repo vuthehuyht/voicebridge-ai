@@ -116,7 +116,7 @@ class CognitoClient:
         raise NotImplementedError
 
     async def get_user_info(self, email: str) -> dict[str, str]:
-        """Fetch user attributes (sub, name) from Cognito."""
+        """Fetch user attributes (sub, name) and Cognito UserStatus (status) from Cognito."""
         raise NotImplementedError
 
     async def get_user_sub(self, email: str) -> str:
@@ -319,7 +319,11 @@ class MockCognitoClient(CognitoClient):
         user = self.users.get(email)
         if not user:
             raise NotFoundException("User not found")
-        return {"sub": user.sub, "name": user.full_name}
+        return {
+            "sub": user.sub,
+            "name": user.full_name,
+            "status": "CONFIRMED" if user.is_confirmed else "UNCONFIRMED",
+        }
 
 
 class AwsCognitoClient(CognitoClient):
@@ -704,7 +708,7 @@ class AwsCognitoClient(CognitoClient):
 
     @staticmethod
     def _extract_user_info(response: dict[str, Any]) -> dict[str, str]:
-        """Extract sub and name attributes from an admin_get_user response."""
+        """Extract sub, name and UserStatus from an admin_get_user response."""
         attrs = {
             attr.get("Name"): str(attr.get("Value", ""))
             for attr in response.get("UserAttributes", [])
@@ -712,10 +716,14 @@ class AwsCognitoClient(CognitoClient):
         sub = attrs.get("sub", "")
         if not sub:
             raise NotFoundException("User sub attribute not found")
-        return {"sub": sub, "name": attrs.get("name", "")}
+        return {
+            "sub": sub,
+            "name": attrs.get("name", ""),
+            "status": str(response.get("UserStatus", "")),
+        }
 
     async def get_user_info(self, email: str) -> dict[str, str]:
-        """Fetch user sub and name attributes via admin_get_user."""
+        """Fetch user sub, name and UserStatus via admin_get_user."""
         async with self.session.client("cognito-idp", region_name=self.region) as client:
             try:
                 response = await client.admin_get_user(

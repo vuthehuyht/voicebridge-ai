@@ -81,18 +81,6 @@ variable "cookie_secure" {
   default     = true
 }
 
-variable "database_url_secret_arn" {
-  description = "Secrets Manager ARN storing the PostgreSQL asyncpg DATABASE_URL"
-  type        = string
-  default     = ""
-}
-
-variable "jwt_secret_key_secret_arn" {
-  description = "Secrets Manager ARN storing the JWT_SECRET_KEY"
-  type        = string
-  default     = ""
-}
-
 variable "azure_speech_region" {
   description = "Azure AI Speech region injected as AZURE_SPEECH_REGION (empty disables)"
   type        = string
@@ -105,14 +93,23 @@ variable "azure_speech_endpoint" {
   default     = ""
 }
 
-variable "azure_speech_key_secret_arn" {
-  description = "Secrets Manager ARN storing the Azure AI Speech key (injected as AZURE_SPEECH_KEY)"
-  type        = string
-  default     = ""
-}
-
 variable "backend_desired_count" {
   description = "Desired number of tasks for Backend service (defaults to 0 for initial bootstrap before ECR push)"
   type        = number
   default     = 0
+}
+
+variable "app_secrets_arn" {
+  description = "ARN of the per-env JSON secret holding all backend runtime secrets"
+  type        = string
+}
+
+variable "app_secret_keys" {
+  description = "JSON keys of app_secrets_arn injected as same-named env vars (must be known at plan time)"
+  type        = list(string)
+}
+
+variable "frontend_base_url" {
+  description = "Public frontend origin used for Stripe Checkout success/cancel redirects (e.g. https://dev.example.com)"
+  type        = string
 }

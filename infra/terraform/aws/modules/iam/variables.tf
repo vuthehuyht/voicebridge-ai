@@ -36,3 +36,8 @@ variable "kms_key_arn" {
   type        = string
   default     = ""
 }
+
+variable "cognito_user_pool_arn" {
+  description = "ARN of the Cognito user pool the backend administers (AdminGetUser, AdminUserGlobalSignOut)"
+  type        = string
+}
