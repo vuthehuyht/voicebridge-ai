@@ -2,6 +2,7 @@ import React from "react";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { ArrowLeft, AudioWaveform, Lock, ShieldCheck } from "lucide-react";
+import { getSupportEmail } from "@/lib/support-email";
 
 export const metadata: Metadata = {
   title: "Chính sách bảo mật | VoiceBridge AI",
@@ -50,6 +51,8 @@ const SECTIONS = [
 ];
 
 export default function PrivacyPage() {
+  const supportEmail = getSupportEmail();
+
   return (
     <div className="flex-1 bg-slate-50/70">
       <div className="border-b border-border bg-card/90">
@@ -121,10 +124,10 @@ export default function PrivacyPage() {
               <span>Yêu cầu hỗ trợ bảo mật hoặc xóa dữ liệu cá nhân:</span>
             </div>
             <a
-              href="mailto:support@voicebridge.ai"
+              href={`mailto:${supportEmail}`}
               className="font-semibold text-indigo-600 hover:underline"
             >
-              support@voicebridge.ai
+              {supportEmail}
             </a>
           </div>
         </div>

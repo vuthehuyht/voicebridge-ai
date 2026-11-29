@@ -2,6 +2,7 @@ import React from "react";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { ArrowLeft, AudioWaveform, FileText, ShieldCheck } from "lucide-react";
+import { getSupportEmail } from "@/lib/support-email";
 
 export const metadata: Metadata = {
   title: "Điều khoản sử dụng | VoiceBridge AI",
@@ -51,6 +52,8 @@ const SECTIONS = [
 ];
 
 export default function TermsPage() {
+  const supportEmail = getSupportEmail();
+
   return (
     <div className="flex-1 bg-slate-50/70">
       <div className="border-b border-border bg-card/90">
@@ -122,10 +125,10 @@ export default function TermsPage() {
               <span>Cần giải đáp thêm về điều khoản hoặc hợp đồng Enterprise?</span>
             </div>
             <a
-              href="mailto:support@voicebridge.ai"
+              href={`mailto:${supportEmail}`}
               className="font-semibold text-indigo-600 hover:underline"
             >
-              support@voicebridge.ai
+              {supportEmail}
             </a>
           </div>
         </div>
