@@ -41,7 +41,10 @@ ws-translation-realtime/
 │       │   ├── models/               # SQLAlchemy 2.0 ORM Models (15 PostgreSQL 16 Tables)
 │       │   ├── repositories/         # base.py, user_repository.py, plan_repository.py, wallet_repository.py, room_repository.py
 │       │   ├── schemas/              # requests/, responses/, entitlements.py, ws_protocol.py (16-byte >IQBBH frame)
-│       │   ├── services/             # auth, user, plan, wallet, payment, receipt, entitlement_guard, anti_abuse, notification, token_blocklist
+│       │   ├── services/             # auth, user, plan, wallet, payment, receipt, email_templates, entitlement_guard, anti_abuse, notification, token_blocklist
+│       │   ├── templates/email/      # Jinja2 email templates (base.html.j2 + _macros + 1 file/event; payment_plan|topup|auto_topup|generic)
+│       │   ├── assets/fonts/         # Be Vietnam Pro TTF (SIL OFL) embedded in PDF receipts for Vietnamese diacritics
+│       │   ├── utils/                # Pure helpers without business logic (billing_display: vi-VN Credit/USD/GMT+7 formatting & labels)
 │       │   ├── integrations/         # cognito, cognito_jwks, s3, ses, stripe, appsync (+ offline mocks)
 │       │   ├── ws/                   # router.py, audio_ingest.py (WS Binary Audio Ingest, Redis Stream 10s, ACK 500ms, Auto-Pause) [DONE]
 │       │   └── workers/              # credit_sweep_worker.py [DONE], auto_topup_worker.py [DONE]; Per-Second Billing & S3 Compiler [Planned]

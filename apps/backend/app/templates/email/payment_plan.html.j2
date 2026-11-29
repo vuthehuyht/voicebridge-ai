@@ -1,0 +1,38 @@
+{#- PAYMENT_SUCCEEDED · purchaseType=PLAN (subscription upgrade / renewal) -#}
+{% extends "base.html.j2" %}
+{% import "_macros.html.j2" as ui with context %}
+{% set badge = "Nâng cấp thành công" %}
+{% set tone = "success" %}
+{% set plan = planName or itemName or "mới" %}
+{% set rows = [
+  ("Gói", itemName),
+  ("Số tiền", amountUsd),
+  ("Số dư ví hiện tại", balanceAfter),
+  ("Hiệu lực đến", periodEnd),
+  ("Thời gian", paidAt),
+  ("Mã giao dịch", transactionId),
+] %}
+
+{% block subject %}Nâng cấp thành công: gói {{ plan }} đã được kích hoạt{% endblock %}
+{% block preheader %}Gói {{ plan }} đã sẵn sàng, {{ creditsGranted }} đã được cộng vào ví của bạn.{% endblock %}
+{% block heading %}Chào mừng bạn đến với gói {{ plan }}!{% endblock %}
+
+{% block body %}
+{% call ui.paragraph() %}Thanh toán của bạn đã được xác nhận và gói {{ plan }} đã được kích hoạt ngay.{% endcall %}
+{% call ui.paragraph() %}Toàn bộ quyền lợi mới của gói đã được áp dụng cho các phòng dịch tiếp theo.{% endcall %}
+{{ ui.highlight("Credit của gói", "+" ~ creditsGranted if creditsGranted, "Credit gói được cấp mỗi chu kỳ 30 ngày.") }}
+{{ ui.details(rows) }}
+{{ ui.button("Xem gói và lịch sử thanh toán", billing_url) }}
+{% call ui.footnote() %}Biên nhận PDF có thể tải trong mục Thanh toán &rsaquo; Lịch sử giao dịch.{% endcall %}
+{% endblock %}
+
+{% block text %}{% autoescape false %}
+Chào mừng bạn đến với gói {{ plan }}!
+
+Thanh toán của bạn đã được xác nhận và gói {{ plan }} đã được kích hoạt ngay.
+Credit của gói: +{{ creditsGranted }} (cấp mỗi chu kỳ 30 ngày)
+
+{{ ui.text_details(rows) }}
+Xem gói và lịch sử thanh toán: {{ billing_url }}
+Biên nhận PDF có thể tải trong mục Thanh toán > Lịch sử giao dịch.
+{% endautoescape %}{% endblock %}

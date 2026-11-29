@@ -24,6 +24,7 @@ from app.repositories.user_repository import UserRepository
 from app.repositories.wallet_repository import WalletRepository
 from app.services.entitlement_guard import EntitlementGuard
 from app.services.notification_service import NotificationEvent, NotificationService
+from app.services.payment_service import payment_email_context
 from app.services.wallet_service import WalletService
 
 logger = logging.getLogger(__name__)
@@ -185,7 +186,7 @@ class AutoTopupWorker:
                     bucket="TOPUP",
                     amount=total_credits,
                 )
-                await wallet_repo.create_transaction(
+                auto_tx = await wallet_repo.create_transaction(
                     PaymentTransaction(
                         host_id=host_id,
                         transaction_id=tx_ref,
@@ -226,10 +227,12 @@ class AutoTopupWorker:
                 await notification_svc.send(
                     event=NotificationEvent.PAYMENT_SUCCEEDED,
                     to_email=user.email,
-                    context={
-                        "itemName": f"Auto Top-up {pack.name}",
-                        "creditsGranted": f"{total_credits:.2f}",
-                    },
+                    context=payment_email_context(
+                        auto_tx,
+                        purchase_type="AUTO_TOPUP",
+                        item_name=f"Gói credit {pack.name} ({pack.code})",
+                        balance_after=wallet.total_credits,
+                    ),
                     dedup_key=f"auto_topup_ok:{tx_ref}",
                 )
                 return True

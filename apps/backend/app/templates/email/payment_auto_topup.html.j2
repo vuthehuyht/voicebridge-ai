@@ -1,0 +1,37 @@
+{#- PAYMENT_SUCCEEDED · purchaseType=AUTO_TOPUP (off-session charge with saved card) -#}
+{% extends "base.html.j2" %}
+{% import "_macros.html.j2" as ui with context %}
+{% set badge = "Tự động nạp credit" %}
+{% set tone = "info" %}
+{% set item = itemName or "gói credit" %}
+{% set rows = [
+  ("Sản phẩm", itemName),
+  ("Số tiền", amountUsd),
+  ("Credit thưởng", bonusCredits),
+  ("Số dư ví hiện tại", balanceAfter),
+  ("Thời gian", paidAt),
+  ("Mã giao dịch", transactionId),
+] %}
+
+{% block subject %}Tự động nạp thành công: +{{ creditsGranted }}{% endblock %}
+{% block preheader %}Ví của bạn vừa được tự động nạp {{ creditsGranted }} để không gián đoạn phiên dịch.{% endblock %}
+{% block heading %}Ví của bạn vừa được tự động nạp thêm credit{% endblock %}
+
+{% block body %}
+{% call ui.paragraph() %}Số dư ví đã xuống dưới ngưỡng bạn cài đặt, nên hệ thống đã tự động mua {{ item }} bằng thẻ đã lưu.{% endcall %}
+{% call ui.paragraph() %}Bạn có thể thay đổi ngưỡng hoặc tắt Tự động nạp trong mục Thanh toán.{% endcall %}
+{{ ui.highlight("Credit đã cộng", "+" ~ creditsGranted if creditsGranted, "Credit nạp thêm không bao giờ hết hạn.") }}
+{{ ui.details(rows) }}
+{{ ui.button("Quản lý Tự động nạp", billing_url) }}
+{% call ui.footnote() %}Biên nhận PDF có thể tải trong mục Thanh toán &rsaquo; Lịch sử giao dịch.{% endcall %}
+{% endblock %}
+
+{% block text %}{% autoescape false %}
+Ví của bạn vừa được tự động nạp thêm credit
+
+Số dư ví đã xuống dưới ngưỡng bạn cài đặt, nên hệ thống đã tự động mua {{ item }} bằng thẻ đã lưu.
+Credit đã cộng: +{{ creditsGranted }}
+
+{{ ui.text_details(rows) }}
+Quản lý Tự động nạp: {{ billing_url }}
+{% endautoescape %}{% endblock %}

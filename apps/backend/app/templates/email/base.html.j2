@@ -1,0 +1,61 @@
+{#-
+  Shared branded layout for every transactional email.
+  Child templates set `badge` / `tone` and fill the blocks:
+    subject   - email subject (plain text, rendered with autoescape off)
+    preheader - inbox preview text (hidden in the opened email)
+    heading   - H1 inside the card
+    body      - main HTML content
+    text      - full plain-text alternative
+-#}
+{%- set tone_style = tones[tone | default("success")] -%}
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <meta name="supported-color-schemes" content="light">
+  <title>{% filter trim %}{% block subject %}{% endblock %}{% endfilter %}</title>
+</head>
+<body style="margin:0;padding:0;background:{{ colors.slate_100 }};">
+  <div style="display:none;max-height:0;overflow:hidden;opacity:0;color:transparent;">{% block preheader %}{% endblock %}</div>
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:{{ colors.slate_100 }};">
+    <tr>
+      <td align="center" style="padding:32px 16px;">
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:600px;">
+          <tr>
+            <td style="padding:0 4px 20px;">
+              {#- Waveform logo from inline spans: images/SVG are blocked by many mail clients. -#}
+              <table role="presentation" cellpadding="0" cellspacing="0" border="0">
+                <tr>
+                  <td width="40" height="40" align="center" valign="middle" style="width:40px;height:40px;border-radius:12px;background:{{ colors.primary }};background-image:linear-gradient(135deg,{{ colors.primary }},{{ colors.primary_dark }});line-height:40px;font-size:0;">
+                    {%- for h in [6, 12, 18, 10, 6] -%}
+                    <span style="display:inline-block;width:3px;height:{{ h }}px;margin:0 1px;background:#FFFFFF;border-radius:2px;vertical-align:middle;"></span>
+                    {%- endfor -%}
+                  </td>
+                  <td style="padding-left:12px;font-family:{{ font_stack }};font-size:16px;font-weight:700;letter-spacing:-0.2px;color:{{ colors.slate_900 }};">{{ brand_name }}</td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+          <tr>
+            <td style="background:#FFFFFF;border:1px solid {{ colors.slate_200 }};border-radius:18px;padding:32px 32px 30px;">
+              <span style="display:inline-block;padding:5px 12px;border-radius:999px;background:{{ tone_style.bg }};font-family:{{ font_stack }};font-size:12px;font-weight:600;color:{{ tone_style.fg }};">&#9679;&nbsp;{{ badge }}</span>
+              <h1 style="margin:16px 0 0;font-family:{{ font_stack }};font-size:22px;line-height:30px;font-weight:700;letter-spacing:-0.3px;color:{{ colors.slate_900 }};">{% block heading %}{% endblock %}</h1>
+              {% block body %}{% endblock %}
+            </td>
+          </tr>
+          <tr>
+            <td align="center" style="padding:22px 8px 0;font-family:{{ font_stack }};font-size:12px;line-height:19px;color:{{ colors.slate_500 }};">
+              Email tự động từ {{ brand_name }} · Vui lòng không trả lời email này.<br>
+              1 USD = 100 Credit · Credit nạp thêm không hết hạn.
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>
+{#- The text block is rendered on its own by the Python renderer; it is not part of the HTML. -#}
+{% if false %}{% block text %}{% endblock %}{% endif %}

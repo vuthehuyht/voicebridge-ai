@@ -48,7 +48,10 @@ ws-translation-realtime/
 │       │   ├── core/                 # config.py, db.py (async engine), security.py, exceptions.py
 │       │   ├── models/               # SQLAlchemy 2.0 ORM Models (15 PostgreSQL tables)
 │       │   ├── schemas/              # Pydantic v2 Models & Binary Audio protocol
-│       │   ├── services/             # Business Logic (auth, rooms, billing, transcripts)
+│       │   ├── services/             # Business Logic (auth, rooms, billing, transcripts, email rendering)
+│       │   ├── templates/email/      # Jinja2 transactional email templates (base.html.j2 + 1 file per event)
+│       │   ├── assets/fonts/         # Be Vietnam Pro TTF (SIL OFL) for Vietnamese PDF receipts
+│       │   ├── utils/                # Pure helpers with no business logic or I/O (e.g., billing_display formatters)
 │       │   ├── integrations/         # AWS Clients (Cognito, S3, Transcribe, Translate, Polly, Bedrock, AppSync)
 │       │   ├── ws/                   # Binary Audio Ingest, 500ms ACK, SIGTERM Handover
 │       │   └── workers/              # Asyncio tasks: Per-Second Credit Billing, Cron Sweep & S3 Transcript Compiler
@@ -94,7 +97,7 @@ ws-translation-realtime/
 - **Test File Organization Standard (Strict)**:
   - **Backend (`apps/backend/tests/`)**: Mirror `app/` 1-to-1 by layer and module.
     - `tests/api/test_<router>.py`: 1 file per router module (e.g., `test_auth.py`, `test_health.py`). Never create per-endpoint files like `test_auth_<action>.py`.
-    - `tests/unit/<layer>/test_<module>.py`: 1 file per module under `core/`, `integrations/`, `models/`, `repositories/`, `schemas/`, `services/`. Never mix unit tests for `integrations/` or `services/` into `tests/api/`.
+    - `tests/unit/<layer>/test_<module>.py`: 1 file per module under `core/`, `integrations/`, `models/`, `repositories/`, `schemas/`, `services/`, `utils/`. Never mix unit tests for `integrations/` or `services/` into `tests/api/`.
   - **Frontend (`apps/web/src/`)**: Co-locate tests next to the source file (`<name>.test.tsx` beside `<name>.tsx`, `<name>.test.ts` beside `<name>.ts`); keep multi-screen flow tests in `<domain>-flow.test.tsx`.
 - **Mandatory Per-File Test Coverage (Strict)**:
   - Whenever ANY source file is created or modified (backend: `api/`, `core/`, `integrations/`, `models/`, `repositories/`, `schemas/`, `services/`, `ws/`, `workers/`; frontend: `app/`, `components/`, `lib/`, `worklets/`), you MUST add or update corresponding tests in its mirrored/co-located test file covering the added or changed behavior.

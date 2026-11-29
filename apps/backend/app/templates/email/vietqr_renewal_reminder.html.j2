@@ -1,0 +1,26 @@
+{#- VIETQR_RENEWAL_REMINDER (T-7 / T-3 / T-1) -#}
+{% extends "base.html.j2" %}
+{% import "_macros.html.j2" as ui with context %}
+{% set badge = "Sắp hết hạn" %}
+{% set tone = "warning" %}
+{% set plan = planName or "của bạn" %}
+{% set days = daysLeft or "1" %}
+
+{% block subject %}Nhắc gia hạn: gói {{ plan }} hết hạn sau {{ days }} ngày{% endblock %}
+{% block preheader %}Gia hạn gói {{ plan }} để giữ quyền lợi và credit hằng tháng.{% endblock %}
+{% block heading %}Gói {{ plan }} sẽ hết hạn sau {{ days }} ngày{% endblock %}
+
+{% block body %}
+{% call ui.paragraph() %}Gói thanh toán qua VietQR không tự động gia hạn.{% endcall %}
+{% call ui.paragraph() %}Hãy gia hạn trước ngày hết hạn để giữ nguyên quyền lợi và credit hằng tháng.{% endcall %}
+{{ ui.details([("Hết hạn vào", periodEnd)]) }}
+{{ ui.button("Gia hạn ngay", billing_url) }}
+{% endblock %}
+
+{% block text %}{% autoescape false %}
+Gói {{ plan }} sẽ hết hạn sau {{ days }} ngày{% if periodEnd %} ({{ periodEnd }}){% endif %}.
+
+Gói thanh toán qua VietQR không tự động gia hạn. Hãy gia hạn trước ngày hết hạn để giữ nguyên quyền lợi và credit hằng tháng.
+
+Gia hạn ngay: {{ billing_url }}
+{% endautoescape %}{% endblock %}

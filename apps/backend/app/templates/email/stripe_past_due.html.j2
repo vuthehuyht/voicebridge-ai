@@ -1,0 +1,25 @@
+{#- STRIPE_PAST_DUE (3-day grace period) -#}
+{% extends "base.html.j2" %}
+{% import "_macros.html.j2" as ui with context %}
+{% set badge = "Thanh toán thất bại" %}
+{% set tone = "danger" %}
+{% set plan = planName or "của bạn" %}
+{% set grace = graceDays or "3" %}
+
+{% block subject %}Cần xử lý: thanh toán gói {{ plan }} không thành công{% endblock %}
+{% block preheader %}Quyền lợi gói {{ plan }} vẫn được giữ trong {{ grace }} ngày.{% endblock %}
+{% block heading %}Không thể gia hạn gói {{ plan }}{% endblock %}
+
+{% block body %}
+{% call ui.paragraph() %}Chúng tôi chưa thu được phí gia hạn từ thẻ của bạn.{% endcall %}
+{% call ui.paragraph() %}Quyền lợi gói vẫn được giữ trong {{ grace }} ngày trong khi hệ thống thử thanh toán lại. Vui lòng cập nhật thẻ để tránh gián đoạn.{% endcall %}
+{{ ui.button("Cập nhật phương thức thanh toán", billing_url) }}
+{% endblock %}
+
+{% block text %}{% autoescape false %}
+Không thể gia hạn gói {{ plan }}
+
+Chúng tôi chưa thu được phí gia hạn từ thẻ của bạn. Quyền lợi gói vẫn được giữ trong {{ grace }} ngày trong khi hệ thống thử thanh toán lại. Vui lòng cập nhật thẻ để tránh gián đoạn.
+
+Cập nhật phương thức thanh toán: {{ billing_url }}
+{% endautoescape %}{% endblock %}

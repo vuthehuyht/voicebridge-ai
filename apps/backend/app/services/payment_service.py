@@ -46,7 +46,12 @@ from app.schemas.responses.wallet import (
 )
 from app.services.entitlement_guard import EntitlementGuard
 from app.services.notification_service import NotificationEvent, NotificationService
-from app.services.wallet_service import WalletService, build_wallet_detail_response
+from app.services.wallet_service import (
+    WalletService,
+    build_wallet_detail_response,
+    extract_amount_usd,
+)
+from app.utils.billing_display import format_credits, format_datetime_vn, format_usd
 
 logger = logging.getLogger(__name__)
 
@@ -73,6 +78,38 @@ def _validate_redirect_url(raw_url: str | None, default_url: str) -> str:
     if (parsed.scheme.lower(), parsed.netloc.lower()) not in allowed_origins:
         raise BadRequestException("Redirect URL origin is not allowed")
     return raw_url.strip()
+
+
+def payment_email_context(
+    tx: PaymentTransaction,
+    *,
+    purchase_type: str,
+    item_name: str,
+    plan_name: str | None = None,
+    credits_granted: Decimal | None = None,
+    balance_after: Decimal | None = None,
+    period_end: datetime | None = None,
+) -> dict[str, str]:
+    """Pre-formatted PAYMENT_SUCCEEDED email context (same formats as the receipt PDF)."""
+    granted = credits_granted if credits_granted is not None else Decimal(tx.credits_granted)
+    bonus = Decimal(tx.bonus_credits or 0)
+    context = {
+        "purchaseType": purchase_type,
+        "itemName": item_name,
+        "creditsGranted": format_credits(granted),
+        "amountUsd": format_usd(extract_amount_usd(tx)),
+        "transactionId": tx.transaction_id,
+        "paidAt": format_datetime_vn(tx.completed_at or datetime.now(UTC)),
+    }
+    if bonus > 0:
+        context["bonusCredits"] = f"+{format_credits(bonus)}"
+    if plan_name:
+        context["planName"] = plan_name
+    if balance_after is not None:
+        context["balanceAfter"] = format_credits(balance_after)
+    if period_end is not None:
+        context["periodEnd"] = format_datetime_vn(period_end)
+    return context
 
 
 class PaymentService:
@@ -408,14 +445,22 @@ class PaymentService:
             )
             await self.wallet_repo.session.commit()
             await self.wallet_service.sync_wallet_to_redis_if_active(host_id, wallet)
+            pack_code = str(metadata.get("pack_code") or tx.metadata_json.get("packCode") or "")
+            pack = await self.plan_repo.get_credit_pack_by_code(pack_code) if pack_code else None
             await self._notify_host(
                 host_id=host_id,
                 event=NotificationEvent.PAYMENT_SUCCEEDED,
                 dedup_key=f"stripe_tx:{tx.transaction_id}",
-                context={
-                    "itemName": f"Credit Pack {metadata.get('pack_code', 'PACK')}",
-                    "creditsGranted": f"{tx.credits_granted:.2f}",
-                },
+                context=payment_email_context(
+                    tx,
+                    purchase_type="TOPUP",
+                    item_name=(
+                        f"Gói credit {pack.name} ({pack.code})"
+                        if pack is not None
+                        else f"Gói credit {pack_code or 'PACK'}"
+                    ),
+                    balance_after=wallet.total_credits,
+                ),
             )
             return True
 
@@ -463,10 +508,15 @@ class PaymentService:
                 host_id=host_id,
                 event=NotificationEvent.PAYMENT_SUCCEEDED,
                 dedup_key=f"stripe_sub:{tx.transaction_id}",
-                context={
-                    "itemName": f"Subscription {plan.name}",
-                    "creditsGranted": f"{plan.monthly_credits:.2f}",
-                },
+                context=payment_email_context(
+                    tx,
+                    purchase_type="PLAN",
+                    item_name=f"Gói {plan.name}",
+                    plan_name=plan.name,
+                    credits_granted=Decimal(plan.monthly_credits),
+                    balance_after=wallet.total_credits,
+                    period_end=period_end,
+                ),
             )
             return True
 
