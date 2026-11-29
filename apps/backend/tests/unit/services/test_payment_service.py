@@ -264,3 +264,48 @@ async def test_update_auto_topup_accepts_owned_payment_method_and_blocks_foreign
     assert updated.auto_topup_enabled is True
     assert updated.default_payment_method_id == own_pm.id
     await redis.aclose()
+
+
+async def test_topup_checkout_replaces_stale_stripe_customer_id(
+    db_session: AsyncSession,
+) -> None:
+    """A stored customer ID missing in Stripe (mock-era / other sandbox) must be replaced."""
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    stripe = MockStripeClient()
+    svc = _make_service(db_session, stripe, redis)
+    host = await _create_host(
+        db_session, host_id="host_stale", stripe_customer_id="cus_mock_stale123"
+    )
+    stripe.mark_customer_deleted("cus_mock_stale123")
+
+    await svc.create_topup_checkout(host, WalletTopupRequest(packCode="PACK_S"))
+
+    refreshed = await UserRepository(session=db_session).get_by_id(
+        "host_stale", include_profile=True
+    )
+    assert refreshed is not None
+    profile = refreshed.profile
+    assert profile is not None
+    assert profile.stripe_customer_id not in (None, "cus_mock_stale123")
+    assert await stripe.customer_exists(str(profile.stripe_customer_id))
+    await redis.aclose()
+
+
+async def test_topup_checkout_keeps_valid_stripe_customer_id(
+    db_session: AsyncSession,
+) -> None:
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    stripe = MockStripeClient()
+    svc = _make_service(db_session, stripe, redis)
+    host = await _create_host(db_session, host_id="host_valid", stripe_customer_id="cus_valid")
+
+    await svc.create_topup_checkout(host, WalletTopupRequest(packCode="PACK_S"))
+
+    refreshed = await UserRepository(session=db_session).get_by_id(
+        "host_valid", include_profile=True
+    )
+    assert refreshed is not None
+    profile = refreshed.profile
+    assert profile is not None
+    assert profile.stripe_customer_id == "cus_valid"
+    await redis.aclose()

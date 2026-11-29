@@ -67,6 +67,10 @@ class StripePaymentIntent:
     currency: str = "usd"
 
 
+class StripeResourceMissingError(BadRequestException):
+    """Stripe returned 404 resource_missing (e.g. a stored customer ID that no longer exists)."""
+
+
 class StripeClientProtocol(Protocol):
     """Contract shared by live StripeClient and offline MockStripeClient."""
 
@@ -77,6 +81,10 @@ class StripeClientProtocol(Protocol):
         name: str | None,
         host_id: str,
     ) -> str: ...
+
+    async def customer_exists(self, customer_id: str) -> bool:
+        """True when the customer exists in the current Stripe account and is not deleted."""
+        ...
 
     async def create_checkout_session(
         self,
@@ -231,7 +239,10 @@ class StripeClient:
                 "Stripe API returned a server error. Please retry shortly."
             )
         if response.status_code >= 400:
-            err_msg = body.get("error", {}).get("message", "Stripe payment request failed")
+            error = body.get("error", {})
+            err_msg = error.get("message", "Stripe payment request failed")
+            if response.status_code == 404 and error.get("code") == "resource_missing":
+                raise StripeResourceMissingError(str(err_msg))
             raise BadRequestException(str(err_msg))
         return body
 
@@ -250,6 +261,14 @@ class StripeClient:
             form["name"] = name
         data = await self._request("POST", "/v1/customers", data=form)
         return str(data["id"])
+
+    async def customer_exists(self, customer_id: str) -> bool:
+        try:
+            data = await self._request("GET", f"/v1/customers/{customer_id}")
+        except StripeResourceMissingError:
+            return False
+        # Deleted customers are still retrievable but return {"deleted": true}
+        return not bool(data.get("deleted"))
 
     async def create_checkout_session(
         self,
@@ -420,6 +439,7 @@ class MockStripeClient:
         self.cancelled_subscriptions: list[str] = []
         self.cancel_at_period_end_updates: list[tuple[str, bool]] = []
         self._fail_next_off_session: bool = False
+        self._deleted_customers: set[str] = set()
 
     def reset(self) -> None:
         """Clear all mock state between unit/integration tests."""
@@ -429,6 +449,7 @@ class MockStripeClient:
         self.cancelled_subscriptions.clear()
         self.cancel_at_period_end_updates.clear()
         self._fail_next_off_session = False
+        self._deleted_customers.clear()
 
     def set_fail_next_off_session(self, should_fail: bool = True) -> None:
         """Force the next off-session charge to fail (for Auto Top-up error path tests)."""
@@ -473,6 +494,13 @@ class MockStripeClient:
             "host_id": host_id,
         }
         return customer_id
+
+    def mark_customer_deleted(self, customer_id: str) -> None:
+        """Simulate a stored customer ID that no longer exists in Stripe (tests only)."""
+        self._deleted_customers.add(customer_id)
+
+    async def customer_exists(self, customer_id: str) -> bool:
+        return customer_id not in self._deleted_customers
 
     async def create_checkout_session(
         self,
@@ -595,6 +623,9 @@ class UnconfiguredStripeClient:
         return ServiceUnavailableException(STRIPE_NOT_CONFIGURED_MESSAGE)
 
     async def create_customer(self, *, email: str, name: str | None, host_id: str) -> str:
+        raise self._unavailable()
+
+    async def customer_exists(self, customer_id: str) -> bool:
         raise self._unavailable()
 
     async def create_checkout_session(

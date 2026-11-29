@@ -100,12 +100,22 @@ class PaymentService:
         self.redis = redis_client
 
     async def _ensure_stripe_customer(self, host_id: str) -> str:
-        """Return existing Stripe Customer ID or create and persist a new one."""
+        """Return a valid Stripe Customer ID, (re)creating and persisting one when needed."""
         user = await self.user_repo.get_by_id(host_id, include_profile=True, include_wallet=True)
         if user is None or user.profile is None:
             raise NotFoundException("User profile not found")
-        if user.profile.stripe_customer_id:
-            return str(user.profile.stripe_customer_id)
+        stored_id = user.profile.stripe_customer_id
+        if stored_id:
+            # A stored ID can be stale: created by the offline mock, in another Stripe
+            # account/sandbox, or deleted in the Dashboard. Stripe then rejects every call
+            # with "No such customer", so verify it and transparently replace it.
+            if await self.stripe_client.customer_exists(str(stored_id)):
+                return str(stored_id)
+            logger.warning(
+                "Stored Stripe customer %s is missing for host %s; creating a new one",
+                stored_id,
+                host_id,
+            )
 
         customer_id = await self.stripe_client.create_customer(
             email=user.email,

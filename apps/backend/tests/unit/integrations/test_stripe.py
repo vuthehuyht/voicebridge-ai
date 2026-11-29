@@ -14,6 +14,7 @@ from app.integrations.stripe import (
     STRIPE_NOT_CONFIGURED_MESSAGE,
     MockStripeClient,
     StripeClient,
+    StripeResourceMissingError,
     UnconfiguredStripeClient,
     verify_stripe_webhook_signature,
 )
@@ -265,6 +266,7 @@ async def test_unconfigured_stripe_client_fails_every_call_with_503() -> None:
     client = UnconfiguredStripeClient()
     calls = [
         client.create_customer(email="h@example.com", name=None, host_id="h1"),
+        client.customer_exists("cus_1"),
         client.create_checkout_session(
             customer_id="cus_1",
             mode="payment",
@@ -294,3 +296,49 @@ async def test_unconfigured_stripe_client_fails_every_call_with_503() -> None:
     for call in calls:
         with pytest.raises(ServiceUnavailableException, match=STRIPE_NOT_CONFIGURED_MESSAGE):
             await call
+
+
+async def test_live_stripe_client_customer_exists_handles_missing_and_deleted() -> None:
+    def _handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/v1/customers/cus_ok":
+            return httpx.Response(200, json={"id": "cus_ok", "object": "customer"})
+        if path == "/v1/customers/cus_deleted":
+            return httpx.Response(200, json={"id": "cus_deleted", "deleted": True})
+        if path == "/v1/customers/cus_mock_abc":
+            return httpx.Response(
+                404,
+                json={
+                    "error": {
+                        "code": "resource_missing",
+                        "param": "id",
+                        "message": "No such customer: 'cus_mock_abc'",
+                    }
+                },
+            )
+        if path == "/v1/customers/cus_bad":
+            return httpx.Response(400, json={"error": {"message": "Invalid request"}})
+        raise AssertionError(f"unexpected path {path}")
+
+    client = StripeClient(secret_key="sk_test_dummy", transport=httpx.MockTransport(_handler))
+    try:
+        assert await client.customer_exists("cus_ok") is True
+        assert await client.customer_exists("cus_deleted") is False
+        assert await client.customer_exists("cus_mock_abc") is False
+        # Other 4xx errors are not masked as "missing"
+        with pytest.raises(BadRequestException, match="Invalid request"):
+            await client.customer_exists("cus_bad")
+        # resource_missing stays a BadRequestException subclass for existing callers
+        assert issubclass(StripeResourceMissingError, BadRequestException)
+    finally:
+        await client.aclose()
+
+
+async def test_mock_stripe_customer_exists_respects_deleted_marker() -> None:
+    client = MockStripeClient()
+    cid = await client.create_customer(email="a@b.com", name=None, host_id="h1")
+    assert await client.customer_exists(cid) is True
+    client.mark_customer_deleted(cid)
+    assert await client.customer_exists(cid) is False
+    client.reset()
+    assert await client.customer_exists(cid) is True
