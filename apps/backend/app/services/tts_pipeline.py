@@ -10,6 +10,8 @@ from __future__ import annotations
 import asyncio
 import logging
 
+import redis.asyncio as aioredis
+
 from app.integrations.s3 import S3Client
 from app.integrations.tts import TTSClient
 
@@ -19,7 +21,9 @@ logger = logging.getLogger(__name__)
 class RealtimeTtsPipeline:
     """Gate TTS synthesis on active listener demand and upload results to S3."""
 
-    def __init__(self, *, tts_client: TTSClient, s3_client: S3Client, redis_client) -> None:
+    def __init__(
+        self, *, tts_client: TTSClient, s3_client: S3Client, redis_client: aioredis.Redis
+    ) -> None:
         self._tts_client = tts_client
         self._s3_client = s3_client
         self._redis = redis_client

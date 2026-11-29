@@ -23,8 +23,10 @@ from app.core.exceptions import (
 )
 from app.core.security import decode_ephemeral_listener_token
 from app.integrations.appsync import get_appsync_client
+from app.integrations.s3 import get_s3_client
 from app.integrations.transcribe import get_transcribe_client
 from app.integrations.translate import get_translate_client
+from app.integrations.tts import get_tts_client
 from app.repositories.plan_repository import PlanRepository
 from app.repositories.room_repository import RoomRepository
 from app.repositories.user_repository import UserRepository
@@ -33,6 +35,7 @@ from app.schemas.requests.room import RoomStateActionRequest
 from app.services.entitlement_guard import EntitlementGuard
 from app.services.live_transcript_store import LiveTranscriptStore
 from app.services.room_service import RoomService
+from app.services.tts_pipeline import RealtimeTtsPipeline
 from app.ws.audio_ingest import AudioIngestService, AudioIngestSession
 from app.ws.subtitle_hub import get_subtitle_hub
 
@@ -122,6 +125,11 @@ async def websocket_audio_ingest(
             )
             return
 
+        plan_repo = PlanRepository(session=db)
+        entitlement_guard = EntitlementGuard(plan_repo=plan_repo, redis_client=redis_client)
+        resolved = await entitlement_guard.get_entitlements(host_user.id)
+        allow_tts = resolved.entitlements.allow_tts
+
     settings = get_settings().audio_ingest
     ingest_service = AudioIngestService(
         redis_client=redis_client,
@@ -197,6 +205,15 @@ async def websocket_audio_ingest(
         ),
         appsync_client=get_appsync_client(),
         subtitle_hub=get_subtitle_hub(),
+        tts_pipeline=(
+            RealtimeTtsPipeline(
+                tts_client=get_tts_client(),
+                s3_client=get_s3_client(),
+                redis_client=redis_client,
+            )
+            if allow_tts
+            else None
+        ),
     )
     logger.info("Audio ingest WS connected for room %s by host %s", room_id, host_user.id)
     try:

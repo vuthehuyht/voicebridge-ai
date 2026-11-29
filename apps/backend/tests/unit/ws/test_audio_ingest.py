@@ -488,6 +488,63 @@ async def test_session_commits_final_segment_to_store_appsync_and_subtitle_hub()
         hub_items.append(listener_sub.queue.get_nowait())
     assert any(item["isFinal"] is True for item in hub_items)
 
+
+async def test_session_populates_tts_audio_url_only_when_listener_has_tts_on() -> None:
+    from app.integrations.s3 import MockS3Client
+    from app.integrations.transcribe import MockTranscribeClient
+    from app.integrations.translate import MockTranslateClient
+    from app.integrations.tts import MockTTSClient
+    from app.services.tts_pipeline import RealtimeTtsPipeline
+
+    text_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    bin_redis = fakeredis.aioredis.FakeRedis(decode_responses=False)
+    await text_redis.hset("room:rm_tts_live:tts_count", mapping={"en-US": 1, "ja-JP": 0})
+    service = AudioIngestService(redis_client=text_redis, binary_redis_client=bin_redis)
+    tts_pipeline = RealtimeTtsPipeline(
+        tts_client=MockTTSClient(),
+        s3_client=MockS3Client(),
+        redis_client=text_redis,
+    )
+
+    class _DelayedDisconnectWs(_StubWebSocket):
+        async def receive(self) -> dict[str, Any]:
+            item = await super().receive()
+            if item.get("type") == "websocket.disconnect":
+                await asyncio.sleep(0.05)
+            return item
+
+    ws = _DelayedDisconnectWs(
+        [
+            {"type": "websocket.receive", "bytes": _make_pcm_frame(1, is_speech=True).to_bytes()},
+            {"type": "websocket.receive", "text": json.dumps({"type": "END_OF_SPEECH"})},
+            {"type": "websocket.disconnect"},
+        ]
+    )
+    session = AudioIngestSession(
+        room_id="rm_tts_live",
+        ingest_service=service,
+        ack_interval_seconds=5.0,
+        silence_timeout_seconds=60.0,
+        source_lang="vi-VN",
+        target_langs=["en-US", "ja-JP"],
+        transcribe_client=MockTranscribeClient(),
+        translate_client=MockTranslateClient(),
+        tts_pipeline=tts_pipeline,
+    )
+    await session.run(ws)  # type: ignore[arg-type]
+
+    final_subs = [
+        item
+        for item in ws.sent
+        if item.get("event") == "SUBTITLE_SEGMENT" and item.get("isFinal") is True
+    ]
+    by_lang = {item["targetLang"]: item["ttsAudioUrl"] for item in final_subs}
+    assert by_lang["en-US"] is not None
+    assert by_lang["ja-JP"] is None
+
+    await text_redis.aclose()
+    await bin_redis.aclose()
+
     await text_redis.aclose()
     await bin_redis.aclose()
 

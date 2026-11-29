@@ -29,6 +29,7 @@ from app.integrations.translate import TranslateClient
 from app.schemas.ws_protocol import SUPPORTED_CODECS, BinaryAudioFrame
 from app.services.live_transcript_store import LiveTranscriptRecord, LiveTranscriptStore
 from app.services.translation_pipeline import RealtimeTranslationPipeline
+from app.services.tts_pipeline import RealtimeTtsPipeline
 from app.ws.subtitle_hub import RoomSubtitleHub
 
 logger = logging.getLogger(__name__)
@@ -266,6 +267,7 @@ class AudioIngestSession:
         live_transcript_store: LiveTranscriptStore | None = None,
         appsync_client: AppSyncClient | None = None,
         subtitle_hub: RoomSubtitleHub | None = None,
+        tts_pipeline: RealtimeTtsPipeline | None = None,
     ) -> None:
         self._room_id = room_id
         self._ingest_service = ingest_service
@@ -280,6 +282,7 @@ class AudioIngestSession:
         self._live_transcript_store = live_transcript_store
         self._appsync_client = appsync_client
         self._subtitle_hub = subtitle_hub
+        self._tts_pipeline = tts_pipeline
         self._translation_pipeline = (
             RealtimeTranslationPipeline(translate_client=translate_client)
             if translate_client is not None and self._target_langs
@@ -570,6 +573,14 @@ class AudioIngestSession:
                             exc,
                         )
                         translations = {}
+                    tts_urls: dict[str, str] = {}
+                    if self._tts_pipeline is not None and translations:
+                        tts_urls = await self._tts_pipeline.synthesize_segment(
+                            room_id=self._room_id,
+                            segment_id=seg.segment_id,
+                            translations=translations,
+                            is_final=seg.is_final,
+                        )
                     appsync_tasks = []
                     for target_lang, translated_text in translations.items():
                         subtitle_payload: dict[str, object] = {
@@ -583,7 +594,7 @@ class AudioIngestSession:
                             "sourceText": seg.text,
                             "targetLang": target_lang,
                             "translatedText": translated_text,
-                            "ttsAudioUrl": None,
+                            "ttsAudioUrl": tts_urls.get(target_lang),
                             "ts": seg.timestamp_ms,
                         }
                         await self._send_json(websocket, subtitle_payload)
