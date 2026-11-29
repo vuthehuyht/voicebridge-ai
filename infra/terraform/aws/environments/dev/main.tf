@@ -245,6 +245,7 @@ module "amplify" {
   stripe_publishable_key = var.stripe_publishable_key
   custom_domain          = local.app_domain
   sub_domain_prefixes    = [""]
+  support_email          = var.root_domain != "" ? "support@${local.app_domain}" : ""
 }
 
 # 12. Route 53 Alias Records for Backend ALB & CloudFront CDN

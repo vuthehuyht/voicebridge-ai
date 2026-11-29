@@ -17,7 +17,8 @@ resource "aws_amplify_app" "web" {
       AMPLIFY_MONOREPO_APP_ROOT = var.app_root
       NEXT_PUBLIC_API_URL       = var.api_base_url
     },
-    var.stripe_publishable_key != "" ? { NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY = var.stripe_publishable_key } : {}
+    var.stripe_publishable_key != "" ? { NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY = var.stripe_publishable_key } : {},
+    var.support_email != "" ? { NEXT_PUBLIC_SUPPORT_EMAIL = var.support_email } : {}
   )
 
   lifecycle {

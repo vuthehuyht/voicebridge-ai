@@ -55,3 +55,9 @@ variable "sub_domain_prefixes" {
   type        = list(string)
   default     = [""]
 }
+
+variable "support_email" {
+  description = "Support contact address baked into the build as NEXT_PUBLIC_SUPPORT_EMAIL; empty omits the variable"
+  type        = string
+  default     = ""
+}
