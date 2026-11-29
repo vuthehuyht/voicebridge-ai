@@ -2,6 +2,7 @@ import React from "react";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { ArrowLeft, AudioWaveform, Lock, ShieldCheck } from "lucide-react";
+import { getSupportEmail } from "@/lib/support-email";
 
 export const metadata: Metadata = {
   title: "Chính sách bảo mật | VoiceBridge AI",
@@ -9,7 +10,8 @@ export const metadata: Metadata = {
     "Cách VoiceBridge AI thu thập, xử lý, mã hóa, lưu trữ và bảo vệ dữ liệu giọng nói, biên bản dịch và thông tin thanh toán.",
 };
 
-const SECTIONS = [
+function buildSections(supportEmail: string) {
+  return [
   {
     title: "1. Dữ liệu chúng tôi thu thập",
     points: [
@@ -44,12 +46,16 @@ const SECTIONS = [
     title: "5. Quyền riêng tư & xóa dữ liệu (GDPR / PDPA)",
     points: [
       "Màn hình người nghe luôn hiển thị thông báo minh bạch rằng phiên họp đang được dịch thuật và lưu biên bản bằng AI.",
-      "Host có toàn quyền chủ động xóa biên bản của từng phòng bất kỳ lúc nào hoặc yêu cầu xóa tài khoản và dữ liệu cá nhân thông qua cài đặt tài khoản hoặc liên hệ support@voicebridge.ai.",
+      `Host có toàn quyền chủ động xóa biên bản của từng phòng bất kỳ lúc nào hoặc yêu cầu xóa tài khoản và dữ liệu cá nhân thông qua cài đặt tài khoản hoặc liên hệ ${supportEmail}.`,
     ],
   },
-];
+  ];
+}
 
 export default function PrivacyPage() {
+  const supportEmail = getSupportEmail();
+  const sections = buildSections(supportEmail);
+
   return (
     <div className="flex-1 bg-slate-50/70">
       <div className="border-b border-border bg-card/90">
@@ -101,7 +107,7 @@ export default function PrivacyPage() {
           </p>
 
           <div className="mt-8 space-y-8">
-            {SECTIONS.map((section) => (
+            {sections.map((section) => (
               <section key={section.title} className="space-y-3">
                 <h2 className="text-base font-semibold text-foreground">
                   {section.title}
@@ -121,10 +127,10 @@ export default function PrivacyPage() {
               <span>Yêu cầu hỗ trợ bảo mật hoặc xóa dữ liệu cá nhân:</span>
             </div>
             <a
-              href="mailto:support@voicebridge.ai"
+              href={`mailto:${supportEmail}`}
               className="font-semibold text-indigo-600 hover:underline"
             >
-              support@voicebridge.ai
+              {supportEmail}
             </a>
           </div>
         </div>
