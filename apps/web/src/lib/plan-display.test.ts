@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { DEFAULT_FREE_ENTITLEMENTS, type CreditPackItem, type PlanItem } from "./plan-api";
 import {
   buildComparisonGroupsFromPlans,
+  getPlanBadgeStyle,
   sortCreditPacksByOrder,
   sortPlansByOrder,
   summarizePlanFeatures,
@@ -110,5 +111,20 @@ describe("plan-display", () => {
     expect(langRow?.values).toEqual(["1", "6"]);
     const vatRow = groups[3].rows.find((row) => row.label.includes("hóa đơn VAT"));
     expect(vatRow?.values).toEqual([false, false]);
+  });
+
+  it("maps each plan code to a distinct badge color and falls back to FREE styling for unknown codes", () => {
+    expect(getPlanBadgeStyle("FREE").className).toContain("slate");
+    expect(getPlanBadgeStyle("PRO").className).toContain("indigo");
+    expect(getPlanBadgeStyle("BUSINESS").className).toContain("violet");
+    expect(getPlanBadgeStyle("ENTERPRISE").className).toContain("amber");
+
+    const codes = ["FREE", "PRO", "BUSINESS", "ENTERPRISE"] as const;
+    const classNames = codes.map((code) => getPlanBadgeStyle(code).className);
+    expect(new Set(classNames).size).toBe(4);
+
+    expect(getPlanBadgeStyle("UNKNOWN").className).toBe(getPlanBadgeStyle("FREE").className);
+    expect(getPlanBadgeStyle(null).label).toBe("Free");
+    expect(getPlanBadgeStyle(undefined).label).toBe("Free");
   });
 });

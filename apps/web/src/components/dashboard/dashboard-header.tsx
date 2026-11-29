@@ -14,20 +14,24 @@ import {
 } from "lucide-react";
 import { signOutSession } from "@/lib/auth-logout";
 import { clearAuthSession } from "@/lib/auth-storage";
+import { getPlanBadgeStyle } from "@/lib/plan-display";
 import { cn } from "@/lib/utils";
 
 interface DashboardHeaderProps {
   userName?: string | null;
   userEmail?: string;
   avatarUrl?: string | null;
+  planCode?: string | null;
 }
 
 export function DashboardHeader({
   userName,
   userEmail,
   avatarUrl,
+  planCode,
 }: DashboardHeaderProps) {
   const router = useRouter();
+  const planBadge = getPlanBadgeStyle(planCode);
 
   const displayName = userName?.trim() || userEmail || "Host";
   const avatarInitial = displayName.charAt(0).toUpperCase();
@@ -156,9 +160,19 @@ export function DashboardHeader({
               className="absolute right-0 top-full z-40 mt-2 w-64 origin-top-right rounded-xl border border-border bg-card p-1.5 shadow-lg shadow-slate-900/10"
             >
               <div className="border-b border-border/80 px-3 py-2.5">
-                <p className="truncate text-xs font-semibold text-foreground">
-                  {displayName}
-                </p>
+                <div className="flex items-center gap-1.5">
+                  <p className="truncate text-xs font-semibold text-foreground">
+                    {displayName}
+                  </p>
+                  <span
+                    className={cn(
+                      "shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-bold",
+                      planBadge.className
+                    )}
+                  >
+                    {planBadge.label}
+                  </span>
+                </div>
                 {userEmail && (
                   <p className="mt-0.5 truncate text-[11px] text-muted-foreground">
                     {userEmail}

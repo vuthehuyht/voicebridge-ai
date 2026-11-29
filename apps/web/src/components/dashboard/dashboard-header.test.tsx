@@ -48,4 +48,23 @@ describe("DashboardHeader", () => {
     fireEvent.click(billingLink);
     expect(screen.queryByRole("menu", { name: /menu tài khoản/i })).toBeNull();
   });
+
+  it("renders a colored plan badge in the dropdown header matching the current plan", () => {
+    const { rerender } = render(
+      <DashboardHeader userName="Pro Host" userEmail="host@example.com" planCode="PRO" />
+    );
+    fireEvent.click(screen.getByRole("button", { name: /mở menu tài khoản/i }));
+    expect(screen.getByText("Pro")).toHaveClass("text-indigo-700");
+
+    rerender(
+      <DashboardHeader userName="Free Host" userEmail="host@example.com" planCode="FREE" />
+    );
+    expect(screen.getByText("Free")).toHaveClass("text-slate-700");
+  });
+
+  it("falls back to the Free badge when no plan code is provided", () => {
+    render(<DashboardHeader userName="New Host" userEmail="host@example.com" />);
+    fireEvent.click(screen.getByRole("button", { name: /mở menu tài khoản/i }));
+    expect(screen.getByText("Free")).toHaveClass("text-slate-700");
+  });
 });
