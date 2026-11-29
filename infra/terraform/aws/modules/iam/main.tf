@@ -154,6 +154,21 @@ resource "aws_iam_policy" "backend_ai_and_data_policy" {
           Resource = [var.cognito_user_pool_arn]
         }
       ],
+      # identity/* is required because SES also authorizes against the RECIPIENT identity
+      # while the account is in sandbox; the FromAddress condition still pins the sender.
+      var.ses_sender_email != "" ? [
+        {
+          Sid      = "AllowSesTransactionalSend"
+          Effect   = "Allow"
+          Action   = ["ses:SendEmail", "ses:SendRawEmail"]
+          Resource = ["arn:aws:ses:*:*:identity/*"]
+          Condition = {
+            StringEquals = {
+              "ses:FromAddress" = var.ses_sender_email
+            }
+          }
+        }
+      ] : [],
       length(var.dynamodb_table_arns) > 0 ? [
         {
           Sid    = "AllowDynamoDBCRUD"

@@ -113,3 +113,9 @@ variable "frontend_base_url" {
   description = "Public frontend origin used for Stripe Checkout success/cancel redirects (e.g. https://dev.example.com)"
   type        = string
 }
+
+variable "ses_sender_email" {
+  description = "Verified SES sender address injected as SES_SENDER_EMAIL; empty keeps the app default"
+  type        = string
+  default     = ""
+}

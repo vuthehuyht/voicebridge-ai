@@ -41,3 +41,9 @@ variable "cognito_user_pool_arn" {
   description = "ARN of the Cognito user pool the backend administers (AdminGetUser, AdminUserGlobalSignOut)"
   type        = string
 }
+
+variable "ses_sender_email" {
+  description = "Verified SES sender address the backend may send from; empty disables the SES grant"
+  type        = string
+  default     = ""
+}

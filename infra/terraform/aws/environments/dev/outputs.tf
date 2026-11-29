@@ -67,3 +67,8 @@ output "amplify_default_domain" {
   description = "Amplify default branch domain"
   value       = module.amplify.default_domain
 }
+
+output "ses_sender_email" {
+  description = "Verified SES sender address used by the backend"
+  value       = local.ses_sender_email
+}

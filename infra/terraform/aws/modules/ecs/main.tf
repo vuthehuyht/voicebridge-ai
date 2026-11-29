@@ -76,7 +76,10 @@ resource "aws_ecs_task_definition" "backend" {
         { name = "COOKIE_SECURE", value = tostring(var.cookie_secure) },
         # Base for Stripe Checkout success/cancel redirects (defaults to localhost otherwise)
         { name = "FRONTEND_BASE_URL", value = var.frontend_base_url }
-      ])
+        ], var.ses_sender_email != "" ? [
+        # Without this the backend falls back to an undeliverable *.local sender
+        { name = "SES_SENDER_EMAIL", value = var.ses_sender_email }
+      ] : [])
       secrets = local.backend_secrets
       logConfiguration = {
         logDriver = "awslogs"
