@@ -165,6 +165,32 @@ def test_ses_anti_abuse_and_credit_sweep_config_properties() -> None:
     assert settings.credit_sweep.lock_ttl_seconds == 1200
 
 
+def test_azure_speech_settings_default_to_none() -> None:
+    with mock.patch.dict(os.environ, {}, clear=False):
+        for key in ("AZURE_SPEECH_KEY", "AZURE_SPEECH_REGION", "AZURE_SPEECH_ENDPOINT"):
+            os.environ.pop(key, None)
+        settings = Settings()
+    assert settings.azure_speech_key is None
+    assert settings.azure_speech_region is None
+    assert settings.azure_speech_endpoint is None
+
+
+def test_azure_speech_settings_read_from_env() -> None:
+    with mock.patch.dict(
+        os.environ,
+        {
+            "AZURE_SPEECH_KEY": "test-key-123",
+            "AZURE_SPEECH_REGION": "southeastasia",
+            "AZURE_SPEECH_ENDPOINT": "https://southeastasia.tts.speech.microsoft.com",
+        },
+        clear=False,
+    ):
+        settings = Settings()
+    assert settings.azure_speech_key == "test-key-123"
+    assert settings.azure_speech_region == "southeastasia"
+    assert settings.azure_speech_endpoint == "https://southeastasia.tts.speech.microsoft.com"
+
+
 def test_resolve_env_files_includes_env_dev_for_local_outside_pytest() -> None:
     with (
         mock.patch.dict(os.environ, {"ENV": "local"}, clear=False),

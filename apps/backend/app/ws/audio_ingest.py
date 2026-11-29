@@ -24,11 +24,16 @@ from fastapi import WebSocket, WebSocketDisconnect
 from redis.exceptions import RedisError
 
 from app.integrations.appsync import AppSyncClient
-from app.integrations.transcribe import TranscribeClient, TranscribeStreamSession
+from app.integrations.transcribe import (
+    TranscribeClient,
+    TranscribeStreamSession,
+    TranscriptSegmentEvent,
+)
 from app.integrations.translate import TranslateClient
 from app.schemas.ws_protocol import SUPPORTED_CODECS, BinaryAudioFrame
 from app.services.live_transcript_store import LiveTranscriptRecord, LiveTranscriptStore
 from app.services.translation_pipeline import RealtimeTranslationPipeline
+from app.services.tts_pipeline import RealtimeTtsPipeline
 from app.ws.subtitle_hub import RoomSubtitleHub
 
 logger = logging.getLogger(__name__)
@@ -266,6 +271,7 @@ class AudioIngestSession:
         live_transcript_store: LiveTranscriptStore | None = None,
         appsync_client: AppSyncClient | None = None,
         subtitle_hub: RoomSubtitleHub | None = None,
+        tts_pipeline: RealtimeTtsPipeline | None = None,
     ) -> None:
         self._room_id = room_id
         self._ingest_service = ingest_service
@@ -280,6 +286,8 @@ class AudioIngestSession:
         self._live_transcript_store = live_transcript_store
         self._appsync_client = appsync_client
         self._subtitle_hub = subtitle_hub
+        self._tts_pipeline = tts_pipeline
+        self._tts_tasks: set[asyncio.Task[None]] = set()
         self._translation_pipeline = (
             RealtimeTranslationPipeline(translate_client=translate_client)
             if translate_client is not None and self._target_langs
@@ -529,6 +537,98 @@ class AudioIngestSession:
                     )
                 return
 
+    def _schedule_tts_followup(
+        self,
+        websocket: WebSocket,
+        seg: TranscriptSegmentEvent,
+        translations: dict[str, str],
+    ) -> None:
+        """Fire-and-forget TTS synthesis so it never delays subtitle text delivery."""
+        task = asyncio.create_task(
+            self._tts_followup(websocket, seg, translations),
+            name=f"ws-ingest-tts-{self._room_id}-{seg.segment_id}",
+        )
+        self._tts_tasks.add(task)
+        task.add_done_callback(self._tts_tasks.discard)
+
+    async def _tts_followup(
+        self,
+        websocket: WebSocket,
+        seg: TranscriptSegmentEvent,
+        translations: dict[str, str],
+    ) -> None:
+        assert self._tts_pipeline is not None
+        try:
+            tts_urls = await self._tts_pipeline.synthesize_segment(
+                room_id=self._room_id,
+                segment_id=seg.segment_id,
+                translations=translations,
+                is_final=seg.is_final,
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.warning(
+                "TTS follow-up failed for room %s segment %s: %s",
+                self._room_id,
+                seg.segment_id,
+                exc,
+            )
+            return
+        if not tts_urls:
+            return
+
+        appsync_tasks = []
+        for target_lang, audio_url in tts_urls.items():
+            translated_text = translations.get(target_lang)
+            if translated_text is None:
+                continue
+            subtitle_payload: dict[str, object] = {
+                "event": "SUBTITLE_SEGMENT",
+                "roomId": self._room_id,
+                "segmentId": seg.segment_id,
+                "seqStart": seg.seq_start,
+                "seqEnd": seg.seq_end,
+                "isFinal": seg.is_final,
+                "sourceLang": self._source_lang,
+                "sourceText": seg.text,
+                "targetLang": target_lang,
+                "translatedText": translated_text,
+                "ttsAudioUrl": audio_url,
+                "ts": seg.timestamp_ms,
+            }
+            try:
+                await self._send_json(websocket, subtitle_payload)
+            except Exception as exc:
+                logger.warning(
+                    "Failed to deliver TTS follow-up for room %s segment %s lang %s: %s",
+                    self._room_id,
+                    seg.segment_id,
+                    target_lang,
+                    exc,
+                )
+                return
+            if self._subtitle_hub is not None:
+                await self._subtitle_hub.publish(self._room_id, target_lang, subtitle_payload)
+            if self._appsync_client is not None:
+                appsync_tasks.append(
+                    self._appsync_client.publish_subtitle_event(
+                        room_id=self._room_id,
+                        target_lang=target_lang,
+                        event_type="SUBTITLE_SEGMENT",
+                        payload=subtitle_payload,
+                    )
+                )
+        if appsync_tasks:
+            outcomes = await asyncio.gather(*appsync_tasks, return_exceptions=True)
+            for outcome in outcomes:
+                if isinstance(outcome, BaseException):
+                    logger.warning(
+                        "AppSync fan-out failed for room %s: %s",
+                        self._room_id,
+                        outcome,
+                    )
+
     async def _stt_consume_loop(self, websocket: WebSocket) -> None:
         if self._stt_session is None:
             return
@@ -611,6 +711,10 @@ class AudioIngestSession:
                                     self._room_id,
                                     outcome,
                                 )
+                    # TTS synthesis runs in the background so a slow/stuck provider never
+                    # delays subtitle text delivery or the next STT segment in this loop.
+                    if self._tts_pipeline is not None and translations and seg.is_final:
+                        self._schedule_tts_followup(websocket, seg, dict(translations))
                 if seg.is_final and self._live_transcript_store is not None:
                     await self._live_transcript_store.append_final_segment(
                         self._room_id,
@@ -712,3 +816,8 @@ class AudioIngestSession:
                     task.cancel()
                     with contextlib.suppress(asyncio.CancelledError):
                         await task
+            for tts_task in list(self._tts_tasks):
+                if not tts_task.done():
+                    tts_task.cancel()
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await tts_task

@@ -5,6 +5,7 @@ import { useParams } from "next/navigation";
 import { Headphones, Info, Loader2, Lock, Users, Volume2, VolumeX } from "lucide-react";
 import { ApiError } from "@/lib/api-client";
 import type { SubtitleSegmentPayload } from "@/lib/audio-ingest-client";
+import { AdaptiveAudioQueue, resolveTtsSegmentAudioUrl } from "@/lib/adaptive-audio-queue";
 import {
   LiveTranscriptFeed,
   type LiveTranscriptSegment,
@@ -79,7 +80,17 @@ export default function GuestRoomJoinPage() {
   const [roomEndedNotice, setRoomEndedNotice] = useState<string | null>(null);
   const [liveSegments, setLiveSegments] = useState<LiveTranscriptSegment[]>([]);
   const subscriberRef = useRef<SubtitleSubscriber | null>(null);
+  const audioQueueRef = useRef<AdaptiveAudioQueue | null>(null);
   const historyReqIdRef = useRef(0);
+  // Kept in sync every render so the long-lived onSubtitleSegment callback (defined inside an
+  // effect that does not re-run on every ttsEnabled/preferredLang change) always reads current values.
+  const ttsEnabledRef = useRef(ttsEnabled);
+  ttsEnabledRef.current = ttsEnabled;
+  // Same fallback as activeLang/initialLang below: preferredLang starts empty until the user
+  // explicitly switches language, so fall back to the room's default for this listener.
+  const activePreferredLang = preferredLang || joinedSession?.preferredLang || "";
+  const preferredLangRef = useRef(activePreferredLang);
+  preferredLangRef.current = activePreferredLang;
   const isMountedRef = useRef(true);
 
   useEffect(() => {
@@ -202,6 +213,14 @@ export default function GuestRoomJoinPage() {
       callbacks: {
         onSubtitleSegment: (payload) => {
           upsertLiveSegment(payload);
+          const audioUrl = resolveTtsSegmentAudioUrl(payload, {
+            ttsEnabled: ttsEnabledRef.current,
+            preferredLang: preferredLangRef.current,
+          });
+          if (audioUrl) {
+            audioQueueRef.current ??= new AdaptiveAudioQueue();
+            audioQueueRef.current.enqueue(audioUrl);
+          }
         },
       },
     });
@@ -214,6 +233,8 @@ export default function GuestRoomJoinPage() {
       if (subscriberRef.current === subscriber) {
         subscriberRef.current = null;
       }
+      audioQueueRef.current?.destroy();
+      audioQueueRef.current = null;
     };
     // Intentionally keyed on joinedSession & roomEndedNotice so language switches reuse the open WS.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -283,6 +304,8 @@ export default function GuestRoomJoinPage() {
     if (nextTts !== ttsEnabled) {
       setTtsEnabled(nextTts);
     }
+    // Switching language invalidates any audio already queued for the old channel.
+    audioQueueRef.current?.clear();
     if (!joinedSession || roomEndedNotice) {
       return;
     }
@@ -341,6 +364,9 @@ export default function GuestRoomJoinPage() {
     }
     const nextValue = !ttsEnabled;
     setTtsEnabled(nextValue);
+    if (!nextValue) {
+      audioQueueRef.current?.clear();
+    }
     try {
       const res = await sendListenerHeartbeat(
         joinedSession.roomId,

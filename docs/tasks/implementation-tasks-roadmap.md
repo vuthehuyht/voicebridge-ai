@@ -773,15 +773,14 @@
   - Phân tán đồng thời tới tối đa 1.000 người nghe đang kết nối với độ trễ fan-out $< 50ms$.
 - **Tiêu chí nghiệm thu (AC)**: Toàn bộ người nghe kênh ngôn ngữ tương ứng nhận được phụ đề tức thì.
 
-### `TASK-AI-10`: Người nghe Bật / Tắt Nghe Giọng đọc Dịch (TTS Toggle API)
+### `TASK-AI-10`: Người nghe Bật / Tắt Nghe Giọng đọc Dịch (gộp vào Heartbeat, không có endpoint riêng)
 - **Mã chức năng**: `FR-404.1` | **Scope**: `Backend API & Redis`
 - **Nghiệp vụ chi tiết**:
-  - Endpoint `POST /api/v1/rooms/{roomId}/tts-toggle`.
-  - Nhận `lang`, `enabled: boolean`.
-  - Nếu `enabled == true`: Gọi `HINCRBY room:{roomId}:tts_count {lang} 1`.
-  - Nếu `enabled == false`: Gọi `HINCRBY room:{roomId}:tts_count {lang} -1` (đảm bảo không bao giờ âm dưới 0).
-  - Giúp backend biết chính xác khi nào cần gọi Polly, khi nào cần ngắt để tiết kiệm chi phí.
-- **Tiêu chí nghiệm thu (AC)**: Biến đếm trên Redis tăng/giảm chính xác ngay khi người nghe bấm nút loa.
+  - Không triển khai endpoint `tts-toggle` riêng — đã gộp vào `POST /api/v1/rooms/{roomId}/heartbeat` (có sẵn từ `EP04-S3`), nhận thêm field `ttsEnabled: boolean` cùng `preferredLang` trong cùng một lời gọi.
+  - Khi `ttsEnabled` đổi: Lua script nguyên tử `HINCRBY room:{roomId}:tts_count {lang} +1` (bật) hoặc `-1` (tắt, không bao giờ âm dưới 0), đồng thời đổi ngôn ngữ cũng tự động chuyển bộ đếm từ ngôn ngữ cũ sang ngôn ngữ mới (`room_service.py::_heartbeat_listener_atomic`).
+  - Listener rớt kết nối (hết TTL 45s không heartbeat) cũng tự động trừ `tts_count` của ngôn ngữ đang bật qua cùng cơ chế dọn dẹp định kỳ.
+  - Giúp backend biết chính xác khi nào cần gọi Polly/Azure Speech, khi nào cần ngắt để tiết kiệm chi phí.
+- **Tiêu chí nghiệm thu (AC)**: Biến đếm trên Redis tăng/giảm chính xác ngay khi người nghe bấm nút loa hoặc đổi ngôn ngữ, và tự giảm khi listener rớt kết nối.
 
 ### `TASK-AI-11`: Hàng đợi Phát Âm thanh Thích ứng tại Trình duyệt (Adaptive Audio Queue)
 - **Mã chức năng**: `FR-405.1` | **Scope**: `Frontend WebAudio`
