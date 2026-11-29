@@ -10,7 +10,8 @@ export const metadata: Metadata = {
     "Điều khoản dịch vụ, quy tắc gói cước Credit, tính cước theo giây và chính sách sử dụng hợp lệ của VoiceBridge AI.",
 };
 
-const SECTIONS = [
+function buildSections(supportEmail: string) {
+  return [
   {
     title: "1. Phạm vi dịch vụ & tài khoản",
     points: [
@@ -45,14 +46,16 @@ const SECTIONS = [
   {
     title: "5. Hoàn tiền & liên hệ",
     points: [
-      "Yêu cầu hoàn tiền đối với giao dịch lỗi kỹ thuật hoặc thanh toán nhầm được tiếp nhận trong vòng 7 ngày qua email support@voicebridge.ai kèm mã giao dịch.",
+      `Yêu cầu hoàn tiền đối với giao dịch lỗi kỹ thuật hoặc thanh toán nhầm được tiếp nhận trong vòng 7 ngày qua email ${supportEmail} kèm mã giao dịch.`,
       "Khi có thay đổi trọng yếu đối với Điều khoản sử dụng, chúng tôi sẽ thông báo trước ít nhất 14 ngày qua email đăng ký tài khoản.",
     ],
   },
-];
+  ];
+}
 
 export default function TermsPage() {
   const supportEmail = getSupportEmail();
+  const sections = buildSections(supportEmail);
 
   return (
     <div className="flex-1 bg-slate-50/70">
@@ -105,7 +108,7 @@ export default function TermsPage() {
           </p>
 
           <div className="mt-8 space-y-8">
-            {SECTIONS.map((section) => (
+            {sections.map((section) => (
               <section key={section.title} className="space-y-3">
                 <h2 className="text-base font-semibold text-foreground">
                   {section.title}

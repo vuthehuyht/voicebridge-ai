@@ -42,8 +42,8 @@ export function HelpFaq() {
             >
               <h2 className="text-base font-bold text-foreground">{category.title}</h2>
               <div className="mt-4 divide-y divide-border/70">
-                {category.items.map((item, index) => {
-                  const key = `${category.id}:${index}`;
+                {category.items.map((item) => {
+                  const key = `${category.id}:${item.question}`;
                   const isOpen = openKey === key;
                   return (
                     <div key={key} className="py-3.5 first:pt-1 last:pb-0">

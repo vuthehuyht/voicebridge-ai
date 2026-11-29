@@ -18,4 +18,12 @@ describe("PrivacyPage", () => {
       screen.getByRole("link", { name: /support@dev\.voicesbridgeai\.shop/i })
     ).toHaveAttribute("href", "mailto:support@dev.voicesbridgeai.shop");
   });
+
+  it("uses the configured support email in the GDPR deletion-request prose, not just the contact card", () => {
+    vi.stubEnv("NEXT_PUBLIC_SUPPORT_EMAIL", "support@dev.voicesbridgeai.shop");
+    const { container } = render(<PrivacyPage />);
+    expect(container.textContent).toContain(
+      "liên hệ support@dev.voicesbridgeai.shop"
+    );
+  });
 });

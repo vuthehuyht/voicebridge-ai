@@ -22,12 +22,14 @@ describe("HelpFaq", () => {
     expect(screen.getByText(firstQuestion.answer)).toBeInTheDocument();
   });
 
-  it("filters categories by search query, matching question or answer text case-insensitively", () => {
+  it("filters categories by search query, matching answer text case-insensitively even when the question itself has no match", () => {
     render(<HelpFaq />);
-    const target = FAQ_CATEGORIES.find((c) => c.id === "billing")!.items[0];
-    const keyword = target.question.split(" ")[0];
+    const target = FAQ_CATEGORIES.find((c) => c.id === "billing")!.items.find((item) =>
+      item.answer.includes("Stripe")
+    )!;
+    expect(target.question.toLowerCase()).not.toContain("stripe");
     fireEvent.change(screen.getByRole("textbox"), {
-      target: { value: keyword.toUpperCase() },
+      target: { value: "STRIPE" },
     });
     expect(screen.getByText(target.question)).toBeInTheDocument();
     const other = FAQ_CATEGORIES.find((c) => c.id === "security")!.items[0];
@@ -40,5 +42,18 @@ describe("HelpFaq", () => {
       target: { value: "xyz-khong-ton-tai-123" },
     });
     expect(screen.getByText(/Không tìm thấy/i)).toBeInTheDocument();
+  });
+
+  it("does not show a different item's answer as open after filtering changes which item occupies its list position", () => {
+    render(<HelpFaq />);
+    const billing = FAQ_CATEGORIES.find((c) => c.id === "billing")!;
+    const firstItem = billing.items[0];
+    const stripeItem = billing.items.find((item) => item.answer.includes("Stripe"))!;
+    fireEvent.click(screen.getByRole("button", { name: firstItem.question }));
+    expect(screen.getByText(firstItem.answer)).toBeInTheDocument();
+    fireEvent.change(screen.getByRole("textbox"), {
+      target: { value: "stripe" },
+    });
+    expect(screen.queryByText(stripeItem.answer)).not.toBeInTheDocument();
   });
 });
