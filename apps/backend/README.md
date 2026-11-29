@@ -9,5 +9,5 @@ uv sync
 uv run ruff check .
 uv run mypy app
 uv run pytest -v
-uv run uvicorn app.main:app --reload --port 8000
+uv run uvicorn app.main:app --reload --port 8000 --ws websockets-sansio
 ```
