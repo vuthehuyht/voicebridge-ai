@@ -19,6 +19,8 @@ from botocore.config import Config
 from app.core.config import get_settings
 
 _POLLY_BOTO_CONFIG = Config(connect_timeout=5, read_timeout=8)
+# Amazon Polly rejects a SynthesizeSpeech request whose Text exceeds 3000 characters.
+_POLLY_MAX_TEXT_LENGTH = 3000
 
 logger = logging.getLogger(__name__)
 
@@ -78,6 +80,13 @@ class PollyTTSClient(TTSClient):
             logger.warning("No Polly voice configured for language %s", lang)
             return None
         voice_id, engine = voice
+        if len(text) > _POLLY_MAX_TEXT_LENGTH:
+            logger.warning(
+                "Polly text for lang=%s exceeds %d chars; truncating",
+                lang,
+                _POLLY_MAX_TEXT_LENGTH,
+            )
+            text = text[:_POLLY_MAX_TEXT_LENGTH]
         try:
             async with self._session.client(
                 "polly", region_name=self._region, config=_POLLY_BOTO_CONFIG
@@ -104,6 +113,12 @@ class AzureSpeechTTSClient(TTSClient):
         self._endpoint = endpoint.rstrip("/")
 
     async def synthesize(self, *, text: str, lang: str) -> bytes | None:
+        if not self._api_key or not self._endpoint:
+            logger.warning(
+                "Azure Speech not configured (missing key/endpoint); skipping synthesis for %s",
+                lang,
+            )
+            return None
         voice = _AZURE_VOICE_MAP.get(lang)
         if voice is None:
             logger.warning("No Azure Speech voice configured for language %s", lang)

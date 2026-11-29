@@ -105,7 +105,62 @@ async def test_polly_client_returns_none_on_boto_error(monkeypatch: pytest.Monke
     assert result is None
 
 
+@pytest.mark.asyncio
+async def test_polly_client_truncates_text_over_the_3000_character_limit() -> None:
+    calls: list[dict[str, Any]] = []
+
+    class _FakeAudioStream:
+        async def read(self) -> bytes:
+            return b"audio"
+
+    class _RecordingPollyBoto:
+        async def __aenter__(self) -> _RecordingPollyBoto:
+            return self
+
+        async def __aexit__(self, *_a: Any) -> None:
+            return None
+
+        async def synthesize_speech(self, **kwargs: Any) -> Any:
+            calls.append(kwargs)
+            return {"AudioStream": _FakeAudioStream()}
+
+    class _RecordingSession:
+        def client(self, *_a: Any, **_k: Any) -> _RecordingPollyBoto:
+            return _RecordingPollyBoto()
+
+    client = PollyTTSClient(region="ap-southeast-1")
+    client._session = _RecordingSession()  # type: ignore[assignment]
+
+    long_text = "a" * 3500
+    result = await client.synthesize(text=long_text, lang="en-US")
+
+    assert result == b"audio"
+    assert len(calls) == 1
+    assert len(calls[0]["Text"]) == 3000
+
+
 def test_get_tts_client_singleton_override() -> None:
     custom = MockTTSClient()
     set_tts_client(custom)
     assert get_tts_client() is custom
+
+
+@pytest.mark.asyncio
+async def test_azure_speech_client_fails_fast_without_making_a_request_when_unconfigured(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[Any] = []
+
+    class _UnexpectedAsyncClient:
+        def __init__(self, *_a: Any, **_k: Any) -> None:
+            calls.append("constructed")
+
+    monkeypatch.setattr("app.integrations.tts.httpx.AsyncClient", _UnexpectedAsyncClient)
+
+    missing_key = AzureSpeechTTSClient(api_key="", region="southeastasia", endpoint="https://x")
+    assert await missing_key.synthesize(text="xin chao", lang="vi-VN") is None
+
+    missing_endpoint = AzureSpeechTTSClient(api_key="k", region="southeastasia", endpoint="")
+    assert await missing_endpoint.synthesize(text="xin chao", lang="vi-VN") is None
+
+    assert calls == []
