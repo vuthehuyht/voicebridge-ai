@@ -14,8 +14,11 @@ from xml.sax.saxutils import escape
 
 import aioboto3
 import httpx
+from botocore.config import Config
 
 from app.core.config import get_settings
+
+_POLLY_BOTO_CONFIG = Config(connect_timeout=5, read_timeout=8)
 
 logger = logging.getLogger(__name__)
 
@@ -76,7 +79,9 @@ class PollyTTSClient(TTSClient):
             return None
         voice_id, engine = voice
         try:
-            async with self._session.client("polly", region_name=self._region) as client:
+            async with self._session.client(
+                "polly", region_name=self._region, config=_POLLY_BOTO_CONFIG
+            ) as client:
                 response = await client.synthesize_speech(
                     Text=text,
                     VoiceId=voice_id,

@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import fakeredis.aioredis
 import pytest
+from redis.exceptions import RedisError
 
 from app.integrations.s3 import MockS3Client
 from app.integrations.tts import MockTTSClient
@@ -112,3 +115,25 @@ async def test_provider_returning_none_is_treated_as_no_audio() -> None:
     )
     assert result == {}
     await redis_client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_redis_error_during_tts_count_lookup_is_swallowed_not_raised() -> None:
+    class _FailingRedis:
+        async def hgetall(self, *_a: Any, **_k: Any) -> dict[str, str]:
+            raise RedisError("Redis unavailable")
+
+    pipeline = RealtimeTtsPipeline(
+        tts_client=MockTTSClient(),
+        s3_client=MockS3Client(),
+        redis_client=_FailingRedis(),  # type: ignore[arg-type]
+    )
+
+    result = await pipeline.synthesize_segment(
+        room_id="rm_5",
+        segment_id="seg-6",
+        translations={"en-US": "Hello"},
+        is_final=True,
+    )
+
+    assert result == {}

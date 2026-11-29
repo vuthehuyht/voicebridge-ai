@@ -13,9 +13,11 @@ from app.api.deps import get_binary_redis, get_redis
 from app.core.security import create_access_token, create_ephemeral_listener_token
 from app.integrations.transcribe import MockTranscribeClient, set_transcribe_client
 from app.main import app
+from app.models.plan import Subscription
 from app.models.room import Room
 from app.models.user import User
 from app.models.wallet import Wallet
+from app.repositories.plan_repository import PlanRepository
 from app.schemas.ws_protocol import CODEC_PCM_16KHZ, FLAG_VAD_SPEECH, BinaryAudioFrame
 from app.ws.audio_ingest import audio_buffer_stream_key
 from app.ws.router import (
@@ -387,3 +389,105 @@ async def test_ws_subscribe_enforces_auth_and_ended_room_close_codes(
         ) as ws:
             ws.receive_json()
     assert exc_ended.value.code == WS_CLOSE_CONFLICT
+
+
+async def test_ws_ingest_gates_tts_pipeline_on_host_plan_allow_tts_entitlement(
+    ws_test_env: WsTestEnv,
+) -> None:
+    """FREE hosts never get a TTS pipeline attached; PRO+ hosts do (FR-305, EP06-S3)."""
+    client, text_redis, _bin_redis = ws_test_env
+
+    async def _seed_host_with_plan(
+        *, host_id: str, room_id: str, room_code: str, plan_code: str
+    ) -> str:
+        async with TestSessionFactory() as session:
+            plan_repo = PlanRepository(session)
+            await plan_repo.seed_default_catalog()
+            plan = await plan_repo.get_plan_by_code(plan_code)
+            assert plan is not None
+            session.add(
+                User(id=host_id, email=f"{host_id}@example.com", role="HOST", status="ACTIVE")
+            )
+            await session.flush()
+            session.add(
+                Subscription(
+                    host_id=host_id,
+                    plan_id=plan.id,
+                    status="ACTIVE",
+                    payment_provider="SYSTEM",
+                    cancel_at_period_end=False,
+                )
+            )
+            session.add(Wallet(host_id=host_id, promo_credits=200))
+            session.add(
+                Room(
+                    id=room_id,
+                    host_id=host_id,
+                    room_code=room_code,
+                    title="TTS Gate Room",
+                    mode="BROADCAST",
+                    source_language="vi-VN",
+                    target_languages=["en-US"],
+                    host_token_hash="test_hash",
+                    status="ACTIVE",
+                )
+            )
+            await session.commit()
+        return create_access_token(subject=host_id)
+
+    free_token = await _seed_host_with_plan(
+        host_id="host_tts_free", room_id="rm_tts_free", room_code="TTS-FREE", plan_code="FREE"
+    )
+    pro_token = await _seed_host_with_plan(
+        host_id="host_tts_pro", room_id="rm_tts_pro", room_code="TTS-PRO", plan_code="PRO"
+    )
+
+    def _make_frame(ts: int) -> bytes:
+        return BinaryAudioFrame(
+            seq_id=1,
+            timestamp_ms=ts,
+            codec=CODEC_PCM_16KHZ,
+            flags=FLAG_VAD_SPEECH,
+            audio_payload=b"\x01\x02" * 160,
+        ).to_bytes()
+
+    # FREE host: no TTS pipeline is attached regardless of tts_count -> ttsAudioUrl stays null.
+    await text_redis.hset("room:rm_tts_free:tts_count", mapping={"en-US": 1})
+    received: list[dict[str, object]] = []
+    with client.websocket_connect(f"/ws/v1/rooms/rm_tts_free/ingest?token={free_token}") as ws:
+        ws.receive_json()  # initial STREAM_ACK
+        ws.send_bytes(_make_frame(1_700_000_003_000))
+        ws.send_json({"type": "END_OF_SPEECH"})
+        for _ in range(12):
+            msg = ws.receive_json()
+            received.append(msg)
+            if any(m.get("event") == "SUBTITLE_SEGMENT" and m.get("isFinal") for m in received):
+                break
+    final_subs = [m for m in received if m.get("event") == "SUBTITLE_SEGMENT" and m.get("isFinal")]
+    assert len(final_subs) == 1
+    assert final_subs[0]["ttsAudioUrl"] is None
+
+    # PRO host with the same tts_count > 0: the TTS pipeline is attached, so a follow-up
+    # SUBTITLE_SEGMENT with a real ttsAudioUrl eventually arrives for this segment.
+    await text_redis.hset("room:rm_tts_pro:tts_count", mapping={"en-US": 1})
+    received_pro: list[dict[str, object]] = []
+    with client.websocket_connect(f"/ws/v1/rooms/rm_tts_pro/ingest?token={pro_token}") as ws:
+        ws.receive_json()  # initial STREAM_ACK
+        ws.send_bytes(_make_frame(1_700_000_004_000))
+        ws.send_json({"type": "END_OF_SPEECH"})
+        for _ in range(12):
+            msg = ws.receive_json()
+            received_pro.append(msg)
+            if any(
+                m.get("event") == "SUBTITLE_SEGMENT"
+                and m.get("isFinal")
+                and m.get("ttsAudioUrl") is not None
+                for m in received_pro
+            ):
+                break
+    assert any(
+        m.get("event") == "SUBTITLE_SEGMENT"
+        and m.get("isFinal")
+        and m.get("ttsAudioUrl") is not None
+        for m in received_pro
+    )

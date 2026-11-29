@@ -44,7 +44,16 @@ class RealtimeTtsPipeline:
         if not is_final or not translations:
             return {}
 
-        counts = await self._redis.hgetall(self._tts_count_key(room_id))
+        try:
+            counts = await self._redis.hgetall(self._tts_count_key(room_id))
+        except Exception:
+            logger.warning(
+                "Failed to read tts_count for room=%s segment=%s; skipping TTS",
+                room_id,
+                segment_id,
+                exc_info=True,
+            )
+            return {}
 
         pending_langs: list[str] = []
         pending_tasks = []

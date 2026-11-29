@@ -32,6 +32,11 @@ export class AdaptiveAudioQueue {
     this.playing = false;
     this.playNext();
   };
+  // A load/decode error (e.g. CDN 403/404) also means this clip will never fire "ended".
+  private readonly onError = (): void => {
+    this.playing = false;
+    this.playNext();
+  };
 
   constructor(audioFactory: () => HTMLAudioElement = () => new Audio()) {
     this.audioFactory = audioFactory;
@@ -41,6 +46,7 @@ export class AdaptiveAudioQueue {
     if (this.audio === null) {
       this.audio = this.audioFactory();
       this.audio.addEventListener("ended", this.onEnded);
+      this.audio.addEventListener("error", this.onError);
     }
     return this.audio;
   }
@@ -61,7 +67,10 @@ export class AdaptiveAudioQueue {
     this.playing = true;
     audio.src = nextUrl;
     audio.play().catch(() => {
-      // Ignore autoplay-policy rejections; playback simply doesn't start.
+      // Autoplay-policy rejection (or similar): this clip never fires "ended" either,
+      // so move on instead of leaving the queue stuck forever.
+      this.playing = false;
+      this.playNext();
     });
   }
 
@@ -85,6 +94,7 @@ export class AdaptiveAudioQueue {
     this.clear();
     if (this.audio) {
       this.audio.removeEventListener("ended", this.onEnded);
+      this.audio.removeEventListener("error", this.onError);
       this.audio = null;
     }
   }

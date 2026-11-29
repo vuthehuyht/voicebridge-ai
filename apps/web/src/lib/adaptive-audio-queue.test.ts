@@ -128,4 +128,30 @@ describe("AdaptiveAudioQueue", () => {
     // Nothing left to play; src should not have advanced to b.
     expect(audio.src).toBe("https://cdn.example.com/a.mp3");
   });
+
+  it("moves on to the next item when play() is rejected (e.g. autoplay policy)", async () => {
+    const audio = makeFakeAudio();
+    audio.play = vi.fn().mockResolvedValue(undefined).mockRejectedValueOnce(new Error("NotAllowedError"));
+    const queue = new AdaptiveAudioQueue(() => audio);
+
+    queue.enqueue("https://cdn.example.com/a.mp3");
+    queue.enqueue("https://cdn.example.com/b.mp3");
+    // Let the rejected play() promise's .catch() handler run.
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(audio.src).toBe("https://cdn.example.com/b.mp3");
+  });
+
+  it("moves on to the next item when the audio element emits an error", () => {
+    const audio = makeFakeAudio();
+    const queue = new AdaptiveAudioQueue(() => audio);
+
+    queue.enqueue("https://cdn.example.com/a.mp3");
+    queue.enqueue("https://cdn.example.com/b.mp3");
+    expect(audio.src).toBe("https://cdn.example.com/a.mp3");
+
+    audio.emit("error");
+    expect(audio.src).toBe("https://cdn.example.com/b.mp3");
+  });
 });
