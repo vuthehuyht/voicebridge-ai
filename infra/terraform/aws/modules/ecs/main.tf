@@ -75,7 +75,10 @@ resource "aws_ecs_task_definition" "backend" {
         { name = "CORS_ORIGINS", value = jsonencode(var.cors_origins) },
         { name = "COOKIE_SECURE", value = tostring(var.cookie_secure) },
         # Base for Stripe Checkout success/cancel redirects (defaults to localhost otherwise)
-        { name = "FRONTEND_BASE_URL", value = var.frontend_base_url }
+        { name = "FRONTEND_BASE_URL", value = var.frontend_base_url },
+        # Uvicorn only honours X-Forwarded-For/-Proto from these peers (the ALB nodes live in
+        # the VPC), so logs and rate limits see the real client IP instead of the ALB's.
+        { name = "FORWARDED_ALLOW_IPS", value = var.trusted_proxy_cidrs }
         ], var.ses_sender_email != "" ? [
         # Without this the backend falls back to an undeliverable *.local sender
         { name = "SES_SENDER_EMAIL", value = var.ses_sender_email }
