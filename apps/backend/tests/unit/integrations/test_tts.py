@@ -66,7 +66,7 @@ async def test_azure_speech_client_returns_none_on_http_error(
         def __init__(self, *_a: Any, **_k: Any) -> None:
             pass
 
-        async def __aenter__(self) -> "_FailingAsyncClient":
+        async def __aenter__(self) -> _FailingAsyncClient:
             return self
 
         async def __aexit__(self, *_a: Any) -> None:
@@ -86,7 +86,7 @@ async def test_azure_speech_client_returns_none_on_http_error(
 @pytest.mark.asyncio
 async def test_polly_client_returns_none_on_boto_error(monkeypatch: pytest.MonkeyPatch) -> None:
     class _FailingPollyBoto:
-        async def __aenter__(self) -> "_FailingPollyBoto":
+        async def __aenter__(self) -> _FailingPollyBoto:
             return self
 
         async def __aexit__(self, *_a: Any) -> None:
