@@ -40,13 +40,13 @@ locals {
   )
 }
 
-# Backend Task Definition (FastAPI + uvloop: 1 vCPU, 2 GB RAM, stopTimeout=120)
+# Backend Task Definition (FastAPI + uvloop, stopTimeout=120)
 resource "aws_ecs_task_definition" "backend" {
   family                   = "${var.project_name}-${var.environment}-backend"
   network_mode             = "awsvpc"
   requires_compatibilities = ["FARGATE"]
-  cpu                      = "1024"
-  memory                   = "2048"
+  cpu                      = var.backend_cpu
+  memory                   = var.backend_memory
   execution_role_arn       = var.execution_role_arn
   task_role_arn            = var.backend_task_role_arn
 
