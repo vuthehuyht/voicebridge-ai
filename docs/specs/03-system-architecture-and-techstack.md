@@ -141,7 +141,7 @@ Khi `ECS Task #1` đang xử lý câu nói dở dang của Speaker mà bị cras
    - Redis `ZSET` `room:{roomId}:transcript_log`, `score = seqStart`, `member` = JSON `{segmentId, seqStart, seqEnd, sourceLang, sourceText, translations{lang: text}, ts}`.
    - Ghi kiểu **upsert theo `seqStart`**: `ZREMRANGEBYSCORE key seqStart seqStart` + `ZADD key seqStart member` trong cùng `MULTI` (ghi lại cùng một câu sau retry không tạo bản trùng).
    - Đọc: `ZRANGEBYSCORE key (afterSeq +inf LIMIT 0 limit` (`O(log N + M)` thay vì đọc cả List).
-   - TTL `12h` (bằng `room:{roomId}:meta`), gia hạn ở **mỗi lần ghi câu và mỗi lần chuyển trạng thái phòng** (`PAUSE`/`RESUME`/`START`). Bộ biên dịch S3 (`FR-306`, `master.json`) khi được xây dựng sẽ đọc từ key này.
+   - TTL `12h` (bằng `room:{roomId}:meta`), gia hạn ở **mỗi lần ghi câu và mỗi lần chuyển trạng thái phòng** (`PAUSE`/`RESUME`/`START`). Worker đóng gói S3 (`FR-406`, `master.json`) đọc từ key này; `END_ROOM` không xoá key mà chỉ gia hạn, key bị xoá sau khi export `READY` (mục 2.5).
    - **Tương thích khi rolling deploy**: trong 1 release, đường đọc fallback sang List cũ `room:{roomId}:live_transcripts` nếu `ZSET` rỗng; release kế tiếp xoá fallback.
 2. **Sửa thứ tự commit trong ingest (chống mất câu)**: khi có câu `Final`: dịch N ngôn ngữ (`asyncio.gather`) → **một `MULTI`**: upsert `transcript_log` + `HSET last_committed_seq` → publish lên bus → (nền) TTS. Dịch lỗi vẫn ghi log với `translations = {}` (client hiển thị văn bản gốc).
    - Task chết **trước** `MULTI`: seq chưa commit → failover ở mục 2.1 replay audio → câu được tạo lại.
@@ -197,6 +197,31 @@ Khi `ECS Task #1` đang xử lý câu nói dở dang của Speaker mà bị cras
   - Hàng đợi đầy → `Partial` bị bỏ trước, `Final` đầy → đóng `1013`.
   - Relay rớt kết nối Pub/Sub → subscribe lại + `RESYNC` lấy bù.
   - FE: backoff không giới hạn có jitter, các mã không retry, heartbeat timeout, giữ lịch sử khi reconnect, gộp theo `segmentId`.
+
+### 2.5. Kịch bản 4: Chốt Biên bản sau phiên không mất dữ liệu (Durable Transcript Export — `FR-406`, `FR-409`)
+
+#### 2.5.1. Vấn đề cần giải quyết
+- Nếu đóng gói biên bản bằng FastAPI `BackgroundTasks` (chạy trong chính process xử lý request `END_ROOM`), Task bị deploy/chết ngay sau `END_ROOM` sẽ làm mất việc đóng gói vĩnh viễn: không có retry, không có trạng thái để biết biên bản đã sẵn sàng hay chưa.
+- Log câu `Final` trên Redis có TTL; nếu xoá log khi dọn Redis lúc `END_ROOM` hoặc để log hết hạn trước khi đóng gói xong, biên bản mất hẳn.
+
+#### 2.5.2. Thiết kế: Outbox trên PostgreSQL + Worker có retry
+1. **`END_ROOM` ghi outbox trong cùng transaction**: cập nhật `rooms.status = 'ENDED'` **và** `INSERT INTO room_transcripts (room_id, export_status = 'PENDING', expires_at = ended_at + transcriptRetentionDays của gói hiện tại) ON CONFLICT (room_id) DO NOTHING`. Hai việc cùng commit hoặc cùng rollback, nên không có phòng `ENDED` nào thiếu việc đóng gói.
+2. **Giữ log Redis cho tới khi đóng gói xong**: `END_ROOM` **không** xoá `room:{roomId}:transcript_log` (mục 2.4.4), chỉ gia hạn TTL thêm `12h`. Log chỉ bị xoá sau khi export `READY`.
+3. **Worker `workers/transcript_export_worker.py`** (khởi động trong lifespan như `credit_sweep_worker.py`, chạy được trên mọi ECS Task):
+   - Mỗi `10s`: chọn tối đa `5` dòng `export_status = 'PENDING'`, hoặc `FAILED` có `export_attempts < 5` và `next_retry_at <= now()`, hoặc `PROCESSING` có `updated_at < now() - 5 phút` (Task trước chết giữa chừng) bằng `SELECT ... FOR UPDATE SKIP LOCKED` → đặt `PROCESSING`, `export_attempts += 1`, commit.
+   - Đọc toàn bộ `transcript_log`, sinh `master.json` + **mọi** định dạng (`.txt`/`.md`, `.srt`, `.vtt`, `.csv` theo từng ngôn ngữ) — quyền gói chỉ được kiểm tra lúc tải (`exportFormats`), nên Host nâng gói sau phiên vẫn tải được.
+   - Upload lên `s3://.../transcripts/{roomId}/` với key cố định (ghi đè an toàn khi chạy lại) → cập nhật các cột `s3_key_*`, `export_status = 'READY'` → `DEL transcript_log` → gửi thông báo SES "Biên bản sẵn sàng".
+   - Lỗi: `export_status = 'FAILED'`, `export_error`, `next_retry_at = now() + 30s × 2^attempts`. Sau `5` lần thất bại thì dừng retry và log mức `ERROR` để cảnh báo vận hành.
+   - Phòng không có câu nào → vẫn `READY` với `master.json` có `totalSegments = 0`. Log Redis đã hết hạn trước khi đóng gói → `FAILED` vĩnh viễn với `export_error = 'LOG_EXPIRED'`.
+4. **Đọc biên bản liền mạch**: `GET /transcripts` của phòng `ENDED` đọc `master.json` khi `READY`; trước đó đọc thẳng `transcript_log` (vẫn còn trên Redis), nên không có khoảng trống giữa lúc kết thúc phòng và lúc đóng gói xong.
+5. **Hết hạn & Xoá**: một vòng quét hằng ngày chọn `expires_at < now()` (đã tính 14 ngày ân hạn khi hạ gói) → xoá prefix S3 → `export_status = 'DELETED'` → thu hồi mọi link chia sẻ (`FR-409`). `DELETE /rooms/{id}/transcripts` (`FR-107`) làm đúng các bước này ngay lập tức. S3 Lifecycle `380 ngày` chỉ là lưới an toàn (365 ngày của `ENTERPRISE` + 14 ngày ân hạn), không phải cơ chế retention chính.
+
+#### 2.5.3. Kiểm thử bắt buộc
+- `END_ROOM` và outbox cùng commit/rollback; gọi `END_ROOM` lặp lại không tạo 2 dòng `room_transcripts`.
+- Hai worker chạy song song không xử lý trùng một phòng (`SKIP LOCKED`); dòng `PROCESSING` bị treo quá `5 phút` được xử lý lại.
+- Lỗi S3 → `FAILED` + backoff; dừng sau `5` lần; chạy lại không tạo file trùng.
+- `GET /transcripts` của phòng `ENDED` trả đủ câu cả trước và sau khi export `READY`.
+- Hết hạn / xoá GDPR → xoá S3, `DELETED`, link chia sẻ trả `404`.
 
 ---
 
@@ -311,11 +336,14 @@ Cơ sở dữ liệu chính của hệ thống là **PostgreSQL 16**, kết nố
 
 9. **Bảng `room_transcripts`** (`app/models/room.py`):
    - `id`: `UUID` Primary Key
-   - `room_id`: `VARCHAR(64)` NOT NULL (FK $\rightarrow$ `rooms.id` ON DELETE CASCADE, Indexed)
+   - `room_id`: `VARCHAR(64)` NOT NULL (FK $\rightarrow$ `rooms.id` ON DELETE CASCADE, Indexed; **`UNIQUE`** — 1 dòng/phòng, migration `0006` *(Planned)*)
    - `s3_key_master` / `s3_key_txt` / `s3_key_srt` / `s3_key_vtt` / `s3_key_csv`: `VARCHAR(512)` NULL
+   - `export_status` *(Planned, `0006`)*: `VARCHAR(32)` NOT NULL DEFAULT `'PENDING'` (`PENDING` | `PROCESSING` | `READY` | `FAILED` | `DELETED`) — outbox đóng gói biên bản (mục 2.5)
+   - `export_attempts` *(Planned)*: `INTEGER` NOT NULL DEFAULT `0`; `next_retry_at` *(Planned)*: `TIMESTAMPTZ` NULL; `export_error` *(Planned)*: `VARCHAR(255)` NULL
    - `summary_status`: `VARCHAR(32)` NOT NULL DEFAULT `'PENDING'` (`PENDING` | `GENERATING` | `READY` | `FAILED`)
    - `summary_s3_key`: `VARCHAR(512)` NULL
    - `summary_cost_usd`: `NUMERIC(8, 4)` NOT NULL DEFAULT `0.0000`
+   - `expires_at`: `TIMESTAMPTZ` NULL (chốt retention theo gói lúc `END_ROOM`)
    - `created_at` / `updated_at`: `TIMESTAMPTZ`
 
 10. **Bảng `usage_ledger`** (`app/models/room.py` — Sổ cái kiểm toán chi phí theo từng giây thực tế):
@@ -329,6 +357,18 @@ Cơ sở dữ liệu chính của hệ thống là **PostgreSQL 16**, kết nố
     - `tts_character_count`: `INTEGER` NOT NULL DEFAULT `0`, `tts_cost`: `NUMERIC(10, 6)` NOT NULL DEFAULT `0`
     - `fanout_event_count`: `INTEGER` NOT NULL DEFAULT `0`, `fanout_cost`: `NUMERIC(10, 6)` NOT NULL DEFAULT `0`
     - `total_cost`: `NUMERIC(10, 6)` NOT NULL
+    - `created_at`: `TIMESTAMPTZ` NOT NULL
+
+11. **Bảng `transcript_share_links`** *(Planned — migration `0006`, `FR-409`)* (`app/models/room.py` — Link xem lại biên bản do Host tạo):
+    - `id`: `UUID` Primary Key
+    - `room_id`: `VARCHAR(64)` NOT NULL (FK $\rightarrow$ `rooms.id` ON DELETE CASCADE, Indexed)
+    - `created_by`: `VARCHAR(64)` NOT NULL (FK $\rightarrow$ `users.id` ON DELETE CASCADE)
+    - `token_hash`: `VARCHAR(64)` NOT NULL **UNIQUE** (SHA-256 hex của token; token gốc không bao giờ được lưu)
+    - `token_hint`: `VARCHAR(8)` NOT NULL (4 ký tự cuối của token, chỉ để Host phân biệt các link)
+    - `include_summary`: `BOOLEAN` NOT NULL DEFAULT `TRUE`; `allow_download`: `BOOLEAN` NOT NULL DEFAULT `FALSE`
+    - `expires_at`: `TIMESTAMPTZ` NOT NULL (không vượt quá `room_transcripts.expires_at`)
+    - `revoked_at`: `TIMESTAMPTZ` NULL
+    - `last_accessed_at`: `TIMESTAMPTZ` NULL; `access_count`: `INTEGER` NOT NULL DEFAULT `0`
     - `created_at`: `TIMESTAMPTZ` NOT NULL
 
 > **Lộ trình Migration tiếp theo (`0002_credit_plans_and_ledger` & `0003_admin_portal` — xem [2026-11-19-credit-plans-and-billing-design.md](file:///D:/code/ws-translation-realtime/docs/superpowers/specs/2026-11-19-credit-plans-and-billing-design.md))**:
@@ -372,7 +412,7 @@ Cơ sở dữ liệu chính của hệ thống là **PostgreSQL 16**, kết nố
 | **Load Balancing** | **AWS Application Load Balancer (ALB)** | 1 ALB chỉ phục vụ Backend: HTTPS:443 (ACM) chỉ forward path allow-list `/api/*` và `/ws/*` (listener rule priority 10) về Target Group `ecs-backend` (bật WebSocket & Deregistration Delay 120s); mọi path khác (bot quét `/wp-content`, `/.env`, `/actuator`, `/docs`, ...) nhận `404` JSON `{"error":{"code":"NOT_FOUND"}}` ngay tại ALB (default action `fixed-response`) nên không tới container. HTTP:80 redirect 301 sang HTTPS. Backend nhận env `FORWARDED_ALLOW_IPS` = VPC CIDR để Uvicorn (proxy headers bật mặc định) tin `X-Forwarded-For`/`-Proto` từ ALB, nên access log ghi IP thật của client. |
 | **DNS & TLS** | **Amazon Route 53** + **AWS ACM** | Hosted Zone có sẵn (`var.root_domain`). Module `dns_acm` tạo 2 certificate DNS-validated: `ap-southeast-1` cho ALB, `us-east-1` cho CloudFront. Alias `A`/`AAAA`: ALB -> `api-dev.<root>` / `api.<root>`; CloudFront -> `cdn-dev.<root>` / `cdn.<root>`. Frontend Amplify: `dev.<root>` / `<root>`. |
 | **Realtime Fan-out** | **AWS AppSync Events** | Serverless Pub/Sub WebSocket, tính phí thuần túy theo số triệu bản tin và số phút kết nối. |
-| **Media CDN & Storage** | **Amazon S3** + **Amazon CloudFront** | - **TTS Audio Chunks (`.mp3`)**: S3 Lifecycle tự động xóa sau **24 giờ**, phân phối qua CloudFront Edge Cache.<br>- **Compiled Transcripts (`.txt`, `.srt`, `.vtt`, `.csv`, `.json`)**: Đóng gói lên S3 khi kết thúc phòng, S3 Lifecycle tự động xóa sau **90 ngày**, tải xuống qua S3 Pre-signed URL. |
+| **Media CDN & Storage** | **Amazon S3** + **Amazon CloudFront** | - **TTS Audio Chunks (`.mp3`)**: S3 Lifecycle tự động xóa sau **24 giờ**, phân phối qua CloudFront Edge Cache.<br>- **Compiled Transcripts (`.txt`, `.srt`, `.vtt`, `.csv`, `.json`)**: Đóng gói lên S3 bởi `transcript_export_worker` sau khi kết thúc phòng (mục 2.5), hết hạn theo `room_transcripts.expires_at` của gói (`7/30/90/365 ngày`), S3 Lifecycle `380 ngày` làm lưới an toàn, tải xuống qua S3 Pre-signed URL. |
 | **In-Memory State** | **Amazon ElastiCache for Redis** | Node đơn trong `AZ-a` (ví dụ: `cache.t4g.micro` hoặc `cache.t4g.small` cho giai đoạn đầu, nâng cấp không gián đoạn khi tăng tải). |
 | **Speech-to-Text (STT)** | **Amazon Transcribe Streaming** | HTTP/2 Streaming API, tính phí theo giây âm thanh thực tế. |
 | **Machine Translation (MT)** | **Amazon Translate** | Real-time Text Translation API, tính phí theo số ký tự dịch. |

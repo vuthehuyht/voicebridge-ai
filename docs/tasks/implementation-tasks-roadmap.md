@@ -1,7 +1,7 @@
 # Danh mục Chức năng & Bảng Phân rã Task Chi tiết (Granular Task Breakdown & Technical Roadmap)
 
 - **Mã tài liệu**: `DOC-05-TASKS`
-- **Phiên bản**: `3.1` (Bổ sung đầy đủ 6 phân hệ System Admin Portal `TASK-OPS-09..13` & `TASK-UI-12..13` — 120 Tasks)
+- **Phiên bản**: `3.1` (Bổ sung đầy đủ 6 phân hệ System Admin Portal `TASK-OPS-09..13` & `TASK-UI-12..13` — 122 Tasks; bổ sung `TASK-TRN-11` & `TASK-UI-14` Link chia sẻ biên bản `FR-409`)
 - **Ngày cập nhật**: 2026-11-19
 - **Tài liệu tham chiếu**:
   - [epics-and-sub-epics.md](file:///D:/code/ws-translation-realtime/docs/tasks/epics-and-sub-epics.md) *(Bản phân rã 9 Epic & 36 Sub-Epic kèm phân tầng `P0/P1/P2`)*
@@ -859,19 +859,21 @@
 - **Nghiệp vụ chi tiết**:
   - Endpoint `GET /api/v1/rooms/{roomId}/transcripts`.
   - Query params: `lang` (mã ngôn ngữ), `afterSeq` (mặc định 0), `limit` (mặc định 200).
-  - Nếu phòng đang `ACTIVE`: Đọc danh sách các câu từ Redis List `room:{roomId}:live_transcripts`.
-  - Nếu phòng đã `ENDED`: Đọc nội dung từ file S3 `master.json`.
+  - Nếu phòng đang `ACTIVE`, hoặc `ENDED` nhưng `export_status` chưa `READY`: Đọc các câu từ Redis `room:{roomId}:transcript_log`.
+  - Nếu `export_status == READY`: Đọc nội dung từ file S3 `master.json`.
   - Trả về danh sách các câu đã chốt sắp xếp theo thứ tự thời gian.
 - **Tiêu chí nghiệm thu (AC)**: Người nghe F5 trang đọc lại toàn bộ nội dung từ đầu buổi trong $< 50ms$.
 
 ### `TASK-TRN-02`: Worker Đóng gói File master.json trên S3 khi Kết thúc Phòng
 - **Mã chức năng**: `FR-406.1` | **Scope**: `Backend Background Worker & S3`
 - **Nghiệp vụ chi tiết**:
-  - Khi phòng nhận trạng thái `ENDED`:
-    1. Đọc toàn bộ các câu từ Redis List `room:{roomId}:live_transcripts`.
+  - `END_ROOM` ghi outbox `room_transcripts (export_status = PENDING, expires_at theo gói)` trong cùng transaction với `rooms.status = ENDED`, không xoá `transcript_log` mà chỉ gia hạn TTL (`03` mục 2.5).
+  - Worker `workers/transcript_export_worker.py` (lifespan, mỗi `10s`, `SELECT ... FOR UPDATE SKIP LOCKED`, retry tối đa 5 lần với backoff `30s × 2^n`, nhận lại dòng `PROCESSING` treo quá 5 phút):
+    1. Đọc toàn bộ các câu từ Redis `room:{roomId}:transcript_log`.
     2. Đóng gói file chuẩn `master.json` chứa: metadata phòng, thời gian bắt đầu/kết thúc, tổng số câu, danh sách chi tiết từng câu kèm `translations` của toàn bộ ngôn ngữ đích.
-    3. Upload lên S3: `s3://.../transcripts/{roomId}/master.json` (S3 Lifecycle lưu trữ 90 ngày).
-- **Tiêu chí nghiệm thu (AC)**: File `master.json` chuẩn cấu trúc JSON, lưu trữ đầy đủ nội dung phiên dịch.
+    3. Upload lên S3: `s3://.../transcripts/{roomId}/master.json` (key cố định, chạy lại ghi đè an toàn) → `export_status = READY` → `DEL transcript_log` → gửi SES "Biên bản sẵn sàng".
+  - Vòng quét hằng ngày xoá biên bản có `expires_at < now()` (S3 + `DELETED` + thu hồi link chia sẻ); S3 Lifecycle `380 ngày` chỉ là lưới an toàn.
+- **Tiêu chí nghiệm thu (AC)**: File `master.json` chuẩn cấu trúc JSON, lưu trữ đầy đủ nội dung phiên dịch; Task chết ngay sau `END_ROOM` không làm mất biên bản; 2 worker song song không xử lý trùng.
 
 ### `TASK-TRN-03`: Worker Xuất Biên bản Họp Định dạng Văn bản (.txt / .md)
 - **Mã chức năng**: `FR-406.2` | **Scope**: `Backend Background Worker`
@@ -945,6 +947,17 @@
   - Trả về JSON tóm tắt của ngôn ngữ được chọn.
   - Hỗ trợ tải về dưới dạng file Markdown `.md` hoặc văn bản `.txt`.
 - **Tiêu chí nghiệm thu (AC)**: Hiển thị đẹp mắt trên giao diện, hỗ trợ tải file tóm tắt nhanh chóng.
+
+---
+
+### `TASK-TRN-11`: Link Chia sẻ Xem lại Biên bản sau Phiên (Share Links)
+- **Mã chức năng**: `FR-409` | **Scope**: `Backend API, PostgreSQL & S3 Presigned URL`
+- **Nghiệp vụ chi tiết**:
+  - Migration `0006`: bảng `transcript_share_links` (token chỉ lưu SHA-256 + `token_hint`), `UNIQUE(room_transcripts.room_id)` và các cột outbox `export_*`.
+  - Host: `POST /api/v1/rooms/{roomId}/share-links` (chỉ phòng `ENDED`, `expiresInDays` ∈ `1/7/30/null` bị giới hạn bởi `room_transcripts.expires_at`, `allowDownload` chỉ `BUSINESS+`, tối đa `10` link còn hiệu lực), `GET` danh sách (không trả token), `DELETE .../{linkId}` thu hồi.
+  - Công khai: `GET /api/v1/shared/{token}`, `/transcripts`, `/summary`, `/export` — token sai/thu hồi/hết hạn đều `404 SHARE_LINK_NOT_FOUND`; rate limit `60 request/phút/IP` (Redis); cập nhật `access_count` / `last_accessed_at` best-effort; không ghi token vào log.
+  - Xoá biên bản (`FR-107`) hoặc hết hạn → thu hồi toàn bộ link của phòng.
+- **Tiêu chí nghiệm thu (AC)**: Thu hồi có hiệu lực ngay request kế tiếp; xem tóm tắt qua link không bao giờ gọi Bedrock hay trừ Credit; không thể phân biệt link chưa từng tồn tại với link đã thu hồi.
 
 ---
 
@@ -1205,6 +1218,16 @@
 
 ---
 
+### `TASK-UI-14`: SCR-07 Trang Xem lại Biên bản qua Link Chia sẻ & Hộp thoại Chia sẻ trong SCR-05
+- **Mã chức năng**: `FR-409`, `SCR-07` | **Scope**: `Frontend Next.js`
+- **Nghiệp vụ chi tiết**:
+  - `SCR-05`: nút **Chia sẻ** mở hộp thoại chọn hạn dùng, `includeSummary`, `allowDownload` (khoá kèm nhãn nâng cấp nếu gói < `BUSINESS`); hiển thị URL **một lần** kèm nút Sao chép; danh sách link (hint, hạn dùng, lượt mở, lần mở gần nhất, nút Thu hồi).
+  - Trang công khai `/s/[shareToken]` (không cần đăng nhập, `noindex`, `Referrer-Policy: no-referrer`): Tab Biên bản (đổi ngôn ngữ, song ngữ, tìm kiếm, nút tải theo `exportFormats`), Tab Tóm tắt AI (chỉ khi có), trạng thái "Đang hoàn tất biên bản" và màn hình link không hợp lệ.
+  - API client riêng `lib/share-link-api.ts`.
+- **Tiêu chí nghiệm thu (AC)**: Mở link trên mobile không cần tài khoản; bấm mốc `[mm:ss]` nhảy đúng câu; link đã thu hồi hiển thị màn hình lỗi thay vì dữ liệu cũ.
+
+---
+
 ## 4. Kế hoạch Thực hiện Tuần tự theo Chặng (Execution Stages)
 
 > Chi tiết phân tầng ưu tiên phát hành **`P0 (MVP v1.0)` / `P1 (Growth v1.1)` / `P2 (Enterprise v2.0)`** xem tại [epics-and-sub-epics.md](file:///D:/code/ws-translation-realtime/docs/tasks/epics-and-sub-epics.md).
@@ -1224,9 +1247,9 @@
      │
 [Chặng 7: Động cơ Tính cước Theo Từng Giây & Cạn Credit] (TASK-MET-01..07)
      │
-[Chặng 8: Đóng gói S3, GDPR, Bedrock Summary & Analytics] (TASK-TRN-01..10)
+[Chặng 8: Đóng gói S3, GDPR, Bedrock Summary, Link Chia sẻ & Analytics] (TASK-TRN-01..11)
      │
-[Chặng 9: Màn hình Giao diện Next.js 15] (TASK-UI-01..11 [3/11 DONE])
+[Chặng 9: Màn hình Giao diện Next.js 15] (TASK-UI-01..11, TASK-UI-14 [3/12 DONE])
      │
 [Chặng 10: HA, Handover 0ms, Observability & Admin Portal] (TASK-OPS-01..08)
 ```
