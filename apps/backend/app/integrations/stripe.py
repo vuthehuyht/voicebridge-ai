@@ -1,9 +1,10 @@
 """Async Stripe REST API Client and Offline Mock Implementation.
 
 Uses httpx.AsyncClient directly against Stripe's REST API so all payment calls
-remain 100% non-blocking inside FastAPI's asyncio event loop. Automatically
-falls back to MockStripeClient in local/test environments or when no Stripe
-secret key is configured.
+remain 100% non-blocking inside FastAPI's asyncio event loop. Falls back to
+MockStripeClient only in local/test environments; deployed environments
+(dev/staging/production) without a Stripe secret key get UnconfiguredStripeClient,
+which fails every call with HTTP 503 instead of silently returning fake checkouts.
 """
 
 from __future__ import annotations
@@ -580,18 +581,97 @@ class MockStripeClient:
         )
 
 
+STRIPE_NOT_CONFIGURED_MESSAGE = "Payment provider is not configured"
+
+# Environments where a fake Stripe is acceptable; anywhere else a mock would hand real users
+# checkout links that never charge or credit anything.
+_MOCK_STRIPE_ENVS = frozenset({"local", "test"})
+
+
+class UnconfiguredStripeClient:
+    """Stripe client for deployed environments missing STRIPE_SECRET_KEY: every call fails fast."""
+
+    def _unavailable(self) -> ServiceUnavailableException:
+        return ServiceUnavailableException(STRIPE_NOT_CONFIGURED_MESSAGE)
+
+    async def create_customer(self, *, email: str, name: str | None, host_id: str) -> str:
+        raise self._unavailable()
+
+    async def create_checkout_session(
+        self,
+        *,
+        customer_id: str,
+        mode: str,
+        price_id: str | None,
+        unit_amount_cents: int,
+        product_name: str,
+        success_url: str,
+        cancel_url: str,
+        metadata: dict[str, str],
+        client_reference_id: str,
+        idempotency_key: str | None = None,
+    ) -> StripeCheckoutSession:
+        raise self._unavailable()
+
+    async def create_setup_intent(
+        self, *, customer_id: str, metadata: dict[str, str]
+    ) -> StripeSetupIntent:
+        raise self._unavailable()
+
+    async def retrieve_payment_method(self, payment_method_id: str) -> StripePaymentMethod:
+        raise self._unavailable()
+
+    async def list_payment_methods(self, *, customer_id: str) -> list[StripePaymentMethod]:
+        raise self._unavailable()
+
+    async def detach_payment_method(self, payment_method_id: str) -> None:
+        raise self._unavailable()
+
+    async def cancel_subscription(self, subscription_id: str) -> None:
+        raise self._unavailable()
+
+    async def set_subscription_cancel_at_period_end(
+        self, subscription_id: str, *, cancel_at_period_end: bool = True
+    ) -> None:
+        raise self._unavailable()
+
+    async def create_off_session_payment_intent(
+        self,
+        *,
+        customer_id: str,
+        payment_method_id: str,
+        amount_cents: int,
+        currency: str,
+        metadata: dict[str, str],
+        idempotency_key: str,
+    ) -> StripePaymentIntent:
+        raise self._unavailable()
+
+
 _stripe_client: StripeClientProtocol | None = None
 
 
 def get_stripe_client() -> StripeClientProtocol:
-    """Return singleton live StripeClient or offline MockStripeClient."""
+    """Return the singleton Stripe client for the current environment.
+
+    - ENV=test: always MockStripeClient (pytest stays 100% offline).
+    - ENV=local: live StripeClient when STRIPE_SECRET_KEY is set (Sandbox), else mock.
+    - Deployed envs: live StripeClient, or UnconfiguredStripeClient (HTTP 503) without a key.
+    """
     global _stripe_client
     if _stripe_client is None:
         settings = get_settings()
-        # Allow live Stripe Sandbox calls in ENV=local when STRIPE_SECRET_KEY is configured,
-        # while keeping ENV=test 100% offline.
-        if settings.env == "test" or not settings.stripe.is_live_configured:
+        if settings.env == "test":
             _stripe_client = MockStripeClient()
+        elif not settings.stripe.is_live_configured:
+            if settings.env in _MOCK_STRIPE_ENVS:
+                _stripe_client = MockStripeClient()
+            else:
+                logger.error(
+                    "STRIPE_SECRET_KEY is not set in ENV=%s; payment endpoints will return 503",
+                    settings.env,
+                )
+                _stripe_client = UnconfiguredStripeClient()
         else:
             assert settings.stripe.secret_key is not None
             _stripe_client = StripeClient(

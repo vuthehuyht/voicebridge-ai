@@ -120,15 +120,16 @@ async def test_aws_cognito_sign_up_success_and_error_mappings() -> None:
 async def test_aws_cognito_get_user_info_and_confirm_errors() -> None:
     mock_boto = AsyncMock()
     mock_boto.admin_get_user.return_value = {
+        "UserStatus": "CONFIRMED",
         "UserAttributes": [
             {"Name": "sub", "Value": "sub-aws-456"},
             {"Name": "name", "Value": "Nguyễn Văn A"},
-        ]
+        ],
     }
     cognito = _make_aws_cognito_with_mock_client(mock_boto)
 
     info = await cognito.get_user_info("host@example.com")
-    assert info == {"sub": "sub-aws-456", "name": "Nguyễn Văn A"}
+    assert info == {"sub": "sub-aws-456", "name": "Nguyễn Văn A", "status": "CONFIRMED"}
     assert await cognito.get_user_sub("host@example.com") == "sub-aws-456"
 
     mock_boto.admin_get_user.side_effect = _make_client_error("UserNotFoundException", "Missing")
@@ -614,3 +615,16 @@ async def test_aws_cognito_delete_user_success_and_error_mappings() -> None:
     mock_boto.delete_user.side_effect = _make_client_error("InternalErrorException", "Down")
     with pytest.raises(BadGatewayException):
         await cognito.delete_user("access-jwt")
+
+
+async def test_mock_cognito_get_user_info_reports_confirmation_status() -> None:
+    cognito = MockCognitoClient()
+    await cognito.sign_up("status@example.com", "ValidPassword123@", "Status User")
+
+    info = await cognito.get_user_info("status@example.com")
+    assert info["status"] == "UNCONFIRMED"
+
+    await cognito.confirm_sign_up("status@example.com", "123456")
+    info = await cognito.get_user_info("status@example.com")
+    assert info["status"] == "CONFIRMED"
+    assert info["name"] == "Status User"

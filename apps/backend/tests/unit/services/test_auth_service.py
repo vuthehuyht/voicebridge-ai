@@ -17,6 +17,7 @@ from app.core.exceptions import (
     ServiceUnavailableException,
     TooManyRequestsException,
     UnauthorizedException,
+    ValidationException,
 )
 from app.integrations.cognito import MockCognitoClient
 from app.models.user import User, UserProfile
@@ -805,3 +806,91 @@ async def test_auth_service_register_anti_abuse_and_ip_slot_handling(
         )
     cognito_mock.sign_up.assert_not_awaited()
     await fake_redis.aclose()
+
+
+def _make_auth_service(db_session: AsyncSession, cognito: MockCognitoClient) -> AuthService:
+    return AuthService(
+        user_repo=UserRepository(session=db_session),
+        wallet_repo=WalletRepository(session=db_session),
+        cognito_client=cognito,
+    )
+
+
+async def _register(service: AuthService, email: str) -> None:
+    await service.register(
+        RegisterRequest(
+            email=email,
+            password="SuperPassword123@",
+            fullName="Heal Host",
+            role="HOST",
+        )
+    )
+
+
+async def test_confirm_heals_cognito_confirmed_user_missing_in_postgres(
+    db_session: AsyncSession,
+) -> None:
+    """A confirm that succeeded in Cognito but crashed before DB init must be retryable."""
+    cognito = MockCognitoClient()
+    service = _make_auth_service(db_session, cognito)
+    email = "heal.host@example.com"
+    await _register(service, email)
+
+    # Simulate the earlier partial failure: Cognito is CONFIRMED, PostgreSQL has nothing.
+    cognito.users[email].is_confirmed = True
+    cognito.users[email].confirmation_code = "000000"
+    assert await UserRepository(session=db_session).get_by_email(email) is None
+
+    # Cognito now rejects any code for this user; the service must still finish onboarding.
+    response = await service.confirm_sign_up(ConfirmRequest(email=email, otpCode="123456"))
+
+    assert response.status == "CONFIRMED"
+    user = await UserRepository(session=db_session).get_by_email(email, include_profile=True)
+    assert user is not None
+    assert user.id == cognito.users[email].sub
+    assert user.profile is not None
+    assert user.profile.full_name == "Heal Host"
+    wallet = await WalletRepository(session=db_session).get_by_host_id(user.id)
+    assert wallet is not None
+
+
+async def test_confirm_keeps_uniform_422_for_fully_initialized_user(
+    db_session: AsyncSession,
+) -> None:
+    cognito = MockCognitoClient()
+    service = _make_auth_service(db_session, cognito)
+    email = "done.host@example.com"
+    await _register(service, email)
+    await service.confirm_sign_up(ConfirmRequest(email=email, otpCode="123456"))
+
+    with pytest.raises(ValidationException, match="Invalid or expired confirmation code"):
+        await service.confirm_sign_up(ConfirmRequest(email=email, otpCode="999999"))
+
+
+async def test_confirm_keeps_422_for_wrong_code_on_unconfirmed_user(
+    db_session: AsyncSession,
+) -> None:
+    cognito = MockCognitoClient()
+    service = _make_auth_service(db_session, cognito)
+    email = "pending.host@example.com"
+    await _register(service, email)
+
+    with pytest.raises(ValidationException, match="Invalid or expired confirmation code"):
+        await service.confirm_sign_up(ConfirmRequest(email=email, otpCode="999999"))
+    assert await UserRepository(session=db_session).get_by_email(email) is None
+
+
+async def test_confirm_keeps_original_422_when_status_lookup_fails(
+    db_session: AsyncSession,
+) -> None:
+    cognito = MockCognitoClient()
+    service = _make_auth_service(db_session, cognito)
+    email = "lookup.host@example.com"
+    await _register(service, email)
+    cognito.users[email].is_confirmed = True
+    cognito.get_user_info = AsyncMock(  # type: ignore[method-assign]
+        side_effect=BadGatewayException("Authentication provider error")
+    )
+
+    with pytest.raises(ValidationException, match="Invalid or expired confirmation code"):
+        await service.confirm_sign_up(ConfirmRequest(email=email, otpCode="999999"))

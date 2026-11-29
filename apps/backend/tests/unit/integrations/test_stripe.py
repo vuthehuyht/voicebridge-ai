@@ -11,8 +11,10 @@ import pytest
 
 from app.core.exceptions import BadRequestException, ServiceUnavailableException
 from app.integrations.stripe import (
+    STRIPE_NOT_CONFIGURED_MESSAGE,
     MockStripeClient,
     StripeClient,
+    UnconfiguredStripeClient,
     verify_stripe_webhook_signature,
 )
 
@@ -221,3 +223,74 @@ async def test_get_stripe_client_selects_live_sandbox_in_local_when_configured(
         assert isinstance(stripe_mod.get_stripe_client(), MockStripeClient)
     finally:
         await stripe_mod.close_stripe_client()
+
+
+@pytest.mark.parametrize("env", ["dev", "staging", "production"])
+async def test_get_stripe_client_never_mocks_in_deployed_envs(
+    monkeypatch: pytest.MonkeyPatch, env: str
+) -> None:
+    """Deployed envs without a key must fail loudly instead of returning fake checkouts."""
+    from app.core.config import Settings
+    from app.integrations import stripe as stripe_mod
+
+    # Deployed envs enforce real security settings, so build a valid non-local Settings.
+    deployed = {
+        "env": env,
+        "jwt_secret_key": "x" * 48,
+        "cognito_user_pool_id": "ap-southeast-1_Abc123",
+        "cognito_client_id": "abc123clientid",
+        "cors_origins": ["https://app.example.com"],
+        "cookie_secure": True,
+    }
+
+    stripe_mod.reset_stripe_client()
+    try:
+        monkeypatch.setattr(
+            stripe_mod, "get_settings", lambda: Settings(**deployed, stripe_secret_key="  ")
+        )
+        assert isinstance(stripe_mod.get_stripe_client(), UnconfiguredStripeClient)
+        stripe_mod.reset_stripe_client()
+
+        monkeypatch.setattr(
+            stripe_mod,
+            "get_settings",
+            lambda: Settings(**deployed, stripe_secret_key="sk_test_deployed_123"),
+        )
+        assert isinstance(stripe_mod.get_stripe_client(), StripeClient)
+    finally:
+        await stripe_mod.close_stripe_client()
+
+
+async def test_unconfigured_stripe_client_fails_every_call_with_503() -> None:
+    client = UnconfiguredStripeClient()
+    calls = [
+        client.create_customer(email="h@example.com", name=None, host_id="h1"),
+        client.create_checkout_session(
+            customer_id="cus_1",
+            mode="payment",
+            price_id=None,
+            unit_amount_cents=1000,
+            product_name="PACK_S",
+            success_url="https://app.example.com/ok",
+            cancel_url="https://app.example.com/cancel",
+            metadata={},
+            client_reference_id="ref",
+        ),
+        client.create_setup_intent(customer_id="cus_1", metadata={}),
+        client.retrieve_payment_method("pm_1"),
+        client.list_payment_methods(customer_id="cus_1"),
+        client.detach_payment_method("pm_1"),
+        client.cancel_subscription("sub_1"),
+        client.set_subscription_cancel_at_period_end("sub_1"),
+        client.create_off_session_payment_intent(
+            customer_id="cus_1",
+            payment_method_id="pm_1",
+            amount_cents=1000,
+            currency="usd",
+            metadata={},
+            idempotency_key="idem",
+        ),
+    ]
+    for call in calls:
+        with pytest.raises(ServiceUnavailableException, match=STRIPE_NOT_CONFIGURED_MESSAGE):
+            await call

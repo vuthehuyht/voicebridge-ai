@@ -17,6 +17,7 @@ from redis.exceptions import RedisError
 from sqlalchemy.exc import IntegrityError
 
 from app.core.exceptions import (
+    AppException,
     BadGatewayException,
     ConflictException,
     ForbiddenException,
@@ -301,10 +302,20 @@ class AuthService:
     async def confirm_sign_up(self, request: ConfirmRequest) -> ConfirmResponse:
         """Confirm user registration with verification code and initialize PostgreSQL records."""
         normalized_email = request.email.strip().lower()
-        result = await self.cognito.confirm_sign_up(
-            email=normalized_email,
-            confirmation_code=request.confirmation_code,
-        )
+        try:
+            result = await self.cognito.confirm_sign_up(
+                email=normalized_email,
+                confirmation_code=request.confirmation_code,
+            )
+        except ValidationException:
+            # Cognito rejects re-confirming an already CONFIRMED user with the same uniform
+            # 422. If a previous confirm succeeded in Cognito but failed before PostgreSQL was
+            # initialized, the user would be stuck forever, so heal that one case. Accounts that
+            # are fully initialized keep the uniform error (no account-status probing).
+            healed = await self._get_confirmed_user_without_local_account(normalized_email)
+            if healed is None:
+                raise
+            result = {"status": "CONFIRMED", "sub": healed["sub"], "name": healed["name"]}
         user_sub = result.get("sub")
         full_name = result.get("name")
         if not user_sub or full_name is None:
@@ -323,6 +334,25 @@ class AuthService:
         return ConfirmResponse(
             status=result.get("status", "CONFIRMED"),
         )
+
+    async def _get_confirmed_user_without_local_account(
+        self, normalized_email: str
+    ) -> dict[str, str] | None:
+        """Return Cognito user info when the user is CONFIRMED there but missing in PostgreSQL."""
+        try:
+            user_info = await self.cognito.get_user_info(normalized_email)
+        except AppException:
+            # Lookup failures must not change the original 422 into a different signal.
+            return None
+        if user_info.get("status") != "CONFIRMED" or not user_info.get("sub"):
+            return None
+        if await self.user_repo.get_by_email(normalized_email) is not None:
+            return None
+        logger.warning(
+            "Healing confirm for Cognito-CONFIRMED user missing in PostgreSQL (sub=%s)",
+            user_info["sub"],
+        )
+        return user_info
 
     async def resend_otp(self, request: ResendOtpRequest) -> ResendOtpResponse:
         """Resend confirmation OTP with a 60-second Redis rate limit per email."""
