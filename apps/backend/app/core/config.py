@@ -167,6 +167,9 @@ class AudioIngestConfig(BaseModel):
     silence_auto_pause_seconds: int = 900
     max_frame_bytes: int = 16384
     state_ttl_seconds: int = 3600
+    # Must outlive a long PAUSE and the post-END_ROOM export window, so it is far longer
+    # than the ingest checkpoint TTL (spec 03 §2.4.4 / §3.2: 12h, same as room meta).
+    transcript_ttl_seconds: int = 43200
 
 
 # -----------------------------------------------------------------------------
@@ -247,6 +250,7 @@ class Settings(BaseSettings):
     audio_ingest_ack_interval_ms: int = 500
     audio_ingest_silence_auto_pause_seconds: int = 900
     audio_ingest_max_frame_bytes: int = 16384
+    audio_ingest_transcript_ttl_seconds: int = 43200
 
     @model_validator(mode="after")
     def _validate_non_local_security_settings(self) -> "Settings":
@@ -378,6 +382,7 @@ class Settings(BaseSettings):
             ack_interval_ms=self.audio_ingest_ack_interval_ms,
             silence_auto_pause_seconds=self.audio_ingest_silence_auto_pause_seconds,
             max_frame_bytes=self.audio_ingest_max_frame_bytes,
+            transcript_ttl_seconds=self.audio_ingest_transcript_ttl_seconds,
         )
 
 

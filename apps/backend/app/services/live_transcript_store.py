@@ -15,6 +15,8 @@ from redis.exceptions import RedisError
 
 logger = logging.getLogger(__name__)
 
+DEFAULT_LIVE_TRANSCRIPT_TTL_SECONDS = 12 * 3600
+
 
 def live_transcripts_list_key(room_id: str) -> str:
     """Return the Redis List key holding Final live transcript records for a room."""
@@ -51,7 +53,11 @@ class LiveTranscriptRecord:
 class LiveTranscriptStore:
     """Non-blocking Redis List store for active-room Final subtitle segments."""
 
-    def __init__(self, redis_client: aioredis.Redis, ttl_seconds: int = 3600) -> None:
+    def __init__(
+        self,
+        redis_client: aioredis.Redis,
+        ttl_seconds: int = DEFAULT_LIVE_TRANSCRIPT_TTL_SECONDS,
+    ) -> None:
         self._redis = redis_client
         self._ttl_seconds = max(60, ttl_seconds)
 
@@ -65,6 +71,17 @@ class LiveTranscriptStore:
             await pipe.execute()
         except RedisError as exc:
             logger.warning("Failed to append live transcript for room %s: %s", room_id, exc)
+
+    async def refresh_ttl(self, room_id: str) -> None:
+        """Extend the transcript TTL without appending, e.g. on PAUSE/RESUME/END_ROOM.
+
+        Appends are the only other place the TTL is refreshed, so a long PAUSE or the gap
+        between END_ROOM and the S3 export would otherwise let the transcript expire.
+        """
+        try:
+            await self._redis.expire(live_transcripts_list_key(room_id), self._ttl_seconds)
+        except RedisError as exc:
+            logger.warning("Failed to refresh live transcript TTL for room %s: %s", room_id, exc)
 
     async def list_segments(
         self,
