@@ -1,0 +1,23 @@
+{#- AI_SUMMARY_READY -#}
+{% extends "base.html.j2" %}
+{% import "_macros.html.j2" as ui with context %}
+{% set badge = "Tóm tắt AI" %}
+{% set tone = "info" %}
+{% set room = roomTitle or "Phiên dịch" %}
+
+{% block subject %}Tóm tắt AI đã sẵn sàng: {{ room }}{% endblock %}
+{% block preheader %}Tóm tắt cuộc họp '{{ room }}' đã được tạo.{% endblock %}
+{% block heading %}Tóm tắt cuộc họp bằng AI đã sẵn sàng{% endblock %}
+
+{% block body %}
+{% call ui.paragraph() %}Tóm tắt AI cho phiên '{{ room }}' đã được tạo và sẵn sàng để xem.{% endcall %}
+{{ ui.button("Xem tóm tắt", dashboard_url) }}
+{% endblock %}
+
+{% block text %}{% autoescape false %}
+Tóm tắt cuộc họp bằng AI đã sẵn sàng
+
+Tóm tắt AI cho phiên '{{ room }}' đã được tạo và sẵn sàng để xem.
+
+Xem tóm tắt: {{ dashboard_url }}
+{% endautoescape %}{% endblock %}

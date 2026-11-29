@@ -11,10 +11,11 @@ import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import BadRequestException, ForbiddenException
+from app.integrations.ses import MockSesClient
 from app.integrations.stripe import MockStripeClient
 from app.models.plan import Subscription
 from app.models.user import User, UserProfile
-from app.models.wallet import Wallet
+from app.models.wallet import PaymentTransaction, Wallet
 from app.repositories.plan_repository import PlanRepository
 from app.repositories.user_repository import UserRepository
 from app.repositories.wallet_repository import WalletRepository
@@ -24,7 +25,8 @@ from app.schemas.requests.wallet import (
     WalletTopupRequest,
 )
 from app.services.entitlement_guard import EntitlementGuard
-from app.services.payment_service import PaymentService
+from app.services.notification_service import NotificationService
+from app.services.payment_service import PaymentService, payment_email_context
 from app.services.wallet_service import WalletService
 
 
@@ -308,4 +310,85 @@ async def test_topup_checkout_keeps_valid_stripe_customer_id(
     profile = refreshed.profile
     assert profile is not None
     assert profile.stripe_customer_id == "cus_valid"
+    await redis.aclose()
+
+
+def test_payment_email_context_formats_values_like_receipt() -> None:
+    tx = PaymentTransaction(
+        host_id="h1",
+        transaction_id="topup_chk_ctx",
+        type="TOP_UP",
+        provider="STRIPE",
+        amount=Decimal("1100.00"),
+        credits_granted=Decimal("1100.00"),
+        bonus_credits=Decimal("100.00"),
+        bucket="TOPUP",
+        status="SUCCEEDED",
+        metadata_json={"amountUsd": "10.00"},
+        completed_at=datetime(2026, 11, 29, 6, 13, tzinfo=UTC),
+    )
+    ctx = payment_email_context(
+        tx,
+        purchase_type="TOPUP",
+        item_name="Gói credit Starter (PACK_S)",
+        balance_after=Decimal("4100.00"),
+    )
+    assert ctx == {
+        "purchaseType": "TOPUP",
+        "itemName": "Gói credit Starter (PACK_S)",
+        "creditsGranted": "1.100 Cr",
+        "amountUsd": "$10.00",
+        "transactionId": "topup_chk_ctx",
+        "paidAt": "29/11/2026 13:13 (GMT+7)",
+        "bonusCredits": "+100 Cr",
+        "balanceAfter": "4.100 Cr",
+    }
+
+
+async def test_topup_webhook_sends_branded_credit_purchase_email(
+    db_session: AsyncSession,
+) -> None:
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    stripe = MockStripeClient()
+    ses = MockSesClient()
+    base = _make_service(db_session, stripe, redis)
+    svc = PaymentService(
+        wallet_repo=base.wallet_repo,
+        plan_repo=base.plan_repo,
+        user_repo=base.user_repo,
+        entitlement_guard=base.entitlement_guard,
+        wallet_service=base.wallet_service,
+        stripe_client=stripe,
+        redis_client=redis,
+        notification_service=NotificationService(ses_client=ses, app_url="https://app.test"),
+    )
+    host = await _create_host(db_session, host_id="host_mail", stripe_customer_id="cus_mail")
+
+    checkout = await svc.create_topup_checkout(host, WalletTopupRequest(packCode="PACK_S"))
+    payload = json.dumps(
+        {
+            "type": "checkout.session.completed",
+            "data": {
+                "object": {
+                    "id": checkout.session_id,
+                    "payment_status": "paid",
+                    "metadata": {
+                        "item_type": "pack",
+                        "host_id": host.id,
+                        "pack_code": "PACK_S",
+                        "transaction_id": checkout.transaction_id,
+                    },
+                }
+            },
+        }
+    ).encode()
+    result = await svc.handle_stripe_webhook(payload, None)
+
+    assert result.processed is True
+    assert len(ses.sent_emails) == 1
+    email = ses.sent_emails[0]
+    assert email.subject.startswith("Đã cộng ")
+    assert "Mua credit thành công" in email.html_body
+    assert checkout.transaction_id in email.text_body
+    assert "https://app.test/dashboard/billing" in email.text_body
     await redis.aclose()

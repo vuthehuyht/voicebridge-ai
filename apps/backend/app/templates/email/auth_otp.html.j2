@@ -1,0 +1,21 @@
+{#- AUTH_OTP_OR_RESET -#}
+{% extends "base.html.j2" %}
+{% import "_macros.html.j2" as ui with context %}
+{% set badge = "Xác thực tài khoản" %}
+{% set tone = "info" %}
+
+{% block subject %}Mã xác thực của bạn{% endblock %}
+{% block preheader %}Mã xác thực {{ brand_name }} của bạn là {{ otpCode }}.{% endblock %}
+{% block heading %}Mã xác thực của bạn{% endblock %}
+
+{% block body %}
+{% call ui.paragraph() %}Nhập mã dưới đây để tiếp tục. Mã chỉ có hiệu lực trong thời gian ngắn.{% endcall %}
+{{ ui.highlight("Mã OTP", otpCode) }}
+{% call ui.footnote() %}Không chia sẻ mã này với bất kỳ ai, kể cả nhân viên hỗ trợ.{% endcall %}
+{% endblock %}
+
+{% block text %}{% autoescape false %}
+Mã xác thực của bạn: {{ otpCode }}
+
+Nhập mã này để tiếp tục. Không chia sẻ mã với bất kỳ ai, kể cả nhân viên hỗ trợ.
+{% endautoescape %}{% endblock %}

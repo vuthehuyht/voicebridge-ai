@@ -105,3 +105,19 @@ async def test_notification_service_escapes_html_only_and_sanitizes_subject() ->
     assert "Q&A" in sent.subject
     assert "Q&A" in sent.text_body
     assert "Q&amp;A &lt;Live&gt;" in sent.html_body
+
+
+async def test_notification_service_renders_branded_payment_email_with_app_links() -> None:
+    ses = MockSesClient()
+    service = NotificationService(ses_client=ses, app_url="https://app.example.com")
+
+    await service.send(
+        NotificationEvent.PAYMENT_SUCCEEDED,
+        "host@example.com",
+        {"purchaseType": "PLAN", "planName": "Pro", "creditsGranted": "1.800 Cr"},
+    )
+
+    sent = ses.sent_emails[0]
+    assert sent.subject == "Nâng cấp thành công: gói Pro đã được kích hoạt"
+    assert 'href="https://app.example.com/dashboard/billing"' in sent.html_body
+    assert "+1.800 Cr" in sent.text_body

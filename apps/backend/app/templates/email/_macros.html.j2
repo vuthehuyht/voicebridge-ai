@@ -1,0 +1,57 @@
+{#- Reusable email building blocks. Inline styles + tables only: Gmail/Outlook strip <style>, SVG and flexbox. -#}
+
+{% macro paragraph() -%}
+<p style="margin:12px 0 0;font-family:{{ font_stack }};font-size:15px;line-height:24px;color:{{ colors.slate_600 }};">{{ caller() }}</p>
+{%- endmacro %}
+
+{% macro highlight(label, value, caption=none) -%}
+{% if value %}
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin-top:24px;background:{{ colors.indigo_50 }};border:1px solid {{ colors.indigo_100 }};border-radius:14px;">
+  <tr>
+    <td style="padding:20px 22px;">
+      <div style="font-family:{{ font_stack }};font-size:12px;font-weight:600;text-transform:uppercase;letter-spacing:0.6px;color:{{ colors.slate_500 }};">{{ label }}</div>
+      <div style="margin-top:6px;font-family:{{ font_stack }};font-size:30px;font-weight:700;letter-spacing:-0.5px;color:{{ colors.primary }};">{{ value }}</div>
+      {% if caption %}<div style="margin-top:6px;font-family:{{ font_stack }};font-size:13px;color:{{ colors.slate_600 }};">{{ caption }}</div>{% endif %}
+    </td>
+  </tr>
+</table>
+{% endif %}
+{%- endmacro %}
+
+{% macro details(rows) -%}
+{% set visible = rows | selectattr(1) | list %}
+{% if visible %}
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin-top:24px;">
+  {% for label, value in visible %}
+  {% set border = "" if loop.last else "border-bottom:1px solid " ~ colors.slate_200 ~ ";" %}
+  <tr>
+    <td style="padding:11px 0;{{ border }}font-family:{{ font_stack }};font-size:13px;color:{{ colors.slate_500 }};">{{ label }}</td>
+    <td align="right" style="padding:11px 0;{{ border }}font-family:{{ font_stack }};font-size:13px;font-weight:600;color:{{ colors.slate_900 }};">{{ value }}</td>
+  </tr>
+  {% endfor %}
+</table>
+{% endif %}
+{%- endmacro %}
+
+{% macro button(label, url) -%}
+{% if url %}
+<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin-top:28px;">
+  <tr>
+    <td style="border-radius:10px;background:{{ colors.primary }};background-image:linear-gradient(90deg,{{ colors.primary }},{{ colors.primary_dark }});">
+      <a href="{{ url }}" target="_blank" style="display:inline-block;padding:13px 24px;font-family:{{ font_stack }};font-size:14px;font-weight:600;color:#FFFFFF;text-decoration:none;border-radius:10px;">{{ label }}</a>
+    </td>
+  </tr>
+</table>
+{% endif %}
+{%- endmacro %}
+
+{% macro footnote() -%}
+<p style="margin:24px 0 0;font-family:{{ font_stack }};font-size:12px;line-height:19px;color:{{ colors.slate_500 }};">{{ caller() }}</p>
+{%- endmacro %}
+
+{#- Plain-text helpers (rendered inside autoescape-off blocks). -#}
+{% macro text_details(rows) -%}
+{% for label, value in rows if value %}
+- {{ label }}: {{ value }}
+{% endfor %}
+{%- endmacro %}

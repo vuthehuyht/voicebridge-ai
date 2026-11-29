@@ -85,7 +85,7 @@ def build_wallet_detail_response(
     )
 
 
-def _extract_amount_usd(tx: PaymentTransaction) -> Decimal:
+def extract_amount_usd(tx: PaymentTransaction) -> Decimal:
     """Derive USD monetary amount from metadata_json or credit-denominated amount."""
     raw = tx.metadata_json.get("amountUsd") if isinstance(tx.metadata_json, dict) else None
     if raw is not None:
@@ -424,7 +424,7 @@ class WalletService:
                     type=tx.type,
                     provider=tx.provider,
                     status=tx.status,
-                    amount_usd=_extract_amount_usd(tx),
+                    amount_usd=extract_amount_usd(tx),
                     credits_granted=Decimal(tx.credits_granted).quantize(TWO_DP),
                     bonus_credits=Decimal(tx.bonus_credits).quantize(TWO_DP),
                     bucket=tx.bucket,
@@ -620,10 +620,13 @@ class WalletService:
         profile = user.profile if user is not None else None
         customer_name = profile.full_name if profile is not None else customer_email
 
+        item_note: str | None = None
         if tx.plan is not None:
-            item_desc = f"Subscription Plan: {tx.plan.name} ({tx.plan.code})"
+            item_desc = f"Gói {tx.plan.name} ({tx.plan.code})"
+            item_note = "Chu kỳ 30 ngày · credit của gói được cấp mỗi kỳ"
         elif tx.credit_pack is not None:
-            item_desc = f"Credit Pack: {tx.credit_pack.name} ({tx.credit_pack.code})"
+            item_desc = f"Gói credit {tx.credit_pack.name} ({tx.credit_pack.code})"
+            item_note = "Credit nạp thêm không hết hạn"
         else:
             item_desc = f"{tx.type} ({tx.provider})"
 
@@ -634,7 +637,7 @@ class WalletService:
             status=tx.status,
             created_at=tx.created_at,
             completed_at=tx.completed_at,
-            amount_usd=_extract_amount_usd(tx),
+            amount_usd=extract_amount_usd(tx),
             credits_granted=Decimal(tx.credits_granted).quantize(TWO_DP),
             bonus_credits=Decimal(tx.bonus_credits).quantize(TWO_DP),
             bucket=tx.bucket,
@@ -645,6 +648,7 @@ class WalletService:
             company_name=profile.company_name if profile is not None else None,
             tax_code=profile.tax_code if profile is not None else None,
             company_address=profile.company_address if profile is not None else None,
+            item_note=item_note,
         )
         pdf_bytes = await asyncio.to_thread(receipt_service.render_pdf, ctx)
         safe_tx_id = re.sub(r"[^A-Za-z0-9._-]", "_", tx.transaction_id)

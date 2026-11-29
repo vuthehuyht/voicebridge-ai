@@ -1,0 +1,37 @@
+{#- PAYMENT_SUCCEEDED · purchaseType=TOPUP (one-time credit pack) -#}
+{% extends "base.html.j2" %}
+{% import "_macros.html.j2" as ui with context %}
+{% set badge = "Thanh toán thành công" %}
+{% set tone = "success" %}
+{% set item = itemName or "gói credit" %}
+{% set rows = [
+  ("Sản phẩm", itemName),
+  ("Số tiền", amountUsd),
+  ("Credit thưởng", bonusCredits),
+  ("Số dư ví hiện tại", balanceAfter),
+  ("Thời gian", paidAt),
+  ("Mã giao dịch", transactionId),
+] %}
+
+{% block subject %}Đã cộng {{ creditsGranted }} vào ví của bạn{% endblock %}
+{% block preheader %}Thanh toán {{ item }} thành công. Credit đã sẵn sàng để sử dụng.{% endblock %}
+{% block heading %}Mua credit thành công{% endblock %}
+
+{% block body %}
+{% call ui.paragraph() %}Cảm ơn bạn! Thanh toán cho {{ item }} đã được xác nhận.{% endcall %}
+{% call ui.paragraph() %}Credit đã được cộng vào ví và có thể dùng ngay cho các phòng dịch.{% endcall %}
+{{ ui.highlight("Credit đã cộng", "+" ~ creditsGranted if creditsGranted, "Credit nạp thêm không bao giờ hết hạn.") }}
+{{ ui.details(rows) }}
+{{ ui.button("Xem ví và biên nhận", billing_url) }}
+{% call ui.footnote() %}Biên nhận PDF có thể tải trong mục Thanh toán &rsaquo; Lịch sử giao dịch.{% endcall %}
+{% endblock %}
+
+{% block text %}{% autoescape false %}
+Mua credit thành công
+
+Cảm ơn bạn! Thanh toán cho {{ item }} đã được xác nhận.
+Credit đã cộng: +{{ creditsGranted }} (không bao giờ hết hạn)
+
+{{ ui.text_details(rows) }}
+Xem ví và biên nhận: {{ billing_url }}
+{% endautoescape %}{% endblock %}

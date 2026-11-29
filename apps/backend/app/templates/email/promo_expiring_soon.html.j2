@@ -1,0 +1,24 @@
+{#- PROMO_EXPIRING_SOON (T-3) -#}
+{% extends "base.html.j2" %}
+{% import "_macros.html.j2" as ui with context %}
+{% set badge = "Sắp hết hạn" %}
+{% set tone = "warning" %}
+{% set promo = promoCredits or "0" %}
+
+{% block subject %}{{ promo }} Credit khuyến mãi sắp hết hạn{% endblock %}
+{% block preheader %}Dùng credit khuyến mãi trước khi hết hạn.{% endblock %}
+{% block heading %}Credit khuyến mãi của bạn sắp hết hạn{% endblock %}
+
+{% block body %}
+{% call ui.paragraph() %}Hãy sử dụng credit khuyến mãi trước khi hết hạn. Credit nạp thêm bạn đã mua thì không bao giờ hết hạn.{% endcall %}
+{{ ui.highlight("Credit khuyến mãi", promo, "Hết hạn vào " ~ expiresAt if expiresAt) }}
+{{ ui.button("Tạo phòng dịch", dashboard_url) }}
+{% endblock %}
+
+{% block text %}{% autoescape false %}
+Credit khuyến mãi của bạn sắp hết hạn
+
+Bạn có {{ promo }} Credit khuyến mãi{% if expiresAt %} hết hạn vào {{ expiresAt }}{% endif %}. Hãy sử dụng trước khi hết hạn; credit nạp thêm bạn đã mua thì không bao giờ hết hạn.
+
+Tạo phòng dịch: {{ dashboard_url }}
+{% endautoescape %}{% endblock %}

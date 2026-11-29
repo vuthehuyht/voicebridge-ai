@@ -1,0 +1,24 @@
+{#- AUTO_TOPUP_FAILED -#}
+{% extends "base.html.j2" %}
+{% import "_macros.html.j2" as ui with context %}
+{% set badge = "Tự động nạp thất bại" %}
+{% set tone = "danger" %}
+{% set pack = packCode or "gói credit" %}
+
+{% block subject %}Tự động nạp {{ pack }} không thành công{% endblock %}
+{% block preheader %}Tự động nạp đã tạm dừng. Vui lòng kiểm tra thẻ đã lưu.{% endblock %}
+{% block heading %}Tự động nạp credit không thành công{% endblock %}
+
+{% block body %}
+{% call ui.paragraph() %}Giao dịch tự động mua {{ pack }} bị từ chối nên Tự động nạp đã được tạm dừng.{% endcall %}
+{% call ui.paragraph() %}Vui lòng kiểm tra hoặc thay thẻ đã lưu, sau đó bật lại Tự động nạp.{% endcall %}
+{{ ui.button("Kiểm tra phương thức thanh toán", billing_url) }}
+{% endblock %}
+
+{% block text %}{% autoescape false %}
+Tự động nạp credit không thành công
+
+Giao dịch tự động mua {{ pack }} bị từ chối nên Tự động nạp đã được tạm dừng. Vui lòng kiểm tra hoặc thay thẻ đã lưu, sau đó bật lại Tự động nạp.
+
+Kiểm tra phương thức thanh toán: {{ billing_url }}
+{% endautoescape %}{% endblock %}

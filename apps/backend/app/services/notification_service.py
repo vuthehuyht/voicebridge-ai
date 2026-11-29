@@ -11,7 +11,6 @@ Handles transactional email rendering and idempotent delivery for:
 8. AI_SUMMARY_READY
 """
 
-import html
 import logging
 from enum import StrEnum
 from typing import Any
@@ -19,7 +18,9 @@ from typing import Any
 import redis.asyncio as aioredis
 from redis.exceptions import RedisError
 
+from app.core.config import get_settings
 from app.integrations.ses import SesClient, get_ses_client
+from app.services import email_templates
 
 logger = logging.getLogger(__name__)
 
@@ -42,67 +43,13 @@ def _sanitize_header(value: str) -> str:
     return value.replace("\r", " ").replace("\n", " ").strip()
 
 
-def _render_template(event: NotificationEvent, context: dict[str, Any]) -> tuple[str, str, str]:
-    """Render (subject, html_body, text_body), escaping HTML only for the HTML body."""
+def _render_template(
+    event: NotificationEvent, context: dict[str, Any], app_url: str = ""
+) -> tuple[str, str, str]:
+    """Render (subject, html_body, text_body) from the event's Jinja2 email template."""
     raw = {k: ("" if v is None else str(v)) for k, v in context.items()}
-
-    if event == NotificationEvent.AUTH_OTP_OR_RESET:
-        code = raw.get("otpCode", "")
-        subject = "Your verification code"
-        text = f"Your verification code is: {code}. Do not share this code with anyone."
-    elif event == NotificationEvent.PAYMENT_SUCCEEDED:
-        item = raw.get("itemName", "Credit Purchase")
-        credits = raw.get("creditsGranted", "0")
-        receipt_url = raw.get("receiptUrl", "").strip()
-        subject = f"Payment confirmed: {item}"
-        receipt_suffix = f" Receipt: {receipt_url}" if receipt_url else ""
-        text = f"Your payment for {item} succeeded (+{credits} Cr).{receipt_suffix}"
-    elif event == NotificationEvent.VIETQR_RENEWAL_REMINDER:
-        plan_name = raw.get("planName", "Subscription")
-        days_left = raw.get("daysLeft", "1")
-        period_end = raw.get("periodEnd", "")
-        subject = f"Renewal reminder: {plan_name} expires in {days_left} day(s)"
-        text = (
-            f"Your VietQR {plan_name} plan will expire in {days_left} day(s) ({period_end}). "
-            "Renew now to keep your plan benefits and monthly credits."
-        )
-    elif event == NotificationEvent.STRIPE_PAST_DUE:
-        plan_name = raw.get("planName", "Subscription")
-        grace_days = raw.get("graceDays", "3")
-        subject = f"Action required: {plan_name} payment failed"
-        text = (
-            f"We could not renew your {plan_name} plan. Your benefits remain active for "
-            f"{grace_days} days while we retry payment. Please update your card."
-        )
-    elif event == NotificationEvent.AUTO_TOPUP_FAILED:
-        pack_code = raw.get("packCode", "PACK_S")
-        subject = f"Auto Top-up failed for {pack_code}"
-        text = (
-            f"Automatic charge for {pack_code} failed and Auto Top-up has been paused. "
-            "Please check your saved payment method."
-        )
-    elif event == NotificationEvent.PROMO_EXPIRING_SOON:
-        promo_credits = raw.get("promoCredits", "0")
-        expires_at = raw.get("expiresAt", "")
-        subject = f"Your {promo_credits} Promo Credits expire soon"
-        text = (
-            f"You have {promo_credits} Promo Credits expiring on {expires_at}. "
-            "Use them before expiration; your purchased Top-up Credits never expire."
-        )
-    elif event == NotificationEvent.TRANSCRIPT_READY:
-        room_title = raw.get("roomTitle", "Translation Session")
-        subject = f"Transcript ready: {room_title}"
-        text = f"Your multilingual transcript package for '{room_title}' is ready to download."
-    elif event == NotificationEvent.AI_SUMMARY_READY:
-        room_title = raw.get("roomTitle", "Translation Session")
-        subject = f"AI Meeting Summary ready: {room_title}"
-        text = f"Your AI Meeting Summary for '{room_title}' is now ready to view."
-    else:
-        raise ValueError(f"Unsupported notification event: {event}")
-
-    clean_subject = _sanitize_header(subject)
-    html_body = f"<html><body><p>{html.escape(text)}</p></body></html>"
-    return clean_subject, html_body, text
+    rendered = email_templates.render_email(event.value, raw, app_url)
+    return _sanitize_header(rendered.subject), rendered.html_body, rendered.text_body
 
 
 class NotificationService:
@@ -112,9 +59,12 @@ class NotificationService:
         self,
         ses_client: SesClient | None = None,
         redis_client: aioredis.Redis | None = None,
+        app_url: str | None = None,
     ) -> None:
         self._ses_override = ses_client
         self.redis = redis_client
+        # Base for CTA links (billing/dashboard); the same origin Stripe redirects to.
+        self._app_url = app_url
 
     def _ses(self) -> SesClient:
         return self._ses_override or get_ses_client()
@@ -142,7 +92,12 @@ class NotificationService:
                 logger.warning("Notification dedup check failed for %s: %s", redis_dedup_key, exc)
 
         clean_to_email = _sanitize_header(to_email)
-        subject, html_body, text_body = _render_template(event, context or {})
+        app_url = (
+            self._app_url
+            if self._app_url is not None
+            else get_settings().stripe.frontend_base_url
+        )
+        subject, html_body, text_body = _render_template(event, context or {}, app_url)
         try:
             await self._ses().send_email(
                 to_email=clean_to_email,
