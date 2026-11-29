@@ -114,7 +114,7 @@ dev-fe: ## Run Next.js frontend development server (Port 3000)
 	cd apps/web && pnpm dev
 
 dev-be: ## Run FastAPI backend development server (Port 8000)
-	cd apps/backend && uv run uvicorn app.main:app --reload --port 8000
+	cd apps/backend && uv run uvicorn app.main:app --reload --port 8000 --ws websockets-sansio
 
 db-migrate: ## Run Alembic database migrations up to head
 	@echo "$(GREEN)==> Running Alembic database migrations (apps/backend)...$(RESET)"
