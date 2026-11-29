@@ -1,8 +1,8 @@
 # Thiết kế Kiến trúc Hệ thống, HA/Zero-Downtime & Tech Stack (System Architecture & Technical Design)
 
 - **Mã tài liệu**: `DOC-03-SAD`
-- **Phiên bản**: `2.2` (Bổ sung kiến trúc System Admin Portal: `pricing_configs`, `admin_audit_logs`, Redis AI Kill-switch & Azure Speech `F0`/`S0`)
-- **Ngày cập nhật**: 2026-11-19
+- **Phiên bản**: `2.3` (Frontend chuyển sang AWS Amplify Hosting; ALB chỉ phục vụ Backend; Route 53 + ACM custom domain; CD gắn label `deploy:dev`/`deploy:prod`; Azure Speech gộp vào `make deploy-dev|prod`)
+- **Ngày cập nhật**: 2026-11-29
 - **Tài liệu liên quan**:
   - [01-business-requirements-and-billing.md](file:///D:/code/ws-translation-realtime/docs/specs/01-business-requirements-and-billing.md)
   - [02-functional-specifications.md](file:///D:/code/ws-translation-realtime/docs/specs/02-functional-specifications.md)
@@ -31,14 +31,13 @@ flowchart TB
     end
 
     subgraph Edge_Serverless["Tầng AWS Edge & Serverless Fan-out"]
-        ALB["AWS Application Load Balancer (AZ-a)\n- /* -> ECS Web (Next.js)\n- /api/* & /ws/* -> ECS Backend (FastAPI)"]
+        Amplify["AWS Amplify Hosting\n(Next.js 15 SSR - dev.<domain> / <domain>)"]\n        ALB["AWS Application Load Balancer (AZ-a)\napi-dev.<domain> / api.<domain>\nHTTPS 443 (ACM) -> ECS Backend (FastAPI)"]
         AppSync["AWS AppSync Events\n(Serverless WebSocket Pub/Sub)\nTopic: rooms/{id}/lang/{code}"]
         CDN["Amazon CloudFront + S3\n(TTS Audio 24h & Transcript Exports 90d)"]
     end
 
     subgraph VPC_SingleAZ["AWS VPC — Single Availability Zone (ap-southeast-1a)"]
         subgraph ECS_Cluster["Amazon ECS Fargate Cluster (Single-AZ)"]
-            WebService["ECS Service: web (Next.js 15 Docker)\nAuto-Scaling: 2..6 Tasks"]
             subgraph BackendService["ECS Service: backend (Python 3.12 FastAPI + uvloop Docker)\nAuto-Scaling: 2..20 Tasks (REST API + WS Ingest + Async Workers)"]
                 Task1["FastAPI Task #1"]
                 Task2["FastAPI Task #2"]
@@ -61,8 +60,8 @@ flowchart TB
 
     %% Luồng Ingest & Web
     Speaker == "1. HTTPS / WSS (/api, /ws)" ==> ALB
-    Listeners -. "HTTPS (UI & REST /api)" .-> ALB
-    ALB --> WebService
+    Listeners -. "HTTPS (UI)" .-> Amplify
+    Listeners -. "HTTPS (REST /api)" .-> ALB
     ALB ==> Task1
     ALB -. "Hot Failover / Load Share" .-> Task2
     Task1 <-->|"XADD / XRANGE (<1ms)"| Redis
@@ -252,14 +251,14 @@ Cơ sở dữ liệu chính của hệ thống là **PostgreSQL 16**, kết nố
 ## 4. Danh mục Công nghệ & Dịch vụ AWS (Full Tech Stack)
 
 ### 4.1. Phần mềm & Ngôn ngữ Lập trình (Application Stack)
-- **Frontend Service (`ecs-service-web` — Docker Image riêng trên ECS Fargate)**:
+- **Frontend Service (AWS Amplify Hosting — không còn chạy trên ECS)**:
   - Framework & Ngôn ngữ: **Next.js 15 (App Router, TypeScript, `output: "standalone"`)** + **TailwindCSS / Shadcn UI**.
-  - Đóng gói Docker multi-stage (`node:20-alpine`), chạy trên ECS Fargate đằng sau ALB (`/*`).
+  - Triển khai bằng **AWS Amplify Hosting** (SSR compute do AWS quản lý, nằm ngoài VPC nên gọi Backend qua public HTTPS `api(-dev).<domain>`). Auto-build trên Amplify bị tắt; GitHub Actions gọi `aws amplify start-job` khi PR có label deploy.
   - Xử lý âm thanh: **WebAudio API (`AudioWorklet`)** + bộ lọc VAD (`@ricky0123/vad-web` - Silero VAD WebAssembly) để cắt khoảng lặng ngay tại trình duyệt.
   - Nhận bản dịch: **AWS Amplify / AppSync Events WebSocket Client**.
 - **Backend Service (`ecs-service-backend` — Docker Image riêng trên ECS Fargate)**:
   - Framework & Ngôn ngữ: **Python 3.12+ (`FastAPI` + `asyncio` + `Uvicorn` với `uvloop`)** + **Pydantic v2**.
-  - Đóng gói Docker multi-stage (`python:3.12-slim`), chạy trên ECS Fargate đằng sau ALB (`/api/*` và `/ws/*`), đảm nhiệm đồng thời:
+  - Đóng gói Docker multi-stage (`python:3.12-slim`), chạy trên ECS Fargate đằng sau ALB (toàn bộ traffic của `api(-dev).<domain>`: `/api/*` và `/ws/*`), đảm nhiệm đồng thời:
     1. **REST API (`/api/v1/*`)**: Quản lý phòng, cấp Ephemeral JWT cho người nghe, xử lý Webhook thanh toán, xuất file biên bản dịch và gọi AI Summary.
     2. **Realtime Audio Ingest WebSocket (`/ws/v1/*`)**: Nhận luồng âm thanh nhị phân, ghi Redis Ring Buffer, điều phối STT -> MT -> TTS và bắn sự kiện qua AppSync Events.
     3. **Async Background Tasks (`asyncio.create_task`)**: Vòng lặp đo lường từng giây (1s Redis + 15s/Event ACID flush PostgreSQL `usage_ledger`/`credit_ledger`), đóng gói file `.txt`/`.srt`/`.vtt`/`.csv` lên S3 khi kết thúc phòng, Cron sweep hết hạn Credit/Subscription (kèm Grace Period 3 ngày) và gửi thông báo Amazon SES.
@@ -270,17 +269,19 @@ Cơ sở dữ liệu chính của hệ thống là **PostgreSQL 16**, kết nố
     - **`redis.asyncio`**: Đọc/ghi Redis Stream Ring Buffer (`XADD`/`XRANGE`), Rate-limit & Token Blocklist với độ trễ `< 1ms`.
 - **Infrastructure as Code (IaC) & CI/CD**:
   - **Terraform (`infra/terraform/`)** tách riêng theo cloud provider (`aws/` và `azure/`), đa môi trường (`local`, `dev`, `prod`):
-    - **`infra/terraform/aws/`**: Các module tái sử dụng (`vpc`, `alb`, `ecr`, `ecs`, `rds`, `elasticache`, `cognito`, `appsync`, `s3_cloudfront`, `iam`, `security`, `waf`, `dev_box_ec2`).
+    - **`infra/terraform/aws/`**: Các module tái sử dụng (`vpc`, `alb`, `ecr`, `ecs`, `rds`, `elasticache`, `cognito`, `appsync`, `s3_cloudfront`, `iam`, `security`, `waf`, `dns_acm`, `dev_box_ec2`).
     - **`infra/terraform/azure/`**: Module `speech` (`azurerm_resource_group` + `azurerm_cognitive_account` kind `SpeechServices` tại `southeastasia`, `F0` cho `local`/`dev` và `S0` cho `prod`).
-  - **GitHub Actions CI/CD** (`.github/workflows/backend-ci.yml`, `frontend-ci.yml`, `infra-ci.yml`, `pr-check.yml`): Tự động chạy Lint/Typecheck/Test/Terraform Validate trên mỗi PR; giai đoạn CD (AWS OIDC -> Push ECR -> ECS Rolling Deployment) thuộc `EP01-S4`.
+  - **GitHub Actions CI/CD** (`.github/workflows/backend-ci.yml`, `frontend-ci.yml`, `infra-ci.yml`, `pr-check.yml`): Tự động chạy Lint/Typecheck/Test/Terraform Validate trên mỗi PR; giai đoạn CD nằm ở `deploy.yml` (xem mục 5).
 
 ### 4.2. Dịch vụ Đám mây AWS (AWS Services Mapping)
 
 | Nhóm chức năng | Dịch vụ AWS sử dụng | Chế độ triển khai & Tính phí |
 | :--- | :--- | :--- |
-| **Container Registry** | **Amazon ECR** | 2 Repositories riêng biệt: `ws-translation/web` (Next.js) và `ws-translation/backend` (FastAPI), bật Lifecycle Policy giữ 10 images gần nhất. |
-| **Compute (FE & BE)** | **Amazon ECS on AWS Fargate** | Single-AZ (`ap-southeast-1a`) gồm 2 Services:<br>- `ecs-web`: Auto-scaling `2..6 Tasks` (`0.5 vCPU, 1GB RAM`).<br>- `ecs-backend`: Auto-scaling `2..20 Tasks` (`1 vCPU, 2GB RAM`), kết hợp Fargate On-Demand + Fargate Spot. |
-| **Load Balancing** | **AWS Application Load Balancer (ALB)** | 1 ALB duy nhất định tuyến theo Path:<br>- `/api/*`, `/ws/*` -> Target Group `ecs-backend` (bật WebSocket & Deregistration Delay 120s).<br>- `/*` -> Target Group `ecs-web`. |
+| **Container Registry** | **Amazon ECR** | 1 Repository theo môi trường `ws-translation/<env>/backend` (FastAPI) để dev/prod có thể chung 1 AWS account; tag `IMMUTABLE` (`sha-<7>`), Lifecycle Policy giữ 10 images gần nhất. Frontend không dùng ECR. |
+| **Compute (BE)** | **Amazon ECS on AWS Fargate** | Single-AZ (`ap-southeast-1a`), 1 Service `ecs-backend`: Auto-scaling `2..20 Tasks` (`1 vCPU, 2GB RAM`), kết hợp Fargate On-Demand + Fargate Spot. |
+| **Compute (FE)** | **AWS Amplify Hosting** | Next.js 15 SSR; tính phí theo mức dùng (không có phí idle). Domain: `dev.<root>` (dev), `<root>` (prod). |
+| **Load Balancing** | **AWS Application Load Balancer (ALB)** | 1 ALB chỉ phục vụ Backend: HTTPS:443 (ACM) forward toàn bộ về Target Group `ecs-backend` (bật WebSocket & Deregistration Delay 120s); HTTP:80 redirect 301 sang HTTPS. |
+| **DNS & TLS** | **Amazon Route 53** + **AWS ACM** | Hosted Zone có sẵn (`var.root_domain`). Module `dns_acm` tạo 2 certificate DNS-validated: `ap-southeast-1` cho ALB, `us-east-1` cho CloudFront. Alias `A`/`AAAA`: ALB -> `api-dev.<root>` / `api.<root>`; CloudFront -> `cdn-dev.<root>` / `cdn.<root>`. Frontend Amplify: `dev.<root>` / `<root>`. |
 | **Realtime Fan-out** | **AWS AppSync Events** | Serverless Pub/Sub WebSocket, tính phí thuần túy theo số triệu bản tin và số phút kết nối. |
 | **Media CDN & Storage** | **Amazon S3** + **Amazon CloudFront** | - **TTS Audio Chunks (`.mp3`)**: S3 Lifecycle tự động xóa sau **24 giờ**, phân phối qua CloudFront Edge Cache.<br>- **Compiled Transcripts (`.txt`, `.srt`, `.vtt`, `.csv`, `.json`)**: Đóng gói lên S3 khi kết thúc phòng, S3 Lifecycle tự động xóa sau **90 ngày**, tải xuống qua S3 Pre-signed URL. |
 | **In-Memory State** | **Amazon ElastiCache for Redis** | Node đơn trong `AZ-a` (ví dụ: `cache.t4g.micro` hoặc `cache.t4g.small` cho giai đoạn đầu, nâng cấp không gián đoạn khi tăng tải). |
@@ -295,41 +296,39 @@ Cơ sở dữ liệu chính của hệ thống là **PostgreSQL 16**, kết nố
 
 ---
 
-## 5. Thiết kế Quy trình CI/CD, Đóng gói Docker & Triển khai ECS (CI/CD & Deployment Architecture)
+## 5. Thiết kế Quy trình CI/CD, Đóng gói Docker Backend & Triển khai ECS/Amplify (CI/CD & Deployment Architecture)
 
-### 5.1. Kiến trúc Luồng CI/CD với GitHub Actions, Amazon ECR & ECS Fargate
+### 5.1. Kiến trúc Luồng CI/CD với GitHub Actions, Amazon ECR, ECS Fargate & AWS Amplify
 
 ```mermaid
 flowchart LR
     subgraph GitHub["GitHub Repository (Monorepo)"]
-        Push["Git Push / Merge PR\n(main / staging)"]
+        Push["Merge PR vào main\n(có label deploy:dev / deploy:prod)\nhoặc workflow_dispatch"]
         GHA["GitHub Actions Runner\n(Path Filter: apps/web vs apps/backend)"]
     end
 
     subgraph CI_Pipeline["Giai đoạn CI (Test & Build Docker)"]
-        TestFE["Job 1a: Frontend CI\n- pnpm lint & typecheck\n- vitest unit tests\n- Docker build (Next.js Standalone)"]
+        TestFE["Job 1a: Frontend CI\n- pnpm lint & typecheck\n- vitest unit tests\n- pnpm build"]
         TestBE["Job 1b: Backend CI\n- ruff lint & mypy\n- pytest-asyncio\n- Docker build (Python 3.12 + uvloop)"]
     end
 
     subgraph AWS_Cloud["AWS Cloud (OIDC Auth - Không dùng Static Keys)"]
-        ECR_Web[("Amazon ECR\nrepo: ws-translation/web\ntag: git-sha & latest")]
-        ECR_BE[("Amazon ECR\nrepo: ws-translation/backend\ntag: git-sha & latest")]
-        ECS_Web["ECS Fargate Service: web\nRolling Update (Min Healthy 100%)"]
+        ECR_BE[("Amazon ECR\nrepo: ws-translation/<env>/backend (IMMUTABLE)\ntag: sha-<7 ký tự>")]
+        Amplify_FE["AWS Amplify Hosting\nstart-job RELEASE"]
         ECS_BE["ECS Fargate Service: backend\nZero-Downtime Rolling Deploy\n+ SIGTERM Handover (120s)"]
     end
 
     Push --> GHA
     GHA -->|"Thay đổi trong apps/web/**"| TestFE
     GHA -->|"Thay đổi trong apps/backend/**"| TestBE
-    TestFE -->|"Push Image"| ECR_Web
+    TestFE -->|"aws amplify start-job"| Amplify_FE
     TestBE -->|"Push Image"| ECR_BE
-    ECR_Web -->|"Update Task Definition"| ECS_Web
     ECR_BE -->|"Update Task Definition"| ECS_BE
 ```
 
-### 5.2. Thiết kế Đóng gói Docker Riêng biệt cho FE (`web`) và BE (`backend`)
+### 5.2. Thiết kế Đóng gói Docker cho BE (`backend`) và Build FE trên Amplify
 
-1. **Frontend Dockerfile (`apps/web/Dockerfile` — Next.js 15 Standalone)**:
+1. **Frontend (`apps/web` — Next.js 15, build & host bởi AWS Amplify; Dockerfile chỉ còn dùng cho kiểm tra local/CI)**:
    - **Stage 1 (`deps`)**: Dùng `node:20-alpine`, cài đặt dependencies qua `pnpm install --frozen-lockfile`.
    - **Stage 2 (`builder`)**: Chạy `pnpm build` với cấu hình `output: "standalone"` trong `next.config.ts` để tách riêng thư mục `.next/standalone` siêu nhẹ (loại bỏ toàn bộ `devDependencies`).
    - **Stage 3 (`runner`)**: Dùng `node:20-alpine` chạy dưới quyền user `nextjs` (non-root), copy `.next/standalone` và `.next/static`, mở cổng `3000`, khởi chạy bằng `node server.js` (Kích thước image chỉ `~120MB`, thời gian khởi động container `< 2 giây`).
@@ -351,17 +350,21 @@ Pipeline được tách thành các workflow chuyên biệt theo **Path Filterin
    - **`infra-ci.yml`** (`infra/terraform/**`): `terraform fmt -check -recursive` + `terraform validate` cho cả 6 stacks (`aws/{local,dev,prod}` và `azure/{local,dev,prod}`).
    - **`pr-check.yml`**: Kiểm tra tiêu chuẩn PR/Commit.
 
-2. **Giai đoạn 2 — Build Docker Image & Push lên Amazon ECR (Planned trong `EP01-S4` — Khi merge vào `staging` hoặc `main`)**:
-   - Xác thực với AWS thông qua `aws-actions/configure-aws-credentials` (pin SHA 40 ký tự) sử dụng **IAM OIDC Identity Provider** (không dùng static AWS key).
-   - Sử dụng **Docker Buildx** kết hợp **GitHub Actions Cache (`type=gha`)** để tái sử dụng các Docker layers không đổi (giảm thời gian build từ 4 phút xuống `< 45 giây`).
-   - Gắn 2 thẻ (tags) cho mỗi lần build: `:<git-commit-sha>` (bất biến để rollback tức thì) và `:latest`.
-   - Đẩy tương ứng lên 2 kho ECR:
-     - `123456789012.dkr.ecr.ap-southeast-1.amazonaws.com/ws-translation/web:<sha>`
-     - `123456789012.dkr.ecr.ap-southeast-1.amazonaws.com/ws-translation/backend:<sha>`
+2. **Giai đoạn 2 — CD gắn nhãn PR (`deploy.yml`, đã triển khai)**: Việc merge vào `main` **không tự deploy**. Chỉ khi PR có label `deploy:dev` và/hoặc `deploy:prod` và được **merge vào `main`** (hoặc chạy tay qua `workflow_dispatch` với `environment`/`target`/`ref`), workflow mới chạy:
+   - Job `resolve-deploy-plan` đọc label, lấy `merge_commit_sha`, tính image tag bất biến `sha-<7 ký tự>` và lọc theo file thay đổi (`apps/backend/**` -> deploy Backend; `apps/web/**` -> deploy Frontend). Nếu PR có label nhưng không đổi `apps/**`, job ghi cảnh báo "nothing to deploy" vào Step Summary (thay đổi `infra/` được apply qua `make deploy-dev|prod`).
+   - Với `workflow_dispatch`: `ref` phải đã nằm trên `main` (kiểm tra qua `compare/<sha>...main`) và mọi run `Backend CI`/`Frontend CI`/`Infrastructure CI` của commit đó phải `success`/`skipped`, nếu không workflow dừng. Với đường PR, required status checks do branch protection của `main` đảm bảo trước khi merge.
+   - Toàn bộ CD nằm trong một file `deploy.yml`: job `deploy-backend` và `deploy-frontend` chạy `matrix.environment` lấy từ output `environments` (`["dev"]`, `["prod"]` hoặc `["dev","prod"]`) với `max-parallel: 1` + `fail-fast: true`, nên dev chạy trước và nếu dev lỗi thì leg prod bị hủy; GitHub Environment `prod` phải bật **Required reviewers**.
+   - Xác thực AWS bằng `aws-actions/configure-aws-credentials` (pin SHA 40 ký tự) qua **IAM OIDC**, role `ws-translation-<env>-github-deploy-role` (secret `AWS_DEPLOY_ROLE_ARN` theo GitHub Environment `dev`/`prod`, trust policy khóa theo `environment:<env>`). Không dùng static key và không dùng tag `latest`.
+   - **Backend**: build `apps/backend` -> push `ws-translation/<env>/backend:sha-<7>` lên ECR (bỏ qua build nếu tag đã tồn tại) -> đăng ký Task Definition mới từ revision **mới nhất** của family (chỉ đổi image container `backend`, giữ env/secret do Terraform cập nhật) -> chạy one-off ECS task `alembic upgrade head` trong VPC (network config lấy từ service; dừng nếu `exitCode != 0`) -> `update-service --force-new-deployment` -> `aws ecs wait services-stable` -> xác nhận deployment `PRIMARY` dùng đúng revision mới và `rolloutState = COMPLETED` (phát hiện circuit breaker rollback).
+   - Terraform `aws_ecs_service.backend` đặt `lifecycle.ignore_changes = [task_definition]`: CI là nơi duy nhất rollout image; `terraform apply` không kéo service về `var.backend_image_tag`. Thay đổi env/secret trong Terraform sẽ có hiệu lực ở lần chạy `deploy.yml` kế tiếp.
+   - IAM deploy role cần tối thiểu: `ecr:GetAuthorizationToken`, `ecr:BatchCheckLayerAvailability`, `ecr:InitiateLayerUpload`, `ecr:UploadLayerPart`, `ecr:CompleteLayerUpload`, `ecr:PutImage`, `ecr:DescribeImages`, `ecs:DescribeServices`, `ecs:DescribeTaskDefinition`, `ecs:RegisterTaskDefinition`, `ecs:RunTask`, `ecs:DescribeTasks`, `ecs:UpdateService`, `iam:PassRole` (execution + backend task role), `amplify:StartJob`, `amplify:GetJob`.
+   - **Frontend**: gọi `aws amplify start-job --job-type RELEASE --commit-id <sha>` (biến `AMPLIFY_APP_ID`, `AMPLIFY_BRANCH_NAME`) và poll đến `SUCCEED`. Auto-build của Amplify phải tắt.
 
-3. **Giai đoạn 3 — Triển khai Không Gián Đoạn lên Amazon ECS Fargate (Zero-Downtime Rolling Deploy)**:
-   - Render bản mới của ECS Task Definition với image tag `:<git-commit-sha>`.
-   - Gọi `aws-actions/amazon-ecs-deploy-task-definition@v2` cập nhật service tương ứng (`ecs-web` hoặc `ecs-backend`) với cấu hình:
-     - `deploymentConfiguration`: `minimumHealthyPercent = 100%`, `maximumPercent = 200%` (ECS khởi tạo các container phiên bản mới lên trước, đợi vượt qua ALB Healthcheck thành công 100% rồi mới gửi tín hiệu `SIGTERM` cho container cũ).
-     - Đối với `ecs-backend`: Khi container cũ nhận `SIGTERM`, cơ chế **Make-Before-Break Handover (`FR-602`)** tự động kích hoạt trong thời gian `stopTimeout = 120s`, chuyển toàn bộ các phòng đang nói sang container mới với **0ms gián đoạn**.
-   - **Tự động Rollback (ECS Deployment Circuit Breaker)**: Bật `enableFaultInjection / deploymentCircuitBreaker (enable=true, rollback=true)`. Nếu container mới bị lỗi healthcheck liên tiếp, ECS tự động hủy đợt deploy và quay về bản `:<previous-sha>` đang chạy ổn định.
+3. **Giai đoạn 3 — Triển khai Không Gián Đoạn lên Amazon ECS Fargate (Zero-Downtime Rolling Deploy cho Backend)**:
+   - Service `ecs-backend` dùng `deploymentConfiguration`: `minimumHealthyPercent = 100%`, `maximumPercent = 200%` (ECS khởi tạo container mới, đợi vượt qua ALB Healthcheck rồi mới gửi `SIGTERM` cho container cũ).
+   - Khi container cũ nhận `SIGTERM`, cơ chế **Make-Before-Break Handover (`FR-602`)** kích hoạt trong `stopTimeout = 120s`, chuyển các phòng đang nói sang container mới với **0ms gián đoạn**.
+   - **Tự động Rollback (ECS Deployment Circuit Breaker)**: `deploymentCircuitBreaker (enable=true, rollback=true)`; nếu container mới lỗi healthcheck liên tiếp, ECS hủy đợt deploy và quay về bản trước.
+
+### 5.4. Triển khai Hạ tầng bằng Makefile (Terraform)
+- `make deploy-dev` / `make deploy-prod`: apply Azure AI Speech (`F0` cho dev, `S0` cho prod) trước, đọc output `speech_primary_key`/`speech_region`/`speech_endpoint` rồi truyền sang Terraform AWS qua `TF_VAR_azure_speech_*`. Key được lưu vào Secrets Manager (`ws-translation-<env>-azure-speech-key`) và inject vào ECS backend dưới dạng `AZURE_SPEECH_KEY`, cùng env `AZURE_SPEECH_REGION`/`AZURE_SPEECH_ENDPOINT`. `make destroy-dev|prod` xóa AWS trước, Azure sau. Cách làm này giống `make deploy-local`.
+- Đặt `root_domain` (ví dụ `voicesbridgeai.shop`) trong `terraform.tfvars` để bật `module.dns_acm`, Route 53 Alias, HTTPS cho ALB/CloudFront và tự cấu hình CORS/Cognito callback theo domain Amplify.

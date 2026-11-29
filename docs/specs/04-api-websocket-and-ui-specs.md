@@ -14,17 +14,17 @@
 
 ---
 
-## 1. Cấu trúc Tổ chức Dự án (Monorepo Structure: Next.js + FastAPI Docker trên ECS)
+## 1. Cấu trúc Tổ chức Dự án (Monorepo Structure: Next.js trên Amplify + FastAPI Docker trên ECS)
 
-Dự án được tổ chức theo mô hình Monorepo với 2 Docker Image độc lập (`apps/web/Dockerfile` và `apps/backend/Dockerfile`), tự động build/test/push lên **Amazon ECR** và triển khai lên **Amazon ECS Fargate** qua **GitHub Actions**:
+Dự án được tổ chức theo mô hình Monorepo: Frontend (`apps/web`) triển khai trên **AWS Amplify Hosting**, Backend (`apps/backend/Dockerfile`) build/push lên **Amazon ECR** và triển khai lên **Amazon ECS Fargate**. Việc deploy chạy qua **GitHub Actions** (`deploy.yml`) và chỉ kích hoạt khi PR được merge vào `main` kèm label `deploy:dev`/`deploy:prod`:
 
 ```text
 ws-translation-realtime/
 ├── .github/
-│   └── workflows/                    # GitHub Actions CI: backend-ci, frontend-ci, infra-ci, pr-check
+│   └── workflows/                    # GitHub Actions: CI (backend-ci, frontend-ci, infra-ci, pr-check) + CD label-gated (deploy.yml)
 ├── apps/
 │   ├── web/                          # Next.js 15 (App Router, TypeScript, TailwindCSS, output: "standalone")
-│   │   ├── Dockerfile                # Multi-stage node:20-alpine image (~120MB) cho ECS Service "web"
+│   │   ├── Dockerfile                # Chỉ dùng cho build/kiểm tra local (FE chạy trên Amplify, không deploy lên ECS)
 │   │   ├── src/app/                  # Route groups: (auth) [DONE], (dashboard) [Preview], live rooms [Planned]
 │   │   ├── src/components/           # auth/*, dashboard/*, layout/* kèm Vitest tests co-located
 │   │   ├── src/lib/                  # api-client, api-base, auth-*, room-api, audio-protocol, audio-resampler, audio-ring-buffer, audio-ingest-client

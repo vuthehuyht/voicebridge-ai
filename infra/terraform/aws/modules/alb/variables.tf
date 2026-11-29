@@ -24,6 +24,12 @@ variable "security_group_id" {
   type        = string
 }
 
+variable "enable_https" {
+  description = "Whether the HTTPS:443 listener is enabled. Must be known at plan time (cannot derive from the ACM ARN)"
+  type        = bool
+  default     = false
+}
+
 variable "acm_certificate_arn" {
   description = "Optional ACM certificate ARN to enable HTTPS:443 and redirect HTTP:80 to HTTPS"
   type        = string

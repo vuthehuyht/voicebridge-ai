@@ -26,7 +26,7 @@ DO NOT read all specification files at once. Read ONLY the document relevant to 
   - **ElastiCache for Redis (Single-AZ)**: 10s Audio Ring Buffer (`STREAM`), active TTS listener counter (`tts_count`), ephemeral live session transcript buffer.
   - **Amazon S3**: Permanent transcript package storage (`master.json`, `.txt`, `.srt`, `.vtt`, `.csv`), AI summaries (`summary.json`), and 24h TTS audio chunks (`.mp3`).
 - **AWS AI & Fan-out Pipeline**: Amazon Transcribe Streaming (STT) -> Amazon Translate (MT) -> Multi-Provider Neural TTS (Amazon Polly primary + Azure AI Speech Neural `southeastasia` via `httpx.AsyncClient` for `vi-VN`, `th-TH`, `id-ID`) -> S3/CloudFront + AWS AppSync Events (Fan-out up to 1,000 listeners/room). On-demand meeting summaries use **Amazon Bedrock** (`Claude 3.5 Haiku` / `Nova Lite`).
-- **Deployment**: GitHub Actions (AWS OIDC) -> Build 2 separate Docker images (`web` & `backend`) -> Push to **Amazon ECR** -> Rolling deploy to 2 **Amazon ECS Fargate** services behind a single ALB in `ap-southeast-1a`.
+- **Deployment**: Frontend is hosted on **AWS Amplify Hosting** (auto-build disabled; triggered via `aws amplify start-job`). Backend: GitHub Actions (AWS OIDC) -> build `backend` Docker image -> push to **Amazon ECR** -> rolling deploy to the **Amazon ECS Fargate** backend service behind an ALB in `ap-southeast-1a`. Deploys are **label-gated**: only a PR merged into `main` carrying label `deploy:dev` and/or `deploy:prod` (or a manual `workflow_dispatch`) runs `.github/workflows/deploy.yml` (`deploy-backend` / `deploy-frontend` jobs with an env matrix, dev before prod; backend runs `alembic upgrade head` as a one-off ECS task before rollout; Terraform ignores the ECS service `task_definition` so CI owns image rollouts). DNS/TLS via Route 53 + ACM (`api(-dev).<domain>` -> ALB, `cdn(-dev).<domain>` -> CloudFront, `dev.<domain>`/`<domain>` -> Amplify). `make deploy-dev|prod` applies Azure AI Speech first, then AWS (same as `deploy-local`).
 
 ---
 
@@ -34,9 +34,9 @@ DO NOT read all specification files at once. Read ONLY the document relevant to 
 
 ```text
 ws-translation-realtime/
-├── .github/workflows/ci-cd.yml       # CI/CD: Path filter (apps/web vs apps/backend) -> ECR -> ECS
+├── .github/workflows/deploy.yml      # CD: label-gated (deploy:dev / deploy:prod) -> backend ECR/ECS + frontend Amplify
 ├── apps/
-│   ├── web/                          # Next.js 15 Standalone Docker (Port 3000)
+│   ├── web/                          # Next.js 15 (hosted on AWS Amplify Hosting)
 │   │   ├── src/app/                  # UI Screens SCR-01..SCR-06
 │   │   ├── src/worklets/             # AudioWorklet PCM 16kHz + Local Ring Buffer (5s) + VAD
 │   │   └── src/lib/                  # API Client, AppSync Subscriber, Adaptive Audio Queue

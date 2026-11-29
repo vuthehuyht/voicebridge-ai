@@ -45,7 +45,7 @@ module "security" {
   vpc_id       = module.vpc.vpc_id
 }
 
-# 3. Amazon ECR Repositories (Web & Backend)
+# 3. Amazon ECR Repository (Backend)
 module "ecr" {
   source = "./modules/ecr"
 
@@ -146,18 +146,13 @@ module "ecs" {
   environment              = var.environment
   aws_region               = var.aws_region
   private_subnet_ids       = module.vpc.private_compute_subnet_ids
-  ecs_web_sg_id            = module.security.ecs_web_sg_id
   ecs_backend_sg_id        = module.security.ecs_backend_sg_id
-  web_target_group_arn     = module.alb.web_target_group_arn
   backend_target_group_arn = module.alb.backend_target_group_arn
   execution_role_arn       = module.iam.execution_role_arn
-  web_task_role_arn        = module.iam.web_task_role_arn
   backend_task_role_arn    = module.iam.backend_task_role_arn
 
-  web_image     = var.web_image != "" ? var.web_image : "${module.ecr.web_repository_url}:v0.1.0"
   backend_image = var.backend_image != "" ? var.backend_image : "${module.ecr.backend_repository_url}:v0.1.0"
 
-  web_desired_count     = var.web_desired_count
   backend_desired_count = var.backend_desired_count
 
   redis_url                 = "${module.elasticache.redis_url}/0"

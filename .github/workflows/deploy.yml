@@ -1,0 +1,425 @@
+name: Deploy to AWS (Label-Gated)
+
+on:
+  pull_request:
+    branches: [main]
+    types: [closed]
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Target AWS environment
+        required: true
+        type: choice
+        options:
+          - dev
+          - prod
+      target:
+        description: Components to deploy
+        required: true
+        default: all
+        type: choice
+        options:
+          - all
+          - backend
+          - frontend
+      ref:
+        description: Git branch, tag, or commit SHA to deploy (must already be on main and pass CI)
+        required: true
+        default: main
+        type: string
+
+permissions:
+  contents: read
+  id-token: write
+  pull-requests: read
+  actions: read
+
+jobs:
+  resolve-deploy-plan:
+    name: Resolve Deployment Plan
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'pull_request' &&
+       github.event.pull_request.merged == true &&
+       (contains(github.event.pull_request.labels.*.name, 'deploy:dev') ||
+        contains(github.event.pull_request.labels.*.name, 'deploy:prod')))
+    runs-on: ubuntu-latest
+    outputs:
+      deploy_dev: ${{ steps.plan.outputs.deploy_dev }}
+      deploy_prod: ${{ steps.plan.outputs.deploy_prod }}
+      deploy_backend: ${{ steps.plan.outputs.deploy_backend }}
+      deploy_frontend: ${{ steps.plan.outputs.deploy_frontend }}
+      git_ref: ${{ steps.plan.outputs.git_ref }}
+      image_tag: ${{ steps.plan.outputs.image_tag }}
+      environments: ${{ steps.plan.outputs.environments }}
+
+    steps:
+      - name: Determine environments and changed targets
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          MERGE_COMMIT_SHA: ${{ github.event.pull_request.merge_commit_sha }}
+          HAS_DEV_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'deploy:dev') }}
+          HAS_PROD_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'deploy:prod') }}
+          INPUT_ENV: ${{ inputs.environment }}
+          INPUT_TARGET: ${{ inputs.target }}
+          INPUT_REF: ${{ inputs.ref }}
+        run: |
+          set -euo pipefail
+
+          deploy_dev="false"
+          deploy_prod="false"
+          deploy_backend="false"
+          deploy_frontend="false"
+          git_ref=""
+          image_tag=""
+
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            if [ "$INPUT_ENV" = "dev" ]; then
+              deploy_dev="true"
+            elif [ "$INPUT_ENV" = "prod" ]; then
+              deploy_prod="true"
+            fi
+
+            if [ "$INPUT_TARGET" = "all" ] || [ "$INPUT_TARGET" = "backend" ]; then
+              deploy_backend="true"
+            fi
+            if [ "$INPUT_TARGET" = "all" ] || [ "$INPUT_TARGET" = "frontend" ]; then
+              deploy_frontend="true"
+            fi
+
+            commit_sha=$(gh api "repos/${GITHUB_REPOSITORY}/commits/${INPUT_REF}" --jq '.sha')
+
+            # Gate 1: only commits that already landed on main may be deployed manually.
+            # compare/<sha>...main is "ahead"/"identical" only when <sha> is an ancestor of main.
+            compare_status=$(gh api "repos/${GITHUB_REPOSITORY}/compare/${commit_sha}...main" --jq '.status')
+            if [ "$compare_status" != "ahead" ] && [ "$compare_status" != "identical" ]; then
+              echo "::error::Commit ${commit_sha} is not on main (compare status: ${compare_status}). Merge it first."
+              exit 1
+            fi
+
+            # Gate 2: CI workflows that ran for this commit must all have succeeded (or been skipped).
+            ci_runs=$(gh api --paginate "repos/${GITHUB_REPOSITORY}/actions/runs?head_sha=${commit_sha}&per_page=100" \
+              --jq '.workflow_runs[]
+                    | select(.name == "Backend CI" or .name == "Frontend CI" or .name == "Infrastructure CI")
+                    | "\(.name)\t\(.status)\t\(.conclusion)"')
+            echo "CI runs for ${commit_sha}:"
+            echo "${ci_runs:-<none>}"
+            bad_runs=$(echo "$ci_runs" | awk -F'\t' 'NF && ($2 != "completed" || ($3 != "success" && $3 != "skipped"))')
+            if [ -n "$bad_runs" ]; then
+              echo "::error::CI is not green for ${commit_sha}:"
+              echo "$bad_runs"
+              exit 1
+            fi
+
+            git_ref="$commit_sha"
+            image_tag="sha-${commit_sha:0:7}"
+          else
+            # PR path: required status checks are enforced by branch protection before merge.
+            if [ "$HAS_DEV_LABEL" = "true" ]; then
+              deploy_dev="true"
+            fi
+            if [ "$HAS_PROD_LABEL" = "true" ]; then
+              deploy_prod="true"
+            fi
+
+            git_ref="$MERGE_COMMIT_SHA"
+            image_tag="sha-${MERGE_COMMIT_SHA:0:7}"
+
+            changed_files=$(gh api --paginate "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/files" --jq '.[].filename')
+            if echo "$changed_files" | grep -q '^apps/backend/'; then
+              deploy_backend="true"
+            fi
+            if echo "$changed_files" | grep -q '^apps/web/'; then
+              deploy_frontend="true"
+            fi
+          fi
+
+          # Ordered list consumed by the matrix jobs; dev always precedes prod.
+          environments="[]"
+          if [ "$deploy_dev" = "true" ] && [ "$deploy_prod" = "true" ]; then
+            environments='["dev","prod"]'
+          elif [ "$deploy_dev" = "true" ]; then
+            environments='["dev"]'
+          elif [ "$deploy_prod" = "true" ]; then
+            environments='["prod"]'
+          fi
+
+          {
+            echo "environments=${environments}"
+            echo "deploy_dev=${deploy_dev}"
+            echo "deploy_prod=${deploy_prod}"
+            echo "deploy_backend=${deploy_backend}"
+            echo "deploy_frontend=${deploy_frontend}"
+            echo "git_ref=${git_ref}"
+            echo "image_tag=${image_tag}"
+          } >> "$GITHUB_OUTPUT"
+
+          {
+            echo "### Deployment Plan"
+            echo "- **Trigger**: \`${EVENT_NAME}\`"
+            echo "- **Commit**: \`${git_ref}\` (image tag: \`${image_tag}\`)"
+            echo "- **Deploy dev**: \`${deploy_dev}\`"
+            echo "- **Deploy prod**: \`${deploy_prod}\`"
+            echo "- **Deploy Backend (ECS)**: \`${deploy_backend}\`"
+            echo "- **Deploy Frontend (Amplify)**: \`${deploy_frontend}\`"
+            if [ "$deploy_backend" = "false" ] && [ "$deploy_frontend" = "false" ]; then
+              echo ""
+              echo "> [!WARNING]"
+              echo "> Nothing to deploy: the PR changed neither \`apps/backend/\` nor \`apps/web/\`."
+              echo "> Infra changes (\`infra/\`) are applied via \`make deploy-dev|prod\`, not this workflow."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          if [ "$deploy_backend" = "false" ] && [ "$deploy_frontend" = "false" ]; then
+            echo "::warning::Deploy label present but no apps/backend or apps/web changes; nothing will be deployed."
+          fi
+
+  # One matrix leg per environment. max-parallel: 1 runs dev before prod (matrix order) and
+  # fail-fast: true cancels the prod leg when dev fails. Prod is additionally guarded by the
+  # `prod` GitHub Environment's required reviewers.
+  deploy-backend:
+    name: Deploy Backend (${{ matrix.environment }})
+    needs: resolve-deploy-plan
+    if: >-
+      needs.resolve-deploy-plan.outputs.deploy_backend == 'true' &&
+      needs.resolve-deploy-plan.outputs.environments != '[]'
+    runs-on: ubuntu-latest
+    strategy:
+      max-parallel: 1
+      fail-fast: true
+      matrix:
+        environment: ${{ fromJSON(needs.resolve-deploy-plan.outputs.environments) }}
+    environment: ${{ matrix.environment }}
+    concurrency:
+      group: deploy-backend-${{ matrix.environment }}
+      cancel-in-progress: false
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION || 'ap-southeast-1' }}
+      ECR_REPOSITORY: ${{ vars.ECR_BACKEND_REPOSITORY || format('ws-translation/{0}/backend', matrix.environment) }}
+      ECS_CLUSTER_NAME: ${{ vars.ECS_CLUSTER_NAME || format('ws-translation-{0}-cluster', matrix.environment) }}
+      ECS_SERVICE_NAME: ${{ vars.ECS_BACKEND_SERVICE_NAME || format('ws-translation-{0}-backend-service', matrix.environment) }}
+      IMAGE_TAG: ${{ needs.resolve-deploy-plan.outputs.image_tag }}
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ needs.resolve-deploy-plan.outputs.git_ref }}
+          persist-credentials: false
+
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6.3.1
+        with:
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Login to Amazon ECR
+        id: login-ecr
+        uses: aws-actions/amazon-ecr-login@7290e214a610b32bc0eef81748948b6d466a8783 # v2.2.0
+
+      - name: Build and push Backend Docker image
+        env:
+          ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+        run: |
+          set -euo pipefail
+          IMAGE_URI="${ECR_REGISTRY}/${ECR_REPOSITORY}:${IMAGE_TAG}"
+          echo "IMAGE_URI=${IMAGE_URI}" >> "$GITHUB_ENV"
+
+          # Tags are IMMUTABLE: a re-run for the same commit reuses the image instead of failing on push.
+          if aws ecr describe-images --repository-name "$ECR_REPOSITORY" \
+               --image-ids imageTag="$IMAGE_TAG" > /dev/null 2>&1; then
+            echo "Image ${IMAGE_URI} already exists, skipping build."
+            exit 0
+          fi
+
+          docker build -t "$IMAGE_URI" apps/backend
+          docker push "$IMAGE_URI"
+
+      - name: Register new Task Definition revision
+        run: |
+          set -euo pipefail
+          SERVICE_TD_ARN=$(aws ecs describe-services \
+            --cluster "$ECS_CLUSTER_NAME" \
+            --services "$ECS_SERVICE_NAME" \
+            --query 'services[0].taskDefinition' \
+            --output text)
+          FAMILY=$(aws ecs describe-task-definition \
+            --task-definition "$SERVICE_TD_ARN" \
+            --query 'taskDefinition.family' \
+            --output text)
+
+          # Base on the family's LATEST revision (not the running one) so env/secret changes
+          # applied by Terraform are picked up; Terraform ignores task_definition on the service.
+          aws ecs describe-task-definition \
+            --task-definition "$FAMILY" \
+            --query 'taskDefinition' > td-current.json
+
+          jq --arg IMAGE "$IMAGE_URI" '
+            del(.taskDefinitionArn, .revision, .status, .requiresAttributes, .compatibilities,
+                .registeredAt, .registeredBy, .deregisteredAt)
+            | .containerDefinitions |= map(if .name == "backend" then .image = $IMAGE else . end)
+          ' td-current.json > td-new.json
+
+          NEW_TD_ARN=$(aws ecs register-task-definition \
+            --cli-input-json file://td-new.json \
+            --query 'taskDefinition.taskDefinitionArn' \
+            --output text)
+          echo "NEW_TD_ARN=${NEW_TD_ARN}" >> "$GITHUB_ENV"
+          echo "Registered ${NEW_TD_ARN}"
+
+      - name: Run Alembic migrations (one-off ECS task)
+        run: |
+          set -euo pipefail
+          # RDS lives in private subnets, so migrations run inside the VPC with the service's network config.
+          NETWORK_CONFIG=$(aws ecs describe-services \
+            --cluster "$ECS_CLUSTER_NAME" \
+            --services "$ECS_SERVICE_NAME" \
+            --query 'services[0].networkConfiguration' \
+            --output json)
+
+          TASK_ARN=$(aws ecs run-task \
+            --cluster "$ECS_CLUSTER_NAME" \
+            --launch-type FARGATE \
+            --task-definition "$NEW_TD_ARN" \
+            --network-configuration "$NETWORK_CONFIG" \
+            --started-by "gha-migrate-${IMAGE_TAG}" \
+            --overrides '{"containerOverrides":[{"name":"backend","command":["alembic","upgrade","head"]}]}' \
+            --query 'tasks[0].taskArn' \
+            --output text)
+
+          if [ -z "$TASK_ARN" ] || [ "$TASK_ARN" = "None" ]; then
+            echo "::error::Failed to start migration task."
+            exit 1
+          fi
+          echo "Migration task: ${TASK_ARN}"
+
+          aws ecs wait tasks-stopped --cluster "$ECS_CLUSTER_NAME" --tasks "$TASK_ARN"
+
+          EXIT_CODE=$(aws ecs describe-tasks \
+            --cluster "$ECS_CLUSTER_NAME" \
+            --tasks "$TASK_ARN" \
+            --query "tasks[0].containers[?name=='backend'] | [0].exitCode" \
+            --output text)
+          STOPPED_REASON=$(aws ecs describe-tasks \
+            --cluster "$ECS_CLUSTER_NAME" \
+            --tasks "$TASK_ARN" \
+            --query 'tasks[0].stoppedReason' \
+            --output text)
+
+          if [ "$EXIT_CODE" != "0" ]; then
+            echo "::error::Migration failed (exitCode=${EXIT_CODE}, reason=${STOPPED_REASON}). See CloudWatch log group /ecs/ws-translation-${{ matrix.environment }}-backend."
+            exit 1
+          fi
+          echo "Migrations applied successfully."
+
+      - name: Roll out to ECS Fargate
+        run: |
+          set -euo pipefail
+          aws ecs update-service \
+            --cluster "$ECS_CLUSTER_NAME" \
+            --service "$ECS_SERVICE_NAME" \
+            --task-definition "$NEW_TD_ARN" \
+            --force-new-deployment > /dev/null
+
+          if ! aws ecs wait services-stable \
+               --cluster "$ECS_CLUSTER_NAME" \
+               --services "$ECS_SERVICE_NAME"; then
+            echo "::warning::Waiter timed out; checking rollout state explicitly."
+          fi
+
+          # The circuit breaker may roll back to the previous revision and still report "stable",
+          # so verify the PRIMARY deployment actually runs the new revision.
+          read -r ROLLOUT_STATE PRIMARY_TD < <(aws ecs describe-services \
+            --cluster "$ECS_CLUSTER_NAME" \
+            --services "$ECS_SERVICE_NAME" \
+            --query "services[0].deployments[?status=='PRIMARY'] | [0].[rolloutState, taskDefinition]" \
+            --output text)
+
+          echo "PRIMARY deployment: rolloutState=${ROLLOUT_STATE}, taskDefinition=${PRIMARY_TD}"
+          if [ "$PRIMARY_TD" != "$NEW_TD_ARN" ]; then
+            echo "::error::Deployment circuit breaker rolled back to ${PRIMARY_TD}. Check ECS service events and container logs."
+            exit 1
+          fi
+          if [ "$ROLLOUT_STATE" != "COMPLETED" ]; then
+            echo "::error::Rollout did not complete (state=${ROLLOUT_STATE})."
+            exit 1
+          fi
+
+          echo "- **Backend ${{ matrix.environment }}**: \`${IMAGE_URI}\` -> \`${NEW_TD_ARN}\`" >> "$GITHUB_STEP_SUMMARY"
+
+  deploy-frontend:
+    name: Deploy Frontend Amplify (${{ matrix.environment }})
+    needs: resolve-deploy-plan
+    if: >-
+      needs.resolve-deploy-plan.outputs.deploy_frontend == 'true' &&
+      needs.resolve-deploy-plan.outputs.environments != '[]'
+    runs-on: ubuntu-latest
+    strategy:
+      max-parallel: 1
+      fail-fast: true
+      matrix:
+        environment: ${{ fromJSON(needs.resolve-deploy-plan.outputs.environments) }}
+    environment: ${{ matrix.environment }}
+    concurrency:
+      group: deploy-frontend-${{ matrix.environment }}
+      cancel-in-progress: false
+
+    steps:
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6.3.1
+        with:
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION || 'ap-southeast-1' }}
+
+      - name: Trigger and wait for AWS Amplify release
+        env:
+          AMPLIFY_APP_ID: ${{ vars.AMPLIFY_APP_ID }}
+          AMPLIFY_BRANCH_NAME: ${{ vars.AMPLIFY_BRANCH_NAME || 'main' }}
+          COMMIT_SHA: ${{ needs.resolve-deploy-plan.outputs.git_ref }}
+          TARGET_ENV: ${{ matrix.environment }}
+        run: |
+          set -euo pipefail
+          if [ -z "$AMPLIFY_APP_ID" ]; then
+            echo "::error::GitHub environment variable AMPLIFY_APP_ID is not configured for '${TARGET_ENV}'."
+            exit 1
+          fi
+
+          JOB_ID=$(aws amplify start-job \
+            --app-id "$AMPLIFY_APP_ID" \
+            --branch-name "$AMPLIFY_BRANCH_NAME" \
+            --job-type RELEASE \
+            --commit-id "$COMMIT_SHA" \
+            --query 'jobSummary.jobId' \
+            --output text)
+
+          echo "Started Amplify job ${JOB_ID} for branch ${AMPLIFY_BRANCH_NAME} at commit ${COMMIT_SHA}"
+
+          # 60 x 15s = 15 minutes upper bound for a Next.js build + deploy
+          for _ in $(seq 1 60); do
+            STATUS=$(aws amplify get-job \
+              --app-id "$AMPLIFY_APP_ID" \
+              --branch-name "$AMPLIFY_BRANCH_NAME" \
+              --job-id "$JOB_ID" \
+              --query 'job.summary.status' \
+              --output text)
+            echo "Amplify job ${JOB_ID} status: ${STATUS}"
+            case "$STATUS" in
+              SUCCEED)
+                echo "- **Frontend ${TARGET_ENV}**: Amplify job \`${JOB_ID}\` at \`${COMMIT_SHA}\`" >> "$GITHUB_STEP_SUMMARY"
+                exit 0
+                ;;
+              FAILED|CANCELLED)
+                echo "::error::Amplify job ${JOB_ID} ended with status ${STATUS}"
+                exit 1
+                ;;
+              *)
+                sleep 15
+                ;;
+            esac
+          done
+
+          echo "::error::Timed out waiting for Amplify job ${JOB_ID}"
+          exit 1

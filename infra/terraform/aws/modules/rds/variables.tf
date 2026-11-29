@@ -31,9 +31,9 @@ variable "instance_class" {
 }
 
 variable "engine_version" {
-  description = "PostgreSQL major.minor engine version"
+  description = "PostgreSQL engine version. Pin only the major version so AWS picks the current default minor (deprecated minors like 16.9 get removed per region); auto_minor_version_upgrade keeps it patched"
   type        = string
-  default     = "16.9"
+  default     = "16"
 }
 
 variable "database_name" {

@@ -28,27 +28,10 @@ variable "db_instance_class" {
   default     = "db.t4g.micro"
 }
 
-variable "web_desired_count" {
-  description = "Desired number of ECS tasks for Web frontend service"
-  type        = number
-  default     = 1
-}
-
 variable "backend_desired_count" {
   description = "Desired number of ECS tasks for Backend service"
   type        = number
   default     = 1
-}
-
-variable "web_image_tag" {
-  description = "Immutable ECR image tag or digest for the Web container"
-  type        = string
-  default     = "v0.1.0"
-
-  validation {
-    condition     = trimspace(var.web_image_tag) != "" && trimspace(var.web_image_tag) != "latest"
-    error_message = "web_image_tag must be an immutable tag or digest, never 'latest'."
-  }
 }
 
 variable "backend_image_tag" {
@@ -62,14 +45,14 @@ variable "backend_image_tag" {
   }
 }
 
-variable "acm_certificate_arn" {
-  description = "Optional ACM certificate ARN to enable HTTPS:443 on the dev ALB"
+variable "root_domain" {
+  description = "Route 53 Hosted Zone root domain (e.g. voicesbridgeai.shop). Enables ACM + Route 53 for api-dev.<domain>, cdn-dev.<domain>, and Amplify CORS origin dev.<domain>."
   type        = string
   default     = ""
 }
 
-variable "app_domain" {
-  description = "Optional dev HTTPS domain name (defaults to ALB DNS name)"
+variable "acm_certificate_arn" {
+  description = "Optional ACM certificate ARN fallback when root_domain is empty"
   type        = string
   default     = ""
 }
@@ -78,4 +61,23 @@ variable "cors_origins" {
   description = "Explicit allowed CORS origins for dev backend"
   type        = list(string)
   default     = []
+}
+
+variable "azure_speech_key" {
+  description = "Azure AI Speech primary key passed from azure/environments/<env> output"
+  type        = string
+  default     = ""
+  sensitive   = true
+}
+
+variable "azure_speech_region" {
+  description = "Azure AI Speech region (e.g. southeastasia)"
+  type        = string
+  default     = ""
+}
+
+variable "azure_speech_endpoint" {
+  description = "Azure AI Speech Cognitive Services endpoint URL"
+  type        = string
+  default     = ""
 }

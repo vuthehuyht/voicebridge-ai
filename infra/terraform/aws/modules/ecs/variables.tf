@@ -20,18 +20,8 @@ variable "private_subnet_ids" {
   type        = list(string)
 }
 
-variable "ecs_web_sg_id" {
-  description = "Security Group ID of ECS Web service"
-  type        = string
-}
-
 variable "ecs_backend_sg_id" {
   description = "Security Group ID of ECS Backend service"
-  type        = string
-}
-
-variable "web_target_group_arn" {
-  description = "Target group ARN for Web frontend"
   type        = string
 }
 
@@ -45,18 +35,8 @@ variable "execution_role_arn" {
   type        = string
 }
 
-variable "web_task_role_arn" {
-  description = "Web Task Role ARN"
-  type        = string
-}
-
 variable "backend_task_role_arn" {
   description = "Backend Task Role ARN"
-  type        = string
-}
-
-variable "web_image" {
-  description = "ECR image URI for frontend container"
   type        = string
 }
 
@@ -113,10 +93,22 @@ variable "jwt_secret_key_secret_arn" {
   default     = ""
 }
 
-variable "web_desired_count" {
-  description = "Desired number of tasks for Web service (defaults to 0 for initial bootstrap before ECR push)"
-  type        = number
-  default     = 0
+variable "azure_speech_region" {
+  description = "Azure AI Speech region injected as AZURE_SPEECH_REGION (empty disables)"
+  type        = string
+  default     = ""
+}
+
+variable "azure_speech_endpoint" {
+  description = "Azure AI Speech endpoint injected as AZURE_SPEECH_ENDPOINT (empty disables)"
+  type        = string
+  default     = ""
+}
+
+variable "azure_speech_key_secret_arn" {
+  description = "Secrets Manager ARN storing the Azure AI Speech key (injected as AZURE_SPEECH_KEY)"
+  type        = string
+  default     = ""
 }
 
 variable "backend_desired_count" {

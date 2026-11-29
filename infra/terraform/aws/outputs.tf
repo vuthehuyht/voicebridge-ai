@@ -3,11 +3,6 @@ output "alb_dns_name" {
   value       = module.alb.alb_dns_name
 }
 
-output "web_ecr_repository_url" {
-  description = "ECR Repository URL for Frontend container image"
-  value       = module.ecr.web_repository_url
-}
-
 output "backend_ecr_repository_url" {
   description = "ECR Repository URL for Backend container image"
   value       = module.ecr.backend_repository_url
