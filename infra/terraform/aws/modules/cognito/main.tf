@@ -35,6 +35,12 @@ resource "aws_cognito_user_pool" "hosts" {
     required            = false
   }
 
+  # Schema attributes cannot be modified after pool creation, and the AWS provider reports a
+  # perpetual diff for String attributes; ignoring prevents a failing UpdateUserPool on apply.
+  lifecycle {
+    ignore_changes = [schema]
+  }
+
   account_recovery_setting {
     recovery_mechanism {
       name     = "verified_email"

@@ -1,0 +1,27 @@
+# AWS Amplify Hosting build spec (monorepo). appRoot must match the AMPLIFY_MONOREPO_APP_ROOT
+# environment variable set by infra/terraform/aws/modules/amplify.
+version: 1
+applications:
+  - appRoot: apps/web
+    frontend:
+      phases:
+        preBuild:
+          commands:
+            # Match frontend-ci.yml / Dockerfile (Node 20 + pnpm via corepack from packageManager)
+            - nvm install 20
+            - nvm use 20
+            - corepack enable
+            - pnpm install --frozen-lockfile
+        build:
+          commands:
+            # NEXT_PUBLIC_* must be visible at build time; Amplify injects app env vars into the shell
+            - env | grep -E '^NEXT_PUBLIC_' | cut -d= -f1
+            - pnpm build
+      artifacts:
+        baseDirectory: .next
+        files:
+          - "**/*"
+      cache:
+        paths:
+          - node_modules/**/*
+          - .next/cache/**/*

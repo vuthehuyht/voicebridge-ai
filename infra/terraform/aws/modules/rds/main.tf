@@ -53,6 +53,8 @@ resource "aws_db_parameter_group" "postgres16" {
   parameter {
     name  = "client_encoding"
     value = "UTF8"
+    # RDS stores this static-apply parameter as pending-reboot; matching it avoids a perpetual diff
+    apply_method = "pending-reboot"
   }
 
   tags = {

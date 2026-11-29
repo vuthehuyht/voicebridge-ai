@@ -87,3 +87,22 @@ variable "azure_speech_endpoint" {
   type        = string
   default     = ""
 }
+
+variable "github_repository_url" {
+  description = "GitHub repository connected to AWS Amplify"
+  type        = string
+  default     = "https://github.com/vuthehuyht/ws-translation-realtime"
+}
+
+variable "amplify_github_access_token" {
+  description = "GitHub token Amplify uses to clone the repo; only required when Terraform creates a new Amplify app"
+  type        = string
+  default     = ""
+  sensitive   = true
+}
+
+variable "stripe_publishable_key" {
+  description = "Stripe publishable key baked into the frontend build (pk_test_ for dev, pk_live_ for prod)"
+  type        = string
+  default     = ""
+}
