@@ -11,19 +11,22 @@ from app.api.deps import (
     get_current_user,
     get_user_service,
 )
-from app.core.exceptions import BadRequestException, ForbiddenException, NotFoundException
+from app.core.exceptions import (
+    AvatarFileSizeInvalidException,
+    InvalidMockUploadKeyException,
+    MockStorageOnlyEndpointException,
+)
 from app.integrations.s3 import MockS3Client, get_s3_client
 from app.models.user import User
-from app.schemas.requests.user import (
+from app.schemas.requests.avatar import (
     MAX_AVATAR_SIZE_BYTES,
     AvatarConfirmRequest,
     AvatarUploadUrlRequest,
-    ChangePasswordRequest,
-    DeleteAccountRequest,
-    UpdateBillingInfoRequest,
-    UpdatePreferencesRequest,
-    UpdateProfileRequest,
 )
+from app.schemas.requests.billing_info import UpdateBillingInfoRequest
+from app.schemas.requests.preferences import UpdatePreferencesRequest
+from app.schemas.requests.profile import UpdateProfileRequest
+from app.schemas.requests.security import ChangePasswordRequest, DeleteAccountRequest
 from app.schemas.responses.user import (
     AvatarConfirmResponse,
     AvatarUploadUrlResponse,
@@ -136,14 +139,14 @@ async def mock_upload_avatar(
     """Accept direct PUT uploads during local/test offline mode using MockS3Client."""
     s3_client = get_s3_client()
     if not isinstance(s3_client, MockS3Client):
-        raise NotFoundException("Endpoint is only available in local mock storage mode")
+        raise MockStorageOnlyEndpointException()
 
     if not s3_key.startswith("avatars/") or ".." in s3_key or "\\" in s3_key:
-        raise ForbiddenException("Invalid mock upload key")
+        raise InvalidMockUploadKeyException()
 
     body = await request.body()
     if not body or len(body) > MAX_AVATAR_SIZE_BYTES:
-        raise BadRequestException("Avatar file must be between 1 byte and 2 MB")
+        raise AvatarFileSizeInvalidException()
 
     content_type = request.headers.get("content-type", "application/octet-stream")
     await s3_client.upload_bytes(s3_key=s3_key, data=body, content_type=content_type)

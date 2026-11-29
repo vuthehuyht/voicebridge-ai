@@ -17,12 +17,18 @@ from redis.exceptions import RedisError
 from sqlalchemy.exc import IntegrityError
 
 from app.core.exceptions import (
+    AccountNotActiveException,
+    AccountReRegistrationCooldownException,
+    AccountSuspendedException,
     AppException,
     BadGatewayException,
     ConflictException,
-    ForbiddenException,
+    EmailAlreadyRegisteredException,
+    InvalidCredentialsException,
+    InvalidResetCodeException,
     NotFoundException,
     ServiceUnavailableException,
+    SessionInvalidException,
     TooManyRequestsException,
     UnauthorizedException,
     ValidationException,
@@ -34,7 +40,7 @@ from app.models.wallet import PaymentTransaction, Wallet
 from app.repositories.plan_repository import PlanRepository
 from app.repositories.user_repository import UserRepository, hash_email
 from app.repositories.wallet_repository import WalletRepository
-from app.schemas.requests import (
+from app.schemas.requests.auth import (
     ConfirmRequest,
     ForgotPasswordRequest,
     LoginRequest,
@@ -42,7 +48,7 @@ from app.schemas.requests import (
     ResendOtpRequest,
     ResetPasswordRequest,
 )
-from app.schemas.responses import (
+from app.schemas.responses.auth import (
     ConfirmResponse,
     ForgotPasswordResponse,
     LoginResponse,
@@ -114,7 +120,7 @@ class AuthService:
 
         existing_user = await self.user_repo.get_by_email(normalized_email)
         if existing_user and existing_user.status == "ACTIVE":
-            raise ConflictException("An account with this email already exists")
+            raise EmailAlreadyRegisteredException("An account with this email already exists")
 
         deleted_record = await self.user_repo.get_deleted_account_by_email_hash(
             hash_email(normalized_email)
@@ -128,16 +134,9 @@ class AuthService:
             )
             if now < re_register_at:
                 retry_after_seconds = max(1, math.ceil((re_register_at - now).total_seconds()))
-                raise ForbiddenException(
-                    message=(
-                        "This email was recently deleted and cannot be re-registered "
-                        "for 7 days."
-                    ),
-                    error_code="ACCOUNT_RE_REGISTRATION_COOLDOWN",
-                    details={
-                        "reRegisterAllowedAt": re_register_at.isoformat(),
-                        "retryAfterSeconds": retry_after_seconds,
-                    },
+                raise AccountReRegistrationCooldownException(
+                    re_register_at=re_register_at,
+                    retry_after_seconds=retry_after_seconds,
                 )
 
         ip_slot = await self.anti_abuse.acquire_register_ip_slot(client_ip)
@@ -485,7 +484,7 @@ class AuthService:
         # to avoid revealing account status.
         user = await self.user_repo.get_by_email(normalized_email)
         if user is not None and user.status != "ACTIVE":
-            raise ValidationException("Invalid or expired reset code")
+            raise InvalidResetCodeException()
 
         try:
             await self.cognito.confirm_forgot_password(
@@ -555,9 +554,9 @@ class AuthService:
     def _ensure_active(user: User) -> None:
         """Default-deny: only ACTIVE accounts may obtain or renew a session."""
         if user.status == "SUSPENDED":
-            raise ForbiddenException("Account is suspended")
+            raise AccountSuspendedException()
         if user.status != "ACTIVE":
-            raise ForbiddenException("Account is not active")
+            raise AccountNotActiveException()
 
     async def login(self, request: LoginRequest) -> LoginResult:
         """Authenticate user against Cognito and retrieve profile details from database."""
@@ -576,7 +575,7 @@ class AuthService:
             user_info = await self.cognito.get_user_info(normalized_email)
             user_sub = user_info.get("sub")
             if not user_sub:
-                raise UnauthorizedException("Incorrect username or password")
+                raise InvalidCredentialsException()
             full_name = user_info.get("name") or normalized_email.split("@")[0]
             user = await self._ensure_host_account_initialized(
                 user_sub=user_sub,
@@ -636,7 +635,7 @@ class AuthService:
         if global_sign_out and expires_at is not None and expires_at <= int(time.time()):
             # GlobalSignOut needs a live access token; the client must refresh and retry
             # instead of us silently skipping the Cognito half of a global sign-out.
-            raise UnauthorizedException("Access token expired; refresh and retry global sign-out")
+            raise SessionInvalidException("Access token expired; refresh and retry global sign-out")
 
         try:
             if global_sign_out:
@@ -659,7 +658,7 @@ class AuthService:
         """Refresh access and ID tokens via Cognito while enforcing account status."""
         normalized_token = refresh_token.strip()
         if not normalized_token:
-            raise UnauthorizedException("Missing refresh token")
+            raise SessionInvalidException("Missing refresh token")
 
         refreshed = await self.cognito.refresh_tokens(normalized_token)
 
@@ -680,11 +679,11 @@ class AuthService:
                 continue
 
         if not sub:
-            raise UnauthorizedException("Refreshed token missing subject identifier")
+            raise SessionInvalidException("Refreshed token missing subject identifier")
 
         user = await self.user_repo.get_by_id(sub, include_profile=True)
         if not user:
-            raise UnauthorizedException("Session is invalid")
+            raise SessionInvalidException()
         self._ensure_active(user)
 
         return RefreshResult(

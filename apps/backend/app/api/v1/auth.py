@@ -20,7 +20,7 @@ from app.core.exceptions import (
     UnauthorizedException,
     build_app_error_response,
 )
-from app.schemas.requests import (
+from app.schemas.requests.auth import (
     ConfirmRequest,
     ForgotPasswordRequest,
     LoginRequest,
@@ -29,7 +29,7 @@ from app.schemas.requests import (
     ResendOtpRequest,
     ResetPasswordRequest,
 )
-from app.schemas.responses import (
+from app.schemas.responses.auth import (
     ConfirmResponse,
     ForgotPasswordResponse,
     LoginResponse,

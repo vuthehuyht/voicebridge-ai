@@ -20,7 +20,8 @@ from app.models.room import Room
 from app.models.user import User, UserProfile
 from app.repositories.room_repository import RoomRepository
 from app.repositories.user_repository import UserRepository, hash_email
-from app.schemas.requests.user import AvatarConfirmRequest, UpdateProfileRequest
+from app.schemas.requests.avatar import AvatarConfirmRequest
+from app.schemas.requests.profile import UpdateProfileRequest
 from app.services import token_blocklist
 from app.services.user_service import UserService
 

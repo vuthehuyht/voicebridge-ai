@@ -1,28 +1,14 @@
-"""Unit tests for User Request Schemas (app.schemas.requests.user)."""
+"""Unit tests for User Response Schemas (app.schemas.responses.user)."""
 
-import pytest
-from pydantic import ValidationError
+from datetime import UTC, datetime
+from decimal import Decimal
 
-from app.schemas.requests.user import DeleteAccountRequest
-
-
-def test_delete_account_request_requires_exact_delete_confirmation() -> None:
-    valid = DeleteAccountRequest(confirmation="DELETE")
-    assert valid.confirmation == "DELETE"
-
-    for invalid_value in ("delete", "Delete", "YES", "", "DELETE "):
-        with pytest.raises(ValidationError):
-            DeleteAccountRequest.model_validate({"confirmation": invalid_value})
+from app.schemas.entitlements import PlanEntitlements
+from app.schemas.responses.plan import SubscriptionSummaryResponse
+from app.schemas.responses.user import UserMeResponse, WalletSummaryResponse
 
 
 def test_user_me_and_three_bucket_wallet_summary_response_serialization() -> None:
-    from datetime import UTC, datetime
-    from decimal import Decimal
-
-    from app.schemas.entitlements import PlanEntitlements
-    from app.schemas.responses.plan import SubscriptionSummaryResponse
-    from app.schemas.responses.user import UserMeResponse, WalletSummaryResponse
-
     now = datetime.now(UTC)
     wallet = WalletSummaryResponse(
         balance=Decimal("2050.00"),

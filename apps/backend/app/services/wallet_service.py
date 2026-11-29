@@ -22,10 +22,16 @@ from redis.exceptions import RedisError
 from sqlalchemy.exc import IntegrityError
 
 from app.core.exceptions import (
-    BadRequestException,
-    ConflictException,
-    NotFoundException,
-    ValidationException,
+    DuplicateTransactionException,
+    InvalidOrExpiredPromoCodeException,
+    InvalidTopupAmountException,
+    NegativeUsageCostException,
+    PaymentTransactionNotFoundException,
+    PromoCodeAlreadyRedeemedException,
+    PromoCodeRedemptionLimitReachedException,
+    ReceiptNotAvailableException,
+    RoomNotFoundException,
+    WalletNotFoundException,
 )
 from app.models.plan import CreditLedger
 from app.models.wallet import PaymentTransaction, PromoRedemption, Wallet
@@ -114,10 +120,10 @@ class WalletService:
         self.redis = redis_client
 
     async def get_wallet(self, host_id: str) -> Wallet:
-        """Fetch host wallet or raise NotFoundException."""
+        """Fetch host wallet or raise WalletNotFoundException."""
         wallet = await self.wallet_repo.get_by_host_id(host_id)
         if not wallet:
-            raise NotFoundException(f"Wallet for host '{host_id}' not found")
+            raise WalletNotFoundException(f"Wallet for host '{host_id}' not found")
         return wallet
 
     async def sync_wallet_to_redis_if_active(self, host_id: str, wallet: Wallet) -> None:
@@ -178,7 +184,7 @@ class WalletService:
 
         wallet = await self.wallet_repo.get_by_host_id(host_id, for_update=True)
         if wallet is None:
-            raise NotFoundException(f"Wallet for host '{host_id}' not found")
+            raise WalletNotFoundException(f"Wallet for host '{host_id}' not found")
 
         wallet.auto_degrade_tts = auto_degrade_tts
         await self.wallet_repo.session.flush()
@@ -197,12 +203,14 @@ class WalletService:
         """Credit host wallet TOPUP bucket atomically from Stripe or VietQR payment webhook."""
         credit_amount = amount.quantize(TWO_DP, rounding=ROUND_HALF_UP)
         if credit_amount <= ZERO_CREDITS:
-            raise ValidationException("Top-up amount must be strictly greater than 0")
+            raise InvalidTopupAmountException()
 
         # Idempotency check: prevent double-crediting
         existing_tx = await self.wallet_repo.get_transaction_by_provider_id(transaction_id)
         if existing_tx:
-            raise ConflictException(f"Transaction '{transaction_id}' has already been processed")
+            raise DuplicateTransactionException(
+                f"Transaction '{transaction_id}' has already been processed"
+            )
 
         wallet = await self.wallet_repo.credit_bucket_atomic(
             host_id=host_id,
@@ -252,7 +260,7 @@ class WalletService:
     ) -> Wallet:
         """Atomically deduct session usage cost in strict bucket order (Promo -> Plan -> Top-up)."""
         if cost < ZERO_CREDITS:
-            raise ValidationException("Usage cost cannot be negative")
+            raise NegativeUsageCostException()
 
         credit_cost = cost.quantize(TWO_DP, rounding=ROUND_HALF_UP)
         if credit_cost == ZERO_CREDITS:
@@ -309,10 +317,8 @@ class WalletService:
                             <= now
                         )
                     ):
-                        raise NotFoundException("Promo code is invalid or expired")
-                    raise ValidationException(
-                        "Promo code has reached its maximum redemptions limit"
-                    )
+                        raise InvalidOrExpiredPromoCodeException()
+                    raise PromoCodeRedemptionLimitReachedException()
 
                 redemption = PromoRedemption(
                     promo_code_id=promo.id,
@@ -321,7 +327,7 @@ class WalletService:
                 )
                 await self.wallet_repo.record_promo_redemption(redemption)
         except IntegrityError as exc:
-            raise ConflictException("Promo code has already been redeemed") from exc
+            raise PromoCodeAlreadyRedeemedException() from exc
 
         credit_amount = promo.credit_amount.quantize(TWO_DP, rounding=ROUND_HALF_UP)
         promo_expires_at = promo.expires_at or (now + timedelta(days=DEFAULT_PROMO_EXPIRY_DAYS))
@@ -480,7 +486,7 @@ class WalletService:
         """Aggregate per-second UsageLedger rows for a host-owned translation room."""
         room = await self.wallet_repo.get_room_for_host(room_id, host_id)
         if room is None:
-            raise NotFoundException(f"Room '{room_id}' not found")
+            raise RoomNotFoundException(f"Room '{room_id}' not found")
 
         ledgers = await self.wallet_repo.list_usage_ledgers_for_room(room_id)
 
@@ -602,9 +608,9 @@ class WalletService:
         """Generate a downloadable PDF receipt (and VAT info when entitled on BUSINESS+)."""
         tx = await self.wallet_repo.get_transaction_by_id(tx_id, host_id)
         if tx is None:
-            raise NotFoundException("Payment transaction not found")
+            raise PaymentTransactionNotFoundException()
         if tx.status != "SUCCEEDED":
-            raise BadRequestException("Receipt is only available for succeeded transactions")
+            raise ReceiptNotAvailableException()
 
         include_vat = False
         if self.entitlement_guard is not None:

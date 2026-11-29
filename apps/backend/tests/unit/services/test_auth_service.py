@@ -23,7 +23,7 @@ from app.integrations.cognito import MockCognitoClient
 from app.models.user import User, UserProfile
 from app.repositories.user_repository import UserRepository, hash_email
 from app.repositories.wallet_repository import WalletRepository
-from app.schemas.requests import (
+from app.schemas.requests.auth import (
     ConfirmRequest,
     ForgotPasswordRequest,
     LoginRequest,

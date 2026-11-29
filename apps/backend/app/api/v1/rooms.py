@@ -14,6 +14,7 @@ from app.api.deps import (
     get_room_actor,
     get_room_service,
 )
+from app.core.exceptions import ListenerNotAuthorizedForRoomException
 from app.models.user import User
 from app.schemas.requests.room import (
     CreateRoomRequest,
@@ -158,9 +159,9 @@ async def listener_heartbeat(
 ) -> HeartbeatResponse:
     """Keep listener presence alive and prune stale guests older than 45 seconds."""
     if listener.room_id != room_id:
-        from app.core.exceptions import ForbiddenException
-
-        raise ForbiddenException("Ephemeral token does not match the target room")
+        raise ListenerNotAuthorizedForRoomException(
+            "Ephemeral token does not match the target room"
+        )
     return await room_service.listener_heartbeat(
         room_id=room_id,
         listener_id=listener.listener_id,

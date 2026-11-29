@@ -16,11 +16,21 @@ from botocore.exceptions import ClientError
 from app.core.config import get_settings
 from app.core.exceptions import (
     BadGatewayException,
-    BadRequestException,
-    ConflictException,
+    ChallengeRequiredException,
+    CognitoUserNotFoundException,
+    EmailAlreadyRegisteredException,
+    IncorrectCurrentPasswordException,
+    InvalidAccessTokenException,
+    InvalidConfirmationCodeException,
+    InvalidCredentialsException,
+    InvalidRefreshTokenException,
+    InvalidResetCodeException,
     NotFoundException,
+    PasswordResetNotEligibleException,
+    PasswordResetRequiredException,
     TooManyRequestsException,
-    UnauthorizedException,
+    UserAlreadyConfirmedException,
+    UserNotConfirmedException,
     ValidationException,
 )
 from app.core.security import create_access_token, decode_access_token
@@ -135,7 +145,7 @@ class MockCognitoClient(CognitoClient):
 
     async def sign_up(self, email: str, password: str, full_name: str) -> dict[str, Any]:
         if email in self.users:
-            raise ConflictException("User account already exists")
+            raise EmailAlreadyRegisteredException("User account already exists")
         user_sub = str(uuid.uuid4())
         self.users[email] = CognitoUserRecord(
             sub=user_sub,
@@ -156,7 +166,7 @@ class MockCognitoClient(CognitoClient):
     async def confirm_sign_up(self, email: str, confirmation_code: str) -> dict[str, Any]:
         user = self.users.get(email)
         if not user or confirmation_code != user.confirmation_code:
-            raise ValidationException("Invalid or expired confirmation code")
+            raise InvalidConfirmationCodeException()
         user.is_confirmed = True
         logger.info("Mock Cognito confirmed sign_up (sub=%s)", user.sub)
         return {"status": "CONFIRMED", "sub": user.sub}
@@ -164,18 +174,18 @@ class MockCognitoClient(CognitoClient):
     async def resend_confirmation_code(self, email: str) -> dict[str, Any]:
         user = self.users.get(email)
         if not user:
-            raise NotFoundException("User not found")
+            raise CognitoUserNotFoundException()
         if user.is_confirmed:
-            raise ConflictException("User is already confirmed")
+            raise UserAlreadyConfirmedException()
         logger.info("Mock Cognito resend_confirmation_code (sub=%s)", user.sub)
         return {"codeDeliveryDetails": {"Destination": email, "DeliveryMedium": "EMAIL"}}
 
     async def forgot_password(self, email: str) -> dict[str, Any]:
         user = self.users.get(email)
         if not user:
-            raise NotFoundException("User not found")
+            raise CognitoUserNotFoundException()
         if not user.is_confirmed:
-            raise ConflictException("Account is not eligible for password reset")
+            raise PasswordResetNotEligibleException()
         user.reset_code = "123456"
         logger.info("Mock Cognito forgot_password (sub=%s)", user.sub)
         return {"codeDeliveryDetails": {"Destination": email, "DeliveryMedium": "EMAIL"}}
@@ -193,7 +203,7 @@ class MockCognitoClient(CognitoClient):
             or not user.reset_code
             or confirmation_code != user.reset_code
         ):
-            raise ValidationException("Invalid or expired reset code")
+            raise InvalidResetCodeException()
         user.password = new_password
         user.reset_code = None
         logger.info("Mock Cognito confirm_forgot_password (sub=%s)", user.sub)
@@ -210,9 +220,9 @@ class MockCognitoClient(CognitoClient):
     async def authenticate(self, email: str, password: str) -> dict[str, Any]:
         user = self.users.get(email)
         if not user or user.password != password:
-            raise UnauthorizedException("Incorrect username or password")
+            raise InvalidCredentialsException()
         if not user.is_confirmed:
-            raise UnauthorizedException("User is not confirmed. Please enter OTP")
+            raise UserNotConfirmedException()
 
         refresh_token = f"mock_refresh_{uuid.uuid4().hex}"
         session = MockRefreshSession(sub=user.sub, origin_jti=uuid.uuid4().hex)
@@ -245,11 +255,11 @@ class MockCognitoClient(CognitoClient):
     async def refresh_tokens(self, refresh_token: str) -> dict[str, Any]:
         session = self.refresh_sessions.get(refresh_token)
         if session is None:
-            raise UnauthorizedException("Invalid or expired refresh token")
+            raise InvalidRefreshTokenException()
 
         user = next((u for u in self.users.values() if u.sub == session.sub), None)
         if not user or not user.is_confirmed:
-            raise UnauthorizedException("Invalid or expired refresh token")
+            raise InvalidRefreshTokenException()
 
         access_token, id_token = self._issue_tokens(user, session)
         return {
@@ -262,13 +272,13 @@ class MockCognitoClient(CognitoClient):
     async def revoke_token(self, refresh_token: str) -> None:
         # Real Cognito rejects unknown or already revoked tokens; mirror that.
         if self.refresh_sessions.pop(refresh_token, None) is None:
-            raise UnauthorizedException("Invalid or expired refresh token")
+            raise InvalidRefreshTokenException()
 
     async def global_sign_out(self, access_token: str) -> None:
         try:
             subject = decode_access_token(access_token).get("sub")
         except ValueError as e:
-            raise UnauthorizedException("Access token is invalid or expired") from e
+            raise InvalidAccessTokenException() from e
 
         for token, session in list(self.refresh_sessions.items()):
             if session.sub == subject:
@@ -283,27 +293,27 @@ class MockCognitoClient(CognitoClient):
         try:
             subject = decode_access_token(access_token).get("sub")
         except ValueError as e:
-            raise UnauthorizedException("Access token is invalid or expired") from e
+            raise InvalidAccessTokenException() from e
 
         user = next((u for u in self.users.values() if u.sub == subject), None)
         if not user or not user.is_confirmed:
-            raise UnauthorizedException("Access token is invalid or expired")
+            raise InvalidAccessTokenException()
         if user.password != previous_password:
-            raise BadRequestException("Current password is incorrect")
+            raise IncorrectCurrentPasswordException()
         user.password = proposed_password
 
     async def delete_user(self, access_token: str) -> None:
         try:
             subject = decode_access_token(access_token).get("sub")
         except ValueError as e:
-            raise UnauthorizedException("Access token is invalid or expired") from e
+            raise InvalidAccessTokenException() from e
 
         target_email = next(
             (email for email, u in self.users.items() if u.sub == subject),
             None,
         )
         if not target_email:
-            raise UnauthorizedException("Access token is invalid or expired")
+            raise InvalidAccessTokenException()
 
         del self.users[target_email]
         for token, session in list(self.refresh_sessions.items()):
@@ -318,7 +328,7 @@ class MockCognitoClient(CognitoClient):
     async def get_user_info(self, email: str) -> dict[str, str]:
         user = self.users.get(email)
         if not user:
-            raise NotFoundException("User not found")
+            raise CognitoUserNotFoundException()
         return {
             "sub": user.sub,
             "name": user.full_name,
@@ -378,7 +388,7 @@ class AwsCognitoClient(CognitoClient):
                 error_code = e.response.get("Error", {}).get("Code")
                 error_msg = e.response.get("Error", {}).get("Message", str(e))
                 if error_code == "UsernameExistsException":
-                    raise ConflictException("User account already exists") from e
+                    raise EmailAlreadyRegisteredException("User account already exists") from e
                 if error_code in ("InvalidPasswordException", "InvalidParameterException"):
                     raise ValidationException(error_msg) from e
                 logger.error("Cognito sign_up ClientError: %s - %s", error_code, error_msg)
@@ -405,7 +415,7 @@ class AwsCognitoClient(CognitoClient):
                 ):
                     # Always enforce a valid OTP and return a uniform error so attackers
                     # cannot confirm accounts without a code or probe account status.
-                    raise ValidationException("Invalid or expired confirmation code") from e
+                    raise InvalidConfirmationCodeException() from e
                 logger.error("Cognito confirm_sign_up ClientError: %s - %s", error_code, error_msg)
                 raise BadGatewayException("Authentication provider error") from e
 
@@ -422,9 +432,9 @@ class AwsCognitoClient(CognitoClient):
                 error_code = e.response.get("Error", {}).get("Code")
                 error_msg = e.response.get("Error", {}).get("Message", str(e))
                 if error_code == "UserNotFoundException":
-                    raise NotFoundException("User not found") from e
+                    raise CognitoUserNotFoundException() from e
                 if error_code == "InvalidParameterException":
-                    raise ConflictException("User is already confirmed") from e
+                    raise UserAlreadyConfirmedException() from e
                 if error_code in ("LimitExceededException", "TooManyRequestsException"):
                     raise TooManyRequestsException(
                         "Too many OTP requests. Please try again later."
@@ -449,13 +459,13 @@ class AwsCognitoClient(CognitoClient):
                 error_code = e.response.get("Error", {}).get("Code")
                 error_msg = e.response.get("Error", {}).get("Message", str(e))
                 if error_code == "UserNotFoundException":
-                    raise NotFoundException("User not found") from e
+                    raise CognitoUserNotFoundException() from e
                 if error_code in (
                     "InvalidParameterException",
                     "NotAuthorizedException",
                     "UserNotConfirmedException",
                 ):
-                    raise ConflictException("Account is not eligible for password reset") from e
+                    raise PasswordResetNotEligibleException() from e
                 if error_code in ("LimitExceededException", "TooManyRequestsException"):
                     raise TooManyRequestsException(
                         "Too many password reset requests. Please try again later."
@@ -492,7 +502,7 @@ class AwsCognitoClient(CognitoClient):
                     "NotAuthorizedException",
                 ):
                     # Uniform error blocks account enumeration while signaling invalid/expired OTP.
-                    raise ValidationException("Invalid or expired reset code") from e
+                    raise InvalidResetCodeException() from e
                 if error_code == "InvalidPasswordException":
                     raise ValidationException("Password does not meet the security policy") from e
                 if error_code == "InvalidParameterException":
@@ -548,9 +558,7 @@ class AwsCognitoClient(CognitoClient):
                 "Cognito initiate_auth did not return complete tokens (challenge=%s)",
                 challenge_name,
             )
-            raise UnauthorizedException(
-                f"Additional authentication challenge required: {challenge_name}"
-            )
+            raise ChallengeRequiredException(challenge_name=challenge_name)
         return {
             "accessToken": auth_result["AccessToken"],
             "idToken": auth_result["IdToken"],
@@ -577,11 +585,11 @@ class AwsCognitoClient(CognitoClient):
                 error_code = e.response.get("Error", {}).get("Code")
                 error_msg = e.response.get("Error", {}).get("Message", str(e))
                 if error_code in ("NotAuthorizedException", "UserNotFoundException"):
-                    raise UnauthorizedException("Incorrect username or password") from e
+                    raise InvalidCredentialsException() from e
                 if error_code == "UserNotConfirmedException":
-                    raise UnauthorizedException("User is not confirmed. Please enter OTP") from e
+                    raise UserNotConfirmedException() from e
                 if error_code == "PasswordResetRequiredException":
-                    raise UnauthorizedException("Password reset required before signing in") from e
+                    raise PasswordResetRequiredException() from e
                 if error_code == "InvalidParameterException":
                     raise ValidationException(error_msg) from e
                 if error_code in ("LimitExceededException", "TooManyRequestsException"):
@@ -605,7 +613,7 @@ class AwsCognitoClient(CognitoClient):
                 error_code = e.response.get("Error", {}).get("Code")
                 error_msg = e.response.get("Error", {}).get("Message", str(e))
                 if error_code in ("NotAuthorizedException", "UserNotFoundException"):
-                    raise UnauthorizedException("Invalid or expired refresh token") from e
+                    raise InvalidRefreshTokenException() from e
                 if error_code == "InvalidParameterException":
                     raise ValidationException(error_msg) from e
                 if error_code in ("LimitExceededException", "TooManyRequestsException"):
@@ -627,7 +635,7 @@ class AwsCognitoClient(CognitoClient):
                 # (e.g. InvalidParameterException from a misconfigured client or token type)
                 # must not look like a successful revocation.
                 if error_code == "NotAuthorizedException":
-                    raise UnauthorizedException("Invalid or expired refresh token") from e
+                    raise InvalidRefreshTokenException() from e
                 if error_code in ("LimitExceededException", "TooManyRequestsException"):
                     raise TooManyRequestsException(
                         "Too many sign-out requests. Please try again later."
@@ -645,7 +653,7 @@ class AwsCognitoClient(CognitoClient):
                 error_code = e.response.get("Error", {}).get("Code")
                 error_msg = e.response.get("Error", {}).get("Message", str(e))
                 if error_code == "NotAuthorizedException":
-                    raise UnauthorizedException("Access token is invalid or expired") from e
+                    raise InvalidAccessTokenException() from e
                 if error_code in ("LimitExceededException", "TooManyRequestsException"):
                     raise TooManyRequestsException(
                         "Too many sign-out requests. Please try again later."
@@ -674,8 +682,8 @@ class AwsCognitoClient(CognitoClient):
                     # Cognito returns NotAuthorizedException both for wrong current password and
                     # expired tokens; distinguish by message so wrong current password maps to 400.
                     if "incorrect username or password" in error_msg.lower():
-                        raise BadRequestException("Current password is incorrect") from e
-                    raise UnauthorizedException("Access token is invalid or expired") from e
+                        raise IncorrectCurrentPasswordException() from e
+                    raise InvalidAccessTokenException() from e
                 if error_code == "InvalidPasswordException":
                     raise ValidationException(f"Password does not meet policy: {error_msg}") from e
                 if error_code in ("LimitExceededException", "TooManyRequestsException"):
@@ -694,7 +702,7 @@ class AwsCognitoClient(CognitoClient):
                 error_code = e.response.get("Error", {}).get("Code")
                 error_msg = e.response.get("Error", {}).get("Message", str(e))
                 if error_code in ("NotAuthorizedException", "UserNotFoundException"):
-                    raise UnauthorizedException("Access token is invalid or expired") from e
+                    raise InvalidAccessTokenException() from e
                 if error_code in ("LimitExceededException", "TooManyRequestsException"):
                     raise TooManyRequestsException(
                         "Too many account deletion requests. Please try again later."
@@ -734,7 +742,7 @@ class AwsCognitoClient(CognitoClient):
             except ClientError as e:
                 error_code = e.response.get("Error", {}).get("Code")
                 if error_code == "UserNotFoundException":
-                    raise NotFoundException("User not found") from e
+                    raise CognitoUserNotFoundException() from e
                 error_msg = e.response.get("Error", {}).get("Message", str(e))
                 logger.error("Cognito admin_get_user ClientError: %s - %s", error_code, error_msg)
                 raise BadGatewayException("Authentication provider error") from e

@@ -13,7 +13,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.core.db import get_db
-from app.core.exceptions import ForbiddenException, UnauthorizedException
+from app.core.exceptions import (
+    AccountNotActiveOrSuspendedException,
+    ListenerTokenNotAllowedException,
+    MissingBearerTokenException,
+    TokenMissingSubjectException,
+    TokenRevokedException,
+    UnauthorizedException,
+    UserAccountMissingException,
+)
 from app.core.security import EPHEMERAL_LISTENER_TOKEN_TYPE, decode_ephemeral_listener_token
 from app.integrations.cognito import get_cognito_client
 from app.models.user import User
@@ -252,7 +260,7 @@ async def _build_token_context(
 ) -> AccessTokenContext:
     """Validate the Bearer JWT signature and reject tokens revoked by logout."""
     if not authorization or not authorization.startswith("Bearer "):
-        raise UnauthorizedException("Missing or malformed Authorization header")
+        raise MissingBearerTokenException()
 
     token = authorization.split(" ", 1)[1]
     try:
@@ -263,11 +271,11 @@ async def _build_token_context(
 
     # Prevent token type confusion: subscribe-only guest JWTs share jwt_secret_key in local/test.
     if payload.get("token_type") == EPHEMERAL_LISTENER_TOKEN_TYPE:
-        raise UnauthorizedException("Ephemeral listener tokens cannot access host endpoints")
+        raise ListenerTokenNotAllowedException()
 
     subject: str | None = payload.get("sub")
     if not subject:
-        raise UnauthorizedException("Token payload missing subject identifier")
+        raise TokenMissingSubjectException()
 
     issued_at = payload.get("iat")
     expires_at = payload.get("exp")
@@ -288,7 +296,7 @@ async def _build_token_context(
         issued_at=context.issued_at,
         session_id=context.session_id,
     ):
-        raise UnauthorizedException("Token has been revoked")
+        raise TokenRevokedException()
     return context
 
 
@@ -325,9 +333,9 @@ async def get_current_user(
     """Retrieve the full User ORM model via UserRepository for the authenticated subject."""
     user = await user_repo.get_by_id(user_id)
     if not user:
-        raise UnauthorizedException("User does not exist or has been removed")
+        raise UserAccountMissingException()
     if user.status != "ACTIVE":
-        raise ForbiddenException("User account is not active or is suspended")
+        raise AccountNotActiveOrSuspendedException()
     return user
 
 
@@ -354,7 +362,7 @@ async def get_current_listener(
 ) -> ListenerTokenContext:
     """Authenticate a guest listener using a 4-hour subscribe-only Ephemeral JWT."""
     if not authorization or not authorization.startswith("Bearer "):
-        raise UnauthorizedException("Missing or malformed Authorization header")
+        raise MissingBearerTokenException()
     token = authorization.split(" ", 1)[1]
     try:
         payload = decode_ephemeral_listener_token(token)
@@ -375,7 +383,7 @@ async def get_room_actor(
 ) -> RoomActorContext:
     """Accept either an authenticated Host Bearer token or a guest Ephemeral Listener JWT."""
     if not authorization or not authorization.startswith("Bearer "):
-        raise UnauthorizedException("Missing or malformed Authorization header")
+        raise MissingBearerTokenException()
     token = authorization.split(" ", 1)[1]
     try:
         listener_payload = decode_ephemeral_listener_token(token)
@@ -386,9 +394,9 @@ async def get_room_actor(
     context = await _build_token_context(redis_client, authorization, verify_exp=True)
     user = await user_repo.get_by_id(context.subject)
     if not user:
-        raise UnauthorizedException("User does not exist or has been removed")
+        raise UserAccountMissingException()
     if user.status != "ACTIVE":
-        raise ForbiddenException("User account is not active or is suspended")
+        raise AccountNotActiveOrSuspendedException()
     return RoomActorContext(host_id=user.id)
 
 
@@ -402,7 +410,7 @@ async def authenticate_ws_host(
     context = await _build_token_context(redis_client, authorization, verify_exp=True)
     user = await user_repo.get_by_id(context.subject)
     if not user:
-        raise UnauthorizedException("User does not exist or has been removed")
+        raise UserAccountMissingException()
     if user.status != "ACTIVE":
-        raise ForbiddenException("User account is not active or is suspended")
+        raise AccountNotActiveOrSuspendedException()
     return user
