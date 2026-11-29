@@ -196,6 +196,11 @@ class Settings(BaseSettings):
     aws_access_key_id: str | None = None
     aws_secret_access_key: str | None = None
 
+    # Azure AI Speech (Neural TTS for vi-VN, th-TH, id-ID)
+    azure_speech_key: str | None = None
+    azure_speech_region: str | None = None
+    azure_speech_endpoint: str | None = None
+
     # Database & Cache
     database_url: str = "postgresql+asyncpg://postgres:postgres@localhost:5432/translation_db"
     redis_url: str = "redis://localhost:6379/0"
