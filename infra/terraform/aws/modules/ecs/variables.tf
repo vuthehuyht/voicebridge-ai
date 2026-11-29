@@ -99,6 +99,18 @@ variable "backend_desired_count" {
   default     = 0
 }
 
+variable "backend_cpu" {
+  description = "Fargate task vCPU units (1024 = 1 vCPU); must be a valid Fargate cpu/memory combination"
+  type        = string
+  default     = "1024"
+}
+
+variable "backend_memory" {
+  description = "Fargate task memory in MiB; must be a valid Fargate cpu/memory combination for backend_cpu"
+  type        = string
+  default     = "2048"
+}
+
 variable "app_secrets_arn" {
   description = "ARN of the per-env JSON secret holding all backend runtime secrets"
   type        = string
