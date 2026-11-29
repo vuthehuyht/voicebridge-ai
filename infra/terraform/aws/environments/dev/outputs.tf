@@ -57,3 +57,13 @@ output "ecr_backend_repository_url" {
   description = "ECR Repository URL for Backend Docker image"
   value       = module.ecr.backend_repository_url
 }
+
+output "amplify_app_id" {
+  description = "Set as GitHub Environment variable AMPLIFY_APP_ID"
+  value       = module.amplify.app_id
+}
+
+output "amplify_default_domain" {
+  description = "Amplify default branch domain"
+  value       = module.amplify.default_domain
+}

@@ -67,3 +67,13 @@ output "alerts_sns_topic_arn" {
   description = "SNS Topic ARN for CloudWatch production alarms"
   value       = aws_sns_topic.alerts.arn
 }
+
+output "amplify_app_id" {
+  description = "Set as GitHub Environment variable AMPLIFY_APP_ID"
+  value       = module.amplify.app_id
+}
+
+output "amplify_default_domain" {
+  description = "Amplify default branch domain"
+  value       = module.amplify.default_domain
+}
