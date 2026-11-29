@@ -1,7 +1,7 @@
 # Phân rã Epic & Sub-Epic Theo Tính năng Chính (Feature Epics & Sub-Epics Breakdown)
 
 - **Mã tài liệu**: `DOC-06-EPICS`
-- **Phiên bản**: `1.5` (Đồng bộ tiến độ EPIC-03 Plans/3-Bucket Wallet/Stripe/Auto Top-up/History/PDF & Spec Alignment — 9 Epics / 42 Sub-Epics)
+- **Phiên bản**: `1.5` (Đồng bộ tiến độ EPIC-03 Plans/3-Bucket Wallet/Stripe/Auto Top-up/History/PDF & Spec Alignment — 9 Epics / 43 Sub-Epics)
 - **Ngày cập nhật**: `2026-11-28`
 - **Đồng bộ theo commit mới nhất**: `260e58c` (`feat(billing): complete EPIC-03 plans, 3-bucket wallet, Stripe payments, and auto top-up (#28)`)
 - **Tài liệu liên quan**:
@@ -13,7 +13,7 @@
 
 ---
 
-## 1. Tổng quan Ma trận Epic (9 Epics — 42 Sub-Epics)
+## 1. Tổng quan Ma trận Epic (9 Epics — 43 Sub-Epics)
 
 Quy ước trạng thái & mức độ ưu tiên:
 - **Trạng thái**: `DONE` (hoàn tất code + test + merge) | `IN_PROGRESS` (hoàn thiện một phần) | `TODO` (chưa triển khai).
@@ -32,7 +32,7 @@ Quy ước trạng thái & mức độ ưu tiên:
 | **EPIC-06** | Pipeline AI Dịch thuật Realtime & Trải nghiệm Người nghe | 5 | `MOD-03` (`FR-303`..`FR-306`), `MOD-04` (`FR-401`..`FR-405`), `SCR-03`, `SCR-04` | `IN_PROGRESS` (4/5 Done; còn hoàn thiện Host Studio `BILLING_TICK` ở `EP06-S5`) |
 | **EPIC-07** | Động cơ Tính cước Theo Từng Giây & Kiểm soát Cạn Credit | 3 | `MOD-05` (`FR-504`..`FR-507`) | `TODO` |
 | **EPIC-08** | Biên bản Dịch thuật, AI Tóm tắt, Chia sẻ & Session Analytics | 5 | `MOD-04` (`FR-402`, `FR-406`..`FR-409`), `SCR-05`, `SCR-07` | `TODO` |
-| **EPIC-09** | Độ sẵn sàng cao, Failover 0ms, Giám sát & Cổng Quản trị Admin (`ADM-01..06`) | 6 | `MOD-06` (`FR-601`..`FR-609`), `SCR-ADM-01..06` | `TODO` |
+| **EPIC-09** | Độ sẵn sàng cao, Failover 0ms, Giám sát & Cổng Quản trị Admin (`ADM-01..06`) | 7 | `MOD-06` (`FR-601`..`FR-609`), `SCR-ADM-01..06` | `TODO` |
 
 ---
 
@@ -199,6 +199,7 @@ flowchart TD
 | **EP09-S4** | Admin Quản lý Host 360°, Ví Thủ công, Anti-Abuse & Gói/Bảng Giá Động (`ADM-02`, `ADM-03`) | `P1` *(Host/Pricing)* / `P2` *(B2B)* | APIs `GET /admin/hosts/*`, `POST /admin/hosts/{id}/{status,subscription}`, `POST /admin/wallets/{id}/adjust` (3 ngăn), `GET/PUT /admin/anti-abuse/domains`, `GET/PUT /admin/{plans,credit-packs,pricing}` (kèm tỷ giá VND + invalidate Redis cache). | `TASK-OPS-05, 07, 10` (`FR-605`, `FR-606`) | `TODO` |
 | **EP09-S5** | Admin Đối soát VietQR Thủ công, Hoàn tiền & Chiến dịch Promo (`ADM-04`, `ADM-05`) | `P1` *(VietQR Reconcile/Promo)* / `P2` *(Refund)* | APIs `GET /admin/transactions`, `POST /admin/transactions/{txId}/reconcile` (khớp tay sao kê VietQR idempotent), `POST /admin/transactions/{txId}/refund` (Stripe/VietQR + trừ ngược Credit), CRUD `/admin/promos` kèm thống kê hiệu quả. | `TASK-OPS-06, 11`, `TASK-PAY-07` (`FR-607`, `FR-608`) | `TODO` |
 | **EP09-S6** | Admin Live Rooms Force End, AI Kill-switch, Audit Logs & 6 Màn hình UI `/admin/*` (`ADM-06`) | `P2` | APIs `GET /admin/rooms/live`, `POST /admin/rooms/{id}/force-end`, `GET/PUT /admin/ai-providers/killswitch` (hạ nhanh AWS/Azure Speech `vi-VN` sang `Text-only`), `GET /admin/audit-logs`; triển khai 6 màn hình `SCR-ADM-01..06` trong `apps/web/src/app/(admin)/admin/*` với `AdminGuard` & Confirm Reason Modal. | `TASK-OPS-12..13`, `TASK-UI-12..13` (`FR-609`) | `TODO` |
+| **EP09-S7** | Diễn giả mất kết nối: Tự kết nối lại, Giữ âm thanh 3 phút & Bù biên bản (`03` mục 2.6) | `P1` | FE `audio-ingest-client.ts`: 5 lần tự thử cách `5s` → popup thủ công + thử nền `15s`, bộ đệm 3 phút tiếng nói (bỏ im lặng, báo khoảng mất), luồng bù nhịp `1×` với cờ `backfill` (bit 2) + `BACKFILL_START/END`; BE: phiên Transcribe bù riêng, câu bù upsert `transcript_log` không TTS, `BACKFILL_ACK/DONE`, `ingest_online` + `SPEAKER_STATUS`, `backfillVersion` cho Listener, tự `PAUSE` khi offline `15 phút`, không đo cước khi mất kết nối và với luồng bù. | `TASK-OPS-14`, `TASK-UI-15`, `FR-301`, `FR-505` | `TODO` |
 
 ---
 

@@ -220,6 +220,8 @@ describe("HostRoomControlPage (/dashboard/rooms/[roomId])", () => {
           isFinal: true,
           sourceLang: "vi-VN",
           text: "Xin chào mọi người",
+          startTimeMs: 3909000,
+          endTimeMs: 3911500,
           ts: 1700000002000,
         }),
       } as MessageEvent);
@@ -227,6 +229,14 @@ describe("HostRoomControlPage (/dashboard/rooms/[roomId])", () => {
 
     expect(await screen.findByText("Xin chào mọi người")).toBeInTheDocument();
     expect(screen.queryByText("Xin chào")).not.toBeInTheDocument();
+    // Session-relative time from the server, never the wall-clock `ts`.
+    expect(screen.getAllByText(/1:05:09/).length).toBeGreaterThan(0);
+    const wallClock = new Date(1700000002000).toLocaleTimeString("vi-VN", {
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+    });
+    expect(screen.queryByText(new RegExp(wallClock))).not.toBeInTheDocument();
 
     act(() => {
       activeSocket!.onmessage?.({

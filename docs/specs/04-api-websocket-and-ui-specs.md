@@ -27,7 +27,7 @@ ws-translation-realtime/
 │   │   ├── Dockerfile                # Chỉ dùng cho build/kiểm tra local (FE chạy trên Amplify, không deploy lên ECS)
 │   │   ├── src/app/                  # Route groups: (auth) [DONE], (dashboard) [Preview], live rooms [Planned]
 │   │   ├── src/components/           # auth/*, dashboard/*, layout/* kèm Vitest tests co-located
-│   │   ├── src/lib/                  # api-client, api-base, auth-*, room-api, audio-protocol, audio-resampler, audio-ring-buffer, audio-ingest-client
+│   │   ├── src/lib/                  # api-client, api-base, auth-*, room-api, audio-protocol, audio-resampler, audio-ring-buffer, audio-ingest-client, transcript-time
 │   │   └── public/worklets/          # pcm-capture-processor.js (AudioWorklet PCM 16kHz 100ms + Energy RMS VAD) [DONE]
 │   │
 │   └── backend/                      # Python 3.12 (FastAPI + asyncio/uvloop + Pydantic v2)
@@ -46,7 +46,7 @@ ws-translation-realtime/
 │       │   ├── assets/fonts/         # Be Vietnam Pro TTF (SIL OFL) embedded in PDF receipts for Vietnamese diacritics
 │       │   ├── utils/                # Pure helpers without business logic (billing_display: vi-VN Credit/USD/GMT+7 formatting & labels)
 │       │   ├── integrations/         # cognito, cognito_jwks, s3, ses, stripe, appsync (+ offline mocks)
-│       │   ├── ws/                   # router.py, audio_ingest.py (WS Binary Audio Ingest, Redis Stream 10s, ACK 500ms, Auto-Pause) [DONE]
+│       │   ├── ws/                   # router.py, audio_ingest.py (WS Binary Audio Ingest, Redis Stream 10s, ACK 500ms, Auto-Pause), session_clock.py (startTimeMs/endTimeMs + Host clock-skew) [DONE]
 │       │   └── workers/              # credit_sweep_worker.py [DONE], auto_topup_worker.py [DONE]; Per-Second Billing & S3 Compiler [Planned]
 │       ├── alembic/                  # Database Migrations (0001..0005_credit_plans_and_ledger)
 │       ├── tests/                    # Pytest-asyncio suite (api/ & unit/ mirroring app/)
@@ -107,7 +107,7 @@ Toàn bộ các endpoint của Host yêu cầu Header `Authorization: Bearer <Co
 
 | Method | Endpoint | Quyền | Trạng thái | Mô tả & Payload chính |
 | :---: | :--- | :---: | :---: | :--- |
-| `GET` | `/api/v1/rooms/{roomId}/transcripts` | Host / Listener | `DONE` *(Live Redis Buffer)* | **Đồng bộ lịch sử phụ đề** khi vào phòng muộn hoặc F5 trang (`FR-402`).<br>- **Query**: `?lang=ja-JP&afterSeq=0&limit=200`<br>- **Response (`200`)**: Danh sách các câu `Final` lấy từ Redis live buffer (khi phòng đang ACTIVE) hoặc từ `master.json` trên S3 (khi phòng đã kết thúc). |
+| `GET` | `/api/v1/rooms/{roomId}/transcripts` | Host / Listener | `DONE` *(Live Redis Buffer)* | **Đồng bộ lịch sử phụ đề** khi vào phòng muộn hoặc F5 trang (`FR-402`).<br>- **Query**: `?lang=ja-JP&afterSeq=0&limit=200`<br>- **Response (`200`)**: Danh sách các câu `Final` lấy từ Redis live buffer (khi phòng đang ACTIVE) hoặc từ `master.json` trên S3 (khi phòng đã kết thúc); mỗi câu kèm `startTimeMs`/`endTimeMs` tính từ lúc phiên bắt đầu (mục 3.2). |
 | `GET` | `/api/v1/rooms/{roomId}/transcripts/export` | Host / Listener* | `TODO` | **Tải file biên bản dịch** (`FR-406`). *(Listener chỉ tải được nếu `allowListenerDownload == true`)*.<br>- **Query**: `?format=srt\|vtt\|txt\|md\|csv&lang=ja-JP`<br>- **Response (`200`)**: `{"downloadUrl": "https://s3.../presigned-url...", "expiresInSec": 3600}` |
 | `POST` | `/api/v1/rooms/{roomId}/summary` | **Chỉ Host** | `TODO` | **Kích hoạt AI Tóm tắt Nội dung** qua Amazon Bedrock (`FR-407`).<br>- Nếu đã có (`summaryStatus == READY`): Trả về ngay bản tóm tắt, không trừ tiền.<br>- Nếu chưa có: Gọi Bedrock sinh tóm tắt đa ngôn ngữ, lưu S3 `summary.json`, trừ phí 1 lần vào ví Host.<br>- **Response (`200`)**: Xem cấu trúc JSON ở **Mục 3.4**. |
 | `GET` | `/api/v1/rooms/{roomId}/summary` | Host / Listener* | `TODO` | **Xem bản Tóm tắt AI đã tạo** (`?lang=vi-VN`). Trả về `404` nếu Host chưa từng bấm tạo tóm tắt cho phòng này. |
@@ -177,6 +177,8 @@ Tất cả các endpoint ghi/sửa/xóa dưới đây bắt buộc gửi trườ
 - **Chiều Client -> Server**:
   - **Binary Frame**: Khung âm thanh 16-byte Header + PCM/Opus Payload (như đã định nghĩa tại mục 3.1 của `DOC-03-SAD`).
   - **Text Control Frame**: `{"type": "END_OF_SPEECH"}` hoặc `{"type": "PING"}`.
+  - **Bù âm thanh tồn đọng sau khi kết nối lại** *(Planned — `03` mục 2.6)*: khi phần tồn đọng `> 2 giây`, client gửi `{"type": "BACKFILL_START", "backfillId": "bf_...", "fromSeq": 1421, "toSeq": 2260, "frameCount": 610}`, sau đó các Binary Frame tồn đọng mang cờ `backfill` (`flags` bit `2`) theo nhịp `1×` thời gian thực xen kẽ frame live, và kết thúc bằng `{"type": "BACKFILL_END", "backfillId": "bf_..."}`. Mỗi phiên ingest chỉ có 1 luồng bù tại một thời điểm.
+  - **Chính sách kết nối lại**: thử ngay khi socket đóng, rồi thêm 4 lần mỗi `5s` (thử ngay khi có `online`/`visible`); sau 5 lần thất bại hiện popup *"Mất kết nối âm thanh"* và tiếp tục thử nền mỗi `15s`. `4401` làm mới token, không tính lượt; `4403`/`4404`/`4409` dừng hẳn.
 - **Chiều Server -> Client (Text JSON Frame)**:
 
 ```json
@@ -198,6 +200,13 @@ Tất cả các endpoint ghi/sửa/xóa dưới đây bắt buộc gửi trườ
   "message": "Phòng họp đã tự động tạm dừng do không phát hiện tiếng nói trong 15 phút để bảo vệ số dư ví."
 }
 
+// 1d. Luồng bù âm thanh tồn đọng (Planned — 03 mục 2.6). BACKFILL_ACK gửi mỗi 500ms cùng nhịp STREAM_ACK;
+//     client chỉ xoá frame bù có seq <= committedSeq. BACKFILL_DONE gửi sau câu Final cuối của luồng bù.
+{ "event": "BACKFILL_ACK", "backfillId": "bf_...", "committedSeq": 1880 }
+{ "event": "BACKFILL_DONE", "backfillId": "bf_...", "fromSeq": 1421, "toSeq": 2260, "segmentCount": 9 }
+{ "event": "ERROR", "code": "BACKFILL_OUT_OF_RANGE", "message": "..." }
+{ "event": "ERROR", "code": "BACKFILL_ALREADY_ACTIVE", "message": "..." }
+
 // 2. Yêu cầu chuyển giao kết nối không gián đoạn khi Scale-in / Rolling Update (FR-602)
 {
   "event": "PREPARE_HANDOVER",
@@ -214,6 +223,8 @@ Tất cả các endpoint ghi/sửa/xóa dưới đây bắt buộc gửi trườ
   "isFinal": false,
   "sourceLang": "vi-VN",
   "text": "Xin chào mọi người",
+  "startTimeMs": 140000,
+  "endTimeMs": 143500,
   "ts": 1700000001000
 }
 
@@ -233,9 +244,10 @@ Tất cả các endpoint ghi/sửa/xóa dưới đây bắt buộc gửi trườ
 - **Backend Subscribe Endpoint (`EP06-S4`)**: `WS /ws/v1/rooms/{roomId}/subscribe?token={jwt}&lang={langCode}[&afterSeq={seq}]` (hỗ trợ Ephemeral Listener JWT hoặc Host JWT; từ chối `4409` nếu phòng đã `ENDED`; validate `lang` theo `room.target_languages`). Endpoint chạy được trên **mọi** ECS Task nhờ Room Subtitle Bus (Redis Pub/Sub + `room:{roomId}:transcript_log`, xem `03-system-architecture-and-techstack.md` mục 2.4).
   - `afterSeq` (tuỳ chọn): `seqStart` lớn nhất của câu `Final` client đã có. Khi có, server lấy bù các câu `Final` có `seqStart > afterSeq` (tối đa `500`) trước khi vào luồng realtime. Bỏ trống khi vào phòng lần đầu (client hydrate lịch sử qua REST `GET /transcripts`).
   - Server -> Client:
-    - `{"event": "SUBSCRIBED", "roomId": "...", "lang": "...", "lastSeq": 1400, "catchUpCount": 12}`
+    - `{"event": "SUBSCRIBED", "roomId": "...", "lang": "...", "lastSeq": 1400, "catchUpCount": 12, "backfillVersion": 2}` — `backfillVersion` *(Planned, `03` mục 2.6.5)*: lớn hơn giá trị client đã biết → hydrate lại toàn bộ lịch sử qua REST để lấy các câu bù đã lỡ.
     - `SUBTITLE_SEGMENT` (realtime) hoặc `SUBTITLE_SEGMENT` kèm `"replay": true` (câu lấy bù, luôn `isFinal: true`, không có `ttsAudioUrl`).
     - `{"event": "CATCHUP_TRUNCATED", "nextAfterSeq": 5300}`: còn câu chưa lấy bù, client tải tiếp qua REST `GET /transcripts?afterSeq=5300`.
+    - *(Planned, `03` mục 2.6)* `SUBTITLE_SEGMENT` kèm `"backfill": true` (câu bổ sung từ âm thanh Diễn giả nói lúc mất kết nối: luôn `isFinal: true`, không có `ttsAudioUrl`, chèn theo `seqStart` với nhãn *"bổ sung"*), `{"event": "BACKFILL_COMPLETED", "backfillVersion": 3}`, và `{"event": "SPEAKER_STATUS", "status": "RECONNECTING" | "ONLINE"}` (hiện/ẩn banner *"Diễn giả đang mất kết nối"*).
     - `PONG`, hoặc `{"event": "ERROR", "code": "UNSUPPORTED_LANGUAGE", ...}`.
   - Client -> Server: `{"type": "SWITCH_LANG", "lang": "..."}` (chuyển kênh tức thời không ngắt WS; client hydrate lại lịch sử ngôn ngữ mới qua REST) và `{"type": "PING"}` mỗi `20s` (không nhận frame nào trong `45s` → client chủ động reconnect).
   - Client luôn gộp câu theo `segmentId` (server có thể gửi trùng) và reconnect **không giới hạn số lần** với backoff full jitter (trần `10s`), kèm `afterSeq` mới nhất.
@@ -272,6 +284,12 @@ Tất cả các endpoint ghi/sửa/xóa dưới đây bắt buộc gửi trườ
 }
 ```
 > **Lưu ý**: Khi `isFinal == false` (câu đang nói dở), `ttsAudioUrl` luôn là `null`. Khi `isFinal == true` và ngôn ngữ đó có người bật loa (`tts_count > 0`), `ttsAudioUrl` sẽ chứa đường dẫn CloudFront CDN để Client đưa vào hàng đợi phát âm thanh thích ứng (`FR-405`).
+
+> **Mốc thời gian hiển thị của câu (`startTimeMs` / `endTimeMs`)**:
+> - Là số mili-giây **kể từ lúc phiên bắt đầu** (`rooms.started_at`, lần `START` đầu tiên), tính theo dòng thời gian thực của buổi họp nên **bao gồm cả thời gian `PAUSE`** — khớp với bản ghi hình/ghi âm của buổi họp.
+> - **Server tính**, client không tự trừ: `startTimeMs = timestamp_ms(frame đầu của câu) + clockSkewMs − started_at`, với `clockSkewMs = min(server_receive_ms − frame.timestamp_ms)` trên các frame live của phiên ingest hiện tại (giá trị nhỏ nhất loại bỏ độ trễ mạng; tính lại mỗi phiên vì Host có thể nối lại từ máy khác). Lý do: `timestamp_ms` là đồng hồ máy Host còn `started_at` là đồng hồ server, trừ trực tiếp sẽ lệch theo độ lệch đồng hồ của máy Host. Kết quả âm được chặn về `0`. Câu bù (`backfill`, `03` mục 2.6) dùng cùng công thức nên vẫn đúng thời điểm Diễn giả đã nói.
+> - Có mặt ở `SOURCE_TRANSCRIPT`, `SUBTITLE_SEGMENT` (kể cả `replay`/`backfill`), `GET /rooms/{roomId}/transcripts`, `GET /shared/{token}/transcripts`, `transcript_log` và `master.json`; `.srt`/`.vtt`, `.txt` và mốc `[mm:ss]` của Tóm tắt AI đều suy ra từ đây.
+> - **UI** (`SCR-03` ô Source và Target, `SCR-04`, `SCR-05`, `SCR-07`) hiển thị `startTimeMs` dạng `mm:ss` (dưới 1 giờ) hoặc `h:mm:ss` (từ 1 giờ), ví dụ `02:20`, `1:05:09`; **không** hiển thị giờ hệ thống từ `ts`. `ts` (epoch ms) chỉ dùng cho log/chẩn đoán.
 
 ### 3.3. Cấu trúc JSON Lưu trữ Bản dịch Chuẩn trên S3 (`master.json`)
 Được tạo bởi `workers/transcript_export_worker.py` sau khi phòng kết thúc (`END_ROOM` ghi outbox `room_transcripts.export_status = PENDING`, xem `03` mục 2.5):
@@ -351,8 +369,8 @@ Hệ thống Web App (`apps/web`) bao gồm **7 màn hình chính** được thi
 | :--- | :--- | :---: | :---: | :--- |
 | **SCR-01** | `/login`, `/register`, `/verify-otp`, `/forgot-password`, `/reset-password` | Host | `DONE` *(Email/OTP)* | - Form đăng nhập / đăng ký (`PasswordMeter`), xác thực OTP 6 số (`OtpInput6`), quên & đặt lại mật khẩu kết nối đầy đủ Backend Cognito API + Silent Refresh.<br>- Nút Google/Apple SSO (`SocialSsoButtons`) đã có UI, chờ nối OAuth2 (`EP02-S4`). |
 | **SCR-02** | `/dashboard` | Host | `DONE` | - Đã nối dữ liệu thật (`GET /users/me`, `GET /credit-packs`, `GET/POST /rooms`), hiển thị ví 3 ngăn (`WalletCard`), tạo phòng kèm passcode (`PRO+`) & tự mở `RoomShareQrModal`. |
-| **SCR-03** | `/dashboard/rooms/[roomId]` | Host / Speaker | `IN_PROGRESS` *(Room Control, Config Lock, Dual Audio Input Mic/Tab, Streaming STT + Parallel N-Language MT -> Source/Target Panes, AppSync Fan-out & Multi-Provider TTS Done; chờ Billing Tick ở EPIC-07)* | **Màn hình Điều khiển & Phát biểu Trực tiếp**:<br>- **Đã có (`EP04-S2..S4`, `EP05-S1..S3`, `EP06-S1..S4`)**: Top Bar gọn (trạng thái, sĩ số, thời lượng, burn rate, `HostMicPanel` toolbar hỗ trợ chọn nguồn **Micro** (`getUserMedia`) hoặc **Tab trình duyệt** (`getDisplayMedia`), Mic Check local `0 Cr` ở `IDLE`, `WS /ws/v1/rooms/{roomId}/ingest`, Ring Buffer 5s, ACK 500ms, Silence Auto-Pause 15p), Streaming STT (`integrations/transcribe.py`) đẩy `SOURCE_TRANSCRIPT` vào ô **Source** + Parallel N-Language MT (`integrations/translate.py` + `PartialTranslationDebouncer` 300ms/3 từ) đẩy `SUBTITLE_SEGMENT` realtime vào ô **Target** kèm `ttsAudioUrl` thật (Polly/Azure Speech qua `RealtimeTtsPipeline`, chỉ tổng hợp khi `tts_count > 0`) fan-out qua AppSync Events, cấu hình ngôn ngữ đích & quyền tải biên bản chỉ sửa được ở `IDLE` (khóa kèm badge `Đã khóa sau khi bắt đầu` sau `START`), khung `LiveTranscriptFeed` chia đôi **50/50 split-screen (`Source` trái \| `Target` phải)**, Modal Chia sẻ QR.<br>- **Còn lại (`EPIC-07`, `EP04-S5`)**: Đồng hồ Credit từng giây (`BILLING_TICK`) & Co-Host Speakers (`BUSINESS+`). |
-| **SCR-04** | `/r/[roomCode]` | Listener (Mobile / Web) | `IN_PROGRESS` *(Guest Join, Consent, Presence, Live Subtitles Fan-out, Instant Lang Switch, History Sync & Multi-Provider TTS Audio Queue Done; còn Co-Host/White-label ở `EP04-S5`)* | **Màn hình Người nghe (Không cần đăng nhập)**:<br>- **Đã có (`EP04-S3`, `EP06-S3..S4`)**: Form join, banner AI Consent 1 dòng (`FR-107`), Ephemeral JWT 4h, bật/tắt TTS demand (tự tắt khi đổi sang ngôn ngữ không hỗ trợ TTS) & heartbeat 15s, `SubtitleSubscriber` (`WS /ws/v1/rooms/{roomId}/subscribe`) nhận phụ đề realtime + đổi ngôn ngữ tức thời (`SWITCH_LANG`) + đồng bộ lịch sử `GET /rooms/{id}/transcripts` khi vào muộn/F5, giao diện full-viewport với `LiveTranscriptFeed` chia đôi **50/50 split-screen (`Source` trái \| `Target` phải)** và nút chuyển `Song ngữ` / `Chỉ bản dịch`, `AdaptiveAudioQueue` phát `ttsAudioUrl` tuần tự (tăng tốc `1.2x` khi hàng đợi dồn, `FR-405`).<br>- **Còn lại (`EP04-S5`)**: Branding/White-label. |
+| **SCR-03** | `/dashboard/rooms/[roomId]` | Host / Speaker | `IN_PROGRESS` *(Room Control, Config Lock, Dual Audio Input Mic/Tab, Streaming STT + Parallel N-Language MT -> Source/Target Panes, AppSync Fan-out & Multi-Provider TTS Done; chờ Billing Tick ở EPIC-07)* | **Màn hình Điều khiển & Phát biểu Trực tiếp**:<br>- **Đã có (`EP04-S2..S4`, `EP05-S1..S3`, `EP06-S1..S4`)**: Top Bar gọn (trạng thái, sĩ số, thời lượng, burn rate, `HostMicPanel` toolbar hỗ trợ chọn nguồn **Micro** (`getUserMedia`) hoặc **Tab trình duyệt** (`getDisplayMedia`), Mic Check local `0 Cr` ở `IDLE`, `WS /ws/v1/rooms/{roomId}/ingest`, Ring Buffer 5s, ACK 500ms, Silence Auto-Pause 15p), Streaming STT (`integrations/transcribe.py`) đẩy `SOURCE_TRANSCRIPT` vào ô **Source** + Parallel N-Language MT (`integrations/translate.py` + `PartialTranslationDebouncer` 300ms/3 từ) đẩy `SUBTITLE_SEGMENT` realtime vào ô **Target** kèm `ttsAudioUrl` thật (Polly/Azure Speech qua `RealtimeTtsPipeline`, chỉ tổng hợp khi `tts_count > 0`) fan-out qua AppSync Events, cấu hình ngôn ngữ đích & quyền tải biên bản chỉ sửa được ở `IDLE` (khóa kèm badge `Đã khóa sau khi bắt đầu` sau `START`), khung `LiveTranscriptFeed` chia đôi **50/50 split-screen (`Source` trái \| `Target` phải)**, Modal Chia sẻ QR.<br>- **Còn lại (`EPIC-07`, `EP04-S5`, `EP09-S7`)**: Đồng hồ Credit từng giây (`BILLING_TICK`), Co-Host Speakers (`BUSINESS+`), banner *"Đang kết nối lại… âm thanh vẫn đang được ghi lại"* + popup *"Mất kết nối âm thanh"* (âm thanh đã giữ `x:xx / 3:00`, nút Thử lại ngay / Tạm dừng phòng, tự đóng khi nối lại) và cảnh báo `beforeunload` khi còn âm thanh tồn đọng (`03` mục 2.6). |
+| **SCR-04** | `/r/[roomCode]` | Listener (Mobile / Web) | `IN_PROGRESS` *(Guest Join, Consent, Presence, Live Subtitles Fan-out, Instant Lang Switch, History Sync & Multi-Provider TTS Audio Queue Done; còn Co-Host/White-label ở `EP04-S5`)* | **Màn hình Người nghe (Không cần đăng nhập)**:<br>- **Đã có (`EP04-S3`, `EP06-S3..S4`)**: Form join, banner AI Consent 1 dòng (`FR-107`), Ephemeral JWT 4h, bật/tắt TTS demand (tự tắt khi đổi sang ngôn ngữ không hỗ trợ TTS) & heartbeat 15s, `SubtitleSubscriber` (`WS /ws/v1/rooms/{roomId}/subscribe`) nhận phụ đề realtime + đổi ngôn ngữ tức thời (`SWITCH_LANG`) + đồng bộ lịch sử `GET /rooms/{id}/transcripts` khi vào muộn/F5, giao diện full-viewport với `LiveTranscriptFeed` chia đôi **50/50 split-screen (`Source` trái \| `Target` phải)** và nút chuyển `Song ngữ` / `Chỉ bản dịch`, `AdaptiveAudioQueue` phát `ttsAudioUrl` tuần tự (tăng tốc `1.2x` khi hàng đợi dồn, `FR-405`).<br>- **Còn lại (`EP04-S5`, `EP09-S7`)**: Branding/White-label; banner *"Diễn giả đang mất kết nối"* theo `SPEAKER_STATUS` và câu bổ sung (`backfill`) chèn đúng vị trí kèm nhãn *"bổ sung"* (`03` mục 2.6.5). |
 | **SCR-05** | `/dashboard/rooms/[roomId]/history` | Host | `TODO` | **Màn hình Chi tiết Lịch sử Dịch, Tải xuống, AI Summary & Analytics**:<br>- **Tab 1 — Nội dung Bản dịch (Full Transcript)**: Xem lại theo từng câu, tìm kiếm, đổi ngôn ngữ, nút tải theo `exportFormats` của gói, nút **Xóa biên bản** (`FR-107`) và nút **Chia sẻ** mở hộp thoại tạo link (hạn dùng, kèm Tóm tắt AI, cho tải file) + danh sách link đã tạo (lượt mở, lần mở gần nhất, nút Thu hồi) (`FR-409`).<br>- **Tab 2 — Tóm tắt Nội dung AI (AI Meeting Summary)**: Nút **"✨ Tóm tắt AI"** (`15 Cr` Pro / `25 Cr` Business+, xem lại `0 Cr`); hiển thị Overview, Key Takeaways `[mm:ss]` nhảy tới câu tương ứng, Action Items.<br>- **Tab 3 — Phân tích & Chi phí Phiên (Chỉ Host)**: Biểu đồ phân bố ngôn ngữ, đỉnh người nghe (`Session Analytics` + xuất CSV/PDF theo gói) và bóc tách Credit tiêu thụ theo từng giây. |
 | **SCR-06** | `/dashboard/billing` | Host | `DONE` *(Stripe Sandbox + Elements; chờ VietQR)* | Gồm **4 Tab**: (1) **Gói dịch vụ** (so sánh 4 gói `FREE`/`PRO`/`BUSINESS`/`ENTERPRISE`, Nâng cấp/Hủy gia hạn), (2) **Mua thêm Credit** (`PACK_S`/`M`/`L` kèm `+Bonus%`, Promo Code, Auto Degrade TTS, Saved Cards qua Stripe Elements & Auto Top-up), (3) **Lịch sử Nạp tiền** (`payment_transactions` + tải PDF/VAT), (4) **Lịch sử Sử dụng Credit** (`credit_ledger` + Modal đối soát từng interval & xuất CSV). |
 | **SCR-07** | `/s/[shareToken]` | Bất kỳ ai có link (không cần tài khoản) | `TODO` | **Trang Xem lại Biên bản qua Link Chia sẻ** (`FR-409`, chỉ đọc, `noindex`, `Referrer-Policy: no-referrer`):<br>- Header: tên phòng, thời gian, thời lượng, hạn dùng của link; banner quyền riêng tư.<br>- **Tab Biên bản**: xem theo từng câu, đổi ngôn ngữ, chế độ song ngữ, tìm kiếm; nút tải theo `exportFormats` khi link bật `allowDownload`.<br>- **Tab Tóm tắt AI** (chỉ hiện khi `includeSummary` và đã có tóm tắt): Overview, Key Takeaways `[mm:ss]` nhảy tới câu tương ứng, Action Items. Không có nút tạo tóm tắt.<br>- `exportStatus` chưa `READY`: vẫn hiển thị biên bản và báo "Đang hoàn tất biên bản"; link không hợp lệ → màn hình "Link không tồn tại hoặc đã hết hạn". |

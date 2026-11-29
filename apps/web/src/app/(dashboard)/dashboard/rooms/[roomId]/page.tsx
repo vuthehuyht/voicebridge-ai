@@ -24,6 +24,7 @@ import {
 } from "@/components/rooms/live-transcript-feed";
 import { RoomShareQrModal } from "@/components/rooms/room-share-qr-modal";
 import { ApiError } from "@/lib/api-client";
+import { formatSessionElapsed } from "@/lib/transcript-time";
 import type {
   SourceTranscriptPayload,
   SubtitleSegmentPayload,
@@ -87,11 +88,7 @@ export default function HostRoomControlPage() {
   const [liveSegments, setLiveSegments] = useState<LiveTranscriptSegment[]>([]);
 
   const handleSourceTranscript = useCallback((payload: SourceTranscriptPayload) => {
-    const timestampLabel = new Date(payload.ts).toLocaleTimeString("vi-VN", {
-      hour: "2-digit",
-      minute: "2-digit",
-      second: "2-digit",
-    });
+    const timestampLabel = formatSessionElapsed(payload.startTimeMs);
     setLiveSegments((prev) => {
       const nextSegment: LiveTranscriptSegment = {
         segmentId: payload.segmentId,
@@ -126,11 +123,7 @@ export default function HostRoomControlPage() {
   }, []);
 
   const handleSubtitleSegment = useCallback((payload: SubtitleSegmentPayload) => {
-    const timestampLabel = new Date(payload.ts).toLocaleTimeString("vi-VN", {
-      hour: "2-digit",
-      minute: "2-digit",
-      second: "2-digit",
-    });
+    const timestampLabel = formatSessionElapsed(payload.startTimeMs);
     setLiveSegments((prev) => {
       const nextSegment: LiveTranscriptSegment = {
         segmentId: payload.segmentId,
@@ -212,11 +205,7 @@ export default function HostRoomControlPage() {
               sourceText: seg.sourceText,
               targetLang: seg.targetLang,
               translatedText: seg.translatedText,
-              timestampLabel: new Date(seg.ts).toLocaleTimeString("vi-VN", {
-                hour: "2-digit",
-                minute: "2-digit",
-                second: "2-digit",
-              }),
+              timestampLabel: formatSessionElapsed(seg.startTimeMs),
             };
             const idx = merged.findIndex(
               (item) => item.segmentId === seg.segmentId && item.targetLang === seg.targetLang

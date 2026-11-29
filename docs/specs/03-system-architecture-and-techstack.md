@@ -113,7 +113,7 @@ Khi `ECS Task #1` đang xử lý câu nói dở dang của Speaker mà bị cras
 
 ### 2.4. Kịch bản 3: Fan-out Phụ đề qua nhiều ECS Task & Listener Reconnect không mất câu (Room Subtitle Bus — Giai đoạn 1)
 
-> Đây là giai đoạn 1 trong lộ trình "zero downtime, không mất data trong meeting": **(1) Subtitle Bus + Listener resume** → (2) Host ingest handover (SIGTERM, reconnect vô hạn, buffer theo thời gian) → (3) Chốt data sau sự cố (billing, transcript, trạng thái phòng) → (4) Infra best-effort (ElastiCache replica + failover, ALB) → (5) Cắm AppSync Events vào `SubtitlePublisher` cho phòng Broadcast lớn. Trong giai đoạn 1–4, Listener nhận phụ đề qua WebSocket của backend (`/ws/v1/rooms/{roomId}/subscribe`); AppSync (mục 1.1) là đích đến của giai đoạn 5 và dùng lại nguyên phần log + resume dưới đây.
+> Đây là giai đoạn 1 trong lộ trình "zero downtime, không mất data trong meeting": **(1) Subtitle Bus + Listener resume** → (2) Host ingest reconnect & bù âm thanh khi mất kết nối (mục 2.6) + handover `SIGTERM` → (3) Chốt data sau sự cố (billing, transcript, trạng thái phòng) → (4) Infra best-effort (ElastiCache replica + failover, ALB) → (5) Cắm AppSync Events vào `SubtitlePublisher` cho phòng Broadcast lớn. Trong giai đoạn 1–4, Listener nhận phụ đề qua WebSocket của backend (`/ws/v1/rooms/{roomId}/subscribe`); AppSync (mục 1.1) là đích đến của giai đoạn 5 và dùng lại nguyên phần log + resume dưới đây.
 
 #### 2.4.1. Vấn đề cần giải quyết
 - **Fan-out chỉ chạy trong 1 process**: `RoomSubtitleHub` (`app/ws/subtitle_hub.py`) là pub/sub in-memory. Với `backend_desired_count >= 2`, Listener được ALB đưa vào Task khác với Task đang chạy ingest của Host sẽ không nhận được phụ đề nào.
@@ -138,7 +138,7 @@ Khi `ECS Task #1` đang xử lý câu nói dở dang của Speaker mà bị cras
 
 #### 2.4.4. Thành phần Backend
 1. **`TranscriptLog`** (thay `LiveTranscriptStore`):
-   - Redis `ZSET` `room:{roomId}:transcript_log`, `score = seqStart`, `member` = JSON `{segmentId, seqStart, seqEnd, sourceLang, sourceText, translations{lang: text}, ts}`.
+   - Redis `ZSET` `room:{roomId}:transcript_log`, `score = seqStart`, `member` = JSON `{segmentId, seqStart, seqEnd, startTimeMs, endTimeMs, sourceLang, sourceText, translations{lang: text}, ts}` — `startTimeMs`/`endTimeMs` là mốc kể từ lúc phiên bắt đầu do server tính (bù lệch đồng hồ máy Host, xem `04` mục 3.2), là nguồn duy nhất cho mốc thời gian hiển thị trên UI và trong mọi file xuất.
    - Ghi kiểu **upsert theo `seqStart`**: `ZREMRANGEBYSCORE key seqStart seqStart` + `ZADD key seqStart member` trong cùng `MULTI` (ghi lại cùng một câu sau retry không tạo bản trùng).
    - Đọc: `ZRANGEBYSCORE key (afterSeq +inf LIMIT 0 limit` (`O(log N + M)` thay vì đọc cả List).
    - TTL `12h` (bằng `room:{roomId}:meta`), gia hạn ở **mỗi lần ghi câu và mỗi lần chuyển trạng thái phòng** (`PAUSE`/`RESUME`/`START`). Worker đóng gói S3 (`FR-406`, `master.json`) đọc từ key này; `END_ROOM` không xoá key mà chỉ gia hạn, key bị xoá sau khi export `READY` (mục 2.5).
@@ -223,6 +223,67 @@ Khi `ECS Task #1` đang xử lý câu nói dở dang của Speaker mà bị cras
 - `GET /transcripts` của phòng `ENDED` trả đủ câu cả trước và sau khi export `READY`.
 - Hết hạn / xoá GDPR → xoá S3, `DELETED`, link chia sẻ trả `404`.
 
+### 2.6. Kịch bản 5: Diễn giả mất kết nối — Tự kết nối lại, Giữ âm thanh & Bù biên bản (Host Ingest Reconnect & Offline Backfill — Giai đoạn 2)
+
+> Giai đoạn 2 của lộ trình ở mục 2.4. Áp dụng cho WebSocket ingest của Host/Speaker (`/ws/v1/rooms/{roomId}/ingest`). Handover chủ động khi `SIGTERM` (`FR-602`) và crash replay phía server (mục 2.1) giữ nguyên; mục này xử lý sự cố **phía client/mạng** (đổi Wi-Fi, 4G chập chờn, laptop ngủ, ALB/Task mất kết nối).
+
+#### 2.6.1. Vấn đề cần giải quyết
+- Client chỉ thử lại `5` lần với backoff `300ms × 2^n` (tổng khoảng `9 giây`) rồi dừng hẳn ở trạng thái `ERROR`; mạng có trở lại cũng không tự nối.
+- Bộ đệm âm thanh cục bộ chỉ giữ `50` frame (`5 giây`) và lặng lẽ ghi đè frame cũ: mất mạng lâu hơn 5 giây là mất luôn phần Host đã nói.
+- Nếu dồn toàn bộ âm thanh tồn đọng vào luồng live khi nối lại, server đẩy tuần tự vào Amazon Transcribe nên **phụ đề live bị trễ bằng đúng thời gian mất kết nối cho tới hết buổi**.
+
+#### 2.6.2. Chính sách kết nối lại phía Client (`apps/web/src/lib/audio-ingest-client.ts`)
+1. **5 lần tự động, cách nhau `5 giây`**: lần 1 thử ngay khi socket đóng, lần 2–5 mỗi `5s` (tổng khoảng `20 giây`). Trình duyệt phát `online` hoặc tab chuyển về `visible` → thử ngay lần kế tiếp thay vì đợi hết `5s`.
+2. **Trong lúc tự thử**: banner không chặn thao tác trên `SCR-03` — *"Đang kết nối lại… Âm thanh vẫn đang được ghi lại (0:12)"*. Mic **vẫn tiếp tục thu**; mọi frame vào bộ đệm tồn đọng (mục 2.6.3).
+3. **Hết 5 lần vẫn chưa được → Popup** *"Mất kết nối âm thanh"*:
+   - Hiển thị âm thanh đã giữ / giới hạn (`1:24 / 3:00`) và cảnh báo khi sắp đầy.
+   - Nút **"Thử lại ngay"** và **"Tạm dừng phòng"** (`POST /rooms/{id}/state` `PAUSE`; nếu chính request này lỗi mạng thì báo lỗi, không đổi trạng thái giao diện).
+   - **Vẫn tự thử ở nền** mỗi `15 giây` và ngay khi có `online`/`visible`; kết nối được thì popup tự đóng và hiện toast *"Đã kết nối lại, đang bổ sung 1:24 âm thanh vào biên bản"*.
+4. **Mã đóng**: `4401` → làm mới token rồi nối lại ngay, **không** tính vào 5 lần. `4403`/`4404` → dừng, báo lỗi. `4409` (phòng không ở `ACTIVE`) → dừng; phòng `ENDED` thì bỏ âm thanh tồn đọng và báo Host. `4408` (tự tạm dừng do im lặng) giữ hành vi hiện tại. Mọi mã khác (`1001`, `1006`, `4503`…) → thử lại theo chính sách trên.
+5. Có âm thanh tồn đọng mà Host F5/đóng tab → cảnh báo `beforeunload` (âm thanh chỉ nằm trong RAM, đóng tab là mất).
+
+#### 2.6.3. Bộ đệm âm thanh tồn đọng phía Client (`audio-ring-buffer.ts`)
+- **Giới hạn theo thời lượng `3 phút`**, chỉ tính frame có tiếng nói (`isSpeech`) cộng `300ms` đệm trước/sau mỗi đoạn nói để STT có ngữ cảnh; frame im lặng còn lại bị bỏ. Tối đa `1.800` frame (`~5,8 MB` PCM 16kHz 16-bit Mono), chỉ giữ trong RAM.
+- **Đầy thì bỏ phần cũ nhất** và ghi lại khoảng bị mất (`lostFromTs`–`lostToTs`) để báo Host *"Âm thanh từ 10:32 đến 10:33 không được lưu do mất kết nối quá lâu"*; không còn ghi đè âm thầm.
+- Frame chỉ bị xoá khỏi bộ đệm khi server xác nhận đã chốt (`STREAM_ACK.lastCommittedSeq` cho luồng live, `BACKFILL_ACK.committedSeq` cho luồng bù).
+
+#### 2.6.4. Hai luồng sau khi kết nối lại: Live + Bù (Backfill)
+1. **Xác định phần tồn đọng**: sau handshake, server gửi `STREAM_ACK.lastReceivedSeq = L`. Các frame trong bộ đệm có `seq > L` được thu **trước** khi socket mở là phần tồn đọng `[fromSeq, toSeq]`.
+2. **Tồn đọng `≤ 2 giây`** → gửi lại thẳng vào luồng live như hiện tại (độ trễ tăng tối đa 2s, không cần luồng bù).
+3. **Tồn đọng `> 2 giây`** → **luồng bù**:
+   - Client gửi `{"type": "BACKFILL_START", "backfillId", "fromSeq", "toSeq", "frameCount"}`, rồi gửi các frame tồn đọng kèm cờ `FLAG_BACKFILL` (`bit 2`) theo nhịp **`1×` thời gian thực** (10 frame/giây), xen kẽ với frame live và tạm hoãn khi `WebSocket.bufferedAmount > 64 KB` để luồng live không bị nghẽn. Gửi hết → `{"type": "BACKFILL_END", "backfillId"}`.
+   - **Luồng live chạy ngay lập tức** với các frame mới (`seq > toSeq`); server chấp nhận vì `seq > L`, nên phụ đề live không bị trễ.
+   - Nhịp `1×` là mặc định an toàn vì chưa xác minh Amazon Transcribe Streaming có nhận âm thanh nhanh hơn thời gian thực hay không. Chỉ tăng hệ số (`backfill_send_rate`, cấu hình phía client) sau khi đã xác minh.
+4. **Server (`app/ws/audio_ingest.py`)**:
+   - Mỗi phiên ingest có tối đa **1** luồng bù đang chạy; khoảng tồn đọng mới phát sinh trong lúc đang bù sẽ được client xếp hàng, gửi `BACKFILL_START` kế tiếp sau `BACKFILL_DONE`.
+   - Frame có `FLAG_BACKFILL` phải nằm trong `[fromSeq, toSeq]` đã khai báo (sai → `ERROR BACKFILL_OUT_OF_RANGE`), **không** ghi vào Redis `audio_buffer` (để không đẩy frame live ra khỏi `MAXLEN ~ 100`), **không** cập nhật `last_received_seq`/`last_committed_seq` của luồng live.
+   - Mở một **phiên Amazon Transcribe riêng** cho luồng bù. Câu `Final` → dịch N ngôn ngữ (`asyncio.gather`) → upsert `transcript_log` theo `seqStart` (tự nằm đúng vị trí thời gian vì `seqStart` nhỏ hơn các câu live đã có) → publish `SUBTITLE_SEGMENT` kèm `"backfill": true` lên Room Subtitle Bus. **Không gọi TTS** (đọc lại câu của vài phút trước vừa vô nghĩa vừa tốn chi phí).
+   - Mỗi `500ms` gửi `{"event": "BACKFILL_ACK", "backfillId", "committedSeq"}` (`seqEnd` lớn nhất đã chốt `Final`) để client xoá frame.
+   - Nhận `BACKFILL_END` → báo hết câu cho phiên Transcribe bù, đợi câu `Final` cuối, đóng phiên, gửi `{"event": "BACKFILL_DONE", "backfillId", "fromSeq", "toSeq", "segmentCount"}`, `HINCRBY room:{roomId}:meta backfill_version 1` và publish `BACKFILL_COMPLETED {backfillVersion}` lên bus.
+5. **Rớt kết nối giữa lúc đang bù**: server đóng phiên Transcribe bù; các câu đã chốt được giữ (upsert idempotent). Client giữ các frame có `seq > committedSeq` cuối cùng, khi nối lại thì khai báo khoảng mới `fromSeq = committedSeq + 1` với `backfillId` mới. Vì chỉ gửi lại từ sau câu `Final` đã chốt nên không sinh câu trùng.
+6. **Trạng thái phòng**: luồng bù chỉ chạy khi phòng `ACTIVE`. Phòng `PAUSED` → client giữ tồn đọng (vẫn giới hạn 3 phút), `RESUME` rồi mới bù. Phòng `ENDED` → bỏ tồn đọng và báo Host.
+
+#### 2.6.5. Trạng thái Diễn giả cho Listener & Lấy bù câu bổ sung
+- **Phát hiện online/offline**: phiên ingest `SET room:{roomId}:ingest_online <taskId> EX 5`, gia hạn ở mỗi nhịp `STREAM_ACK` (`500ms`). Vòng đo cước 1 giây (`FR-505`) thấy key biến mất/xuất hiện lại thì publish `{"event": "SPEAKER_STATUS", "status": "RECONNECTING" | "ONLINE"}` lên bus — hoạt động cả khi Task chạy ingest bị crash (không ai kịp gửi sự kiện đóng).
+- **Listener UI**: banner *"Diễn giả đang mất kết nối, phụ đề sẽ tiếp tục khi kết nối lại"*; câu `backfill` được chèn đúng vị trí theo `seqStart` với nhãn nhỏ *"bổ sung"*, không làm nhảy vị trí cuộn, không phát TTS.
+- **Cursor không bao phủ câu bù**: con trỏ `lastFinalSeq` (mục 2.4.6) là `seqStart` lớn nhất, nên câu bù (có `seqStart` nhỏ hơn) bị lỡ trong lúc Listener mất kết nối sẽ không được lấy bù theo `afterSeq`. Giải pháp: `SUBSCRIBED` trả thêm `backfillVersion`; client lưu version đã biết (cập nhật khi nhận `BACKFILL_COMPLETED`). Nếu version của server lớn hơn → hydrate lại toàn bộ lịch sử qua REST `GET /transcripts` và gộp theo `segmentId`. Sự kiện hiếm, chi phí chấp nhận được.
+- **Tự tạm dừng khi Diễn giả offline quá lâu**: `ingest_online` vắng mặt liên tục `15 phút` (bằng ngưỡng im lặng `FR-302`/`TASK-AUD-08`) → tự `PAUSE` phòng với lý do `SPEAKER_OFFLINE` và thông báo cho Listener.
+
+#### 2.6.6. Tính cước khi mất kết nối (`FR-505`)
+- **Chỉ đo cước khi WebSocket ingest đang kết nối** (`room:{roomId}:ingest_online` tồn tại): trong lúc Diễn giả mất kết nối, `listener_seconds` không được cộng dù Listener vẫn đang mở trang.
+- **Luồng bù không tính cước**: `audio_seconds` và `mt_chars` sinh ra từ frame `FLAG_BACKFILL` bị loại khỏi metering (không có TTS). Hệ thống chịu chi phí AWS của phần bù, giới hạn tự nhiên bởi bộ đệm `3 phút`/khoảng mất kết nối.
+- Giới hạn thời lượng phòng theo gói (`maxRoomDurationMinutes`, tính theo thời gian phòng `ACTIVE`) giữ nguyên, không đổi trong giai đoạn này.
+
+#### 2.6.7. Tham số mặc định & Kiểm thử
+- **Tham số**: `5` lần tự thử cách `5s`; thử nền mỗi `15s`; bộ đệm `3 phút` tiếng nói (`1.800` frame) + đệm `300ms`; ngưỡng gửi thẳng vào live `2s`; nhịp gửi bù `1×`; ngưỡng `bufferedAmount` `64 KB`; `ingest_online` TTL `5s`; tự tạm dừng khi offline `15 phút`.
+- **Kiểm thử bắt buộc**:
+  - FE: đúng 5 lần cách `5s` rồi mới hiện popup; `online`/`visible` thử ngay; `4401` làm mới token không tính lượt; các mã dừng hẳn; popup tự đóng khi nối lại được nhờ thử nền.
+  - FE: bộ đệm bỏ frame im lặng, đầy thì bỏ phần cũ nhất và báo khoảng mất; chỉ xoá frame khi có ACK; cảnh báo `beforeunload`.
+  - FE: tồn đọng `≤ 2s` gửi thẳng, `> 2s` đi luồng bù đúng nhịp, nhường luồng live khi `bufferedAmount` cao.
+  - BE: frame bù ngoài khoảng bị từ chối; frame bù không vào `audio_buffer` và không đổi `last_received_seq`/`last_committed_seq`; câu bù nằm đúng vị trí trong `transcript_log`, không gọi TTS, không vào metering.
+  - BE: rớt kết nối giữa lúc bù → nối lại bù tiếp từ `committedSeq + 1` mà không sinh câu trùng; chỉ 1 luồng bù mỗi phiên.
+  - BE: `SPEAKER_STATUS` được phát cả khi Task ingest crash; offline `15 phút` → tự `PAUSE`; Listener có `backfillVersion` cũ → hydrate lại đủ câu bù.
+
 ---
 
 ## 3. Thiết kế Giao thức & Cấu trúc Dữ liệu (Data Structures & Schemas)
@@ -247,17 +308,18 @@ Speaker Client gửi các frame âm thanh mỗi `100ms` (PCM 16kHz, 16-bit, Mono
 +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
 ```
 - `codec`: `1` = PCM 16kHz 16-bit Mono, `2` = Opus 16kHz.
-- `flags`: Bit `0` = `is_speech` (kết quả từ VAD tại client), Bit `1` = `end_of_turn`.
+- `flags`: Bit `0` = `is_speech` (kết quả từ VAD tại client), Bit `1` = `end_of_turn`, Bit `2` = `backfill` *(Planned — frame âm thanh tồn đọng gửi bù sau khi kết nối lại, mục 2.6)*.
 
 ### 3.2. Thiết kế Cấu trúc Dữ liệu trên Amazon ElastiCache (Redis)
 
 | Redis Key Pattern | Kiểu dữ liệu | TTL | Mục đích sử dụng |
 | :--- | :--- | :---: | :--- |
-| `room:{roomId}:meta` | `HASH` | 12h | Lưu thông tin nhanh của phòng: `hostId`, `mode`, `sourceLang`, `targetLangs` (JSON), `status`, `activeWorkerId`. |
+| `room:{roomId}:meta` | `HASH` | 12h | Lưu thông tin nhanh của phòng: `hostId`, `mode`, `sourceLang`, `targetLangs` (JSON), `status`, `activeWorkerId`, `backfill_version` *(Planned — số lần bù biên bản đã hoàn tất, mục 2.6.5)*. |
 | `room:{roomId}:audio_buffer` | `STREAM` | 60s | Lưu cuốn chiếu tối đa `100` entries gần nhất (`MAXLEN ~ 100`, tương ứng 10 giây âm thanh) gồm `seq_id`, `timestamp`, `pcm_bytes` để phục vụ Hot-Failover. |
 | `room:{roomId}:checkpoint` | `HASH` | 12h | Lưu `last_received_seq` và `last_committed_seq` (mốc frame của câu `Final` gần nhất đã dịch xong). |
 | `room:{roomId}:transcript_log` | `ZSET` | 12h | Log bền các câu `Final` của phòng đang hoạt động (`score = seqStart`, member = JSON câu gốc + mọi bản dịch). Nguồn lấy bù cho Listener reconnect / vào muộn / F5 (mục 2.4). Gia hạn TTL ở mỗi lần ghi và mỗi lần chuyển trạng thái phòng. Thay thế List `room:{roomId}:live_transcripts` (giữ fallback đọc trong 1 release). |
-| `room:{roomId}:subtitles` | Pub/Sub channel | — | Bus realtime at-most-once phát `SUBTITLE_SEGMENT` / `ROOM_ENDED` tới mọi ECS Task có Listener của phòng (mục 2.4). |
+| `room:{roomId}:subtitles` | Pub/Sub channel | — | Bus realtime at-most-once phát `SUBTITLE_SEGMENT` / `ROOM_ENDED` (và `SPEAKER_STATUS` / `BACKFILL_COMPLETED` — mục 2.6) tới mọi ECS Task có Listener của phòng (mục 2.4). |
+| `room:{roomId}:ingest_online` | `STRING` | 5s | *(Planned — mục 2.6.5)* `taskId` đang giữ WebSocket ingest, gia hạn mỗi nhịp `STREAM_ACK` `500ms`. Vắng mặt = Diễn giả mất kết nối: không đo cước, phát `SPEAKER_STATUS`, quá `15 phút` thì tự `PAUSE`. |
 | `room:{roomId}:tts_count` | `HASH` | 12h | Lưu số người nghe đang bật loa theo từng ngôn ngữ (ví dụ: `{"en-US": 42, "ja-JP": 15, "ko-KR": 0}`). Worker đọc key này trước khi gọi Polly. |
 | `host:{hostId}:entitlements` | `STRING` (JSON) | 15m | Cache `planCode` và object `entitlements` của gói Subscription hiện tại phục vụ `EntitlementGuard` (`< 1ms`), tự invalidate khi nâng/hạ gói. |
 | `wallet:{hostId}:credits` | `HASH` | 24h | Số dư Credit 3 ngăn thời gian thực (`promo`, `plan`, `topup`, `total`), trừ realtime mỗi 1 giây theo Per-Second Metering và flush ACID xuống PostgreSQL. |

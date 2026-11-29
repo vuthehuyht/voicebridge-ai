@@ -75,6 +75,8 @@ describe("SubtitleSubscriber", () => {
       targetLang: "en-US",
       translatedText: "Hello",
       ttsAudioUrl: null,
+      startTimeMs: 140000,
+      endTimeMs: 143500,
       ts: 1700000000000,
     });
     expect(onSubtitleSegment).toHaveBeenCalledWith(
@@ -82,6 +84,8 @@ describe("SubtitleSubscriber", () => {
         segmentId: "seg-1",
         targetLang: "en-US",
         translatedText: "Hello",
+        startTimeMs: 140000,
+        endTimeMs: 143500,
       })
     );
 

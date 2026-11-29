@@ -18,6 +18,7 @@ import logging
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from datetime import datetime
 
 import redis.asyncio as aioredis
 from fastapi import WebSocket, WebSocketDisconnect
@@ -34,6 +35,7 @@ from app.schemas.ws_protocol import SUPPORTED_CODECS, BinaryAudioFrame
 from app.services.live_transcript_store import LiveTranscriptRecord, LiveTranscriptStore
 from app.services.translation_pipeline import RealtimeTranslationPipeline
 from app.services.tts_pipeline import RealtimeTtsPipeline
+from app.ws.session_clock import SessionClock
 from app.ws.subtitle_hub import RoomSubtitleHub
 
 logger = logging.getLogger(__name__)
@@ -272,6 +274,7 @@ class AudioIngestSession:
         appsync_client: AppSyncClient | None = None,
         subtitle_hub: RoomSubtitleHub | None = None,
         tts_pipeline: RealtimeTtsPipeline | None = None,
+        session_started_at: datetime | None = None,
     ) -> None:
         self._room_id = room_id
         self._ingest_service = ingest_service
@@ -294,6 +297,7 @@ class AudioIngestSession:
             else None
         )
         self._stt_session: TranscribeStreamSession | None = None
+        self._clock = SessionClock(session_started_at)
 
         self.last_received_seq = initial_last_received_seq
         self.last_committed_seq = initial_last_committed_seq
@@ -398,6 +402,11 @@ class AudioIngestSession:
                 self.last_received_seq = new_seq
                 if accepted:
                     self.frames_ingested += 1
+                    self._clock.observe_frame(
+                        seq_id=frame.seq_id,
+                        host_ts_ms=frame.timestamp_ms,
+                        server_received_ms=int(time.time() * 1000),
+                    )
                 if frame.is_speech:
                     self._last_speech_monotonic = time.monotonic()
                     if self._stt_session is not None:
@@ -542,10 +551,11 @@ class AudioIngestSession:
         websocket: WebSocket,
         seg: TranscriptSegmentEvent,
         translations: dict[str, str],
+        timing: dict[str, int | None],
     ) -> None:
         """Fire-and-forget TTS synthesis so it never delays subtitle text delivery."""
         task = asyncio.create_task(
-            self._tts_followup(websocket, seg, translations),
+            self._tts_followup(websocket, seg, translations, timing),
             name=f"ws-ingest-tts-{self._room_id}-{seg.segment_id}",
         )
         self._tts_tasks.add(task)
@@ -556,6 +566,7 @@ class AudioIngestSession:
         websocket: WebSocket,
         seg: TranscriptSegmentEvent,
         translations: dict[str, str],
+        timing: dict[str, int | None],
     ) -> None:
         assert self._tts_pipeline is not None
         try:
@@ -595,6 +606,7 @@ class AudioIngestSession:
                 "targetLang": target_lang,
                 "translatedText": translated_text,
                 "ttsAudioUrl": audio_url,
+                **timing,
                 "ts": seg.timestamp_ms,
             }
             try:
@@ -634,7 +646,17 @@ class AudioIngestSession:
             return
         try:
             async for seg in self._stt_session.events():
+                start_time_ms, end_time_ms = self._clock.segment_timing(
+                    seq_start=seg.seq_start,
+                    seq_end=seg.seq_end,
+                    fallback_ts_ms=seg.timestamp_ms,
+                )
+                timing: dict[str, int | None] = {
+                    "startTimeMs": start_time_ms,
+                    "endTimeMs": end_time_ms,
+                }
                 if seg.is_final:
+                    self._clock.forget_through(seg.seq_end)
                     self.last_committed_seq = await self._ingest_service.commit_segment(
                         self._room_id,
                         seg.seq_end,
@@ -649,6 +671,7 @@ class AudioIngestSession:
                         "isFinal": seg.is_final,
                         "sourceLang": self._source_lang,
                         "text": seg.text,
+                        **timing,
                         "ts": seg.timestamp_ms,
                     },
                 )
@@ -684,6 +707,7 @@ class AudioIngestSession:
                             "targetLang": target_lang,
                             "translatedText": translated_text,
                             "ttsAudioUrl": None,
+                            **timing,
                             "ts": seg.timestamp_ms,
                         }
                         await self._send_json(websocket, subtitle_payload)
@@ -714,7 +738,7 @@ class AudioIngestSession:
                     # TTS synthesis runs in the background so a slow/stuck provider never
                     # delays subtitle text delivery or the next STT segment in this loop.
                     if self._tts_pipeline is not None and translations and seg.is_final:
-                        self._schedule_tts_followup(websocket, seg, dict(translations))
+                        self._schedule_tts_followup(websocket, seg, dict(translations), timing)
                 if seg.is_final and self._live_transcript_store is not None:
                     await self._live_transcript_store.append_final_segment(
                         self._room_id,
@@ -726,6 +750,8 @@ class AudioIngestSession:
                             source_text=seg.text,
                             translations=translations,
                             ts=seg.timestamp_ms,
+                            start_time_ms=start_time_ms,
+                            end_time_ms=end_time_ms,
                         ),
                     )
         except asyncio.CancelledError:

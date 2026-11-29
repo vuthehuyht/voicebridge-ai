@@ -124,6 +124,8 @@ class TranscriptSegmentResponse(BaseModel):
     target_lang: str = Field(alias="targetLang")
     translated_text: str | None = Field(alias="translatedText")
     tts_audio_url: str | None = Field(default=None, alias="ttsAudioUrl")
+    start_time_ms: int | None = Field(default=None, alias="startTimeMs")
+    end_time_ms: int | None = Field(default=None, alias="endTimeMs")
     ts: int
 
     model_config = ConfigDict(populate_by_name=True, serialize_by_alias=True)

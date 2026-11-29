@@ -229,6 +229,9 @@ export interface RoomTranscriptSegment {
   targetLang: string;
   translatedText: string | null;
   ttsAudioUrl: string | null;
+  /** Milliseconds since the session started (server-computed, spec 04 §3.2). */
+  startTimeMs: number | null;
+  endTimeMs: number | null;
   ts: number;
 }
 

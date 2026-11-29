@@ -197,6 +197,7 @@ async def websocket_audio_ingest(
         initial_last_committed_seq=initial_state.last_committed_seq,
         source_lang=room.source_language,
         target_langs=list(room.target_languages),
+        session_started_at=room.started_at,
         transcribe_client=get_transcribe_client(),
         translate_client=get_translate_client(),
         live_transcript_store=LiveTranscriptStore(

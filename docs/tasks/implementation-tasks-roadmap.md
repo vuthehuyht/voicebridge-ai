@@ -1,7 +1,7 @@
 # Danh mục Chức năng & Bảng Phân rã Task Chi tiết (Granular Task Breakdown & Technical Roadmap)
 
 - **Mã tài liệu**: `DOC-05-TASKS`
-- **Phiên bản**: `3.1` (Bổ sung đầy đủ 6 phân hệ System Admin Portal `TASK-OPS-09..13` & `TASK-UI-12..13` — 122 Tasks; bổ sung `TASK-TRN-11` & `TASK-UI-14` Link chia sẻ biên bản `FR-409`)
+- **Phiên bản**: `3.1` (Bổ sung đầy đủ 6 phân hệ System Admin Portal `TASK-OPS-09..13` & `TASK-UI-12..13` — 124 Tasks; bổ sung `TASK-TRN-11` & `TASK-UI-14` Link chia sẻ biên bản `FR-409`, `TASK-OPS-14` & `TASK-UI-15` Diễn giả mất kết nối & bù âm thanh)
 - **Ngày cập nhật**: 2026-11-19
 - **Tài liệu tham chiếu**:
   - [epics-and-sub-epics.md](file:///D:/code/ws-translation-realtime/docs/tasks/epics-and-sub-epics.md) *(Bản phân rã 9 Epic & 36 Sub-Epic kèm phân tầng `P0/P1/P2`)*
@@ -1082,6 +1082,17 @@
 
 ---
 
+### `TASK-OPS-14`: Backend Luồng Bù Âm thanh Tồn đọng & Trạng thái Diễn giả khi Mất kết nối
+- **Mã chức năng**: `FR-301`, `FR-505`, `03` mục 2.6 | **Scope**: `Backend WebSocket Ingest, Redis & Metering`
+- **Nghiệp vụ chi tiết**:
+  - Cờ `FLAG_BACKFILL` (bit 2) trong `schemas/ws_protocol.py`; control frame `BACKFILL_START` / `BACKFILL_END`; tối đa 1 luồng bù/phiên (`BACKFILL_ALREADY_ACTIVE`), frame ngoài khoảng → `BACKFILL_OUT_OF_RANGE`.
+  - Frame bù không vào Redis `audio_buffer`, không đổi `last_received_seq`/`last_committed_seq`; mở phiên Transcribe riêng, câu `Final` dịch N ngôn ngữ → upsert `transcript_log` → publish `SUBTITLE_SEGMENT` `backfill: true`, không TTS; `BACKFILL_ACK` mỗi `500ms`, `BACKFILL_DONE` + `HINCRBY meta backfill_version` + `BACKFILL_COMPLETED`.
+  - `room:{id}:ingest_online` (TTL `5s`, gia hạn mỗi `STREAM_ACK`); vòng đo cước 1s phát `SPEAKER_STATUS` khi key mất/xuất hiện; offline `15 phút` → tự `PAUSE` lý do `SPEAKER_OFFLINE`; `SUBSCRIBED` trả `backfillVersion`.
+  - Metering bỏ qua giây không có `ingest_online` và mọi `audio_seconds`/`mt_chars` của frame bù.
+- **Tiêu chí nghiệm thu (AC)**: Rớt kết nối giữa lúc bù → bù tiếp từ `committedSeq + 1` không sinh câu trùng; `SPEAKER_STATUS` vẫn phát khi Task ingest crash; luồng bù không làm trễ phụ đề live.
+
+---
+
 ## Phân hệ 12: Màn hình Giao diện Người dùng Web (Next.js 15 UI Screens)
 
 ### `TASK-UI-01`: SCR-01 Form Đăng ký Host kèm Password Meter & OTP Input `[DONE]`
@@ -1228,6 +1239,17 @@
 
 ---
 
+### `TASK-UI-15`: Kết nối lại Ingest, Popup Thủ công, Bộ đệm 3 phút & Luồng Bù (SCR-03) + Trạng thái Diễn giả (SCR-04)
+- **Mã chức năng**: `FR-301`, `03` mục 2.6 | **Scope**: `Frontend Next.js (lib/audio-ingest-client.ts, lib/audio-ring-buffer.ts, lib/subtitle-subscriber.ts)`
+- **Nghiệp vụ chi tiết**:
+  - Thử ngay khi socket đóng + 4 lần mỗi `5s` (`online`/`visible` thử ngay), `4401` làm mới token không tính lượt; hết lượt → popup *"Mất kết nối âm thanh"* (âm thanh đã giữ `x:xx / 3:00`, Thử lại ngay, Tạm dừng phòng), thử nền mỗi `15s`, tự đóng khi nối lại; banner không chặn trong lúc tự thử; `beforeunload` khi còn tồn đọng.
+  - Bộ đệm theo thời lượng 3 phút tiếng nói (bỏ frame im lặng, giữ đệm `300ms`), đầy thì bỏ phần cũ nhất và báo khoảng mất; xoá frame theo `STREAM_ACK`/`BACKFILL_ACK`.
+  - Tồn đọng `≤ 2s` gửi thẳng vào live; `> 2s` gửi `BACKFILL_START` → frame bù nhịp `1×` xen kẽ live, nhường khi `bufferedAmount > 64 KB` → `BACKFILL_END`; xếp hàng khoảng tồn đọng mới.
+  - Listener (`SCR-04`): banner theo `SPEAKER_STATUS`, chèn câu `backfill` theo `seqStart` kèm nhãn *"bổ sung"* không nhảy cuộn, hydrate lại qua REST khi `backfillVersion` của server lớn hơn.
+- **Tiêu chí nghiệm thu (AC)**: Rút mạng 2 phút rồi cắm lại: biên bản đủ câu, phụ đề live không trễ thêm, không có popup nếu nối lại được trong 5 lần đầu.
+
+---
+
 ## 4. Kế hoạch Thực hiện Tuần tự theo Chặng (Execution Stages)
 
 > Chi tiết phân tầng ưu tiên phát hành **`P0 (MVP v1.0)` / `P1 (Growth v1.1)` / `P2 (Enterprise v2.0)`** xem tại [epics-and-sub-epics.md](file:///D:/code/ws-translation-realtime/docs/tasks/epics-and-sub-epics.md).
@@ -1249,7 +1271,7 @@
      │
 [Chặng 8: Đóng gói S3, GDPR, Bedrock Summary, Link Chia sẻ & Analytics] (TASK-TRN-01..11)
      │
-[Chặng 9: Màn hình Giao diện Next.js 15] (TASK-UI-01..11, TASK-UI-14 [3/12 DONE])
+[Chặng 9: Màn hình Giao diện Next.js 15] (TASK-UI-01..11, TASK-UI-14..15 [3/13 DONE])
      │
-[Chặng 10: HA, Handover 0ms, Observability & Admin Portal] (TASK-OPS-01..08)
+[Chặng 10: HA, Handover 0ms, Observability & Admin Portal] (TASK-OPS-01..08, TASK-OPS-14)
 ```

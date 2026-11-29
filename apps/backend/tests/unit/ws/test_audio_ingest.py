@@ -675,3 +675,90 @@ async def test_session_clears_broken_stt_session_after_first_send_audio_error() 
 
     await text_redis.aclose()
     await bin_redis.aclose()
+
+
+async def test_session_emits_session_relative_start_time_despite_host_clock_skew() -> None:
+    # The fixture frames carry a Host clock far behind the server; startTimeMs must still be
+    # "time since the session started", measured on the server timeline.
+    from datetime import UTC, datetime, timedelta
+
+    from app.integrations.transcribe import MockTranscribeClient
+    from app.integrations.translate import MockTranslateClient
+    from app.services.live_transcript_store import LiveTranscriptStore
+
+    text_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    bin_redis = fakeredis.aioredis.FakeRedis(decode_responses=False)
+    service = AudioIngestService(redis_client=text_redis, binary_redis_client=bin_redis)
+    store = LiveTranscriptStore(redis_client=text_redis)
+
+    class _DelayedDisconnectWs(_StubWebSocket):
+        async def receive(self) -> dict[str, Any]:
+            item = await super().receive()
+            if item.get("type") == "websocket.disconnect":
+                await asyncio.sleep(0.05)
+            return item
+
+    ws = _DelayedDisconnectWs(
+        [
+            {"type": "websocket.receive", "bytes": _make_pcm_frame(1, is_speech=True).to_bytes()},
+            {"type": "websocket.receive", "text": json.dumps({"type": "END_OF_SPEECH"})},
+            {"type": "websocket.disconnect"},
+        ]
+    )
+    session = AudioIngestSession(
+        room_id="rm_clock",
+        ingest_service=service,
+        ack_interval_seconds=5.0,
+        silence_timeout_seconds=60.0,
+        source_lang="vi-VN",
+        target_langs=["en-US"],
+        transcribe_client=MockTranscribeClient(),
+        translate_client=MockTranslateClient(),
+        live_transcript_store=store,
+        session_started_at=datetime.now(UTC) - timedelta(seconds=125),
+    )
+    await session.run(ws)  # type: ignore[arg-type]
+
+    timed = [
+        msg for msg in ws.sent if msg.get("event") in {"SOURCE_TRANSCRIPT", "SUBTITLE_SEGMENT"}
+    ]
+    assert timed
+    for msg in timed:
+        assert 124_000 <= msg["startTimeMs"] <= 127_000
+        assert msg["endTimeMs"] >= msg["startTimeMs"]
+
+    stored = await store.list_segments("rm_clock", lang="en-US")
+    assert 124_000 <= stored[0]["startTimeMs"] <= 127_000
+
+    await text_redis.aclose()
+    await bin_redis.aclose()
+
+
+async def test_session_without_start_time_emits_null_timing() -> None:
+    from app.integrations.transcribe import MockTranscribeClient
+
+    text_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    bin_redis = fakeredis.aioredis.FakeRedis(decode_responses=False)
+    service = AudioIngestService(redis_client=text_redis, binary_redis_client=bin_redis)
+    ws = _StubWebSocket(
+        [
+            {"type": "websocket.receive", "bytes": _make_pcm_frame(1, is_speech=True).to_bytes()},
+            {"type": "websocket.disconnect"},
+        ]
+    )
+    session = AudioIngestSession(
+        room_id="rm_no_start",
+        ingest_service=service,
+        ack_interval_seconds=5.0,
+        silence_timeout_seconds=60.0,
+        transcribe_client=MockTranscribeClient(),
+    )
+    await session.run(ws)  # type: ignore[arg-type]
+
+    sources = [msg for msg in ws.sent if msg.get("event") == "SOURCE_TRANSCRIPT"]
+    assert sources
+    assert sources[0]["startTimeMs"] is None
+    assert sources[0]["endTimeMs"] is None
+
+    await text_redis.aclose()
+    await bin_redis.aclose()
