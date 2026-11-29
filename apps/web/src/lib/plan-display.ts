@@ -17,6 +17,26 @@ export interface PlanComparisonGroup {
   }[];
 }
 
+export interface PlanBadgeStyle {
+  label: string;
+  className: string;
+}
+
+const PLAN_BADGE_STYLES: Record<string, PlanBadgeStyle> = {
+  FREE: { label: "Free", className: "bg-slate-100 text-slate-700" },
+  PRO: { label: "Pro", className: "bg-indigo-50 text-indigo-700" },
+  BUSINESS: { label: "Business", className: "bg-violet-50 text-violet-700" },
+  ENTERPRISE: { label: "Enterprise", className: "bg-amber-50 text-amber-700" },
+};
+
+/** Returns the badge label/color for a plan code, falling back to FREE styling if unrecognized. */
+export function getPlanBadgeStyle(planCode?: string | null): PlanBadgeStyle {
+  if (!planCode) {
+    return PLAN_BADGE_STYLES.FREE;
+  }
+  return PLAN_BADGE_STYLES[planCode] ?? PLAN_BADGE_STYLES.FREE;
+}
+
 /** Returns a new array of plans ordered ascending by sortOrder. */
 export function sortPlansByOrder(plans: PlanItem[]): PlanItem[] {
   return [...plans].sort((a, b) => a.sortOrder - b.sortOrder);

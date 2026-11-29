@@ -11,6 +11,7 @@ import {
   subscribeAuthSession,
 } from "@/lib/auth-refresh";
 import { type AuthSession, getAuthSession } from "@/lib/auth-storage";
+import { getMe } from "@/lib/user-api";
 
 const REFRESH_LEAD_TIME_MS = 60_000;
 
@@ -25,6 +26,7 @@ export default function DashboardLayout({
 
   const [session, setSession] = useState<AuthSession | null>(null);
   const [isReady, setIsReady] = useState(false);
+  const [planCode, setPlanCode] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -125,6 +127,29 @@ export default function DashboardLayout({
     };
   }, [session?.expiresAt]);
 
+  useEffect(() => {
+    if (!session) {
+      setPlanCode(null);
+      return;
+    }
+    let cancelled = false;
+    void getMe()
+      .then((me) => {
+        if (!cancelled) {
+          setPlanCode(me.subscription?.planCode ?? null);
+        }
+      })
+      .catch(() => {
+        // Non-fatal: the header simply falls back to the Free badge if this fails.
+      });
+    return () => {
+      cancelled = true;
+    };
+    // Keyed on the user id (stable across refresh-driven re-renders), not the session object
+    // reference, so this doesn't refetch every time subscribeAuthSession hands back a new object.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [session?.user.id]);
+
   if (!isReady) {
     return <DashboardSkeleton includeHeader={true} />;
   }
@@ -136,6 +161,7 @@ export default function DashboardLayout({
           userName={session?.user.fullName}
           userEmail={session?.user.email}
           avatarUrl={session?.user.avatarUrl}
+          planCode={planCode}
         />
         <main className="mx-auto max-w-7xl px-4 py-6 sm:px-6 sm:py-8 lg:px-8">
           {children}
