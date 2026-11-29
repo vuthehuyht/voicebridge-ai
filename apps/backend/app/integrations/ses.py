@@ -7,6 +7,7 @@ and provides an in-memory MockSesClient for local/test environments.
 import logging
 import os
 import uuid
+from abc import ABC, abstractmethod
 from dataclasses import dataclass
 
 import aioboto3
@@ -30,9 +31,10 @@ class SentEmail:
     text_body: str
 
 
-class SesClient:
+class SesClient(ABC):
     """Interface for transactional email delivery via Amazon SES."""
 
+    @abstractmethod
     async def send_email(
         self,
         *,
@@ -42,7 +44,6 @@ class SesClient:
         text_body: str,
     ) -> str:
         """Send an email and return the provider message ID."""
-        raise NotImplementedError
 
 
 class MockSesClient(SesClient):

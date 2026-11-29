@@ -115,3 +115,16 @@ def test_get_translate_client_uses_aws_in_production_without_static_keys(
     client = get_translate_client()
     assert isinstance(client, AwsTranslateClient)
     set_translate_client(MockTranslateClient())
+
+
+def test_translateclient_is_abstract_and_implemented_by_every_client() -> None:
+    # The ABC contract makes a missing method fail at instantiation instead of mid-request.
+    import inspect
+
+    from app.integrations.translate import AwsTranslateClient, MockTranslateClient, TranslateClient
+
+    with pytest.raises(TypeError):
+        TranslateClient()  # type: ignore[abstract]
+    for impl in (MockTranslateClient, AwsTranslateClient):
+        assert issubclass(impl, TranslateClient)
+        assert not inspect.isabstract(impl)

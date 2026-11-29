@@ -5,22 +5,23 @@ to up to 1,000 concurrent listeners per room with offline mock support.
 """
 
 import logging
+from abc import ABC, abstractmethod
 from typing import Any
 
 logger = logging.getLogger(__name__)
 
 
-class AppSyncClient:
+class AppSyncClient(ABC):
     """Interface for AppSync GraphQL / Events publisher."""
 
+    @abstractmethod
     async def publish_subtitle_event(
         self,
         room_id: str,
         target_lang: str,
         event_type: str,
         payload: dict[str, Any],
-    ) -> bool:
-        raise NotImplementedError
+    ) -> bool: ...
 
 
 class MockAppSyncClient(AppSyncClient):

@@ -628,3 +628,16 @@ async def test_mock_cognito_get_user_info_reports_confirmation_status() -> None:
     info = await cognito.get_user_info("status@example.com")
     assert info["status"] == "CONFIRMED"
     assert info["name"] == "Status User"
+
+
+def test_cognitoclient_is_abstract_and_implemented_by_every_client() -> None:
+    # The ABC contract makes a missing method fail at instantiation instead of mid-request.
+    import inspect
+
+    from app.integrations.cognito import AwsCognitoClient, CognitoClient, MockCognitoClient
+
+    with pytest.raises(TypeError):
+        CognitoClient()  # type: ignore[abstract]
+    for impl in (MockCognitoClient, AwsCognitoClient):
+        assert issubclass(impl, CognitoClient)
+        assert not inspect.isabstract(impl)

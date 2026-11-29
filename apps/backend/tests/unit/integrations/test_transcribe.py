@@ -170,3 +170,37 @@ def test_get_transcribe_client_uses_aws_in_production_without_static_keys(
     client = get_transcribe_client()
     assert isinstance(client, AwsTranscribeClient)
     set_transcribe_client(MockTranscribeClient())
+
+
+def test_transcribeclient_is_abstract_and_implemented_by_every_client() -> None:
+    # The ABC contract makes a missing method fail at instantiation instead of mid-request.
+    import inspect
+
+    from app.integrations.transcribe import (
+        AwsTranscribeClient,
+        MockTranscribeClient,
+        TranscribeClient,
+    )
+
+    with pytest.raises(TypeError):
+        TranscribeClient()  # type: ignore[abstract]
+    for impl in (MockTranscribeClient, AwsTranscribeClient):
+        assert issubclass(impl, TranscribeClient)
+        assert not inspect.isabstract(impl)
+
+
+def test_transcribestreamsession_is_abstract_and_implemented_by_every_client() -> None:
+    # The ABC contract makes a missing method fail at instantiation instead of mid-request.
+    import inspect
+
+    from app.integrations.transcribe import (
+        AwsTranscribeStreamSession,
+        MockTranscribeStreamSession,
+        TranscribeStreamSession,
+    )
+
+    with pytest.raises(TypeError):
+        TranscribeStreamSession()  # type: ignore[abstract]
+    for impl in (MockTranscribeStreamSession, AwsTranscribeStreamSession):
+        assert issubclass(impl, TranscribeStreamSession)
+        assert not inspect.isabstract(impl)

@@ -7,7 +7,7 @@ from app.core.exceptions import (
     FreePlanCancellationNotAllowedException,
     SubscriptionAlreadyCancelledException,
 )
-from app.integrations.stripe import StripeClientProtocol, get_stripe_client
+from app.integrations.stripe import BaseStripeClient, get_stripe_client
 from app.models.plan import Plan, Subscription
 from app.repositories.plan_repository import PlanRepository
 from app.schemas.entitlements import PlanEntitlements
@@ -29,7 +29,7 @@ class PlanService:
     def __init__(
         self,
         plan_repo: PlanRepository,
-        stripe_client: StripeClientProtocol | None = None,
+        stripe_client: BaseStripeClient | None = None,
     ) -> None:
         self.plan_repo = plan_repo
         self._stripe_override = stripe_client

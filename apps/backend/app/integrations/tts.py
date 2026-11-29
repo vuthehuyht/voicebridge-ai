@@ -9,6 +9,7 @@ offline mock for local development and pytest runs. Any provider error degrades 
 from __future__ import annotations
 
 import logging
+from abc import ABC, abstractmethod
 from typing import Any
 from xml.sax.saxutils import escape
 
@@ -51,11 +52,11 @@ _AZURE_VOICE_MAP: dict[str, str] = {
 }
 
 
-class TTSClient:
+class TTSClient(ABC):
     """Interface for asynchronous text-to-speech synthesis."""
 
-    async def synthesize(self, *, text: str, lang: str) -> bytes | None:
-        raise NotImplementedError
+    @abstractmethod
+    async def synthesize(self, *, text: str, lang: str) -> bytes | None: ...
 
 
 class PollyTTSClient(TTSClient):

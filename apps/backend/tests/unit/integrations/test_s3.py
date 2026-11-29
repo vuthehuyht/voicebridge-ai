@@ -97,3 +97,16 @@ async def test_aws_s3_delete_prefix_paginates_handles_partial_errors_and_client_
     )
     with pytest.raises(BadGatewayException, match="Storage service error"):
         await s3.delete_prefix("avatars/u1/")
+
+
+def test_s3client_is_abstract_and_implemented_by_every_client() -> None:
+    # The ABC contract makes a missing method fail at instantiation instead of mid-request.
+    import inspect
+
+    from app.integrations.s3 import AwsS3Client, MockS3Client, S3Client
+
+    with pytest.raises(TypeError):
+        S3Client()  # type: ignore[abstract]
+    for impl in (MockS3Client, AwsS3Client):
+        assert issubclass(impl, S3Client)
+        assert not inspect.isabstract(impl)

@@ -7,6 +7,7 @@ and AdminGetUser with automatic offline mock support for local and test environm
 import logging
 import os
 import uuid
+from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from typing import Any
 
@@ -60,25 +61,26 @@ class MockRefreshSession:
     origin_jti: str
 
 
-class CognitoClient:
+class CognitoClient(ABC):
     """Interface for Amazon Cognito Identity Provider operations."""
 
+    @abstractmethod
     async def sign_up(self, email: str, password: str, full_name: str) -> dict[str, Any]:
         """Register a new user in Cognito."""
-        raise NotImplementedError
 
+    @abstractmethod
     async def confirm_sign_up(self, email: str, confirmation_code: str) -> dict[str, Any]:
         """Confirm user registration with verification code."""
-        raise NotImplementedError
 
+    @abstractmethod
     async def resend_confirmation_code(self, email: str) -> dict[str, Any]:
         """Resend OTP code."""
-        raise NotImplementedError
 
+    @abstractmethod
     async def forgot_password(self, email: str) -> dict[str, Any]:
         """Initiate password reset OTP delivery via Cognito ForgotPassword."""
-        raise NotImplementedError
 
+    @abstractmethod
     async def confirm_forgot_password(
         self,
         email: str,
@@ -86,28 +88,28 @@ class CognitoClient:
         new_password: str,
     ) -> None:
         """Confirm a password reset with OTP code and set a new password."""
-        raise NotImplementedError
 
+    @abstractmethod
     async def admin_global_sign_out(self, email: str) -> None:
         """Invalidate all Cognito sessions for a user by username without an access token."""
-        raise NotImplementedError
 
+    @abstractmethod
     async def authenticate(self, email: str, password: str) -> dict[str, Any]:
         """Authenticate user credentials."""
-        raise NotImplementedError
 
+    @abstractmethod
     async def refresh_tokens(self, refresh_token: str) -> dict[str, Any]:
         """Refresh AccessToken and IdToken using Cognito REFRESH_TOKEN_AUTH."""
-        raise NotImplementedError
 
+    @abstractmethod
     async def revoke_token(self, refresh_token: str) -> None:
         """Revoke a single refresh token (and the access tokens issued from it)."""
-        raise NotImplementedError
 
+    @abstractmethod
     async def global_sign_out(self, access_token: str) -> None:
         """Invalidate every refresh token of the access token's user on all devices."""
-        raise NotImplementedError
 
+    @abstractmethod
     async def change_password(
         self,
         access_token: str,
@@ -115,19 +117,18 @@ class CognitoClient:
         proposed_password: str,
     ) -> None:
         """Change the password for an authenticated user via Cognito ChangePassword."""
-        raise NotImplementedError
 
+    @abstractmethod
     async def delete_user(self, access_token: str) -> None:
         """Permanently delete the authenticated user from Cognito via DeleteUser."""
-        raise NotImplementedError
 
+    @abstractmethod
     async def verify_access_token(self, token: str, *, verify_exp: bool = True) -> dict[str, Any]:
         """Verify an access token and return its claims; raise ValueError when invalid."""
-        raise NotImplementedError
 
+    @abstractmethod
     async def get_user_info(self, email: str) -> dict[str, str]:
         """Fetch user attributes (sub, name) and Cognito UserStatus (status) from Cognito."""
-        raise NotImplementedError
 
     async def get_user_sub(self, email: str) -> str:
         """Fetch user sub UUID."""

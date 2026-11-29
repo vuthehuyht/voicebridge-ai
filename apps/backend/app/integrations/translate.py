@@ -7,6 +7,7 @@ in deployed environments and an in-memory mock for local development and pytest 
 from __future__ import annotations
 
 import logging
+from abc import ABC, abstractmethod
 from typing import Any
 
 import aioboto3
@@ -56,9 +57,10 @@ def normalize_translate_language_code(language_code: str) -> str:
     return lowered
 
 
-class TranslateClient:
+class TranslateClient(ABC):
     """Interface for asynchronous machine translation."""
 
+    @abstractmethod
     async def translate_text(
         self,
         *,
@@ -66,8 +68,7 @@ class TranslateClient:
         source_lang: str,
         target_lang: str,
         terminology_names: list[str] | None = None,
-    ) -> str:
-        raise NotImplementedError
+    ) -> str: ...
 
 
 class AwsTranslateClient(TranslateClient):

@@ -14,8 +14,9 @@ import hmac
 import logging
 import time
 import uuid
+from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from typing import Any, Protocol
+from typing import Any
 
 import httpx
 
@@ -71,9 +72,10 @@ class StripeResourceMissingError(BadRequestException):
     """Stripe returned 404 resource_missing (e.g. a stored customer ID that no longer exists)."""
 
 
-class StripeClientProtocol(Protocol):
+class BaseStripeClient(ABC):
     """Contract shared by live StripeClient and offline MockStripeClient."""
 
+    @abstractmethod
     async def create_customer(
         self,
         *,
@@ -82,10 +84,12 @@ class StripeClientProtocol(Protocol):
         host_id: str,
     ) -> str: ...
 
+    @abstractmethod
     async def customer_exists(self, customer_id: str) -> bool:
         """True when the customer exists in the current Stripe account and is not deleted."""
         ...
 
+    @abstractmethod
     async def create_checkout_session(
         self,
         *,
@@ -101,6 +105,7 @@ class StripeClientProtocol(Protocol):
         idempotency_key: str | None = None,
     ) -> StripeCheckoutSession: ...
 
+    @abstractmethod
     async def create_setup_intent(
         self,
         *,
@@ -108,14 +113,19 @@ class StripeClientProtocol(Protocol):
         metadata: dict[str, str],
     ) -> StripeSetupIntent: ...
 
+    @abstractmethod
     async def retrieve_payment_method(self, payment_method_id: str) -> StripePaymentMethod: ...
 
+    @abstractmethod
     async def list_payment_methods(self, *, customer_id: str) -> list[StripePaymentMethod]: ...
 
+    @abstractmethod
     async def detach_payment_method(self, payment_method_id: str) -> None: ...
 
+    @abstractmethod
     async def cancel_subscription(self, subscription_id: str) -> None: ...
 
+    @abstractmethod
     async def set_subscription_cancel_at_period_end(
         self,
         subscription_id: str,
@@ -123,6 +133,7 @@ class StripeClientProtocol(Protocol):
         cancel_at_period_end: bool = True,
     ) -> None: ...
 
+    @abstractmethod
     async def create_off_session_payment_intent(
         self,
         *,
@@ -179,7 +190,7 @@ def verify_stripe_webhook_signature(
         raise BadRequestException("Invalid Stripe webhook signature")
 
 
-class StripeClient:
+class StripeClient(BaseStripeClient):
     """Live async Stripe client built on a pooled httpx.AsyncClient."""
 
     def __init__(
@@ -429,7 +440,7 @@ class StripeClient:
         )
 
 
-class MockStripeClient:
+class MockStripeClient(BaseStripeClient):
     """In-memory Stripe mock for 100% offline local development and pytest execution."""
 
     def __init__(self) -> None:
@@ -616,7 +627,7 @@ STRIPE_NOT_CONFIGURED_MESSAGE = "Payment provider is not configured"
 _MOCK_STRIPE_ENVS = frozenset({"local", "test"})
 
 
-class UnconfiguredStripeClient:
+class UnconfiguredStripeClient(BaseStripeClient):
     """Stripe client for deployed environments missing STRIPE_SECRET_KEY: every call fails fast."""
 
     def _unavailable(self) -> ServiceUnavailableException:
@@ -679,10 +690,10 @@ class UnconfiguredStripeClient:
         raise self._unavailable()
 
 
-_stripe_client: StripeClientProtocol | None = None
+_stripe_client: BaseStripeClient | None = None
 
 
-def get_stripe_client() -> StripeClientProtocol:
+def get_stripe_client() -> BaseStripeClient:
     """Return the singleton Stripe client for the current environment.
 
     - ENV=test: always MockStripeClient (pytest stays 100% offline).
@@ -713,7 +724,7 @@ def get_stripe_client() -> StripeClientProtocol:
     return _stripe_client
 
 
-def set_stripe_client(client: StripeClientProtocol) -> None:
+def set_stripe_client(client: BaseStripeClient) -> None:
     """Override singleton Stripe client (used by pytest fixtures and offline harnesses)."""
     global _stripe_client
     _stripe_client = client

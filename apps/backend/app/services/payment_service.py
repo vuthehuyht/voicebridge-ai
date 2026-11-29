@@ -38,8 +38,8 @@ from app.core.exceptions import (
     WebhookSigningSecretNotConfiguredException,
 )
 from app.integrations.stripe import (
+    BaseStripeClient,
     MockStripeClient,
-    StripeClientProtocol,
     get_stripe_client,
     verify_stripe_webhook_signature,
 )
@@ -142,7 +142,7 @@ class PaymentService:
         entitlement_guard: EntitlementGuard,
         wallet_service: WalletService,
         notification_service: NotificationService | None = None,
-        stripe_client: StripeClientProtocol | None = None,
+        stripe_client: BaseStripeClient | None = None,
         redis_client: aioredis.Redis | None = None,
     ) -> None:
         self.wallet_repo = wallet_repo

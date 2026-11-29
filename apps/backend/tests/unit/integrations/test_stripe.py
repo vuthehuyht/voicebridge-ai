@@ -342,3 +342,21 @@ async def test_mock_stripe_customer_exists_respects_deleted_marker() -> None:
     assert await client.customer_exists(cid) is False
     client.reset()
     assert await client.customer_exists(cid) is True
+
+
+def test_basestripeclient_is_abstract_and_implemented_by_every_client() -> None:
+    # The ABC contract makes a missing method fail at instantiation instead of mid-request.
+    import inspect
+
+    from app.integrations.stripe import (
+        BaseStripeClient,
+        MockStripeClient,
+        StripeClient,
+        UnconfiguredStripeClient,
+    )
+
+    with pytest.raises(TypeError):
+        BaseStripeClient()  # type: ignore[abstract]
+    for impl in (StripeClient, MockStripeClient, UnconfiguredStripeClient):
+        assert issubclass(impl, BaseStripeClient)
+        assert not inspect.isabstract(impl)
