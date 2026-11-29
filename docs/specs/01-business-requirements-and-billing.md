@@ -157,6 +157,7 @@ sequenceDiagram
   2. `plan_credits` (Credit theo gói tháng — reset cuối chu kỳ) -> trừ thứ hai.
   3. `topup_credits` (Credit mua từ `PACK_S/M/L` hoặc Auto Top-up — không hết hạn) -> trừ sau cùng.
 - **Tính cước chính xác từng giây thực tế (Không làm tròn block 10 giây)**:
+  - **Không tính cước khi Diễn giả mất kết nối** *(`03` mục 2.6.6)*: chỉ đo cước khi WebSocket ingest đang kết nối (người-giây nghe cũng dừng cộng); phần âm thanh tồn đọng được bù vào biên bản sau khi nối lại (tối đa 3 phút/lần mất kết nối) **không tính phí** STT/MT.
   - Đo & trừ realtime mỗi **1 giây** trên Redis (`wallet:{hostId}:credits`, xử lý nguyên tử qua Lua script để hỗ trợ nhiều phòng chạy song song không bao giờ âm), flush nguyên tử xuống PostgreSQL (`wallets` + `usage_ledger`) định kỳ mỗi **15 giây** và **ngay lập tức** khi `PAUSE` / `END_ROOM` / `QUOTA_EXHAUSTED`.
 
 $$\text{Credits} = \left(\frac{S_{\text{audio}}}{60} \times R_{\text{stt}}\right) + \left(\frac{C_{\text{mt}}}{1000} \times R_{\text{mt}}\right) + \left(\frac{C_{\text{tts}}}{1000} \times R_{\text{tts}}\right) + \left(\frac{S_{\text{listener}}}{6000} \times R_{\text{listener\_100/phút}}\right)$$
