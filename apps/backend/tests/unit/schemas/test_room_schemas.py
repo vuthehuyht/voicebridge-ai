@@ -47,3 +47,29 @@ def test_join_and_update_languages_validation() -> None:
 
     upd = UpdateRoomLanguagesRequest(targetLangs=["en-US", "en-US", "ko-KR"])
     assert upd.target_langs == ["en-US", "ko-KR"]
+
+
+def test_transcript_segment_response_serializes_session_relative_timing() -> None:
+    from app.schemas.responses.room import TranscriptSegmentResponse
+
+    base = {
+        "segmentId": "seg-1",
+        "seqStart": 1,
+        "seqEnd": 3,
+        "isFinal": True,
+        "sourceLang": "vi-VN",
+        "sourceText": "Xin chào",
+        "targetLang": "en-US",
+        "translatedText": "Hello",
+        "ts": 1000,
+    }
+
+    timed = TranscriptSegmentResponse.model_validate(
+        {**base, "startTimeMs": 140_000, "endTimeMs": 143_500}
+    ).model_dump()
+    legacy = TranscriptSegmentResponse.model_validate(base).model_dump()
+
+    assert timed["startTimeMs"] == 140_000
+    assert timed["endTimeMs"] == 143_500
+    assert legacy["startTimeMs"] is None
+    assert legacy["endTimeMs"] is None

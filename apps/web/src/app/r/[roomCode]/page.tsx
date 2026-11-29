@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { useParams } from "next/navigation";
 import { Headphones, Info, Loader2, Lock, Users, Volume2, VolumeX } from "lucide-react";
 import { ApiError } from "@/lib/api-client";
+import { formatSessionElapsed } from "@/lib/transcript-time";
 import type { SubtitleSegmentPayload } from "@/lib/audio-ingest-client";
 import { AdaptiveAudioQueue, resolveTtsSegmentAudioUrl } from "@/lib/adaptive-audio-queue";
 import {
@@ -101,11 +102,7 @@ export default function GuestRoomJoinPage() {
   }, []);
 
   const upsertLiveSegment = useCallback((payload: SubtitleSegmentPayload) => {
-    const timestampLabel = new Date(payload.ts).toLocaleTimeString("vi-VN", {
-      hour: "2-digit",
-      minute: "2-digit",
-      second: "2-digit",
-    });
+    const timestampLabel = formatSessionElapsed(payload.startTimeMs);
     setLiveSegments((prev) =>
       mergeTranscriptSegments(prev, [
         {
@@ -192,11 +189,7 @@ export default function GuestRoomJoinPage() {
               sourceText: seg.sourceText,
               targetLang: seg.targetLang,
               translatedText: seg.translatedText,
-              timestampLabel: new Date(seg.ts).toLocaleTimeString("vi-VN", {
-                hour: "2-digit",
-                minute: "2-digit",
-                second: "2-digit",
-              }),
+              timestampLabel: formatSessionElapsed(seg.startTimeMs),
             }))
           )
         );
@@ -331,11 +324,7 @@ export default function GuestRoomJoinPage() {
               sourceText: seg.sourceText,
               targetLang: seg.targetLang,
               translatedText: seg.translatedText,
-              timestampLabel: new Date(seg.ts).toLocaleTimeString("vi-VN", {
-                hour: "2-digit",
-                minute: "2-digit",
-                second: "2-digit",
-              }),
+              timestampLabel: formatSessionElapsed(seg.startTimeMs),
             }))
           )
         );

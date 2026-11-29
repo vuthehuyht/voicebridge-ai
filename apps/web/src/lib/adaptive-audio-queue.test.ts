@@ -14,6 +14,8 @@ function makePayload(overrides: Partial<SubtitleSegmentPayload> = {}): SubtitleS
     targetLang: "en-US",
     translatedText: "Hello",
     ttsAudioUrl: "https://cdn.example.com/tts/rm_1/seg-1_en-US.mp3",
+    startTimeMs: 0,
+    endTimeMs: 200,
     ts: 1700000000000,
     ...overrides,
   };

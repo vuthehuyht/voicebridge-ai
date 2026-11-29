@@ -105,3 +105,36 @@ async def test_live_transcript_store_refresh_ttl_swallows_redis_errors() -> None
     store = LiveTranscriptStore(redis_client=_BrokenRedis())  # type: ignore[arg-type]
 
     await store.refresh_ttl("rm_1")
+
+
+@pytest.mark.asyncio
+async def test_live_transcript_store_round_trips_session_relative_timing() -> None:
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    store = LiveTranscriptStore(redis_client=redis)
+    await store.append_final_segment(
+        "rm_timing",
+        LiveTranscriptRecord(
+            segment_id="seg-1",
+            seq_start=1,
+            seq_end=3,
+            source_lang="vi-VN",
+            source_text="Xin chào",
+            translations={"en-US": "Hello"},
+            ts=1000,
+            start_time_ms=140_000,
+            end_time_ms=143_500,
+        ),
+    )
+    # A record written before timing existed must still be readable.
+    await redis.rpush(
+        "room:rm_timing:live_transcripts",
+        '{"segmentId": "seg-2", "seqStart": 4, "seqEnd": 6, "sourceText": "Cũ", "ts": 2000}',
+    )
+
+    segments = await store.list_segments("rm_timing", lang="en-US")
+
+    assert segments[0]["startTimeMs"] == 140_000
+    assert segments[0]["endTimeMs"] == 143_500
+    assert segments[1]["startTimeMs"] is None
+    assert segments[1]["endTimeMs"] is None
+    await redis.aclose()

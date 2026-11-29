@@ -5,6 +5,7 @@
  */
 
 import { getWsBaseUrl } from "./api-base";
+import { parseOptionalMs } from "./transcript-time";
 import type { SubtitleSegmentPayload } from "./audio-ingest-client";
 
 export type SubscriberConnectionState =
@@ -188,6 +189,8 @@ export class SubtitleSubscriber {
         targetLang,
         translatedText,
         ttsAudioUrl: parsed.ttsAudioUrl ? String(parsed.ttsAudioUrl) : null,
+        startTimeMs: parseOptionalMs(parsed.startTimeMs),
+        endTimeMs: parseOptionalMs(parsed.endTimeMs),
         ts: Number.isFinite(ts) ? ts : Date.now(),
       });
     }

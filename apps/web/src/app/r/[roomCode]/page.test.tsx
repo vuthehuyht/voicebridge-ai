@@ -89,6 +89,8 @@ describe("GuestRoomJoinPage (/r/[roomCode])", () => {
                   targetLang: "en-US",
                   translatedText: "Welcome to the seminar",
                   ttsAudioUrl: null,
+                  startTimeMs: 140000,
+                  endTimeMs: 143500,
                   ts: 1700000000000,
                 },
               ],
@@ -129,6 +131,8 @@ describe("GuestRoomJoinPage (/r/[roomCode])", () => {
     expect(await screen.findByRole("status")).toHaveTextContent(/Đã kết nối vào phòng #849-201/i);
     expect(screen.getByTestId("live-transcript-feed")).toBeInTheDocument();
     expect(await screen.findByText("Welcome to the seminar")).toBeInTheDocument();
+    // History rows show time since the session started, not the wall clock.
+    expect(screen.getAllByText(/02:20/).length).toBeGreaterThan(0);
 
     fireEvent.click(screen.getByRole("button", { name: /đang tắt loa/i }));
     await waitFor(() => {

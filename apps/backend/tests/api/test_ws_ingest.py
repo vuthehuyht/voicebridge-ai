@@ -1,6 +1,7 @@
 """Integration tests for WS /ws/v1/rooms/{roomId}/ingest (EP05-S3 / TASK-AUD-05..08)."""
 
 from collections.abc import Generator
+from datetime import UTC, datetime, timedelta
 
 import fakeredis.aioredis
 import pytest
@@ -39,6 +40,7 @@ async def _seed_host_and_room(
     room_code: str = "WS1-001",
     status: str = "ACTIVE",
     target_languages: list[str] | None = None,
+    started_at: datetime | None = None,
 ) -> str:
     async with TestSessionFactory() as session:
         user = User(
@@ -58,6 +60,7 @@ async def _seed_host_and_room(
             target_languages=target_languages or ["en-US"],
             host_token_hash="test_hash",
             status=status,
+            started_at=started_at,
         )
         session.add_all([user, wallet, room])
         await session.commit()
@@ -491,3 +494,33 @@ async def test_ws_ingest_gates_tts_pipeline_on_host_plan_allow_tts_entitlement(
         and m.get("ttsAudioUrl") is not None
         for m in received_pro
     )
+
+
+async def test_ws_ingest_stamps_source_transcript_with_time_since_room_start(
+    ws_test_env: WsTestEnv,
+) -> None:
+    client, _, _ = ws_test_env
+    set_transcribe_client(MockTranscribeClient(auto_emit_on_audio=True))
+    token = await _seed_host_and_room(
+        host_id="host_clock",
+        room_id="rm_clock_ws",
+        room_code="CLK-001",
+        started_at=datetime.now(UTC) - timedelta(seconds=60),
+    )
+    # Host clock deliberately far in the past: the server must not trust it as wall time.
+    frame = BinaryAudioFrame(
+        seq_id=1,
+        timestamp_ms=1_000,
+        codec=CODEC_PCM_16KHZ,
+        flags=FLAG_VAD_SPEECH,
+        audio_payload=b"\x0a\x0b" * 1600,
+    )
+
+    with client.websocket_connect(f"/ws/v1/rooms/rm_clock_ws/ingest?token={token}") as ws:
+        ws.receive_json()  # handshake STREAM_ACK
+        ws.send_bytes(frame.to_bytes())
+        message = ws.receive_json()
+        while message.get("event") != "SOURCE_TRANSCRIPT":
+            message = ws.receive_json()
+
+    assert 59_000 <= message["startTimeMs"] <= 62_000

@@ -23,6 +23,12 @@ def live_transcripts_list_key(room_id: str) -> str:
     return f"room:{room_id}:live_transcripts"
 
 
+def _optional_int(value: object) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return None
+    return int(value)
+
+
 @dataclass(frozen=True)
 class LiveTranscriptRecord:
     """One Final utterance with its source text and all target-language translations."""
@@ -34,6 +40,9 @@ class LiveTranscriptRecord:
     source_text: str
     translations: dict[str, str]
     ts: int
+    # Session-relative display time (spec 04 §3.2); None for records written before it existed.
+    start_time_ms: int | None = None
+    end_time_ms: int | None = None
 
     def to_json(self) -> str:
         return json.dumps(
@@ -41,6 +50,8 @@ class LiveTranscriptRecord:
                 "segmentId": self.segment_id,
                 "seqStart": self.seq_start,
                 "seqEnd": self.seq_end,
+                "startTimeMs": self.start_time_ms,
+                "endTimeMs": self.end_time_ms,
                 "sourceLang": self.source_lang,
                 "sourceText": self.source_text,
                 "translations": self.translations,
@@ -127,6 +138,8 @@ class LiveTranscriptStore:
                     "targetLang": lang,
                     "translatedText": translated_text,
                     "ttsAudioUrl": None,
+                    "startTimeMs": _optional_int(parsed.get("startTimeMs")),
+                    "endTimeMs": _optional_int(parsed.get("endTimeMs")),
                     "ts": int(parsed.get("ts", 0)),
                 }
             )

@@ -7,6 +7,7 @@
 import { getWsBaseUrl } from "./api-base";
 import { AUDIO_CODEC_PCM_16KHZ, packAudioFrame } from "./audio-protocol";
 import { ClientAudioRingBuffer } from "./audio-ring-buffer";
+import { parseOptionalMs } from "./transcript-time";
 
 export type IngestConnectionState =
   | "DISCONNECTED"
@@ -28,6 +29,9 @@ export interface SourceTranscriptPayload {
   isFinal: boolean;
   sourceLang: string;
   text: string;
+  /** Milliseconds since the session started (server-computed, spec 04 §3.2). */
+  startTimeMs: number | null;
+  endTimeMs: number | null;
   ts: number;
 }
 
@@ -42,6 +46,9 @@ export interface SubtitleSegmentPayload {
   targetLang: string;
   translatedText: string;
   ttsAudioUrl: string | null;
+  /** Milliseconds since the session started (server-computed, spec 04 §3.2). */
+  startTimeMs: number | null;
+  endTimeMs: number | null;
   ts: number;
 }
 
@@ -341,6 +348,8 @@ export class AudioIngestClient {
         isFinal: Boolean(parsed.isFinal),
         sourceLang: String(parsed.sourceLang ?? ""),
         text,
+        startTimeMs: parseOptionalMs(parsed.startTimeMs),
+        endTimeMs: parseOptionalMs(parsed.endTimeMs),
         ts: Number.isFinite(ts) ? ts : Date.now(),
       });
       return;
@@ -367,6 +376,8 @@ export class AudioIngestClient {
         targetLang,
         translatedText,
         ttsAudioUrl: parsed.ttsAudioUrl ? String(parsed.ttsAudioUrl) : null,
+        startTimeMs: parseOptionalMs(parsed.startTimeMs),
+        endTimeMs: parseOptionalMs(parsed.endTimeMs),
         ts: Number.isFinite(ts) ? ts : Date.now(),
       });
       return;

@@ -209,6 +209,8 @@ describe("AudioIngestClient", () => {
       isFinal: false,
       sourceLang: "vi-VN",
       text: "Xin chào",
+      startTimeMs: 140000,
+      endTimeMs: 140200,
       ts: 1700000001000,
     });
     sockets[0].emitJson({
@@ -230,6 +232,8 @@ describe("AudioIngestClient", () => {
       isFinal: false,
       sourceLang: "vi-VN",
       text: "Xin chào",
+      startTimeMs: 140000,
+      endTimeMs: 140200,
       ts: 1700000001000,
     });
     expect(onSourceTranscript).toHaveBeenNthCalledWith(2, {
@@ -239,6 +243,8 @@ describe("AudioIngestClient", () => {
       isFinal: true,
       sourceLang: "vi-VN",
       text: "Xin chào mọi người",
+      startTimeMs: null,
+      endTimeMs: null,
       ts: 1700000002000,
     });
 
@@ -275,6 +281,8 @@ describe("AudioIngestClient", () => {
       targetLang: "en-US",
       translatedText: "Hello",
       ttsAudioUrl: null,
+      startTimeMs: 5000,
+      endTimeMs: 8100,
       ts: 1700000003000,
     });
 
@@ -289,6 +297,8 @@ describe("AudioIngestClient", () => {
       targetLang: "en-US",
       translatedText: "Hello",
       ttsAudioUrl: null,
+      startTimeMs: 5000,
+      endTimeMs: 8100,
       ts: 1700000003000,
     });
 
