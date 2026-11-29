@@ -14,7 +14,7 @@ from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.core.exceptions import NotFoundException, PaymentRequiredException
+from app.core.exceptions import InsufficientWalletBalanceException, WalletNotFoundException
 from app.models.room import Room, UsageLedger
 from app.models.wallet import PaymentTransaction, PromoCode, PromoRedemption, Wallet
 from app.repositories.base import BaseRepository
@@ -64,13 +64,13 @@ class WalletRepository(BaseRepository[Wallet]):
         normalized_amount = amount.quantize(TWO_DP, rounding=ROUND_HALF_UP)
         wallet = await self.get_by_host_id(host_id, for_update=True)
         if wallet is None:
-            raise NotFoundException("Host wallet not found")
+            raise WalletNotFoundException()
 
         if normalized_amount == ZERO_CREDITS:
             return wallet, {"promo": ZERO_CREDITS, "plan": ZERO_CREDITS, "topup": ZERO_CREDITS}
 
         if wallet.total_credits < normalized_amount:
-            raise PaymentRequiredException(
+            raise InsufficientWalletBalanceException(
                 f"Insufficient credits: current balance is {wallet.total_credits} Cr, "
                 f"required {normalized_amount} Cr"
             )
@@ -115,7 +115,7 @@ class WalletRepository(BaseRepository[Wallet]):
 
         wallet = await self.get_by_host_id(host_id, for_update=True)
         if wallet is None:
-            raise NotFoundException("Host wallet not found")
+            raise WalletNotFoundException()
 
         normalized_expires = _ensure_utc(expires_at) if expires_at is not None else None
 

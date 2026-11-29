@@ -1,37 +1,5 @@
-"""Request Schemas Package."""
+"""Request Schemas Package.
 
-from app.schemas.requests.auth import (
-    ConfirmRequest,
-    ForgotPasswordRequest,
-    LoginRequest,
-    LogoutRequest,
-    RegisterRequest,
-    ResendOtpRequest,
-    ResetPasswordRequest,
-)
-from app.schemas.requests.user import (
-    AvatarConfirmRequest,
-    AvatarUploadUrlRequest,
-    ChangePasswordRequest,
-    DeleteAccountRequest,
-    UpdateBillingInfoRequest,
-    UpdatePreferencesRequest,
-    UpdateProfileRequest,
-)
-
-__all__ = [
-    "AvatarConfirmRequest",
-    "AvatarUploadUrlRequest",
-    "ChangePasswordRequest",
-    "ConfirmRequest",
-    "DeleteAccountRequest",
-    "ForgotPasswordRequest",
-    "LoginRequest",
-    "LogoutRequest",
-    "RegisterRequest",
-    "ResendOtpRequest",
-    "ResetPasswordRequest",
-    "UpdateBillingInfoRequest",
-    "UpdatePreferencesRequest",
-    "UpdateProfileRequest",
-]
+No re-exports — import classes directly from their owning submodule
+(e.g. `from app.schemas.requests.profile import UpdateProfileRequest`).
+"""

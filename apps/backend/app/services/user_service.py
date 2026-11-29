@@ -8,11 +8,12 @@ from typing import Any
 import redis.asyncio as aioredis
 
 from app.core.exceptions import (
-    BadRequestException,
-    ConflictException,
-    ForbiddenException,
-    NotFoundException,
+    AccountHasActiveRoomsException,
+    AvatarKeyNotOwnedException,
+    AvatarObjectMissingException,
     ServiceUnavailableException,
+    UserNotFoundException,
+    UserProfileNotFoundException,
 )
 from app.integrations.cognito import get_cognito_client
 from app.integrations.s3 import get_s3_client
@@ -21,15 +22,15 @@ from app.repositories.plan_repository import PlanRepository
 from app.repositories.room_repository import RoomRepository
 from app.repositories.user_repository import UserRepository, hash_email
 from app.schemas.entitlements import PlanEntitlements
-from app.schemas.requests.user import (
+from app.schemas.requests.avatar import (
     MAX_AVATAR_SIZE_BYTES,
     AvatarConfirmRequest,
     AvatarUploadUrlRequest,
-    ChangePasswordRequest,
-    UpdateBillingInfoRequest,
-    UpdatePreferencesRequest,
-    UpdateProfileRequest,
 )
+from app.schemas.requests.billing_info import UpdateBillingInfoRequest
+from app.schemas.requests.preferences import UpdatePreferencesRequest
+from app.schemas.requests.profile import UpdateProfileRequest
+from app.schemas.requests.security import ChangePasswordRequest
 from app.schemas.responses.plan import SubscriptionSummaryResponse
 from app.schemas.responses.user import (
     AvatarConfirmResponse,
@@ -82,7 +83,7 @@ class UserService:
         """Map eager-loaded User, UserProfile, Wallet, and Subscription into UserMeResponse."""
         profile = user.profile
         if profile is None:
-            raise NotFoundException("User profile not found")
+            raise UserProfileNotFoundException()
 
         wallet_summary = (
             WalletSummaryResponse(
@@ -130,7 +131,7 @@ class UserService:
             include_subscription=True,
         )
         if not user:
-            raise NotFoundException("User not found")
+            raise UserNotFoundException()
 
         # Derive subscription and entitlements from the same DB snapshot to prevent split-brain
         # between DB subscription status and potentially stale Redis entitlement cache.
@@ -186,7 +187,7 @@ class UserService:
         if updates:
             updated = await self.user_repo.update_profile(user_id, **updates)
             if not updated:
-                raise NotFoundException("User profile not found")
+                raise UserProfileNotFoundException()
             await self.user_repo.session.commit()
 
         return await self.get_me(user_id)
@@ -201,7 +202,7 @@ class UserService:
             user_id, include_profile=True, include_wallet=True
         )
         if not user or not user.profile:
-            raise NotFoundException("User profile not found")
+            raise UserProfileNotFoundException()
 
         updates: dict[str, Any] = {}
         if (
@@ -237,7 +238,7 @@ class UserService:
             company_address=payload.company_address,
         )
         if not updated:
-            raise NotFoundException("User profile not found")
+            raise UserProfileNotFoundException()
         await self.user_repo.session.commit()
         return await self.get_me(user_id)
 
@@ -272,17 +273,17 @@ class UserService:
             or "\\" in s3_key
             or len(s3_key) <= len(expected_prefix)
         ):
-            raise ForbiddenException("Avatar key does not belong to the authenticated user")
+            raise AvatarKeyNotOwnedException()
 
         s3_client = get_s3_client()
         exists = await s3_client.object_exists(s3_key)
         if not exists:
-            raise BadRequestException("Uploaded avatar object was not found in storage")
+            raise AvatarObjectMissingException()
 
         cdn_url = s3_client.build_cdn_url(s3_key)
         updated = await self.user_repo.update_profile(user_id, avatar_url=cdn_url)
         if not updated:
-            raise NotFoundException("User profile not found")
+            raise UserProfileNotFoundException()
         await self.user_repo.session.commit()
 
         return AvatarConfirmResponse(avatar_url=cdn_url, s3_key=s3_key)
@@ -324,13 +325,10 @@ class UserService:
             for_update=True,
         )
         if not user:
-            raise NotFoundException("User not found")
+            raise UserNotFoundException()
 
         if await self.room_repo.has_active_rooms(user_id):
-            raise ConflictException(
-                "Cannot delete account while you have active translation rooms. "
-                "Please end all active rooms first."
-            )
+            raise AccountHasActiveRoomsException()
 
         email_hash = hash_email(user.email)
         now = datetime.now(UTC)

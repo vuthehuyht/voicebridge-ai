@@ -30,15 +30,29 @@ from sqlalchemy.exc import IntegrityError
 
 from app.core.config import get_settings
 from app.core.exceptions import (
-    BadRequestException,
-    ConflictException,
-    ForbiddenException,
-    GoneException,
-    NotFoundException,
-    PaymentRequiredException,
+    InsufficientCreditsToOpenRoomException,
+    InsufficientCreditsToResumeException,
+    InvalidPasscodeException,
+    InvalidRoomStateTransitionException,
+    ListenerLanguageNotEnabledException,
+    ListenerNotAuthorizedForRoomException,
+    OneOnOneModeLanguageLimitException,
+    PasscodeRateLimitedException,
+    PasscodeRequiredException,
+    RoomAccessForbiddenException,
+    RoomAlreadyEndedActionException,
+    RoomAuthenticationRequiredException,
+    RoomCapacityExceededException,
+    RoomConfigLockedException,
+    RoomCreationConflictException,
+    RoomDurationLimitReachedException,
+    RoomEndedException,
+    RoomNotFoundException,
+    RoomNotOwnedByHostException,
     ServiceUnavailableException,
-    TooManyRequestsException,
-    UnauthorizedException,
+    TargetLanguageIncludesSourceException,
+    UnsupportedQrFormatException,
+    WalletBalanceExhaustedException,
 )
 from app.core.security import (
     EPHEMERAL_LISTENER_EXPIRE_HOURS,
@@ -304,7 +318,7 @@ class RoomService:
         wallet = await self.wallet_repo.get_by_host_id(host.id)
         available_credits = wallet.total_credits if wallet is not None else Decimal("0.00")
         if available_credits < required_credits:
-            raise PaymentRequiredException(
+            raise InsufficientCreditsToOpenRoomException(
                 message=(
                     f"Insufficient credits to open room. Need at least {required_credits:.2f} Cr "
                     f"(10 min estimate), available {available_credits:.2f} Cr."
@@ -359,7 +373,7 @@ class RoomService:
                     continue
 
             if room is None:
-                raise ConflictException("Could not allocate a unique room code. Please retry.")
+                raise RoomCreationConflictException()
         finally:
             if lock_acquired:
                 await self._release_create_lock(host.id)
@@ -422,12 +436,12 @@ class RoomService:
         room = await self._require_room(room_id)
         if host_id is not None:
             if room.host_id != host_id:
-                raise ForbiddenException("You do not have access to this room")
+                raise RoomAccessForbiddenException()
         elif listener_room_id is not None:
             if listener_room_id != room.id:
-                raise ForbiddenException("Ephemeral token is not authorized for this room")
+                raise ListenerNotAuthorizedForRoomException()
         else:
-            raise UnauthorizedException("Authentication required to inspect room details")
+            raise RoomAuthenticationRequiredException()
 
         resolved = await self.entitlement_guard.get_entitlements(room.host_id)
         active_count = (
@@ -455,7 +469,7 @@ class RoomService:
         join_url = self._build_join_url(room_code)
         normalized_fmt = fmt.strip().lower()
         if normalized_fmt not in ("svg", "png"):
-            raise BadRequestException("Unsupported QR format; use 'svg' or 'png'")
+            raise UnsupportedQrFormatException()
 
         def _render() -> tuple[bytes, str]:
             qr = segno.make(join_url, error="m")
@@ -476,12 +490,9 @@ class RoomService:
         room_code = normalize_room_code(raw_code)
         room = await self.room_repo.get_by_room_code(room_code)
         if room is None:
-            raise NotFoundException(f"Room '{room_code}' not found")
+            raise RoomNotFoundException(f"Room '{room_code}' not found")
         if room.status in ENDED_STATUSES:
-            raise GoneException(
-                "This translation room has already ended",
-                error_code="ROOM_ENDED",
-            )
+            raise RoomEndedException()
 
         resolved = await self.entitlement_guard.get_entitlements(room.host_id)
         active_count = await self._prune_and_count_listeners(room.id)
@@ -501,29 +512,20 @@ class RoomService:
         room_code = normalize_room_code(payload.room_code)
         room = await self.room_repo.get_by_room_code(room_code)
         if room is None:
-            raise NotFoundException(f"Room '{room_code}' not found")
+            raise RoomNotFoundException(f"Room '{room_code}' not found")
         if room.status in ENDED_STATUSES:
-            raise GoneException(
-                "This translation room has already ended",
-                error_code="ROOM_ENDED",
-            )
+            raise RoomEndedException()
 
         if room.listener_passcode:
             await self._check_passcode_rate_limit(room_code, client_ip)
             if not payload.passcode:
-                raise UnauthorizedException(
-                    "Room passcode is required",
-                    details={"reason": "PASSCODE_REQUIRED"},
-                )
+                raise PasscodeRequiredException()
             valid = await asyncio.to_thread(
                 verify_password, payload.passcode, room.listener_passcode
             )
             if not valid:
                 await self._record_passcode_failure(room_code, client_ip)
-                raise UnauthorizedException(
-                    "Invalid room passcode",
-                    details={"reason": "INVALID_PASSCODE"},
-                )
+                raise InvalidPasscodeException()
             await self._clear_passcode_failures(room_code, client_ip)
 
         target_langs = list(room.target_languages or [])
@@ -540,10 +542,7 @@ class RoomService:
             preferred_lang=preferred_lang,
         )
         if new_active_count < 0:
-            raise TooManyRequestsException(
-                message="Room has reached its maximum listener capacity",
-                details={"maxListeners": room.max_listeners},
-            )
+            raise RoomCapacityExceededException(max_listeners=room.max_listeners)
 
         ephemeral_token = create_ephemeral_listener_token(
             listener_id=listener_id,
@@ -584,14 +583,11 @@ class RoomService:
         """Refresh listener presence TTL (45s), enforce maxListeners & allowTts atomically."""
         room = await self._require_room(room_id)
         if room.status in ENDED_STATUSES:
-            raise GoneException(
-                "This translation room has already ended",
-                error_code="ROOM_ENDED",
-            )
+            raise RoomEndedException()
 
         target_langs = list(room.target_languages or [])
         if payload.preferred_lang is not None and payload.preferred_lang not in target_langs:
-            raise BadRequestException(
+            raise ListenerLanguageNotEnabledException(
                 f"Language '{payload.preferred_lang}' is not enabled in this room"
             )
 
@@ -624,10 +620,7 @@ class RoomService:
             tts_enabled=next_tts,
         )
         if active_count < 0:
-            raise TooManyRequestsException(
-                message="Room has reached its maximum listener capacity",
-                details={"maxListeners": room.max_listeners},
-            )
+            raise RoomCapacityExceededException(max_listeners=room.max_listeners)
 
         return HeartbeatResponse(
             room_id=room.id,
@@ -647,7 +640,7 @@ class RoomService:
         changing them mid-session (ACTIVE/PAUSED) or after it ended would desync workers.
         """
         if room.status != "IDLE":
-            raise ConflictException("Room configuration is locked once the session has started")
+            raise RoomConfigLockedException()
 
     async def update_languages(
         self,
@@ -659,9 +652,9 @@ class RoomService:
         room = await self._require_owned_room(host.id, room_id)
         self._ensure_config_editable(room)
         if room.source_language in payload.target_langs:
-            raise BadRequestException("Target languages must not include the source language")
+            raise TargetLanguageIncludesSourceException()
         if room.mode == "1_ON_1" and len(payload.target_langs) > 1:
-            raise BadRequestException("1_ON_1 mode supports exactly 1 target language")
+            raise OneOnOneModeLanguageLimitException()
 
         resolved = await self.entitlement_guard.require_limit(
             host.id, "maxTargetLangs", len(payload.target_langs)
@@ -741,11 +734,11 @@ class RoomService:
         action = payload.action
 
         if room.status in ENDED_STATUSES:
-            raise BadRequestException("Room has already ended")
+            raise RoomAlreadyEndedActionException()
 
         if action == "START":
             if room.status != "IDLE":
-                raise BadRequestException(
+                raise InvalidRoomStateTransitionException(
                     f"Cannot START room from status '{room.status}'; expected 'IDLE'"
                 )
             await self._ensure_positive_balance(host.id)
@@ -762,7 +755,7 @@ class RoomService:
 
         elif action == "PAUSE":
             if room.status != "ACTIVE":
-                raise BadRequestException(
+                raise InvalidRoomStateTransitionException(
                     f"Cannot PAUSE room from status '{room.status}'; expected 'ACTIVE'"
                 )
             elapsed = await self._consume_active_segment_seconds(
@@ -787,14 +780,14 @@ class RoomService:
 
         elif action == "RESUME":
             if room.status != "PAUSED":
-                raise BadRequestException(
+                raise InvalidRoomStateTransitionException(
                     f"Cannot RESUME room from status '{room.status}'; expected 'PAUSED'"
                 )
             if (
                 max_duration_minutes is not None
                 and int(room.total_duration_sec) >= max_duration_minutes * 60
             ):
-                raise BadRequestException(
+                raise RoomDurationLimitReachedException(
                     f"Room reached the {max_duration_minutes}-minute limit for your plan"
                 )
             # TASK-ROOM-10: Require at least 5 minutes of estimated credits to resume
@@ -856,22 +849,20 @@ class RoomService:
     async def _require_room(self, room_id: str) -> Room:
         room = await self.room_repo.get_by_id(room_id)
         if room is None:
-            raise NotFoundException(f"Room '{room_id}' not found")
+            raise RoomNotFoundException(f"Room '{room_id}' not found")
         return room
 
     async def _require_owned_room(self, host_id: str, room_id: str) -> Room:
         room = await self._require_room(room_id)
         if room.host_id != host_id:
-            raise ForbiddenException("Only the room host can perform this operation")
+            raise RoomNotOwnedByHostException()
         return room
 
     async def _ensure_positive_balance(self, host_id: str) -> None:
         wallet = await self.wallet_repo.get_by_host_id(host_id)
         available = wallet.total_credits if wallet is not None else Decimal("0.00")
         if available <= Decimal("0.00"):
-            raise PaymentRequiredException(
-                "Wallet balance is exhausted. Please top up credits before starting."
-            )
+            raise WalletBalanceExhaustedException()
 
     async def _ensure_minimum_balance(
         self,
@@ -883,7 +874,7 @@ class RoomService:
         wallet = await self.wallet_repo.get_by_host_id(host_id)
         available = wallet.total_credits if wallet is not None else Decimal("0.00")
         if available < required_credits:
-            raise PaymentRequiredException(
+            raise InsufficientCreditsToResumeException(
                 message=(
                     f"Insufficient credits to resume room. Need at least {required_credits:.2f} Cr "
                     f"({minutes_label} min estimate), available {available:.2f} Cr."
@@ -905,7 +896,7 @@ class RoomService:
                 nx=True,
             )
             if not acquired:
-                raise ConflictException(
+                raise RoomCreationConflictException(
                     "Another room creation is already in progress. Please retry."
                 )
             return True
@@ -930,7 +921,7 @@ class RoomService:
             if raw is not None and int(raw) >= PASSCODE_MAX_FAILURES:
                 ttl = await self.redis.ttl(key)
                 retry_after = ttl if ttl > 0 else PASSCODE_LOCKOUT_SECONDS
-                raise TooManyRequestsException(
+                raise PasscodeRateLimitedException(
                     f"Too many invalid passcode attempts. Retry after {retry_after} seconds.",
                     details={"retryAfter": retry_after},
                 )

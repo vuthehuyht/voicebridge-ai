@@ -18,7 +18,25 @@ import redis.asyncio as aioredis
 from sqlalchemy.exc import IntegrityError
 
 from app.core.config import get_settings
-from app.core.exceptions import BadRequestException, ForbiddenException, NotFoundException
+from app.core.exceptions import (
+    AlreadySubscribedToPlanException,
+    AutoTopupPackCodeRequiredException,
+    AutoTopupPaymentMethodRequiredException,
+    AutoTopupThresholdRequiredException,
+    CreditPackNotFoundException,
+    FreePlanCheckoutNotAllowedException,
+    InvalidRedirectUrlException,
+    InvalidWebhookPayloadException,
+    MalformedWebhookEventException,
+    PaymentMethodNotFoundException,
+    PaymentMethodNotOwnedException,
+    PlanNotFoundException,
+    RedirectUrlOriginNotAllowedException,
+    StripeCustomerProfileMissingException,
+    UserProfileNotFoundException,
+    WalletNotFoundException,
+    WebhookSigningSecretNotConfiguredException,
+)
 from app.integrations.stripe import (
     MockStripeClient,
     StripeClientProtocol,
@@ -66,7 +84,7 @@ def _validate_redirect_url(raw_url: str | None, default_url: str) -> str:
         return default_url
     parsed = urlparse(raw_url.strip())
     if parsed.scheme not in ("http", "https") or not parsed.netloc:
-        raise BadRequestException("Invalid redirect URL")
+        raise InvalidRedirectUrlException()
 
     settings = get_settings()
     allowed_origins: set[tuple[str, str]] = set()
@@ -76,7 +94,7 @@ def _validate_redirect_url(raw_url: str | None, default_url: str) -> str:
             allowed_origins.add((origin_parsed.scheme.lower(), origin_parsed.netloc.lower()))
 
     if (parsed.scheme.lower(), parsed.netloc.lower()) not in allowed_origins:
-        raise BadRequestException("Redirect URL origin is not allowed")
+        raise RedirectUrlOriginNotAllowedException()
     return raw_url.strip()
 
 
@@ -140,7 +158,7 @@ class PaymentService:
         """Return a valid Stripe Customer ID, (re)creating and persisting one when needed."""
         user = await self.user_repo.get_by_id(host_id, include_profile=True, include_wallet=True)
         if user is None or user.profile is None:
-            raise NotFoundException("User profile not found")
+            raise UserProfileNotFoundException()
         stored_id = user.profile.stripe_customer_id
         if stored_id:
             # A stored ID can be stale: created by the offline mock, in another Stripe
@@ -170,11 +188,11 @@ class PaymentService:
     ) -> CheckoutSessionResponse:
         """Create a Stripe Checkout Session (mode=subscription) for PRO/BUSINESS/ENTERPRISE."""
         if req.plan_code == "FREE":
-            raise BadRequestException("Cannot create a paid checkout session for the FREE plan")
+            raise FreePlanCheckoutNotAllowedException()
 
         plan = await self.plan_repo.get_plan_by_code(req.plan_code)
         if plan is None or not plan.is_active:
-            raise NotFoundException(f"Plan '{req.plan_code}' not found")
+            raise PlanNotFoundException(f"Plan '{req.plan_code}' not found")
 
         current_sub = await self.plan_repo.get_subscription_by_host_id(user.id, include_plan=True)
         if (
@@ -184,7 +202,9 @@ class PaymentService:
             and current_sub.plan.code == plan.code
             and not current_sub.cancel_at_period_end
         ):
-            raise BadRequestException(f"You are already subscribed to the {plan.code} plan")
+            raise AlreadySubscribedToPlanException(
+                f"You are already subscribed to the {plan.code} plan"
+            )
 
         customer_id = await self._ensure_stripe_customer(user.id)
         settings = get_settings()
@@ -256,7 +276,7 @@ class PaymentService:
         """Create a Stripe Checkout Session (mode=payment) for PACK_S/M/L with tier bonus."""
         pack = await self.plan_repo.get_credit_pack_by_code(req.pack_code)
         if pack is None or not pack.is_active:
-            raise NotFoundException(f"Credit pack '{req.pack_code}' not found")
+            raise CreditPackNotFoundException(f"Credit pack '{req.pack_code}' not found")
 
         subscription = await self.plan_repo.get_subscription_by_host_id(
             user.id, include_plan=True
@@ -357,17 +377,17 @@ class PaymentService:
                 tolerance_seconds=settings.stripe.webhook_tolerance_seconds,
             )
         elif not settings.app.is_local:
-            raise BadRequestException("Stripe webhook signing secret is not configured")
+            raise WebhookSigningSecretNotConfiguredException()
 
         try:
             event: dict[str, Any] = json.loads(raw_body.decode("utf-8"))
         except (UnicodeDecodeError, ValueError) as exc:
-            raise BadRequestException("Invalid Stripe webhook JSON payload") from exc
+            raise InvalidWebhookPayloadException() from exc
 
         event_type = str(event.get("type") or "")
         data_obj = (event.get("data") or {}).get("object") or {}
         if not event_type or not isinstance(data_obj, dict):
-            raise BadRequestException("Malformed Stripe webhook event structure")
+            raise MalformedWebhookEventException()
 
         processed = False
         if event_type in ("checkout.session.completed", "checkout.session.async_payment_succeeded"):
@@ -734,7 +754,7 @@ class PaymentService:
 
         wallet = await self.wallet_repo.get_by_host_id(host_id, for_update=True)
         if wallet is None:
-            raise NotFoundException("Host wallet not found")
+            raise WalletNotFoundException()
 
         # Record expiration of leftover plan_credits before granting the new cycle allocation
         # so SUM(credits_delta) on credit_ledger always reconciles with balance_after.
@@ -837,9 +857,7 @@ class PaymentService:
             else None
         )
         if not customer_id:
-            raise BadRequestException(
-                "No Stripe customer profile found. Create a SetupIntent first."
-            )
+            raise StripeCustomerProfileMissingException()
 
         pm = await self.stripe_client.retrieve_payment_method(payment_method_id)
         if pm.customer_id is None and isinstance(self.stripe_client, MockStripeClient):
@@ -853,11 +871,11 @@ class PaymentService:
                 exp_year=pm.exp_year,
             )
         elif pm.customer_id != customer_id:
-            raise ForbiddenException("Payment method does not belong to your account")
+            raise PaymentMethodNotOwnedException()
 
         wallet = await self.wallet_repo.get_by_host_id(user.id, for_update=True)
         if wallet is None:
-            raise NotFoundException("Host wallet not found")
+            raise WalletNotFoundException()
 
         wallet.default_payment_method_id = pm.id
         await self.wallet_repo.session.flush()
@@ -879,7 +897,7 @@ class PaymentService:
             user.id, include_profile=True, include_wallet=True
         )
         if full_user is None or full_user.wallet is None:
-            raise NotFoundException("Host wallet not found")
+            raise WalletNotFoundException()
 
         default_pm = full_user.wallet.default_payment_method_id
         customer_id = full_user.profile.stripe_customer_id if full_user.profile else None
@@ -912,11 +930,11 @@ class PaymentService:
             else None
         )
         if not customer_id:
-            raise NotFoundException("Payment method not found")
+            raise PaymentMethodNotFoundException()
 
         pm = await self.stripe_client.retrieve_payment_method(payment_method_id)
         if pm.customer_id != customer_id:
-            raise ForbiddenException("Payment method does not belong to your account")
+            raise PaymentMethodNotOwnedException()
 
         await self.stripe_client.detach_payment_method(payment_method_id)
 
@@ -947,34 +965,32 @@ class PaymentService:
                 else None
             )
             if not customer_id:
-                raise BadRequestException(
+                raise StripeCustomerProfileMissingException(
                     "No Stripe customer profile found. Please save a card first."
                 )
             pm = await self.stripe_client.retrieve_payment_method(req.payment_method_id)
             if pm.customer_id != customer_id:
-                raise ForbiddenException("Payment method does not belong to your account")
+                raise PaymentMethodNotOwnedException()
             verified_pm_id = pm.id
 
         wallet = await self.wallet_repo.get_by_host_id(user.id, for_update=True)
         if wallet is None:
-            raise NotFoundException("Host wallet not found")
+            raise WalletNotFoundException()
 
         if verified_pm_id is not None:
             wallet.default_payment_method_id = verified_pm_id
 
         if req.enabled:
             if not wallet.default_payment_method_id:
-                raise BadRequestException(
-                    "Please save a payment card before enabling Auto Top-up."
-                )
+                raise AutoTopupPaymentMethodRequiredException()
             if req.threshold_credits is None:
-                raise BadRequestException("thresholdCredits is required when enabling Auto Top-up")
+                raise AutoTopupThresholdRequiredException()
             if not req.pack_code:
-                raise BadRequestException("packCode is required when enabling Auto Top-up")
+                raise AutoTopupPackCodeRequiredException()
 
             pack = await self.plan_repo.get_credit_pack_by_code(req.pack_code)
             if pack is None or not pack.is_active:
-                raise NotFoundException(f"Credit pack '{req.pack_code}' not found")
+                raise CreditPackNotFoundException(f"Credit pack '{req.pack_code}' not found")
 
             wallet.auto_topup_enabled = True
             wallet.auto_topup_threshold_credits = req.threshold_credits.quantize(
@@ -991,7 +1007,7 @@ class PaymentService:
             if req.pack_code is not None:
                 pack = await self.plan_repo.get_credit_pack_by_code(req.pack_code)
                 if pack is None or not pack.is_active:
-                    raise NotFoundException(f"Credit pack '{req.pack_code}' not found")
+                    raise CreditPackNotFoundException(f"Credit pack '{req.pack_code}' not found")
                 wallet.auto_topup_pack_id = pack.id
                 wallet.auto_topup_pack = pack
 

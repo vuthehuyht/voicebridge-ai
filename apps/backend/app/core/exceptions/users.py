@@ -1,0 +1,76 @@
+"""Domain-specific exceptions for the authenticated user's profile, avatar, and account."""
+
+from app.core.exceptions.base import (
+    BadRequestException,
+    ConflictException,
+    ForbiddenException,
+    NotFoundException,
+)
+
+
+class UserProfileNotFoundException(NotFoundException):
+    """The user has no profile row (HTTP 404)."""
+
+    def __init__(self, message: str = "User profile not found") -> None:
+        super().__init__(message=message)
+
+
+class UserNotFoundException(NotFoundException):
+    """No user exists for the given id (HTTP 404)."""
+
+    def __init__(self, message: str = "User not found") -> None:
+        super().__init__(message=message)
+
+
+class AvatarKeyNotOwnedException(ForbiddenException):
+    """The confirmed S3 avatar key does not belong to the authenticated user (HTTP 403)."""
+
+    def __init__(
+        self, message: str = "Avatar key does not belong to the authenticated user"
+    ) -> None:
+        super().__init__(message=message)
+
+
+class AvatarObjectMissingException(BadRequestException):
+    """The client confirmed an avatar upload that is not actually present in S3 (HTTP 400)."""
+
+    def __init__(
+        self, message: str = "Uploaded avatar object was not found in storage"
+    ) -> None:
+        super().__init__(message=message)
+
+
+class AccountHasActiveRoomsException(ConflictException):
+    """The account cannot be deleted while it still owns active rooms (HTTP 409)."""
+
+    def __init__(
+        self,
+        message: str = (
+            "Cannot delete account while you have active translation rooms. "
+            "Please end all active rooms first."
+        ),
+    ) -> None:
+        super().__init__(message=message)
+
+
+class MockStorageOnlyEndpointException(NotFoundException):
+    """The mock-upload endpoint was called outside local mock storage mode (HTTP 404)."""
+
+    def __init__(
+        self, message: str = "Endpoint is only available in local mock storage mode"
+    ) -> None:
+        super().__init__(message=message)
+
+
+class InvalidMockUploadKeyException(ForbiddenException):
+    """The local mock-storage upload key does not match the expected signed value (HTTP 403)."""
+
+    def __init__(self, message: str = "Invalid mock upload key") -> None:
+        super().__init__(message=message)
+
+
+class AvatarFileSizeInvalidException(BadRequestException):
+    """The uploaded avatar file is empty or exceeds the 2 MB limit (HTTP 400)."""
+
+    def __init__(self, message: str = "Avatar file must be between 1 byte and 2 MB") -> None:
+        super().__init__(message=message)

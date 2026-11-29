@@ -105,33 +105,6 @@ class ForbiddenException(AppException):
         )
 
 
-class UpgradeRequiredException(ForbiddenException):
-    """Operation requires a higher subscription plan tier (HTTP 403 UPGRADE_REQUIRED)."""
-
-    def __init__(
-        self,
-        message: str = "Upgrade required to access this feature",
-        *,
-        feature: str,
-        required_plan: str,
-        current_plan: str | None = None,
-        details: dict[str, Any] | None = None,
-    ) -> None:
-        merged_details: dict[str, Any] = {
-            "feature": feature,
-            "requiredPlan": required_plan,
-        }
-        if current_plan is not None:
-            merged_details["currentPlan"] = current_plan
-        if details:
-            merged_details.update(details)
-        super().__init__(
-            message=message,
-            details=merged_details,
-            error_code="UPGRADE_REQUIRED",
-        )
-
-
 class BadRequestException(AppException):
     """Malformed or invalid client request (HTTP 400)."""
 
@@ -159,20 +132,6 @@ class ValidationException(AppException):
             message=message,
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             error_code=error_code,
-            details=details,
-        )
-
-
-class PaymentRequiredException(AppException):
-    """Insufficient wallet balance to proceed (HTTP 402)."""
-
-    def __init__(
-        self, message: str = "Insufficient wallet balance", details: dict[str, Any] | None = None
-    ) -> None:
-        super().__init__(
-            message=message,
-            status_code=status.HTTP_402_PAYMENT_REQUIRED,
-            error_code="INSUFFICIENT_FUNDS",
             details=details,
         )
 

@@ -2,7 +2,11 @@
 
 from decimal import ROUND_HALF_UP, Decimal
 
-from app.core.exceptions import BadRequestException, NotFoundException
+from app.core.exceptions import (
+    DefaultPlanNotConfiguredException,
+    FreePlanCancellationNotAllowedException,
+    SubscriptionAlreadyCancelledException,
+)
 from app.integrations.stripe import StripeClientProtocol, get_stripe_client
 from app.models.plan import Plan, Subscription
 from app.repositories.plan_repository import PlanRepository
@@ -61,7 +65,7 @@ class PlanService:
 
         free_plan = await self.plan_repo.get_plan_by_code("FREE")
         if free_plan is None:
-            raise NotFoundException("Default FREE plan is not configured")
+            raise DefaultPlanNotConfiguredException()
         # Return None for subscription when falling back from CANCELLED so FREE payload stays clean.
         return None, free_plan
 
@@ -136,13 +140,13 @@ class PlanService:
         # Read without FOR UPDATE before calling Stripe so DB row locks are never held across HTTP.
         snapshot = await self.plan_repo.get_subscription_by_host_id(host_id, include_plan=True)
         if snapshot is None or snapshot.plan is None or snapshot.plan.code == "FREE":
-            raise BadRequestException("Cannot cancel the FREE plan")
+            raise FreePlanCancellationNotAllowedException()
         if snapshot.status not in ("ACTIVE", "PAST_DUE"):
-            raise BadRequestException("Subscription is already cancelled")
+            raise SubscriptionAlreadyCancelledException()
 
         free_plan = await self.plan_repo.get_plan_by_code("FREE")
         if free_plan is None:
-            raise NotFoundException("Default FREE plan is not configured")
+            raise DefaultPlanNotConfiguredException()
 
         if (
             (not snapshot.cancel_at_period_end or snapshot.scheduled_plan_id != free_plan.id)
@@ -160,9 +164,9 @@ class PlanService:
             host_id, include_plan=True, for_update=True
         )
         if subscription is None or subscription.plan is None or subscription.plan.code == "FREE":
-            raise BadRequestException("Cannot cancel the FREE plan")
+            raise FreePlanCancellationNotAllowedException()
         if subscription.status not in ("ACTIVE", "PAST_DUE"):
-            raise BadRequestException("Subscription is already cancelled")
+            raise SubscriptionAlreadyCancelledException()
 
         if not subscription.cancel_at_period_end or subscription.scheduled_plan_id != free_plan.id:
             subscription.cancel_at_period_end = True

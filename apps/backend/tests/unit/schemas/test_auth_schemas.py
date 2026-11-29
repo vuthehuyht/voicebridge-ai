@@ -3,8 +3,8 @@
 import pytest
 from pydantic import ValidationError
 
-from app.schemas.requests import ConfirmRequest, LoginRequest, RegisterRequest
-from app.schemas.responses import (
+from app.schemas.requests.auth import ConfirmRequest, LoginRequest, RegisterRequest
+from app.schemas.responses.auth import (
     LoginResponse,
     RegisterResponse,
     TokenResponse,
@@ -164,7 +164,7 @@ def test_register_response_serialization_and_aliases() -> None:
 
 
 def test_forgot_password_request_normalizes_and_validates_email() -> None:
-    from app.schemas.requests import ForgotPasswordRequest
+    from app.schemas.requests.auth import ForgotPasswordRequest
 
     req = ForgotPasswordRequest(email="  Host.User+1@Example.COM  ")
     assert req.email == "host.user+1@example.com"
@@ -175,14 +175,14 @@ def test_forgot_password_request_normalizes_and_validates_email() -> None:
     ["", "   ", "not-an-email", "missing@domain", "@example.com"],
 )
 def test_forgot_password_request_rejects_invalid_emails(bad_email: str) -> None:
-    from app.schemas.requests import ForgotPasswordRequest
+    from app.schemas.requests.auth import ForgotPasswordRequest
 
     with pytest.raises(ValidationError):
         ForgotPasswordRequest(email=bad_email)
 
 
 def test_forgot_password_response_defaults() -> None:
-    from app.schemas.responses import ForgotPasswordResponse
+    from app.schemas.responses.auth import ForgotPasswordResponse
 
     res = ForgotPasswordResponse(email="host@example.com")
     assert res.status == "OTP_SENT"
