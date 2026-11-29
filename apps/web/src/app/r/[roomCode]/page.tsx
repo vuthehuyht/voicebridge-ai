@@ -86,8 +86,11 @@ export default function GuestRoomJoinPage() {
   // effect that does not re-run on every ttsEnabled/preferredLang change) always reads current values.
   const ttsEnabledRef = useRef(ttsEnabled);
   ttsEnabledRef.current = ttsEnabled;
-  const preferredLangRef = useRef(preferredLang);
-  preferredLangRef.current = preferredLang;
+  // Same fallback as activeLang/initialLang below: preferredLang starts empty until the user
+  // explicitly switches language, so fall back to the room's default for this listener.
+  const activePreferredLang = preferredLang || joinedSession?.preferredLang || "";
+  const preferredLangRef = useRef(activePreferredLang);
+  preferredLangRef.current = activePreferredLang;
   const isMountedRef = useRef(true);
 
   useEffect(() => {

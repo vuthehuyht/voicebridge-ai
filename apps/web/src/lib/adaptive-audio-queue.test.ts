@@ -154,4 +154,18 @@ describe("AdaptiveAudioQueue", () => {
     audio.emit("error");
     expect(audio.src).toBe("https://cdn.example.com/b.mp3");
   });
+
+  it("ignores a redelivered segmentId instead of playing its audio twice", () => {
+    const audio = makeFakeAudio();
+    const queue = new AdaptiveAudioQueue(() => audio);
+
+    queue.enqueue("https://cdn.example.com/a.mp3");
+    queue.enqueue("https://cdn.example.com/a.mp3"); // redelivered (hub/reconnect replay)
+    queue.enqueue("https://cdn.example.com/b.mp3");
+
+    audio.emit("ended");
+    // Only "b" should follow "a" - the duplicate "seg-a" must not have been queued.
+    expect(audio.src).toBe("https://cdn.example.com/b.mp3");
+    expect(audio.play).toHaveBeenCalledTimes(2);
+  });
 });

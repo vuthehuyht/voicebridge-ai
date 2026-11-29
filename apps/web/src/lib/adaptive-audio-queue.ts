@@ -21,6 +21,9 @@ export function resolveTtsSegmentAudioUrl(
 
 const SPEED_UP_PLAYBACK_RATE = 1.2;
 const NORMAL_PLAYBACK_RATE = 1.0;
+// Bounds memory for long-running rooms while still catching realistic redeliveries
+// (hub replay, reconnect), which happen close together, not thousands of segments apart.
+const MAX_REMEMBERED_URLS = 50;
 
 /** Sequential TTS audio playback queue that speeds up when a backlog builds (FR-405). */
 export class AdaptiveAudioQueue {
@@ -28,6 +31,10 @@ export class AdaptiveAudioQueue {
   private audio: HTMLAudioElement | null = null;
   private queue: string[] = [];
   private playing = false;
+  // Dedupe by URL (unique per room/segment/lang) rather than a caller-supplied id, so the
+  // same underlying segment redelivered for a DIFFERENT language is never wrongly skipped.
+  private readonly seenUrls: string[] = [];
+  private readonly seenUrlSet = new Set<string>();
   private readonly onEnded = (): void => {
     this.playing = false;
     this.playNext();
@@ -75,6 +82,18 @@ export class AdaptiveAudioQueue {
   }
 
   enqueue(url: string): void {
+    if (this.seenUrlSet.has(url)) {
+      return;
+    }
+    this.seenUrlSet.add(url);
+    this.seenUrls.push(url);
+    if (this.seenUrls.length > MAX_REMEMBERED_URLS) {
+      const oldest = this.seenUrls.shift();
+      if (oldest !== undefined) {
+        this.seenUrlSet.delete(oldest);
+      }
+    }
+
     this.queue.push(url);
     this.updatePlaybackRate();
     if (!this.playing) {
