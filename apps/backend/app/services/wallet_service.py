@@ -18,7 +18,7 @@ from typing import Any
 from uuid import UUID
 
 import redis.asyncio as aioredis
-from redis.exceptions import RedisError
+from redis.exceptions import RedisError, ResponseError, WatchError
 from sqlalchemy.exc import IntegrityError
 
 from app.core.exceptions import (
@@ -37,7 +37,7 @@ from app.models.plan import CreditLedger
 from app.models.wallet import PaymentTransaction, PromoRedemption, Wallet
 from app.repositories.plan_repository import PlanRepository
 from app.repositories.user_repository import UserRepository
-from app.repositories.wallet_repository import ZERO_CREDITS, WalletRepository
+from app.repositories.wallet_repository import ZERO_CREDITS, CreditBucket, WalletRepository
 from app.schemas.responses.wallet import (
     PromoRedeemResponse,
     SessionBreakdownResponse,
@@ -58,9 +58,32 @@ CREDITS_PER_USD = Decimal("100")
 TWO_DP = Decimal("0.01")
 
 
+_LUA_CREDIT_DELTA_IF_EXISTS = """
+if redis.call('EXISTS', KEYS[1]) == 0 then
+  return 0
+end
+local field = ARGV[1]
+local delta = tonumber(ARGV[2]) or 0
+local curr = tonumber(redis.call('HGET', KEYS[1], field) or '0')
+local total = tonumber(redis.call('HGET', KEYS[1], 'total') or '0')
+local next_val = math.max(0, curr + delta)
+local next_total = math.max(0, total + delta)
+redis.call('HSET', KEYS[1],
+  field, string.format('%.2f', next_val),
+  'total', string.format('%.2f', next_total)
+)
+return 1
+"""
+
+
 def wallet_redis_key(host_id: str) -> str:
     """Return Redis Hash key storing live per-second 3-bucket credit balances."""
     return f"wallet:{host_id}:credits"
+
+
+def wallet_active_rooms_key(host_id: str) -> str:
+    """Return Redis Set key tracking active room IDs sharing the host's live wallet."""
+    return f"wallet:{host_id}:active_rooms"
 
 
 def build_wallet_detail_response(
@@ -134,16 +157,88 @@ class WalletService:
         try:
             exists = await self.redis.exists(key)
             if exists:
+                total = (
+                    Decimal(wallet.promo_credits)
+                    + Decimal(wallet.plan_credits)
+                    + Decimal(wallet.topup_credits)
+                ).quantize(TWO_DP, rounding=ROUND_HALF_UP)
                 await self.redis.hset(
                     key,
                     mapping={
                         "promo": f"{wallet.promo_credits:.2f}",
                         "plan": f"{wallet.plan_credits:.2f}",
                         "topup": f"{wallet.topup_credits:.2f}",
+                        "total": f"{total:.2f}",
                     },
                 )
         except RedisError as exc:
             logger.warning("Failed to sync Redis wallet cache for host %s: %s", host_id, exc)
+
+    async def credit_redis_wallet_delta_if_active(
+        self,
+        host_id: str,
+        bucket: CreditBucket,
+        delta: Decimal,
+    ) -> None:
+        """Atomically add a granted credit delta to an active Redis wallet without overwriting
+        unflushed per-second deductions from running rooms.
+        """
+        if self.redis is None:
+            return
+        normalized = delta.quantize(TWO_DP, rounding=ROUND_HALF_UP)
+        if normalized <= ZERO_CREDITS:
+            return
+        field_map: dict[CreditBucket, str] = {
+            "PROMO": "promo",
+            "PLAN": "plan",
+            "TOPUP": "topup",
+        }
+        field = field_map[bucket]
+        key = wallet_redis_key(host_id)
+        try:
+            try:
+                await self.redis.eval(
+                    _LUA_CREDIT_DELTA_IF_EXISTS,
+                    1,
+                    key,
+                    field,
+                    f"{normalized:.2f}",
+                )
+                return
+            except ResponseError as exc:
+                if "unknown command" not in str(exc).lower():
+                    raise
+            # WATCH/MULTI/EXEC fallback when Lua EVAL is unavailable (e.g. fakeredis).
+            async with self.redis.pipeline(transaction=True) as pipe:
+                while True:
+                    try:
+                        await pipe.watch(key)
+                        if not await pipe.exists(key):
+                            await pipe.unwatch()  # type: ignore[no-untyped-call]
+                            return
+                        raw = await pipe.hgetall(key)
+                        curr = Decimal(str(raw.get(field, "0.00"))).quantize(
+                            TWO_DP, rounding=ROUND_HALF_UP
+                        )
+                        total = Decimal(str(raw.get("total", "0.00"))).quantize(
+                            TWO_DP, rounding=ROUND_HALF_UP
+                        )
+                        next_val = (curr + normalized).quantize(TWO_DP, rounding=ROUND_HALF_UP)
+                        next_total = (total + normalized).quantize(TWO_DP, rounding=ROUND_HALF_UP)
+                        pipe.multi()  # type: ignore[no-untyped-call]
+                        pipe.hset(
+                            key,
+                            mapping={
+                                field: f"{next_val:.2f}",
+                                "total": f"{next_total:.2f}",
+                            },
+                        )
+                        await pipe.execute()
+                        return
+                    except WatchError:
+                        continue
+        except RedisError as exc:
+            logger.warning("Failed to apply Redis wallet delta for host %s: %s", host_id, exc)
 
     async def get_wallet_detail(self, host_id: str) -> WalletDetailResponse:
         """Return 3-bucket wallet balances, merged with live Redis session counters if active."""
@@ -248,7 +343,7 @@ class WalletService:
                 balance_after=wallet.total_credits,
             )
         )
-        await self.sync_wallet_to_redis_if_active(host_id, wallet)
+        await self.credit_redis_wallet_delta_if_active(host_id, "TOPUP", credit_amount)
         return wallet
 
     async def deduct_usage(
@@ -370,7 +465,7 @@ class WalletService:
                 balance_after=wallet.total_credits,
             )
         )
-        await self.sync_wallet_to_redis_if_active(host_id, wallet)
+        await self.credit_redis_wallet_delta_if_active(host_id, "PROMO", credit_amount)
         return credit_amount
 
     async def redeem_promo_endpoint(self, host_id: str, code: str) -> PromoRedeemResponse:

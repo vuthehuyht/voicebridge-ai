@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from app.integrations.translate import TranslateClient, normalize_translate_language_code
@@ -69,10 +70,12 @@ class RealtimeTranslationPipeline:
         translate_client: TranslateClient,
         debouncer: PartialTranslationDebouncer | None = None,
         terminology_names: list[str] | None = None,
+        on_billed_chars: Callable[[int], None] | None = None,
     ) -> None:
         self._translate_client = translate_client
         self._debouncer = debouncer or PartialTranslationDebouncer()
         self._terminology_names = terminology_names
+        self._on_billed_chars = on_billed_chars
 
     async def translate_segment(
         self,
@@ -122,6 +125,7 @@ class RealtimeTranslationPipeline:
 
         if pending_tasks:
             outcomes = await asyncio.gather(*pending_tasks, return_exceptions=True)
+            billed_chars = 0
             for lang, outcome in zip(pending_langs, outcomes, strict=True):
                 if isinstance(outcome, BaseException):
                     logger.warning(
@@ -133,5 +137,8 @@ class RealtimeTranslationPipeline:
                     continue
                 if outcome:
                     results[lang] = outcome
+                    billed_chars += len(cleaned)
+            if billed_chars > 0 and self._on_billed_chars is not None:
+                self._on_billed_chars(billed_chars)
 
         return results

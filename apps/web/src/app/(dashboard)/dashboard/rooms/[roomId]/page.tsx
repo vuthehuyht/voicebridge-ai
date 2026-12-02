@@ -7,6 +7,7 @@ import {
   ArrowLeft,
   Check,
   Clock,
+  Coins,
   Globe2,
   Loader2,
   Lock,
@@ -26,9 +27,11 @@ import { RoomShareQrModal } from "@/components/rooms/room-share-qr-modal";
 import { ApiError } from "@/lib/api-client";
 import { formatSessionElapsed } from "@/lib/transcript-time";
 import type {
+  BillingTickPayload,
   SourceTranscriptPayload,
   SubtitleSegmentPayload,
 } from "@/lib/audio-ingest-client";
+import { getMyWallet, type WalletDetail } from "@/lib/wallet-api";
 import {
   type RoomItem,
   type RoomStateAction,
@@ -86,6 +89,8 @@ export default function HostRoomControlPage() {
   const [selectedLangs, setSelectedLangs] = useState<string[]>([]);
   const [previewLang, setPreviewLang] = useState("");
   const [liveSegments, setLiveSegments] = useState<LiveTranscriptSegment[]>([]);
+  const [wallet, setWallet] = useState<WalletDetail | null>(null);
+  const [billingTick, setBillingTick] = useState<BillingTickPayload | null>(null);
 
   const handleSourceTranscript = useCallback((payload: SourceTranscriptPayload) => {
     const timestampLabel = formatSessionElapsed(payload.startTimeMs);
@@ -153,6 +158,7 @@ export default function HostRoomControlPage() {
       return;
     }
     let cancelled = false;
+    setBillingTick(null);
     const fetchInitial = async () => {
       setIsLoading(true);
       setErrorMessage(null);
@@ -162,6 +168,13 @@ export default function HostRoomControlPage() {
           setRoom(data);
           setSelectedLangs(data.targetLangs);
           setIsConfigOpen(data.status === "IDLE");
+          void getMyWallet()
+            .then((w) => {
+              if (!cancelled) {
+                setWallet(w);
+              }
+            })
+            .catch(() => undefined);
         }
       } catch (error) {
         if (!cancelled) {
@@ -238,6 +251,11 @@ export default function HostRoomControlPage() {
       setStatusMessage(`Trạng thái phòng đã chuyển sang ${updated.status}.`);
       if (action === "START") {
         setIsConfigOpen(false);
+      }
+      if (action === "PAUSE" || action === "END_ROOM") {
+        void getMyWallet()
+          .then((w) => setWallet(w))
+          .catch(() => undefined);
       }
     } catch (error) {
       setErrorMessage(
@@ -403,9 +421,53 @@ export default function HostRoomControlPage() {
                 <span>·</span>
                 <span>
                   {room.mode === "1_ON_1" ? "1-on-1 Song công" : "Broadcast"} ·{" "}
-                  <strong className="text-foreground">{formatCredits(burnRate)}/phút</strong>
+                  <strong className="text-foreground">
+                    {formatCredits(
+                      billingTick ? billingTick.burnRatePerMinCredits : burnRate
+                    )}
+                    /phút
+                  </strong>
                   {room.duplexRouting.enabled && " (x2)"}
                 </span>
+                {(billingTick || wallet) && (
+                  <>
+                    <span>·</span>
+                    <span
+                      data-testid="live-billing-meter"
+                      title={
+                        billingTick
+                          ? `Promo: ${formatCredits(billingTick.buckets.promo)} | Plan: ${formatCredits(billingTick.buckets.plan)} | Top-up: ${formatCredits(billingTick.buckets.topup)}`
+                          : undefined
+                      }
+                      className={cn(
+                        "inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 font-medium",
+                        room.status === "ACTIVE" &&
+                          billingTick?.warningLevel &&
+                          billingTick.warningLevel !== "NONE"
+                          ? "bg-amber-100 text-amber-800"
+                          : "bg-emerald-50 text-emerald-700"
+                      )}
+                    >
+                      <Coins className="h-3 w-3" />
+                      <strong>
+                        {formatCredits(
+                          billingTick
+                            ? billingTick.totalCredits
+                            : parseDecimalNumber(wallet?.totalCredits ?? "0")
+                        )}
+                      </strong>
+                      {billingTick && (
+                        <span className="opacity-75">
+                          (Đã dùng: {formatCredits(billingTick.sessionCreditsUsed)}
+                          {room.status === "ACTIVE" && billingTick.estimatedRemainingMinutes > 0
+                            ? ` · ~${billingTick.estimatedRemainingMinutes.toFixed(1)}m`
+                            : ""}
+                          )
+                        </span>
+                      )}
+                    </span>
+                  </>
+                )}
               </div>
             </div>
           </div>
@@ -418,6 +480,7 @@ export default function HostRoomControlPage() {
               variant="toolbar"
               onSourceTranscript={handleSourceTranscript}
               onSubtitleSegment={handleSubtitleSegment}
+              onBillingTick={setBillingTick}
               onAutoPaused={(message) => {
                 setRoom((prev) => (prev ? { ...prev, status: "PAUSED" } : prev));
                 setStatusMessage(message);

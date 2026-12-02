@@ -223,7 +223,9 @@ class AutoTopupWorker:
                     )
                 )
                 await session.commit()
-                await wallet_svc.sync_wallet_to_redis_if_active(host_id, wallet)
+                await wallet_svc.credit_redis_wallet_delta_if_active(
+                    host_id, "TOPUP", total_credits
+                )
                 await notification_svc.send(
                     event=NotificationEvent.PAYMENT_SUCCEEDED,
                     to_email=user.email,

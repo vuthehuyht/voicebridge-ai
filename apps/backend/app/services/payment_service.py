@@ -464,7 +464,9 @@ class PaymentService:
                 )
             )
             await self.wallet_repo.session.commit()
-            await self.wallet_service.sync_wallet_to_redis_if_active(host_id, wallet)
+            await self.wallet_service.credit_redis_wallet_delta_if_active(
+                host_id, "TOPUP", Decimal(tx.credits_granted)
+            )
             pack_code = str(metadata.get("pack_code") or tx.metadata_json.get("packCode") or "")
             pack = await self.plan_repo.get_credit_pack_by_code(pack_code) if pack_code else None
             await self._notify_host(

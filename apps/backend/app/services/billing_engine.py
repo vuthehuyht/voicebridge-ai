@@ -1,0 +1,796 @@
+"""Per-Second Credit Metering, Atomic 3-Bucket Redis Deduction & ACID Flush (EPIC-07)."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+from collections import deque
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from decimal import ROUND_DOWN, ROUND_HALF_UP, Decimal
+from typing import Literal
+
+import redis.asyncio as aioredis
+from redis.exceptions import RedisError, ResponseError, WatchError
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from app.core.config import BillingConfig, get_settings
+from app.models.plan import CreditLedger
+from app.models.room import UsageLedger
+from app.repositories.plan_repository import PlanRepository
+from app.repositories.room_repository import RoomRepository
+from app.repositories.wallet_repository import ZERO_CREDITS, WalletRepository
+from app.services.wallet_service import wallet_active_rooms_key, wallet_redis_key
+
+logger = logging.getLogger(__name__)
+
+TWO_DP = Decimal("0.01")
+SIX_DP = Decimal("0.000001")
+SECONDS_PER_MINUTE = Decimal("60")
+CHARS_PER_THOUSAND = Decimal("1000")
+LISTENER_SECONDS_UNIT = Decimal("6000")
+LISTENER_TTL_SECONDS = 45
+WALLET_REDIS_TTL_SECONDS = 86400
+
+WarningLevel = Literal[
+    "NONE",
+    "LOW_BALANCE_WARNING",
+    "GRACEFUL_DEGRADATION",
+    "QUOTA_EXHAUSTED",
+]
+
+# Atomic 3-bucket deduction in Redis: promo -> plan -> topup, clamping each bucket at 0.00.
+_LUA_DEDUCT_THREE_BUCKETS = """
+local key = KEYS[1]
+local amount = tonumber(ARGV[1])
+if not amount or amount <= 0 then
+  local p = tonumber(redis.call('HGET', key, 'promo') or '0')
+  local l = tonumber(redis.call('HGET', key, 'plan') or '0')
+  local t = tonumber(redis.call('HGET', key, 'topup') or '0')
+  local tot = p + l + t
+  return {
+    string.format('%.2f', p),
+    string.format('%.2f', l),
+    string.format('%.2f', t),
+    string.format('%.2f', tot)
+  }
+end
+
+local promo = tonumber(redis.call('HGET', key, 'promo') or '0')
+local plan = tonumber(redis.call('HGET', key, 'plan') or '0')
+local topup = tonumber(redis.call('HGET', key, 'topup') or '0')
+
+local rem = amount
+local d_promo = math.min(promo, rem)
+rem = rem - d_promo
+local d_plan = math.min(plan, rem)
+rem = rem - d_plan
+local d_topup = math.min(topup, rem)
+
+local n_promo = math.max(0, promo - d_promo)
+local n_plan = math.max(0, plan - d_plan)
+local n_topup = math.max(0, topup - d_topup)
+local n_total = n_promo + n_plan + n_topup
+
+redis.call('HSET', key,
+  'promo', string.format('%.2f', n_promo),
+  'plan', string.format('%.2f', n_plan),
+  'topup', string.format('%.2f', n_topup),
+  'total', string.format('%.2f', n_total)
+)
+return {
+  string.format('%.2f', n_promo),
+  string.format('%.2f', n_plan),
+  string.format('%.2f', n_topup),
+  string.format('%.2f', n_total)
+}
+"""
+
+
+@dataclass(frozen=True)
+class UsageSnapshot:
+    """Immutable snapshot of metered usage for a flush window."""
+
+    start_time: datetime
+    end_time: datetime
+    duration_seconds: Decimal
+    audio_seconds: Decimal
+    mt_chars: int
+    tts_chars: int
+    listener_seconds: int
+    fanout_events: int
+
+
+@dataclass(frozen=True)
+class UsageCostResult:
+    """Computed Credits and internal AWS/Azure USD COGS for a usage snapshot."""
+
+    credits_exact: Decimal
+    credits_rounded: Decimal
+    stt_cost_usd: Decimal
+    mt_cost_usd: Decimal
+    tts_cost_usd: Decimal
+    fanout_cost_usd: Decimal
+    total_cost_usd: Decimal
+
+
+@dataclass(frozen=True)
+class RedisWalletState:
+    """Live 3-bucket credit balances stored in Redis."""
+
+    promo: Decimal
+    plan: Decimal
+    topup: Decimal
+
+    @property
+    def total(self) -> Decimal:
+        return (self.promo + self.plan + self.topup).quantize(TWO_DP, rounding=ROUND_HALF_UP)
+
+
+def compute_usage_cost(snapshot: UsageSnapshot, pricing: BillingConfig) -> UsageCostResult:
+    """Apply the per-second Credit formula and parallel USD COGS calculation."""
+    stt_cr = (snapshot.audio_seconds / SECONDS_PER_MINUTE) * pricing.stt_credits_per_min
+    mt_cr = (Decimal(snapshot.mt_chars) / CHARS_PER_THOUSAND) * pricing.mt_credits_per_1k_chars
+    tts_cr = (Decimal(snapshot.tts_chars) / CHARS_PER_THOUSAND) * pricing.tts_credits_per_1k_chars
+    listener_cr = (
+        Decimal(snapshot.listener_seconds) / LISTENER_SECONDS_UNIT
+    ) * pricing.listener_credits_per_100_min
+    credits_exact = (stt_cr + mt_cr + tts_cr + listener_cr).quantize(
+        SIX_DP, rounding=ROUND_HALF_UP
+    )
+    credits_rounded = credits_exact.quantize(TWO_DP, rounding=ROUND_HALF_UP)
+
+    stt_usd = (
+        (snapshot.audio_seconds / SECONDS_PER_MINUTE) * pricing.stt_cogs_usd_per_min
+    ).quantize(SIX_DP, rounding=ROUND_HALF_UP)
+    mt_usd = (
+        (Decimal(snapshot.mt_chars) / CHARS_PER_THOUSAND) * pricing.mt_cogs_usd_per_1k_chars
+    ).quantize(SIX_DP, rounding=ROUND_HALF_UP)
+    tts_usd = (
+        (Decimal(snapshot.tts_chars) / CHARS_PER_THOUSAND) * pricing.tts_cogs_usd_per_1k_chars
+    ).quantize(SIX_DP, rounding=ROUND_HALF_UP)
+    fanout_usd = (
+        (Decimal(snapshot.listener_seconds) / LISTENER_SECONDS_UNIT)
+        * pricing.fanout_cogs_usd_per_100_min
+    ).quantize(SIX_DP, rounding=ROUND_HALF_UP)
+    total_usd = (stt_usd + mt_usd + tts_usd + fanout_usd).quantize(
+        SIX_DP, rounding=ROUND_HALF_UP
+    )
+    return UsageCostResult(
+        credits_exact=credits_exact,
+        credits_rounded=credits_rounded,
+        stt_cost_usd=stt_usd,
+        mt_cost_usd=mt_usd,
+        tts_cost_usd=tts_usd,
+        fanout_cost_usd=fanout_usd,
+        total_cost_usd=total_usd,
+    )
+
+
+class RoomUsageAccumulator:
+    """In-memory per-second & per-flush usage meter with sub-cent carry-over precision."""
+
+    def __init__(
+        self,
+        *,
+        pricing: BillingConfig,
+        baseline_burn_rate_per_min: Decimal,
+        now_utc: datetime | None = None,
+        monotonic_now: float | None = None,
+    ) -> None:
+        self._pricing = pricing
+        self._baseline_burn_rate = max(ZERO_CREDITS, baseline_burn_rate_per_min)
+        start_dt = now_utc or datetime.now(UTC)
+        mono = time.monotonic() if monotonic_now is None else monotonic_now
+        self._session_started_mono = mono
+        self._window_started_at = start_dt
+        self._window_started_mono = mono
+
+        # Unflushed DB window counters
+        self._win_audio_seconds = Decimal("0.00")
+        self._win_mt_chars = 0
+        self._win_tts_chars = 0
+        self._win_listener_seconds = 0
+        self._win_fanout_events = 0
+
+        # Un-ticked 1s delta counters (consumed by tick_step every 1s)
+        self._tick_audio_seconds = Decimal("0.00")
+        self._tick_mt_chars = 0
+        self._tick_tts_chars = 0
+        self._tick_listener_seconds = 0
+
+        # Sub-cent carry-over keeps 1s Redis deductions aligned with 15s PG flushes.
+        self._carry_credits = Decimal("0.000000")
+        self._unflushed_deducted_credits = ZERO_CREDITS
+        self._session_credits_exact = Decimal("0.000000")
+        self._rolling_ticks: deque[tuple[float, Decimal]] = deque()
+
+    @property
+    def session_credits_used(self) -> Decimal:
+        """Total credits metered in this WS session rounded to 0.01 Cr."""
+        return self._session_credits_exact.quantize(TWO_DP, rounding=ROUND_HALF_UP)
+
+    def record_audio_seconds(self, seconds: float | Decimal) -> None:
+        """Record speech audio duration (only called when vad_flag=1 and STT succeeded)."""
+        sec = Decimal(str(seconds))
+        if sec <= Decimal("0"):
+            return
+        self._win_audio_seconds += sec
+        self._tick_audio_seconds += sec
+
+    def record_mt_chars(self, chars: int) -> None:
+        """Record translated characters (only called for successful MT calls)."""
+        if chars <= 0:
+            return
+        self._win_mt_chars += chars
+        self._tick_mt_chars += chars
+
+    def record_tts_chars(self, chars: int) -> None:
+        """Record synthesized TTS characters (only called for successful TTS + S3 upload)."""
+        if chars <= 0:
+            return
+        self._win_tts_chars += chars
+        self._tick_tts_chars += chars
+
+    def consume_tick_delta(
+        self,
+        *,
+        active_listeners: int,
+        fanout_events: int = 0,
+        monotonic_now: float | None = None,
+    ) -> tuple[Decimal, Decimal]:
+        """Advance 1-second tick, returning (deductible_0_01_cr, burn_rate_per_min_cr)."""
+        mono = time.monotonic() if monotonic_now is None else monotonic_now
+        listeners = max(0, active_listeners)
+        self._win_listener_seconds += listeners
+        self._win_fanout_events += max(0, fanout_events)
+        self._tick_listener_seconds += listeners
+
+        tick_snapshot = UsageSnapshot(
+            start_time=self._window_started_at,
+            end_time=self._window_started_at,
+            duration_seconds=Decimal("1.00"),
+            audio_seconds=self._tick_audio_seconds,
+            mt_chars=self._tick_mt_chars,
+            tts_chars=self._tick_tts_chars,
+            listener_seconds=self._tick_listener_seconds,
+            fanout_events=0,
+        )
+        self._tick_audio_seconds = Decimal("0.00")
+        self._tick_mt_chars = 0
+        self._tick_tts_chars = 0
+        self._tick_listener_seconds = 0
+
+        cost = compute_usage_cost(tick_snapshot, self._pricing)
+        self._session_credits_exact += cost.credits_exact
+
+        available = self._carry_credits + cost.credits_exact
+        deductible = available.quantize(TWO_DP, rounding=ROUND_DOWN)
+        self._carry_credits = available - deductible
+        self._unflushed_deducted_credits += deductible
+
+        self._rolling_ticks.append((mono, cost.credits_exact))
+        cutoff = mono - float(self._pricing.burn_rate_window_seconds)
+        while self._rolling_ticks and self._rolling_ticks[0][0] < cutoff:
+            self._rolling_ticks.popleft()
+
+        burn_rate = self.compute_burn_rate_per_min(monotonic_now=mono)
+        return deductible, burn_rate
+
+    def compute_burn_rate_per_min(self, *, monotonic_now: float | None = None) -> Decimal:
+        """Compute rolling Cr/min burn rate, falling back to baseline during warmup/silence."""
+        mono = time.monotonic() if monotonic_now is None else monotonic_now
+        elapsed_session = mono - self._session_started_mono
+        if elapsed_session < 15.0 or not self._rolling_ticks:
+            return self._baseline_burn_rate
+
+        rolling_sum = sum((item[1] for item in self._rolling_ticks), Decimal("0"))
+        if rolling_sum <= Decimal("0"):
+            return self._baseline_burn_rate
+
+        window_span = min(float(self._pricing.burn_rate_window_seconds), max(1.0, elapsed_session))
+        per_min = (rolling_sum / Decimal(str(window_span))) * SECONDS_PER_MINUTE
+        return per_min.quantize(TWO_DP, rounding=ROUND_HALF_UP)
+
+    def pop_flush_snapshot(
+        self,
+        *,
+        final: bool = False,
+        now_utc: datetime | None = None,
+        monotonic_now: float | None = None,
+    ) -> tuple[UsageSnapshot, Decimal, Decimal] | None:
+        """Extract window metrics and exact credits to flush to PostgreSQL.
+
+        Returns `(snapshot, credits_to_flush, final_carry_deduction)`.
+        Periodic 15s flushes (`final=False`) flush the exact sum of 1s Redis deductions so
+        per-window rounding never drifts from Redis. Only `final=True` quantizes the remaining
+        sub-cent carry-over (`ROUND_HALF_UP`) for both Redis and PostgreSQL.
+        """
+        end_dt = now_utc or datetime.now(UTC)
+        mono = time.monotonic() if monotonic_now is None else monotonic_now
+        duration_sec = Decimal(str(round(max(0.0, mono - self._window_started_mono), 2))).quantize(
+            TWO_DP, rounding=ROUND_HALF_UP
+        )
+        final_carry = ZERO_CREDITS
+        if final and self._carry_credits > Decimal("0"):
+            final_carry = self._carry_credits.quantize(TWO_DP, rounding=ROUND_HALF_UP)
+            self._carry_credits = Decimal("0.000000")
+
+        credits_to_flush = (self._unflushed_deducted_credits + final_carry).quantize(
+            TWO_DP, rounding=ROUND_HALF_UP
+        )
+        has_usage = (
+            self._win_audio_seconds > Decimal("0")
+            or self._win_mt_chars > 0
+            or self._win_tts_chars > 0
+            or self._win_listener_seconds > 0
+            or credits_to_flush > ZERO_CREDITS
+        )
+        if not has_usage:
+            return None
+
+        snapshot = UsageSnapshot(
+            start_time=self._window_started_at,
+            end_time=end_dt,
+            duration_seconds=duration_sec,
+            audio_seconds=self._win_audio_seconds.quantize(TWO_DP, rounding=ROUND_HALF_UP),
+            mt_chars=self._win_mt_chars,
+            tts_chars=self._win_tts_chars,
+            listener_seconds=self._win_listener_seconds,
+            fanout_events=self._win_fanout_events,
+        )
+        self._window_started_at = end_dt
+        self._window_started_mono = mono
+        self._win_audio_seconds = Decimal("0.00")
+        self._win_mt_chars = 0
+        self._win_tts_chars = 0
+        self._win_listener_seconds = 0
+        self._win_fanout_events = 0
+        self._unflushed_deducted_credits = ZERO_CREDITS
+        return snapshot, credits_to_flush, final_carry
+
+
+class RedisWalletLedger:
+    """Atomic 3-bucket Redis wallet operations supporting concurrent rooms per Host."""
+
+    def __init__(self, redis_client: aioredis.Redis) -> None:
+        self._redis = redis_client
+
+    async def ensure_initialized(
+        self,
+        *,
+        host_id: str,
+        room_id: str,
+        promo: Decimal,
+        plan: Decimal,
+        topup: Decimal,
+    ) -> None:
+        """Register room in active_rooms and seed wallet:{hostId}:credits if not present."""
+        active_key = wallet_active_rooms_key(host_id)
+        wallet_key = wallet_redis_key(host_id)
+        await self._redis.sadd(active_key, room_id)
+        await self._redis.expire(active_key, WALLET_REDIS_TTL_SECONDS)
+
+        total = (promo + plan + topup).quantize(TWO_DP, rounding=ROUND_HALF_UP)
+        async with self._redis.pipeline(transaction=True) as pipe:
+            while True:
+                try:
+                    await pipe.watch(wallet_key)
+                    exists = await pipe.exists(wallet_key)
+                    if exists:
+                        await pipe.unwatch()  # type: ignore[no-untyped-call]
+                        await self._redis.expire(wallet_key, WALLET_REDIS_TTL_SECONDS)
+                        return
+                    pipe.multi()  # type: ignore[no-untyped-call]
+                    pipe.hset(
+                        wallet_key,
+                        mapping={
+                            "promo": f"{promo:.2f}",
+                            "plan": f"{plan:.2f}",
+                            "topup": f"{topup:.2f}",
+                            "total": f"{total:.2f}",
+                        },
+                    )
+                    pipe.expire(wallet_key, WALLET_REDIS_TTL_SECONDS)
+                    await pipe.execute()
+                    return
+                except WatchError:
+                    continue
+
+    async def read_state(self, host_id: str) -> RedisWalletState | None:
+        """Read current 3-bucket balances from Redis if present."""
+        raw = await self._redis.hgetall(wallet_redis_key(host_id))
+        if not raw:
+            return None
+        return RedisWalletState(
+            promo=Decimal(str(raw.get("promo", "0.00"))).quantize(TWO_DP, rounding=ROUND_HALF_UP),
+            plan=Decimal(str(raw.get("plan", "0.00"))).quantize(TWO_DP, rounding=ROUND_HALF_UP),
+            topup=Decimal(str(raw.get("topup", "0.00"))).quantize(TWO_DP, rounding=ROUND_HALF_UP),
+        )
+
+    async def deduct_atomic(self, host_id: str, amount: Decimal) -> RedisWalletState:
+        """Atomically deduct `amount` from promo -> plan -> topup, clamping at 0.00."""
+        key = wallet_redis_key(host_id)
+        normalized = max(ZERO_CREDITS, amount).quantize(TWO_DP, rounding=ROUND_HALF_UP)
+        try:
+            res = await self._redis.eval(
+                _LUA_DEDUCT_THREE_BUCKETS,
+                1,
+                key,
+                f"{normalized:.2f}",
+            )
+            return RedisWalletState(
+                promo=Decimal(str(res[0])),
+                plan=Decimal(str(res[1])),
+                topup=Decimal(str(res[2])),
+            )
+        except ResponseError as exc:
+            if "unknown command" not in str(exc).lower():
+                raise
+            return await self._deduct_watch_fallback(key, normalized)
+
+    async def _deduct_watch_fallback(self, key: str, amount: Decimal) -> RedisWalletState:
+        """WATCH/MULTI/EXEC fallback when Lua EVAL is unavailable (e.g. fakeredis)."""
+        async with self._redis.pipeline(transaction=True) as pipe:
+            while True:
+                try:
+                    await pipe.watch(key)
+                    raw = await pipe.hgetall(key)
+                    promo = Decimal(str(raw.get("promo", "0.00"))).quantize(
+                        TWO_DP, rounding=ROUND_HALF_UP
+                    )
+                    plan = Decimal(str(raw.get("plan", "0.00"))).quantize(
+                        TWO_DP, rounding=ROUND_HALF_UP
+                    )
+                    topup = Decimal(str(raw.get("topup", "0.00"))).quantize(
+                        TWO_DP, rounding=ROUND_HALF_UP
+                    )
+
+                    if amount > ZERO_CREDITS:
+                        rem = amount
+                        d_promo = min(promo, rem)
+                        rem -= d_promo
+                        d_plan = min(plan, rem)
+                        rem -= d_plan
+                        d_topup = min(topup, rem)
+                        promo = max(ZERO_CREDITS, promo - d_promo)
+                        plan = max(ZERO_CREDITS, plan - d_plan)
+                        topup = max(ZERO_CREDITS, topup - d_topup)
+
+                    total = (promo + plan + topup).quantize(TWO_DP, rounding=ROUND_HALF_UP)
+                    pipe.multi()  # type: ignore[no-untyped-call]
+                    pipe.hset(
+                        key,
+                        mapping={
+                            "promo": f"{promo:.2f}",
+                            "plan": f"{plan:.2f}",
+                            "topup": f"{topup:.2f}",
+                            "total": f"{total:.2f}",
+                        },
+                    )
+                    await pipe.execute()
+                    return RedisWalletState(promo=promo, plan=plan, topup=topup)
+                except WatchError:
+                    continue
+
+    async def release_room(self, host_id: str, room_id: str) -> None:
+        """Remove room from active_rooms; delete Redis wallet cache only if no rooms remain."""
+        active_key = wallet_active_rooms_key(host_id)
+        await self._redis.srem(active_key, room_id)
+        remaining = int(await self._redis.scard(active_key))
+        if remaining <= 0:
+            await self._redis.delete(wallet_redis_key(host_id), active_key)
+
+
+async def write_room_usage_credit_ledger(
+    db: AsyncSession,
+    *,
+    room_id: str,
+    host_id: str,
+) -> CreditLedger | None:
+    """Idempotently upsert 1 aggregated ROOM_USAGE row into credit_ledger on END_ROOM."""
+    wallet_repo = WalletRepository(session=db)
+    total_deducted, breakdown = await wallet_repo.sum_usage_ledgers_for_room(room_id)
+    if total_deducted <= ZERO_CREDITS:
+        return None
+
+    wallet = await wallet_repo.get_by_host_id(host_id)
+    balance_after = wallet.total_credits if wallet is not None else ZERO_CREDITS
+    bucket_breakdown = {
+        "promo": f"-{breakdown['promo']:.2f}" if breakdown["promo"] > ZERO_CREDITS else "0.00",
+        "plan": f"-{breakdown['plan']:.2f}" if breakdown["plan"] > ZERO_CREDITS else "0.00",
+        "topup": f"-{breakdown['topup']:.2f}" if breakdown["topup"] > ZERO_CREDITS else "0.00",
+    }
+
+    existing_stmt = select(CreditLedger).where(
+        CreditLedger.host_id == host_id,
+        CreditLedger.event_type == "ROOM_USAGE",
+        CreditLedger.reference_id == room_id,
+    )
+    existing = (await db.execute(existing_stmt)).scalar_one_or_none()
+    if existing is not None:
+        if (
+            existing.credits_delta != -total_deducted
+            or existing.bucket_breakdown != bucket_breakdown
+        ):
+            existing.credits_delta = -total_deducted
+            existing.bucket_breakdown = bucket_breakdown
+            existing.balance_after = balance_after
+            await db.flush()
+        return existing
+
+    plan_repo = PlanRepository(session=db)
+    entry = CreditLedger(
+        host_id=host_id,
+        event_type="ROOM_USAGE",
+        reference_id=room_id,
+        description=f"Session usage for room {room_id}",
+        credits_delta=-total_deducted,
+        bucket_breakdown=bucket_breakdown,
+        balance_after=balance_after,
+    )
+    return await plan_repo.record_credit_ledger(entry)
+
+
+def compute_warning_level(
+    *,
+    total_credits: Decimal,
+    estimated_remaining_minutes: float,
+    allow_auto_degrade_tts: bool,
+    auto_degrade_tts: bool,
+) -> WarningLevel:
+    """Determine Host Studio warningLevel from live remaining balance and burn estimate."""
+    if total_credits <= ZERO_CREDITS:
+        return "QUOTA_EXHAUSTED"
+    if estimated_remaining_minutes < 1.0 and allow_auto_degrade_tts and auto_degrade_tts:
+        return "GRACEFUL_DEGRADATION"
+    if estimated_remaining_minutes < 5.0:
+        return "LOW_BALANCE_WARNING"
+    return "NONE"
+
+
+class RoomBillingSession:
+    """Coordinates 1s Redis metering/deduction, 15s ACID PG flushes, and Auto Top-up."""
+
+    def __init__(
+        self,
+        *,
+        room_id: str,
+        host_id: str,
+        redis_client: aioredis.Redis,
+        session_factory: async_sessionmaker[AsyncSession],
+        baseline_burn_rate_per_min: Decimal,
+        allow_auto_topup: bool = False,
+        auto_topup_enabled: bool = False,
+        auto_topup_threshold_credits: Decimal | None = None,
+        allow_auto_degrade_tts: bool = False,
+        auto_degrade_tts: bool = True,
+        pricing: BillingConfig | None = None,
+    ) -> None:
+        self.room_id = room_id
+        self.host_id = host_id
+        self._redis = redis_client
+        self._session_factory = session_factory
+        self._pricing = pricing or get_settings().billing
+        self._ledger = RedisWalletLedger(redis_client)
+        self._accumulator = RoomUsageAccumulator(
+            pricing=self._pricing,
+            baseline_burn_rate_per_min=baseline_burn_rate_per_min,
+        )
+        self._allow_auto_topup = allow_auto_topup
+        self._auto_topup_enabled = auto_topup_enabled
+        self._auto_topup_threshold = auto_topup_threshold_credits
+        self._allow_auto_degrade_tts = allow_auto_degrade_tts
+        self._auto_degrade_tts = auto_degrade_tts
+        self._flush_lock = asyncio.Lock()
+        self._auto_topup_inflight = False
+        self._auto_topup_task: asyncio.Task[None] | None = None
+
+    async def initialize(
+        self,
+        *,
+        promo_credits: Decimal,
+        plan_credits: Decimal,
+        topup_credits: Decimal,
+    ) -> None:
+        """Ensure live Redis wallet cache is initialized for this Host and room."""
+        await self._ledger.ensure_initialized(
+            host_id=self.host_id,
+            room_id=self.room_id,
+            promo=promo_credits,
+            plan=plan_credits,
+            topup=topup_credits,
+        )
+
+    def record_audio_seconds(self, seconds: float | Decimal) -> None:
+        """Record speech audio duration after STT send succeeds."""
+        self._accumulator.record_audio_seconds(seconds)
+
+    def record_mt_chars(self, chars: int) -> None:
+        """Record translated character count after MT succeeds."""
+        self._accumulator.record_mt_chars(chars)
+
+    def record_tts_chars(self, chars: int) -> None:
+        """Record synthesized TTS character count after TTS + S3 upload succeeds."""
+        self._accumulator.record_tts_chars(chars)
+
+    async def _count_active_listeners(self) -> int:
+        cutoff = time.time() - LISTENER_TTL_SECONDS
+        try:
+            count = await self._redis.zcount(
+                f"room:{self.room_id}:listeners",
+                f"({cutoff}",
+                "+inf",
+            )
+            return max(0, int(count))
+        except RedisError as exc:
+            logger.warning("Failed to count active listeners for room %s: %s", self.room_id, exc)
+            return 0
+
+    async def tick_once(self) -> dict[str, object]:
+        """Run one 1-second metering + Redis deduction cycle and build BILLING_TICK payload."""
+        active_listeners = await self._count_active_listeners()
+        deductible, burn_rate = self._accumulator.consume_tick_delta(
+            active_listeners=active_listeners,
+        )
+        wallet_state = await self._ledger.deduct_atomic(self.host_id, deductible)
+        total = wallet_state.total
+
+        if burn_rate > ZERO_CREDITS:
+            rem_min = float((total / burn_rate).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP))
+            warning_rem = rem_min
+        else:
+            rem_min = 0.0
+            warning_rem = float("inf")
+
+        warning_level = compute_warning_level(
+            total_credits=total,
+            estimated_remaining_minutes=warning_rem,
+            allow_auto_degrade_tts=self._allow_auto_degrade_tts,
+            auto_degrade_tts=self._auto_degrade_tts,
+        )
+
+        self._maybe_schedule_auto_topup(total)
+
+        return {
+            "event": "BILLING_TICK",
+            "totalCredits": float(total),
+            "buckets": {
+                "promo": float(wallet_state.promo),
+                "plan": float(wallet_state.plan),
+                "topup": float(wallet_state.topup),
+            },
+            "sessionCreditsUsed": float(self._accumulator.session_credits_used),
+            "burnRatePerMinCredits": float(burn_rate),
+            "estimatedRemainingMinutes": rem_min,
+            "warningLevel": warning_level,
+        }
+
+    def _maybe_schedule_auto_topup(self, live_total: Decimal) -> None:
+        if (
+            not self._allow_auto_topup
+            or not self._auto_topup_enabled
+            or self._auto_topup_threshold is None
+            or live_total >= self._auto_topup_threshold
+            or self._auto_topup_inflight
+        ):
+            return
+
+        self._auto_topup_inflight = True
+        self._auto_topup_task = asyncio.create_task(self._run_auto_topup_with_preflush())
+
+    async def _run_auto_topup_with_preflush(self) -> None:
+        """Flush pending usage to PG first so AutoTopupWorker sees live balance."""
+        try:
+            await self.flush_to_db(cap_to_balance=True)
+            from app.workers.auto_topup_worker import AutoTopupWorker
+
+            worker = AutoTopupWorker(
+                session_factory=self._session_factory,
+                redis_client=self._redis,
+            )
+            await worker.trigger_if_needed(self.host_id)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("In-session Auto Top-up check failed for host %s: %s", self.host_id, exc)
+        finally:
+            self._auto_topup_inflight = False
+
+    async def flush_to_db(
+        self,
+        *,
+        cap_to_balance: bool = False,
+        final: bool = False,
+    ) -> UsageLedger | None:
+        """Atomically flush accumulated usage to PostgreSQL wallets, usage_ledger, and rooms."""
+        async with self._flush_lock:
+            popped = self._accumulator.pop_flush_snapshot(final=final)
+            if popped is None:
+                return None
+            snapshot, credits_to_flush, final_carry = popped
+            if final_carry > ZERO_CREDITS:
+                await self._ledger.deduct_atomic(self.host_id, final_carry)
+
+            cost = compute_usage_cost(snapshot, self._pricing)
+            async with self._session_factory() as db:
+                wallet_repo = WalletRepository(session=db)
+                room_repo = RoomRepository(session=db)
+                if credits_to_flush > ZERO_CREDITS:
+                    _, breakdown = await wallet_repo.deduct_credits_atomic(
+                        self.host_id,
+                        credits_to_flush,
+                        cap_to_balance=cap_to_balance,
+                    )
+                else:
+                    breakdown = {
+                        "promo": ZERO_CREDITS,
+                        "plan": ZERO_CREDITS,
+                        "topup": ZERO_CREDITS,
+                    }
+                actual_deducted = (
+                    breakdown["promo"] + breakdown["plan"] + breakdown["topup"]
+                ).quantize(TWO_DP, rounding=ROUND_HALF_UP)
+
+                interval_index = await wallet_repo.get_next_usage_interval_index(self.room_id)
+                ledger = UsageLedger(
+                    room_id=self.room_id,
+                    interval_index=interval_index,
+                    start_time=snapshot.start_time,
+                    end_time=snapshot.end_time,
+                    duration_seconds=snapshot.duration_seconds,
+                    listener_seconds=snapshot.listener_seconds,
+                    audio_seconds=snapshot.audio_seconds,
+                    stt_cost=cost.stt_cost_usd,
+                    mt_character_count=snapshot.mt_chars,
+                    mt_cost=cost.mt_cost_usd,
+                    tts_character_count=snapshot.tts_chars,
+                    tts_cost=cost.tts_cost_usd,
+                    fanout_event_count=snapshot.fanout_events,
+                    fanout_cost=cost.fanout_cost_usd,
+                    total_cost=cost.total_cost_usd,
+                    credits_deducted=actual_deducted,
+                    deducted_breakdown={
+                        "promo": f"{breakdown['promo']:.2f}",
+                        "plan": f"{breakdown['plan']:.2f}",
+                        "topup": f"{breakdown['topup']:.2f}",
+                    },
+                )
+                saved_ledger = await room_repo.record_usage_ledger(ledger)
+
+                room = await room_repo.get_by_id(self.room_id)
+                if room is not None:
+                    room.total_credits_used = (
+                        Decimal(room.total_credits_used or ZERO_CREDITS) + actual_deducted
+                    ).quantize(TWO_DP, rounding=ROUND_HALF_UP)
+
+                await db.commit()
+                return saved_ledger
+
+    async def release(self) -> None:
+        """Flush remaining usage, await any inflight auto top-up, and release room if ended."""
+        if self._auto_topup_task is not None and not self._auto_topup_task.done():
+            await self._auto_topup_task
+        await self.flush_to_db(cap_to_balance=True, final=True)
+
+        cached_status: str | None = None
+        try:
+            raw_status = await self._redis.hget(f"room:{self.room_id}:state", "status")
+            if isinstance(raw_status, bytes):
+                cached_status = raw_status.decode("utf-8", errors="ignore")
+            elif raw_status is not None:
+                cached_status = str(raw_status)
+        except RedisError:
+            cached_status = None
+
+        if cached_status in ("ENDED", "CLOSED"):
+            async with self._session_factory() as db:
+                await write_room_usage_credit_ledger(
+                    db,
+                    room_id=self.room_id,
+                    host_id=self.host_id,
+                )
+                await db.commit()
+            await self._ledger.release_room(self.host_id, self.room_id)
+        elif cached_status == "PAUSED":
+            await self._ledger.release_room(self.host_id, self.room_id)

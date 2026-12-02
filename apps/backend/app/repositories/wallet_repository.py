@@ -53,10 +53,15 @@ class WalletRepository(BaseRepository[Wallet]):
         self,
         host_id: str,
         amount: Decimal,
+        *,
+        cap_to_balance: bool = False,
     ) -> tuple[Wallet, dict[str, Decimal]]:
         """Atomically deduct credits strictly in order: Promo -> Plan -> Top-up.
 
         Uses SELECT ... FOR UPDATE to serialize concurrent deductions across multiple rooms.
+        When `cap_to_balance` is True (used during room-end / quota-exhausted flushes),
+        deducts up to the remaining wallet balance so minor rounding drift never fails
+        final settlement.
         """
         if amount < ZERO_CREDITS:
             raise ValueError("Deduction amount must be non-negative")
@@ -70,10 +75,18 @@ class WalletRepository(BaseRepository[Wallet]):
             return wallet, {"promo": ZERO_CREDITS, "plan": ZERO_CREDITS, "topup": ZERO_CREDITS}
 
         if wallet.total_credits < normalized_amount:
-            raise InsufficientWalletBalanceException(
-                f"Insufficient credits: current balance is {wallet.total_credits} Cr, "
-                f"required {normalized_amount} Cr"
-            )
+            if not cap_to_balance:
+                raise InsufficientWalletBalanceException(
+                    f"Insufficient credits: current balance is {wallet.total_credits} Cr, "
+                    f"required {normalized_amount} Cr"
+                )
+            normalized_amount = wallet.total_credits
+            if normalized_amount == ZERO_CREDITS:
+                return wallet, {
+                    "promo": ZERO_CREDITS,
+                    "plan": ZERO_CREDITS,
+                    "topup": ZERO_CREDITS,
+                }
 
         remaining = normalized_amount
         promo_deduct = min(wallet.promo_credits, remaining)
@@ -307,6 +320,38 @@ class WalletRepository(BaseRepository[Wallet]):
         )
         result = await self.session.execute(stmt)
         return result.scalars().all()
+
+    async def get_next_usage_interval_index(self, room_id: str) -> int:
+        """Return the next sequential interval_index for a room's UsageLedger rows."""
+        stmt = select(func.coalesce(func.max(UsageLedger.interval_index), 0)).where(
+            UsageLedger.room_id == room_id
+        )
+        current_max = int((await self.session.execute(stmt)).scalar_one() or 0)
+        return current_max + 1
+
+    async def sum_usage_ledgers_for_room(
+        self, room_id: str
+    ) -> tuple[Decimal, dict[str, Decimal]]:
+        """Aggregate total credits_deducted and 3-bucket breakdown from usage_ledger."""
+        ledgers = await self.list_usage_ledgers_for_room(room_id)
+        total = ZERO_CREDITS
+        breakdown: dict[str, Decimal] = {
+            "promo": ZERO_CREDITS,
+            "plan": ZERO_CREDITS,
+            "topup": ZERO_CREDITS,
+        }
+        for row in ledgers:
+            total += Decimal(row.credits_deducted)
+            raw_bd = row.deducted_breakdown if isinstance(row.deducted_breakdown, dict) else {}
+            for bucket_key in ("promo", "plan", "topup"):
+                breakdown[bucket_key] += Decimal(str(raw_bd.get(bucket_key, "0.00")))
+        return (
+            total.quantize(TWO_DP, rounding=ROUND_HALF_UP),
+            {
+                key: value.quantize(TWO_DP, rounding=ROUND_HALF_UP)
+                for key, value in breakdown.items()
+            },
+        )
 
     async def get_promo_code_by_code(
         self, code: str, *, active_only: bool = True

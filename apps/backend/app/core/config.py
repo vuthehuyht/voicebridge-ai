@@ -6,6 +6,7 @@ Pydantic Settings with cascading .env file resolution.
 
 import os
 import sys
+from decimal import Decimal
 from functools import lru_cache
 from typing import Literal
 
@@ -159,6 +160,22 @@ class StripeConfig(BaseModel):
         return bool(self.secret_key and self.secret_key.strip())
 
 
+class BillingConfig(BaseModel):
+    """Per-second Credit Billing conversion rates and AWS COGS reference rates."""
+
+    stt_credits_per_min: Decimal = Decimal("5.50")
+    mt_credits_per_1k_chars: Decimal = Decimal("3.50")
+    tts_credits_per_1k_chars: Decimal = Decimal("4.00")
+    listener_credits_per_100_min: Decimal = Decimal("0.50")
+    stt_cogs_usd_per_min: Decimal = Decimal("0.024")
+    mt_cogs_usd_per_1k_chars: Decimal = Decimal("0.015")
+    tts_cogs_usd_per_1k_chars: Decimal = Decimal("0.016")
+    fanout_cogs_usd_per_100_min: Decimal = Decimal("0.002")
+    tick_interval_seconds: float = 1.0
+    flush_interval_seconds: float = 15.0
+    burn_rate_window_seconds: int = 30
+
+
 class AudioIngestConfig(BaseModel):
     """WebSocket binary audio ingest, Redis ring buffer, ACK, and auto-pause settings (FR-302)."""
 
@@ -251,6 +268,15 @@ class Settings(BaseSettings):
     audio_ingest_silence_auto_pause_seconds: int = 900
     audio_ingest_max_frame_bytes: int = 16384
     audio_ingest_transcript_ttl_seconds: int = 43200
+
+    # Per-Second Credit Billing (EPIC-07)
+    billing_stt_credits_per_min: Decimal = Decimal("5.50")
+    billing_mt_credits_per_1k_chars: Decimal = Decimal("3.50")
+    billing_tts_credits_per_1k_chars: Decimal = Decimal("4.00")
+    billing_listener_credits_per_100_min: Decimal = Decimal("0.50")
+    billing_tick_interval_seconds: float = 1.0
+    billing_flush_interval_seconds: float = 15.0
+    billing_burn_rate_window_seconds: int = 30
 
     @model_validator(mode="after")
     def _validate_non_local_security_settings(self) -> "Settings":
@@ -383,6 +409,18 @@ class Settings(BaseSettings):
             silence_auto_pause_seconds=self.audio_ingest_silence_auto_pause_seconds,
             max_frame_bytes=self.audio_ingest_max_frame_bytes,
             transcript_ttl_seconds=self.audio_ingest_transcript_ttl_seconds,
+        )
+
+    @property
+    def billing(self) -> BillingConfig:
+        return BillingConfig(
+            stt_credits_per_min=self.billing_stt_credits_per_min,
+            mt_credits_per_1k_chars=self.billing_mt_credits_per_1k_chars,
+            tts_credits_per_1k_chars=self.billing_tts_credits_per_1k_chars,
+            listener_credits_per_100_min=self.billing_listener_credits_per_100_min,
+            tick_interval_seconds=self.billing_tick_interval_seconds,
+            flush_interval_seconds=self.billing_flush_interval_seconds,
+            burn_rate_window_seconds=self.billing_burn_rate_window_seconds,
         )
 
 

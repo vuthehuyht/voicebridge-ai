@@ -2,6 +2,7 @@ import React from "react";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { HostMicPanel } from "./host-mic-panel";
+import { clearAuthSession, saveAuthSession } from "@/lib/auth-storage";
 
 describe("HostMicPanel", () => {
   it("renders Lobby Mic Check mode in IDLE state with disabled WS ingest", () => {
@@ -156,5 +157,57 @@ describe("HostMicPanel", () => {
     globalThis.AudioWorkletNode = originalWorkletNode;
     globalThis.MediaStream = originalMediaStream;
     vi.restoreAllMocks();
+  });
+
+  it("auto-connects WS immediately when roomStatus is ACTIVE and disconnects on PAUSED", async () => {
+    const originalWebSocket = globalThis.WebSocket;
+    const sockets: Array<{ close: ReturnType<typeof vi.fn>; readyState: number }> = [];
+    class MockWS {
+      readyState = 1;
+      close = vi.fn(() => {
+        this.readyState = 3;
+      });
+      send = vi.fn();
+      onopen: (() => void) | null = null;
+      onmessage: ((e: MessageEvent) => void) | null = null;
+      onerror: (() => void) | null = null;
+      onclose: ((e: CloseEvent) => void) | null = null;
+      constructor() {
+        sockets.push(this);
+      }
+    }
+    globalThis.WebSocket = MockWS as unknown as typeof WebSocket;
+
+    saveAuthSession(
+      {
+        tokens: { accessToken: "host-jwt", idToken: "id-jwt", expiresIn: 3600, tokenType: "Bearer" },
+        user: {
+          id: "host-1",
+          email: "host@example.com",
+          role: "HOST",
+          status: "ACTIVE",
+          fullName: "Host",
+          avatarUrl: null,
+          defaultSourceLang: "vi-VN",
+          defaultTargetLangs: ["en-US"],
+          timezone: "Asia/Ho_Chi_Minh",
+        },
+      },
+      true
+    );
+
+    const { rerender } = render(<HostMicPanel roomId="rm_auto" roomStatus="IDLE" variant="toolbar" />);
+    expect(sockets).toHaveLength(0);
+
+    rerender(<HostMicPanel roomId="rm_auto" roomStatus="ACTIVE" variant="toolbar" />);
+    await waitFor(() => {
+      expect(sockets).toHaveLength(1);
+    });
+
+    rerender(<HostMicPanel roomId="rm_auto" roomStatus="PAUSED" variant="toolbar" />);
+    expect(sockets[0].close).toHaveBeenCalled();
+
+    clearAuthSession();
+    globalThis.WebSocket = originalWebSocket;
   });
 });

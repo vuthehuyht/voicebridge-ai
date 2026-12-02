@@ -416,6 +416,12 @@ async def test_room_state_transitions_keep_live_transcript_alive(db_session: Asy
         await redis.expire(key, 30)
         await service.transition_state(host, room.room_id, RoomStateActionRequest(action=action))
         assert await redis.ttl(key) > 43000, action
+        if action in ("START", "RESUME"):
+            assert await redis.exists(f"wallet:{host.id}:credits") == 1
+            assert await redis.sismember(f"wallet:{host.id}:active_rooms", room.room_id) == 1
+        elif action == "END_ROOM":
+            assert await redis.hget(f"room:{room.room_id}:state", "status") == "ENDED"
+            assert await redis.ttl(f"room:{room.room_id}:state") > 0
 
     assert await redis.llen(key) == 1
     await redis.aclose()

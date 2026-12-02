@@ -6,6 +6,7 @@ import json
 import logging
 import time
 import uuid
+from decimal import Decimal
 from typing import Annotated
 
 import redis.asyncio as aioredis
@@ -32,9 +33,10 @@ from app.repositories.room_repository import RoomRepository
 from app.repositories.user_repository import UserRepository
 from app.repositories.wallet_repository import WalletRepository
 from app.schemas.requests.room import RoomStateActionRequest
+from app.services.billing_engine import RoomBillingSession
 from app.services.entitlement_guard import EntitlementGuard
 from app.services.live_transcript_store import LiveTranscriptStore
-from app.services.room_service import RoomService
+from app.services.room_service import RoomService, estimate_burn_rate_per_min
 from app.services.tts_pipeline import RealtimeTtsPipeline
 from app.ws.audio_ingest import AudioIngestService, AudioIngestSession
 from app.ws.subtitle_hub import get_subtitle_hub
@@ -129,6 +131,20 @@ async def websocket_audio_ingest(
         entitlement_guard = EntitlementGuard(plan_repo=plan_repo, redis_client=redis_client)
         resolved = await entitlement_guard.get_entitlements(host_user.id)
         allow_tts = resolved.entitlements.allow_tts
+        allow_auto_degrade_tts = resolved.entitlements.allow_auto_degrade_tts
+        allow_auto_topup = resolved.entitlements.allow_auto_topup
+        wallet = await WalletRepository(session=db).get_by_host_id(host_user.id)
+        promo_credits = wallet.promo_credits if wallet is not None else Decimal("0.00")
+        plan_credits = wallet.plan_credits if wallet is not None else Decimal("0.00")
+        topup_credits = wallet.topup_credits if wallet is not None else Decimal("0.00")
+        auto_degrade_tts = wallet.auto_degrade_tts if wallet is not None else True
+        auto_topup_enabled = wallet.auto_topup_enabled if wallet is not None else False
+        auto_topup_threshold = wallet.auto_topup_threshold_credits if wallet is not None else None
+        baseline_burn_rate = estimate_burn_rate_per_min(
+            mode=room.mode,
+            target_lang_count=len(room.target_languages or []),
+            allow_tts=allow_tts,
+        )
 
     settings = get_settings().audio_ingest
     ingest_service = AudioIngestService(
@@ -184,6 +200,26 @@ async def websocket_audio_ingest(
             )
             await pause_db.commit()
 
+    billing_settings = get_settings().billing
+    billing_session = RoomBillingSession(
+        room_id=room_id,
+        host_id=host_user.id,
+        redis_client=redis_client,
+        session_factory=session_factory,
+        baseline_burn_rate_per_min=baseline_burn_rate,
+        allow_auto_topup=allow_auto_topup,
+        auto_topup_enabled=auto_topup_enabled,
+        auto_topup_threshold_credits=auto_topup_threshold,
+        allow_auto_degrade_tts=allow_auto_degrade_tts,
+        auto_degrade_tts=auto_degrade_tts,
+        pricing=billing_settings,
+    )
+    await billing_session.initialize(
+        promo_credits=promo_credits,
+        plan_credits=plan_credits,
+        topup_credits=topup_credits,
+    )
+
     await websocket.accept()
     session = AudioIngestSession(
         room_id=room_id,
@@ -215,6 +251,9 @@ async def websocket_audio_ingest(
             if allow_tts
             else None
         ),
+        billing_session=billing_session,
+        billing_tick_interval_seconds=billing_settings.tick_interval_seconds,
+        billing_flush_interval_seconds=billing_settings.flush_interval_seconds,
     )
     logger.info("Audio ingest WS connected for room %s by host %s", room_id, host_user.id)
     try:
