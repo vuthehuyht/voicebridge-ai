@@ -53,7 +53,7 @@ voicebridgeai/
 │       │   ├── assets/fonts/         # Be Vietnam Pro TTF (SIL OFL) for Vietnamese PDF receipts
 │       │   ├── utils/                # Pure helpers with no business logic or I/O (time, credits, billing_display)
 │       │   ├── integrations/         # AWS Clients (Cognito, S3, Transcribe, Translate, Polly, Bedrock, AppSync)
-│       │   ├── ws/                   # Binary Audio Ingest, 500ms ACK, SIGTERM Handover
+│       │   ├── ws/                   # v1/ WS routers (ingest, subscribe) like api/v1; handshake, Binary Audio Ingest, 500ms ACK, SIGTERM Handover
 │       │   └── workers/              # Asyncio tasks: Per-Second Credit Billing, Cron Sweep & S3 Transcript Compiler
 │       └── tests/                    # pytest + pytest-asyncio + mocks
 ├── infra/                            # Terraform Multi-Environment Stacks (dev, staging, prod)

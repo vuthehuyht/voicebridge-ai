@@ -139,7 +139,7 @@ flowchart TD
 | :--- | :--- | :---: | :--- | :--- | :---: |
 | **EP05-S1** | Giao thức Khung Âm thanh Nhị phân 16-byte (`>IQBBH`) | `P0` | Hoàn thiện bộ đóng gói/giải mã khớp từng byte giữa Python (`app/schemas/ws_protocol.py`) và TypeScript `DataView` (`apps/web/src/lib/audio-protocol.ts`), kèm unit test cross-protocol golden vector. | `TASK-AUD-03` | `DONE` |
 | **EP05-S2** | Browser AudioWorklet, VAD & Local Ring Buffer 5s | `P0` | Module `AudioWorkletProcessor` (`public/worklets/pcm-capture-processor.js` + `audio-resampler.ts`) downsample PCM 16kHz 16-bit Mono `100ms/frame`, Energy RMS + hangover VAD gắn cờ `is_speech`, Client Local Ring Buffer 50 frames (5s) tự cắt tỉa theo `lastCommittedSeq`, `AudioIngestClient` reconnect replay & `HostMicPanel` trên `SCR-03`. | `TASK-AUD-01..02, 04` | `DONE` |
-| **EP05-S3** | FastAPI WebSocket Ingest, Redis Stream 10s & ACK Loop | `P0` | Endpoint `WS /ws/v1/rooms/{roomId}/ingest` (`app/ws/router.py` + `app/ws/audio_ingest.py`), xác thực Host/Speaker fail-closed, ghi đệm Redis Stream `room:{id}:audio_buffer` (`MAXLEN ~ 100`, binary Redis), vòng lặp `STREAM_ACK` mỗi 500ms và cơ chế tự động `PAUSED` khi im lặng liên tục 15 phút (`ROOM_AUTO_PAUSED`). | `TASK-AUD-05..08` | `DONE` |
+| **EP05-S3** | FastAPI WebSocket Ingest, Redis Stream 10s & ACK Loop | `P0` | Endpoint `WS /ws/v1/rooms/{roomId}/ingest` (`app/ws/v1/ingest.py` + `app/ws/handshake.py` + `app/ws/audio_ingest.py`), xác thực Host/Speaker fail-closed, ghi đệm Redis Stream `room:{id}:audio_buffer` (`MAXLEN ~ 100`, binary Redis), vòng lặp `STREAM_ACK` mỗi 500ms và cơ chế tự động `PAUSED` khi im lặng liên tục 15 phút (`ROOM_AUTO_PAUSED`). | `TASK-AUD-05..08` | `DONE` |
 
 ---
 
