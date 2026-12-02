@@ -429,3 +429,120 @@ async def test_billing_session_sets_and_clears_tts_degraded_and_enforces_duratio
     assert session.exhausted_reason == "DURATION_LIMIT"
 
     await redis_client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_redis_wallet_ledger_deduct_on_missing_key_returns_none_and_creates_nothing() -> None:
+    redis_client = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    ledger = RedisWalletLedger(redis_client)
+
+    # A lost/evicted wallet cache must not be mistaken for a genuine 0.00 Cr balance.
+    assert await ledger.deduct_atomic("h-missing", Decimal("0.25")) is None
+    assert await ledger.deduct_atomic("h-missing", Decimal("0.00")) is None
+    assert await redis_client.exists(wallet_redis_key("h-missing")) == 0
+    await redis_client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_redis_wallet_ledger_deduct_refreshes_wallet_ttl() -> None:
+    redis_client = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    ledger = RedisWalletLedger(redis_client)
+    await ledger.ensure_initialized(
+        host_id="h-ttl",
+        room_id="r-ttl",
+        promo=Decimal("0.00"),
+        plan=Decimal("0.00"),
+        topup=Decimal("5.00"),
+    )
+    # Simulate a session that outlived the seed TTL window.
+    await redis_client.expire(wallet_redis_key("h-ttl"), 5)
+
+    state = await ledger.deduct_atomic("h-ttl", Decimal("0.10"))
+
+    assert state is not None and state.total == Decimal("4.90")
+    assert await redis_client.ttl(wallet_redis_key("h-ttl")) > 3600
+    await redis_client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_billing_session_reseeds_lost_redis_wallet_from_pg_instead_of_exhausting() -> None:
+    await _seed_host_and_room(
+        host_id="host-reseed",
+        room_id="rm-reseed",
+        promo=Decimal("0.00"),
+        plan=Decimal("3.00"),
+        topup=Decimal("7.00"),
+    )
+    redis_client = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    session = RoomBillingSession(
+        room_id="rm-reseed",
+        host_id="host-reseed",
+        redis_client=redis_client,
+        session_factory=TestSessionFactory,
+        baseline_burn_rate_per_min=Decimal("6.90"),
+    )
+    await session.initialize(
+        promo_credits=Decimal("0.00"),
+        plan_credits=Decimal("3.00"),
+        topup_credits=Decimal("7.00"),
+    )
+
+    # 6.0s speech = 0.55 Cr deducted in Redis but not yet flushed to PG.
+    session.record_audio_seconds(Decimal("6.0"))
+    first = await session.tick_once()
+    assert first["totalCredits"] == 9.45
+
+    # ElastiCache node replacement wipes every key mid-session.
+    await redis_client.flushall()
+
+    tick = await session.tick_once()
+
+    assert tick["warningLevel"] != "QUOTA_EXHAUSTED"
+    assert session.exhausted_reason is None
+    # PG still holds 10.00; the unflushed 0.55 must be re-applied (plan bucket first).
+    assert tick["totalCredits"] == 9.45
+    assert tick["buckets"] == {"promo": 0.0, "plan": 2.45, "topup": 7.0}
+    assert await redis_client.ttl(wallet_redis_key("host-reseed")) > 3600
+    assert await redis_client.sismember(wallet_active_rooms_key("host-reseed"), "rm-reseed")
+
+    # The unflushed usage still reaches PG exactly once.
+    ledger_row = await session.flush_to_db(cap_to_balance=True)
+    assert ledger_row is not None and ledger_row.credits_deducted == Decimal("0.55")
+    async with TestSessionFactory() as db:
+        wallet = await WalletRepository(session=db).get_by_host_id("host-reseed")
+        assert wallet is not None
+        assert wallet.plan_credits == Decimal("2.45")
+    state = await RedisWalletLedger(redis_client).read_state("host-reseed")
+    assert state is not None and state.total == Decimal("9.45")
+    await redis_client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_redis_wallet_ledger_watch_fallback_handles_missing_key_and_refreshes_ttl(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from redis.exceptions import ResponseError
+
+    redis_client = fakeredis.aioredis.FakeRedis(decode_responses=True)
+
+    async def _no_eval(*_args: object, **_kwargs: object) -> object:
+        raise ResponseError("unknown command 'EVAL'")
+
+    monkeypatch.setattr(redis_client, "eval", _no_eval)
+    ledger = RedisWalletLedger(redis_client)
+
+    assert await ledger.deduct_atomic("h-fb", Decimal("0.10")) is None
+    assert await redis_client.exists(wallet_redis_key("h-fb")) == 0
+
+    await ledger.ensure_initialized(
+        host_id="h-fb",
+        room_id="r-fb",
+        promo=Decimal("1.00"),
+        plan=Decimal("0.00"),
+        topup=Decimal("0.00"),
+    )
+    await redis_client.expire(wallet_redis_key("h-fb"), 5)
+    state = await ledger.deduct_atomic("h-fb", Decimal("0.40"))
+    assert state is not None and state.promo == Decimal("0.60")
+    assert await redis_client.ttl(wallet_redis_key("h-fb")) > 3600
+    await redis_client.aclose()

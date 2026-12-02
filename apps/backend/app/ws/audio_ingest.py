@@ -56,6 +56,18 @@ SILENCE_AUTO_PAUSE_MESSAGE = (
 )
 
 
+# Amazon Transcribe ends a stream after 15s without audio and caps a stream at 4h. Only speech
+# frames are forwarded, so the server closes an idle stream itself (no spurious error, no paid
+# silence keep-alive) and rotates long streams; the next speech frame reopens a fresh stream.
+STT_IDLE_CLOSE_SECONDS = 10.0
+STT_MAX_STREAM_AGE_SECONDS = 3 * 3600 + 50 * 60
+# Rotation waits for the current utterance's Final so a sentence is not split across streams,
+# but is forced after this grace so the 4h provider limit is never reached.
+STT_ROTATION_GRACE_SECONDS = 8 * 60
+# Minimum gap between stream open attempts after a failure, so an outage is not hit per frame.
+STT_REOPEN_COOLDOWN_SECONDS = 2.0
+
+
 def audio_buffer_stream_key(room_id: str) -> str:
     """Return the Redis Stream key holding the 10-second rolling audio ring buffer."""
     return f"room:{room_id}:audio_buffer"
@@ -282,6 +294,10 @@ class AudioIngestSession:
         billing_flush_interval_seconds: float = 15.0,
         on_quota_exhausted: Callable[[str], Awaitable[None]] | None = None,
         quota_grace_timeout_seconds: float = 4.0,
+        stt_idle_close_seconds: float = STT_IDLE_CLOSE_SECONDS,
+        stt_max_stream_age_seconds: float = STT_MAX_STREAM_AGE_SECONDS,
+        stt_reopen_cooldown_seconds: float = STT_REOPEN_COOLDOWN_SECONDS,
+        stt_rotation_grace_seconds: float = STT_ROTATION_GRACE_SECONDS,
     ) -> None:
         self._room_id = room_id
         self._ingest_service = ingest_service
@@ -317,6 +333,13 @@ class AudioIngestSession:
             else None
         )
         self._stt_session: TranscribeStreamSession | None = None
+        self._stt_idle_close_seconds = max(0.05, stt_idle_close_seconds)
+        self._stt_max_stream_age_seconds = max(0.05, stt_max_stream_age_seconds)
+        self._stt_reopen_cooldown_seconds = max(0.0, stt_reopen_cooldown_seconds)
+        self._stt_rotation_grace_seconds = max(0.0, stt_rotation_grace_seconds)
+        self._stt_opened_monotonic = 0.0
+        self._stt_last_failure_monotonic: float | None = None
+        self._stt_tasks: set[asyncio.Task[None]] = set()
         self._clock = SessionClock(session_started_at)
 
         self.last_received_seq = initial_last_received_seq
@@ -431,6 +454,8 @@ class AudioIngestSession:
                     )
                     if frame.is_speech:
                         self._last_speech_monotonic = time.monotonic()
+                        if self._stt_session is None:
+                            await self._maybe_reopen_stt_session(websocket)
                         if self._stt_session is not None:
                             try:
                                 await self._stt_session.send_audio(
@@ -452,6 +477,7 @@ class AudioIngestSession:
                                 )
                                 failed_session = self._stt_session
                                 self._stt_session = None
+                                self._stt_last_failure_monotonic = time.monotonic()
                                 with contextlib.suppress(Exception):
                                     await failed_session.close()
                                 with contextlib.suppress(Exception):
@@ -527,6 +553,82 @@ class AudioIngestSession:
                 "message": f"Unsupported control frame type: {control_type or 'missing'}",
             },
         )
+
+    async def _open_stt_session(self, websocket: WebSocket) -> None:
+        """Open a Transcribe stream and start its consumer task; report failures to the Host."""
+        if self._transcribe_client is None:
+            return
+        try:
+            stt_session = await self._transcribe_client.start_stream(
+                room_id=self._room_id,
+                language_code=self._source_lang,
+            )
+        except Exception as exc:
+            self._stt_last_failure_monotonic = time.monotonic()
+            logger.warning("Failed to start STT stream for room %s: %s", self._room_id, exc)
+            with contextlib.suppress(Exception):
+                await self._send_json(
+                    websocket,
+                    {
+                        "event": "ERROR",
+                        "code": "STT_STREAM_ERROR",
+                        "message": "Streaming speech-to-text unavailable",
+                    },
+                )
+            return
+        self._stt_session = stt_session
+        self._stt_opened_monotonic = time.monotonic()
+        self._stt_last_failure_monotonic = None
+        task = asyncio.create_task(
+            self._stt_consume_loop(websocket, stt_session),
+            name=f"ws-ingest-stt-{self._room_id}",
+        )
+        self._stt_tasks.add(task)
+        task.add_done_callback(self._stt_tasks.discard)
+
+    async def _maybe_reopen_stt_session(self, websocket: WebSocket) -> None:
+        """Reopen STT for a new utterance unless a recent open attempt failed."""
+        if self._transcribe_client is None or not self._accepting_audio:
+            return
+        last_failure = self._stt_last_failure_monotonic
+        if (
+            last_failure is not None
+            and time.monotonic() - last_failure < self._stt_reopen_cooldown_seconds
+        ):
+            return
+        await self._open_stt_session(websocket)
+
+    async def _retire_stt_session(self, reason: str) -> None:
+        """Gracefully end the current stream; its consumer still drains any final results."""
+        retiring = self._stt_session
+        if retiring is None:
+            return
+        self._stt_session = None
+        logger.info("Closing STT stream for room %s (%s)", self._room_id, reason)
+        with contextlib.suppress(Exception):
+            await retiring.close()
+
+    async def _stt_lifecycle_loop(self) -> None:
+        """Close idle or aged-out streams before Amazon Transcribe terminates them with an error."""
+        check_interval = min(
+            1.0,
+            max(0.02, self._stt_idle_close_seconds / 4.0),
+            max(0.02, self._stt_max_stream_age_seconds / 4.0),
+        )
+        while True:
+            await asyncio.sleep(check_interval)
+            if self._stt_session is None:
+                continue
+            now = time.monotonic()
+            stream_age = now - self._stt_opened_monotonic
+            if now - self._last_speech_monotonic >= self._stt_idle_close_seconds:
+                await self._retire_stt_session("idle")
+            elif stream_age >= self._stt_max_stream_age_seconds and (
+                not self._has_pending_speech
+                or stream_age
+                >= self._stt_max_stream_age_seconds + self._stt_rotation_grace_seconds
+            ):
+                await self._retire_stt_session("max stream age")
 
     async def _ack_loop(self, websocket: WebSocket) -> None:
         while True:
@@ -671,11 +773,11 @@ class AudioIngestSession:
                         outcome,
                     )
 
-    async def _stt_consume_loop(self, websocket: WebSocket) -> None:
-        if self._stt_session is None:
-            return
+    async def _stt_consume_loop(
+        self, websocket: WebSocket, stt_session: TranscribeStreamSession
+    ) -> None:
         try:
-            async for seg in self._stt_session.events():
+            async for seg in stt_session.events():
                 start_time_ms, end_time_ms = self._clock.segment_timing(
                     seq_start=seg.seq_start,
                     seq_end=seg.seq_end,
@@ -784,18 +886,20 @@ class AudioIngestSession:
                             end_time_ms=end_time_ms,
                         ),
                     )
-                if seg.is_final:
+                # A retired stream may still drain its Final after a newer stream has started
+                # an utterance; only the current stream (or none) may clear the pending flag.
+                if seg.is_final and self._stt_session in (stt_session, None):
                     self._has_pending_speech = False
                     self._final_utterance_event.set()
         except asyncio.CancelledError:
             raise
         except Exception as exc:
             logger.warning("STT output stream interrupted for room %s: %s", self._room_id, exc)
-            failed_session = self._stt_session
-            self._stt_session = None
-            if failed_session is not None:
-                with contextlib.suppress(Exception):
-                    await failed_session.close()
+            if self._stt_session is stt_session:
+                self._stt_session = None
+                self._stt_last_failure_monotonic = time.monotonic()
+            with contextlib.suppress(Exception):
+                await stt_session.close()
             with contextlib.suppress(Exception):
                 await self._send_json(
                     websocket,
@@ -805,6 +909,10 @@ class AudioIngestSession:
                         "message": "Streaming speech-to-text stream interrupted",
                     },
                 )
+        else:
+            # The provider ended the stream cleanly; let the next speech frame open a new one.
+            if self._stt_session is stt_session:
+                self._stt_session = None
 
     async def run(self, websocket: WebSocket) -> None:
         """Send initial watermark ACK and run receive, ACK, STT, and watchdog coroutines."""
@@ -813,28 +921,7 @@ class AudioIngestSession:
         # continue monotonically above the server's persisted last_received_seq.
         await self._send_ack(websocket)
 
-        stt_task: asyncio.Task[None] | None = None
-        if self._transcribe_client is not None:
-            try:
-                self._stt_session = await self._transcribe_client.start_stream(
-                    room_id=self._room_id,
-                    language_code=self._source_lang,
-                )
-                stt_task = asyncio.create_task(
-                    self._stt_consume_loop(websocket),
-                    name=f"ws-ingest-stt-{self._room_id}",
-                )
-            except Exception as exc:
-                logger.warning("Failed to start STT stream for room %s: %s", self._room_id, exc)
-                with contextlib.suppress(Exception):
-                    await self._send_json(
-                        websocket,
-                        {
-                            "event": "ERROR",
-                            "code": "STT_STREAM_ERROR",
-                            "message": "Streaming speech-to-text unavailable",
-                        },
-                    )
+        await self._open_stt_session(websocket)
 
         receive_task = asyncio.create_task(
             self._receive_loop(websocket),
@@ -849,6 +936,13 @@ class AudioIngestSession:
             name=f"ws-ingest-watchdog-{self._room_id}",
         )
         tasks = {receive_task, ack_task, watchdog_task}
+        if self._transcribe_client is not None:
+            tasks.add(
+                asyncio.create_task(
+                    self._stt_lifecycle_loop(),
+                    name=f"ws-ingest-stt-lifecycle-{self._room_id}",
+                )
+            )
         if self._billing_session is not None:
             tasks.add(
                 asyncio.create_task(
@@ -870,13 +964,13 @@ class AudioIngestSession:
                 ):
                     raise task_exc
         finally:
-            if self._stt_session is not None:
-                with contextlib.suppress(Exception):
-                    await self._stt_session.close()
-            if stt_task is not None and not stt_task.done():
-                stt_task.cancel()
-                with contextlib.suppress(asyncio.CancelledError):
-                    await stt_task
+            self._accepting_audio = False
+            await self._retire_stt_session("ingest session ended")
+            for stt_task in list(self._stt_tasks):
+                if not stt_task.done():
+                    stt_task.cancel()
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await stt_task
             for task in tasks:
                 if not task.done():
                     task.cancel()
