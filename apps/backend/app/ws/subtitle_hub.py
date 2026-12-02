@@ -53,17 +53,33 @@ class RoomSubtitleHub:
         for sub in list(subs):
             if sub.lang != target_lang:
                 continue
-            if sub.queue.full():
-                try:
-                    sub.queue.get_nowait()
-                except asyncio.QueueEmpty:
-                    pass
-            try:
-                sub.queue.put_nowait(payload)
+            if self._enqueue(sub, payload):
                 delivered += 1
-            except asyncio.QueueFull:
-                continue
         return delivered
+
+    async def broadcast_room(self, room_id: str, payload: dict[str, object]) -> int:
+        """Broadcast a room-wide control/status payload to every subscriber regardless of lang."""
+        subs = self._rooms.get(room_id)
+        if not subs:
+            return 0
+        delivered = 0
+        for sub in list(subs):
+            if self._enqueue(sub, payload):
+                delivered += 1
+        return delivered
+
+    @staticmethod
+    def _enqueue(sub: SubtitleSubscriber, payload: dict[str, object]) -> bool:
+        if sub.queue.full():
+            try:
+                sub.queue.get_nowait()
+            except asyncio.QueueEmpty:
+                pass
+        try:
+            sub.queue.put_nowait(payload)
+            return True
+        except asyncio.QueueFull:
+            return False
 
 
 _subtitle_hub: RoomSubtitleHub | None = None

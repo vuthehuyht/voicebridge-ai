@@ -78,6 +78,7 @@ export default function GuestRoomJoinPage() {
   const [joinedSession, setJoinedSession] = useState<JoinRoomResponse | null>(null);
   const [ttsEnabled, setTtsEnabled] = useState(false);
   const [activeListeners, setActiveListeners] = useState<number>(0);
+  const [degradationNotice, setDegradationNotice] = useState<string | null>(null);
   const [roomEndedNotice, setRoomEndedNotice] = useState<string | null>(null);
   const [liveSegments, setLiveSegments] = useState<LiveTranscriptSegment[]>([]);
   const subscriberRef = useRef<SubtitleSubscriber | null>(null);
@@ -214,6 +215,16 @@ export default function GuestRoomJoinPage() {
             audioQueueRef.current ??= new AdaptiveAudioQueue();
             audioQueueRef.current.enqueue(audioUrl);
           }
+        },
+        onGracefulDegradation: (message) => {
+          setTtsEnabled(false);
+          audioQueueRef.current?.clear();
+          setDegradationNotice(message);
+        },
+        onQuotaExhausted: (message) => {
+          setTtsEnabled(false);
+          audioQueueRef.current?.clear();
+          setRoomEndedNotice(message);
         },
       },
     });
@@ -439,6 +450,15 @@ export default function GuestRoomJoinPage() {
               quyền riêng tư.
             </span>
           </div>
+
+          {degradationNotice && !roomEndedNotice && (
+            <div
+              role="status"
+              className="mx-auto mt-2 max-w-[1600px] rounded-lg border border-orange-300 bg-orange-50 px-3 py-2 text-xs font-medium text-orange-900"
+            >
+              {degradationNotice}
+            </div>
+          )}
 
           {roomEndedNotice && (
             <div

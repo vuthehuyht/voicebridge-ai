@@ -344,4 +344,43 @@ describe("AudioIngestClient", () => {
 
     client.disconnect();
   });
+
+  it("handles GRACEFUL_DEGRADATION, QUOTA_EXHAUSTED, and does not reconnect on 4402", () => {
+    vi.useFakeTimers();
+    const sockets: FakeWebSocket[] = [];
+    const onGracefulDegradation = vi.fn();
+    const onQuotaExhausted = vi.fn();
+
+    const client = new AudioIngestClient({
+      roomId: "rm_qex",
+      token: "jwt_host_token",
+      wsBaseUrl: "ws://localhost:8000",
+      webSocketFactory: (url) => {
+        const ws = new FakeWebSocket(url);
+        sockets.push(ws);
+        return ws as unknown as WebSocket;
+      },
+      callbacks: { onGracefulDegradation, onQuotaExhausted },
+    });
+
+    client.connect();
+    sockets[0].emitOpen();
+    sockets[0].emitJson({ event: "GRACEFUL_DEGRADATION", message: "TTS paused" });
+    expect(onGracefulDegradation).toHaveBeenCalledWith("TTS paused");
+
+    sockets[0].emitJson({
+      event: "QUOTA_EXHAUSTED",
+      reason: "ZERO_CREDITS",
+      message: "Out of credits",
+    });
+    expect(onQuotaExhausted).toHaveBeenCalledWith({
+      reason: "ZERO_CREDITS",
+      message: "Out of credits",
+    });
+
+    sockets[0].emitClose(4402, "Quota exhausted");
+    vi.advanceTimersByTime(1000);
+    expect(sockets).toHaveLength(1);
+    vi.useRealTimers();
+  });
 });

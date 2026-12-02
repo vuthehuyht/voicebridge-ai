@@ -567,6 +567,8 @@ class RoomBillingSession:
         auto_topup_threshold_credits: Decimal | None = None,
         allow_auto_degrade_tts: bool = False,
         auto_degrade_tts: bool = True,
+        max_duration_seconds: int | None = None,
+        prior_duration_seconds: int = 0,
         pricing: BillingConfig | None = None,
     ) -> None:
         self.room_id = room_id
@@ -584,9 +586,24 @@ class RoomBillingSession:
         self._auto_topup_threshold = auto_topup_threshold_credits
         self._allow_auto_degrade_tts = allow_auto_degrade_tts
         self._auto_degrade_tts = auto_degrade_tts
+        self._max_duration_seconds = max_duration_seconds
+        self._prior_duration_seconds = max(0, prior_duration_seconds)
+        self._session_started_mono = time.monotonic()
+        self._tts_degraded = False
+        self._exhausted_reason: str | None = None
         self._flush_lock = asyncio.Lock()
         self._auto_topup_inflight = False
         self._auto_topup_task: asyncio.Task[None] | None = None
+
+    @property
+    def is_tts_degraded(self) -> bool:
+        """True while the room is in GRACEFUL_DEGRADATION (TTS suppressed)."""
+        return self._tts_degraded
+
+    @property
+    def exhausted_reason(self) -> str | None:
+        """Reason the session hit QUOTA_EXHAUSTED ('ZERO_CREDITS' or 'DURATION_LIMIT')."""
+        return self._exhausted_reason
 
     async def initialize(
         self,
@@ -652,6 +669,16 @@ class RoomBillingSession:
             auto_degrade_tts=self._auto_degrade_tts,
         )
 
+        elapsed_total = self._prior_duration_seconds + int(
+            time.monotonic() - self._session_started_mono
+        )
+        if self._max_duration_seconds is not None and elapsed_total >= self._max_duration_seconds:
+            warning_level = "QUOTA_EXHAUSTED"
+            self._exhausted_reason = "DURATION_LIMIT"
+        elif warning_level == "QUOTA_EXHAUSTED":
+            self._exhausted_reason = "ZERO_CREDITS"
+
+        await self._sync_tts_degradation_state(warning_level)
         self._maybe_schedule_auto_topup(total)
 
         return {
@@ -667,6 +694,20 @@ class RoomBillingSession:
             "estimatedRemainingMinutes": rem_min,
             "warningLevel": warning_level,
         }
+
+    async def _sync_tts_degradation_state(self, warning_level: WarningLevel) -> None:
+        state_key = f"room:{self.room_id}:state"
+        tts_count_key = f"room:{self.room_id}:tts_count"
+        try:
+            if warning_level == "GRACEFUL_DEGRADATION" and not self._tts_degraded:
+                self._tts_degraded = True
+                await self._redis.hset(state_key, mapping={"ttsDegraded": "1"})
+                await self._redis.delete(tts_count_key)
+            elif self._tts_degraded and warning_level in ("NONE", "LOW_BALANCE_WARNING"):
+                self._tts_degraded = False
+                await self._redis.hset(state_key, mapping={"ttsDegraded": "0"})
+        except RedisError as exc:
+            logger.warning("Failed to sync ttsDegraded flag for room %s: %s", self.room_id, exc)
 
     def _maybe_schedule_auto_topup(self, live_total: Decimal) -> None:
         if (

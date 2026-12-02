@@ -4,6 +4,38 @@ import { describe, expect, it, vi } from "vitest";
 import { HostMicPanel } from "./host-mic-panel";
 import { clearAuthSession, saveAuthSession } from "@/lib/auth-storage";
 
+function seedHostAuthSession(): void {
+  saveAuthSession(
+    {
+      tokens: { accessToken: "host-jwt", idToken: "id-jwt", expiresIn: 3600, tokenType: "Bearer" },
+      user: {
+        id: "host-1",
+        email: "host@example.com",
+        role: "HOST",
+        status: "ACTIVE",
+        fullName: "Host",
+        avatarUrl: null,
+        defaultSourceLang: "vi-VN",
+        defaultTargetLangs: ["en-US"],
+        timezone: "Asia/Ho_Chi_Minh",
+      },
+    },
+    true
+  );
+}
+
+class MockIdleWebSocket {
+  readyState = 1;
+  close = vi.fn(() => {
+    this.readyState = 3;
+  });
+  send = vi.fn();
+  onopen: (() => void) | null = null;
+  onmessage: ((e: MessageEvent) => void) | null = null;
+  onerror: ((e: Event) => void) | null = null;
+  onclose: ((e: CloseEvent) => void) | null = null;
+}
+
 describe("HostMicPanel", () => {
   it("renders Lobby Mic Check mode in IDLE state with disabled WS ingest", () => {
     render(<HostMicPanel roomId="rm_1" roomStatus="IDLE" />);
@@ -23,23 +55,30 @@ describe("HostMicPanel", () => {
 
   it("shows a clear error message when browser does not expose getUserMedia", async () => {
     const originalMediaDevices = navigator.mediaDevices;
+    const originalWebSocket = globalThis.WebSocket;
+    seedHostAuthSession();
+    globalThis.WebSocket = MockIdleWebSocket as unknown as typeof WebSocket;
     Object.defineProperty(navigator, "mediaDevices", {
       configurable: true,
       value: undefined,
     });
 
-    render(<HostMicPanel roomId="rm_1" roomStatus="ACTIVE" />);
-    fireEvent.click(screen.getByRole("button", { name: /Bật Micro/i }));
+    try {
+      render(<HostMicPanel roomId="rm_1" roomStatus="ACTIVE" />);
+      fireEvent.click(screen.getByRole("button", { name: /Bật Micro/i }));
 
-    await waitFor(() => {
-      expect(screen.getByRole("alert")).toHaveTextContent(/không hỗ trợ thu âm/i);
-    });
-
-    Object.defineProperty(navigator, "mediaDevices", {
-      configurable: true,
-      value: originalMediaDevices,
-    });
-    vi.restoreAllMocks();
+      await waitFor(() => {
+        expect(screen.getByRole("alert")).toHaveTextContent(/không hỗ trợ thu âm/i);
+      });
+    } finally {
+      Object.defineProperty(navigator, "mediaDevices", {
+        configurable: true,
+        value: originalMediaDevices,
+      });
+      globalThis.WebSocket = originalWebSocket;
+      clearAuthSession();
+      vi.restoreAllMocks();
+    }
   });
 
   it("renders compact toolbar variant for top control bar", () => {
@@ -54,6 +93,7 @@ describe("HostMicPanel", () => {
   it("shows error when tab source has no audio track from getDisplayMedia", async () => {
     const originalMediaDevices = navigator.mediaDevices;
     const originalAudioContext = globalThis.AudioContext;
+    const originalWebSocket = globalThis.WebSocket;
     const stopVideo = vi.fn();
     const fakeStream = {
       getVideoTracks: () => [{ stop: stopVideo }],
@@ -61,6 +101,8 @@ describe("HostMicPanel", () => {
       getTracks: () => [{ stop: stopVideo }],
     } as unknown as MediaStream;
 
+    seedHostAuthSession();
+    globalThis.WebSocket = MockIdleWebSocket as unknown as typeof WebSocket;
     Object.defineProperty(navigator, "mediaDevices", {
       configurable: true,
       value: {
@@ -69,21 +111,25 @@ describe("HostMicPanel", () => {
     });
     globalThis.AudioContext = class {} as unknown as typeof AudioContext;
 
-    render(<HostMicPanel roomId="rm_1" roomStatus="ACTIVE" variant="toolbar" />);
-    fireEvent.click(screen.getByRole("button", { name: /Tab trình duyệt/i }));
-    fireEvent.click(screen.getByRole("button", { name: /Thu âm Tab/i }));
+    try {
+      render(<HostMicPanel roomId="rm_1" roomStatus="ACTIVE" variant="toolbar" />);
+      fireEvent.click(screen.getByRole("button", { name: /Tab trình duyệt/i }));
+      fireEvent.click(screen.getByRole("button", { name: /Thu âm Tab/i }));
 
-    await waitFor(() => {
-      expect(screen.getByRole("alert")).toHaveTextContent(/Share tab audio/i);
-    });
-    expect(stopVideo).toHaveBeenCalled();
-
-    Object.defineProperty(navigator, "mediaDevices", {
-      configurable: true,
-      value: originalMediaDevices,
-    });
-    globalThis.AudioContext = originalAudioContext;
-    vi.restoreAllMocks();
+      await waitFor(() => {
+        expect(screen.getByRole("alert")).toHaveTextContent(/Share tab audio/i);
+      });
+      expect(stopVideo).toHaveBeenCalled();
+    } finally {
+      Object.defineProperty(navigator, "mediaDevices", {
+        configurable: true,
+        value: originalMediaDevices,
+      });
+      globalThis.AudioContext = originalAudioContext;
+      globalThis.WebSocket = originalWebSocket;
+      clearAuthSession();
+      vi.restoreAllMocks();
+    }
   });
 
   it("captures tab audio via getDisplayMedia and stops on audioTrack.onended", async () => {
@@ -206,6 +252,79 @@ describe("HostMicPanel", () => {
 
     rerender(<HostMicPanel roomId="rm_auto" roomStatus="PAUSED" variant="toolbar" />);
     expect(sockets[0].close).toHaveBeenCalled();
+
+    clearAuthSession();
+    globalThis.WebSocket = originalWebSocket;
+  });
+
+  it("forwards GRACEFUL_DEGRADATION and QUOTA_EXHAUSTED callbacks to Host Studio", async () => {
+    const originalWebSocket = globalThis.WebSocket;
+    const onMessageHolder: { fn: ((e: MessageEvent) => void) | null } = { fn: null };
+    class MockWS {
+      readyState = 1;
+      close = vi.fn();
+      send = vi.fn();
+      onopen: (() => void) | null = null;
+      set onmessage(fn: ((e: MessageEvent) => void) | null) {
+        onMessageHolder.fn = fn;
+      }
+      get onmessage() {
+        return onMessageHolder.fn;
+      }
+      onerror: ((e: Event) => void) | null = null;
+      onclose: ((e: CloseEvent) => void) | null = null;
+    }
+    globalThis.WebSocket = MockWS as unknown as typeof WebSocket;
+    saveAuthSession(
+      {
+        tokens: { accessToken: "host-jwt", idToken: "id-jwt", expiresIn: 3600, tokenType: "Bearer" },
+        user: {
+          id: "host-1",
+          email: "host@example.com",
+          role: "HOST",
+          status: "ACTIVE",
+          fullName: "Host",
+          avatarUrl: null,
+          defaultSourceLang: "vi-VN",
+          defaultTargetLangs: ["en-US"],
+          timezone: "Asia/Ho_Chi_Minh",
+        },
+      },
+      true
+    );
+
+    const onGracefulDegradation = vi.fn();
+    const onQuotaExhausted = vi.fn();
+    render(
+      <HostMicPanel
+        roomId="rm_cb"
+        roomStatus="ACTIVE"
+        variant="toolbar"
+        onGracefulDegradation={onGracefulDegradation}
+        onQuotaExhausted={onQuotaExhausted}
+      />
+    );
+
+    await waitFor(() => {
+      expect(onMessageHolder.fn).not.toBeNull();
+    });
+
+    onMessageHolder.fn?.({
+      data: JSON.stringify({ event: "GRACEFUL_DEGRADATION", message: "TTS paused" }),
+    } as MessageEvent);
+    expect(onGracefulDegradation).toHaveBeenCalledWith("TTS paused");
+
+    onMessageHolder.fn?.({
+      data: JSON.stringify({
+        event: "QUOTA_EXHAUSTED",
+        reason: "ZERO_CREDITS",
+        message: "Out of credits",
+      }),
+    } as MessageEvent);
+    expect(onQuotaExhausted).toHaveBeenCalledWith({
+      reason: "ZERO_CREDITS",
+      message: "Out of credits",
+    });
 
     clearAuthSession();
     globalThis.WebSocket = originalWebSocket;

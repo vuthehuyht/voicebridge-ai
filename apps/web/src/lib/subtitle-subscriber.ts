@@ -19,6 +19,8 @@ export interface SubtitleSubscriberCallbacks {
   onStateChange?: (state: SubscriberConnectionState) => void;
   onSubscribed?: (lang: string) => void;
   onSubtitleSegment?: (payload: SubtitleSegmentPayload) => void;
+  onGracefulDegradation?: (message: string) => void;
+  onQuotaExhausted?: (message: string) => void;
   onError?: (message: string) => void;
 }
 
@@ -33,7 +35,7 @@ export interface SubtitleSubscriberOptions {
   callbacks?: SubtitleSubscriberCallbacks;
 }
 
-const NON_RETRYABLE_CLOSE_CODES = new Set([4400, 4401, 4403, 4404, 4409]);
+const NON_RETRYABLE_CLOSE_CODES = new Set([4400, 4401, 4402, 4403, 4404, 4409]);
 const WS_READY_STATE_OPEN = 1;
 
 export class SubtitleSubscriber {
@@ -193,6 +195,23 @@ export class SubtitleSubscriber {
         endTimeMs: parseOptionalMs(parsed.endTimeMs),
         ts: Number.isFinite(ts) ? ts : Date.now(),
       });
+      return;
+    }
+
+    if (eventType === "GRACEFUL_DEGRADATION") {
+      const message = String(
+        parsed.message ?? "Phòng đang chuyển sang chế độ chỉ phụ đề văn bản để tiết kiệm Credit."
+      );
+      this.callbacks.onGracefulDegradation?.(message);
+      return;
+    }
+
+    if (eventType === "QUOTA_EXHAUSTED") {
+      const message = String(parsed.message ?? "Phiên dịch đã kết thúc do hết hạn mức.");
+      this.manualDisconnect = true;
+      this.clearReconnectTimer();
+      this.setState("DISCONNECTED");
+      this.callbacks.onQuotaExhausted?.(message);
     }
   }
 

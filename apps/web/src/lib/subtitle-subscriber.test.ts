@@ -140,4 +140,38 @@ describe("SubtitleSubscriber", () => {
 
     vi.useRealTimers();
   });
+
+  it("handles GRACEFUL_DEGRADATION and QUOTA_EXHAUSTED events without reconnecting on 4402", () => {
+    vi.useFakeTimers();
+    const sockets: FakeWebSocket[] = [];
+    const onGracefulDegradation = vi.fn();
+    const onQuotaExhausted = vi.fn();
+
+    const subscriber = new SubtitleSubscriber({
+      roomId: "rm_sub_qex",
+      token: "eph_tok_2",
+      lang: "en-US",
+      wsBaseUrl: "ws://localhost:8000",
+      webSocketFactory: (url) => {
+        const ws = new FakeWebSocket(url);
+        sockets.push(ws);
+        return ws as unknown as WebSocket;
+      },
+      callbacks: { onGracefulDegradation, onQuotaExhausted },
+    });
+
+    subscriber.connect();
+    sockets[0].emitOpen();
+    sockets[0].emitJson({ event: "GRACEFUL_DEGRADATION", message: "Text-only mode" });
+    expect(onGracefulDegradation).toHaveBeenCalledWith("Text-only mode");
+
+    sockets[0].emitJson({ event: "QUOTA_EXHAUSTED", message: "Room closed" });
+    expect(onQuotaExhausted).toHaveBeenCalledWith("Room closed");
+    expect(subscriber.connectionState).toBe("DISCONNECTED");
+
+    sockets[0].close(4402, "Quota exhausted");
+    vi.advanceTimersByTime(1000);
+    expect(sockets).toHaveLength(1);
+    vi.useRealTimers();
+  });
 });

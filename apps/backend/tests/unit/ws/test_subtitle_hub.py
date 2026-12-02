@@ -36,3 +36,18 @@ async def test_subtitle_hub_publishes_and_switches_language_in_place() -> None:
     hub.unsubscribe("rm_hub", sub_en)
     hub.unsubscribe("rm_hub", sub_ja)
     assert await hub.publish("rm_hub", "ja-JP", {"event": "SUBTITLE_SEGMENT"}) == 0
+
+
+@pytest.mark.asyncio
+async def test_subtitle_hub_broadcast_room_delivers_to_all_languages() -> None:
+    hub = RoomSubtitleHub()
+    sub_en = hub.subscribe("rm_bcast", "en-US")
+    sub_vi = hub.subscribe("rm_bcast", "vi-VN")
+
+    delivered = await hub.broadcast_room(
+        "rm_bcast",
+        {"event": "GRACEFUL_DEGRADATION", "roomId": "rm_bcast"},
+    )
+    assert delivered == 2
+    assert sub_en.queue.get_nowait()["event"] == "GRACEFUL_DEGRADATION"
+    assert sub_vi.queue.get_nowait()["event"] == "GRACEFUL_DEGRADATION"

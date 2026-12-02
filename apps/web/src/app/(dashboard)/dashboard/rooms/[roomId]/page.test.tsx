@@ -280,6 +280,46 @@ describe("HostRoomControlPage (/dashboard/rooms/[roomId])", () => {
     expect(meter).toHaveTextContent("4,5 Cr");
     expect(meter).toHaveTextContent("~27.1m");
 
+    // < 5m warning triggers banner & Quick Top-up modal
+    act(() => {
+      activeSocket!.onmessage?.({
+        data: JSON.stringify({
+          event: "BILLING_TICK",
+          totalCredits: 20.0,
+          buckets: { promo: 0, plan: 20.0, topup: 0 },
+          sessionCreditsUsed: 10.0,
+          burnRatePerMinCredits: 10.0,
+          estimatedRemainingMinutes: 2.0,
+          warningLevel: "LOW_BALANCE_WARNING",
+        }),
+      } as MessageEvent);
+    });
+    expect(await screen.findByTestId("low-balance-banner")).toBeInTheDocument();
+    expect(await screen.findByText("Nạp nhanh Credit ngay trong phiên")).toBeInTheDocument();
+
+    // GRACEFUL_DEGRADATION banner
+    act(() => {
+      activeSocket!.onmessage?.({
+        data: JSON.stringify({
+          event: "GRACEFUL_DEGRADATION",
+          message: "TTS tạm tắt",
+        }),
+      } as MessageEvent);
+    });
+    expect(await screen.findByTestId("graceful-degradation-banner")).toHaveTextContent("TTS tạm tắt");
+
+    // QUOTA_EXHAUSTED banner & room state -> ENDED
+    act(() => {
+      activeSocket!.onmessage?.({
+        data: JSON.stringify({
+          event: "QUOTA_EXHAUSTED",
+          reason: "ZERO_CREDITS",
+          message: "Đã hết Credit",
+        }),
+      } as MessageEvent);
+    });
+    expect(await screen.findByTestId("quota-exhausted-banner")).toHaveTextContent("Đã hết Credit");
+
     Object.defineProperty(navigator, "mediaDevices", {
       configurable: true,
       value: originalMediaDevices,
