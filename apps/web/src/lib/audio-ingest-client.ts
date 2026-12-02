@@ -52,11 +52,31 @@ export interface SubtitleSegmentPayload {
   ts: number;
 }
 
+export type BillingWarningLevel =
+  | "NONE"
+  | "LOW_BALANCE_WARNING"
+  | "GRACEFUL_DEGRADATION"
+  | "QUOTA_EXHAUSTED";
+
+export interface BillingTickPayload {
+  totalCredits: number;
+  buckets: {
+    promo: number;
+    plan: number;
+    topup: number;
+  };
+  sessionCreditsUsed: number;
+  burnRatePerMinCredits: number;
+  estimatedRemainingMinutes: number;
+  warningLevel: BillingWarningLevel;
+}
+
 export interface AudioIngestClientCallbacks {
   onStateChange?: (state: IngestConnectionState) => void;
   onAck?: (ack: StreamAckPayload, bufferedFrames: number) => void;
   onSourceTranscript?: (payload: SourceTranscriptPayload) => void;
   onSubtitleSegment?: (payload: SubtitleSegmentPayload) => void;
+  onBillingTick?: (payload: BillingTickPayload) => void;
   onAutoPaused?: (message: string) => void;
   onError?: (message: string) => void;
 }
@@ -379,6 +399,34 @@ export class AudioIngestClient {
         startTimeMs: parseOptionalMs(parsed.startTimeMs),
         endTimeMs: parseOptionalMs(parsed.endTimeMs),
         ts: Number.isFinite(ts) ? ts : Date.now(),
+      });
+      return;
+    }
+
+    if (eventType === "BILLING_TICK") {
+      const bucketsRaw = (parsed.buckets as Record<string, unknown> | undefined) ?? {};
+      const warningRaw = String(parsed.warningLevel ?? "NONE");
+      const warningLevel: BillingWarningLevel =
+        warningRaw === "LOW_BALANCE_WARNING" ||
+        warningRaw === "GRACEFUL_DEGRADATION" ||
+        warningRaw === "QUOTA_EXHAUSTED"
+          ? warningRaw
+          : "NONE";
+      const toNum = (value: unknown): number => {
+        const n = Number(value ?? 0);
+        return Number.isFinite(n) ? n : 0;
+      };
+      this.callbacks.onBillingTick?.({
+        totalCredits: toNum(parsed.totalCredits),
+        buckets: {
+          promo: toNum(bucketsRaw.promo),
+          plan: toNum(bucketsRaw.plan),
+          topup: toNum(bucketsRaw.topup),
+        },
+        sessionCreditsUsed: toNum(parsed.sessionCreditsUsed),
+        burnRatePerMinCredits: toNum(parsed.burnRatePerMinCredits),
+        estimatedRemainingMinutes: toNum(parsed.estimatedRemainingMinutes),
+        warningLevel,
       });
       return;
     }

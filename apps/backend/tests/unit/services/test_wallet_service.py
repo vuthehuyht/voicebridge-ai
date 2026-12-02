@@ -159,3 +159,27 @@ async def test_wallet_service_promo_duplicate_user_and_expiry_guards(
 
     with pytest.raises(NotFoundException, match="invalid or expired"):
         await service.redeem_promo(host_id=host_id, code="OLD5")
+
+
+async def test_credit_redis_wallet_delta_avoids_zombie_keys_when_inactive(
+    db_session: AsyncSession,
+) -> None:
+    import fakeredis.aioredis
+
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    service = WalletService(wallet_repo=WalletRepository(session=db_session), redis_client=redis)
+
+    # Inactive host -> must NOT create a partial zombie hash key in Redis
+    await service.credit_redis_wallet_delta_if_active("host-inactive", "TOPUP", Decimal("25.00"))
+    assert await redis.exists("wallet:host-inactive:credits") == 0
+
+    # Active host -> increments both target bucket and total cleanly with %.2f formatting
+    await redis.hset(
+        "wallet:host-active:credits",
+        mapping={"promo": "1.00", "plan": "2.00", "topup": "3.00", "total": "6.00"},
+    )
+    await service.credit_redis_wallet_delta_if_active("host-active", "TOPUP", Decimal("10.30"))
+    live = await redis.hgetall("wallet:host-active:credits")
+    assert live["topup"] == "13.30"
+    assert live["total"] == "16.30"
+    await redis.aclose()

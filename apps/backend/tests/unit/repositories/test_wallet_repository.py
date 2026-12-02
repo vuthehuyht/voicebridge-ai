@@ -213,3 +213,61 @@ async def test_wallet_repository_for_update_refreshes_stale_identity_and_clears_
             bucket="TOPUP",
             amount=Decimal("0.001"),
         )
+
+
+async def test_wallet_repository_cap_to_balance_and_usage_ledger_aggregates(
+    db_session: AsyncSession,
+) -> None:
+    from app.models.room import Room, UsageLedger
+
+    repo = WalletRepository(session=db_session)
+    host_id = "wallet-cap-host"
+    room_id = "rm-cap-1"
+    db_session.add(User(id=host_id, email="cap@example.com"))
+    db_session.add(Wallet(host_id=host_id, promo_credits=Decimal("1.20")))
+    db_session.add(
+        Room(
+            id=room_id,
+            host_id=host_id,
+            room_code="123-456",
+            title="Cap Room",
+            mode="BROADCAST",
+            source_language="vi-VN",
+            target_languages=["en-US"],
+            host_token_hash="test_hash",
+        )
+    )
+    await db_session.flush()
+
+    assert await repo.get_next_usage_interval_index(room_id) == 1
+    db_session.add(
+        UsageLedger(
+            room_id=room_id,
+            interval_index=1,
+            start_time=datetime.now(UTC),
+            end_time=datetime.now(UTC),
+            duration_seconds=Decimal("15.00"),
+            listener_seconds=0,
+            audio_seconds=Decimal("1.00"),
+            total_cost=Decimal("0.005000"),
+            credits_deducted=Decimal("0.50"),
+            deducted_breakdown={"promo": "0.50", "plan": "0.00", "topup": "0.00"},
+        )
+    )
+    await db_session.flush()
+    assert await repo.get_next_usage_interval_index(room_id) == 2
+
+    total, breakdown = await repo.sum_usage_ledgers_for_room(room_id)
+    assert total == Decimal("0.50")
+    assert breakdown == {
+        "promo": Decimal("0.50"),
+        "plan": Decimal("0.00"),
+        "topup": Decimal("0.00"),
+    }
+
+    # cap_to_balance=True drains remaining 1.20 Cr instead of raising InsufficientWalletBalance
+    drained, bd = await repo.deduct_credits_atomic(
+        host_id=host_id, amount=Decimal("5.00"), cap_to_balance=True
+    )
+    assert drained.total_credits == Decimal("0.00")
+    assert bd["promo"] == Decimal("1.20")

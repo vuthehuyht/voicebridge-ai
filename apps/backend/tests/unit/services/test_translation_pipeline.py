@@ -38,7 +38,11 @@ def test_partial_debouncer_enforces_300ms_or_3_words_and_always_allows_final() -
 @pytest.mark.asyncio
 async def test_pipeline_translates_multiple_targets_in_parallel_and_isolates_errors() -> None:
     mock_mt = MockTranslateClient(raise_for_langs={"ja-JP"})
-    pipeline = RealtimeTranslationPipeline(translate_client=mock_mt)
+    billed: list[int] = []
+    pipeline = RealtimeTranslationPipeline(
+        translate_client=mock_mt,
+        on_billed_chars=billed.append,
+    )
 
     translations = await pipeline.translate_segment(
         segment_id="seg-2",
@@ -57,6 +61,8 @@ async def test_pipeline_translates_multiple_targets_in_parallel_and_isolates_err
     # vi-VN skipped MT (same as source) and duplicate en-US deduplicated -> 3 calls total
     called_targets = {c["target_lang"] for c in mock_mt.calls}
     assert called_targets == {"en-US", "ja-JP", "ko-KR"}
+    # Only successful MT targets (en-US, ko-KR) are billed; ja-JP failure & vi-VN passthrough = 0
+    assert billed == [len("Xin chào mọi người") * 2]
 
 
 @pytest.mark.asyncio

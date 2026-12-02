@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Activity, Mic, MicOff, Monitor, Wifi, WifiOff } from "lucide-react";
 import {
   AudioIngestClient,
+  type BillingTickPayload,
   type IngestConnectionState,
   type SourceTranscriptPayload,
   type StreamAckPayload,
@@ -22,6 +23,7 @@ interface HostMicPanelProps {
   onAutoPaused?: (message: string) => void;
   onSourceTranscript?: (payload: SourceTranscriptPayload) => void;
   onSubtitleSegment?: (payload: SubtitleSegmentPayload) => void;
+  onBillingTick?: (payload: BillingTickPayload) => void;
 }
 
 interface WorkletAudioFrameMessage {
@@ -39,6 +41,7 @@ export function HostMicPanel({
   onAutoPaused,
   onSourceTranscript,
   onSubtitleSegment,
+  onBillingTick,
 }: HostMicPanelProps) {
   const [inputSource, setInputSource] = useState<AudioInputSource>("mic");
   const [isMicActive, setIsMicActive] = useState(false);
@@ -66,6 +69,8 @@ export function HostMicPanel({
   onSourceTranscriptRef.current = onSourceTranscript;
   const onSubtitleSegmentRef = useRef(onSubtitleSegment);
   onSubtitleSegmentRef.current = onSubtitleSegment;
+  const onBillingTickRef = useRef(onBillingTick);
+  onBillingTickRef.current = onBillingTick;
   const wasSpeechRef = useRef(false);
 
   const disconnectIngest = useCallback(() => {
@@ -77,31 +82,39 @@ export function HostMicPanel({
     setBufferedFrames(0);
   }, []);
 
-  const stopMicrophone = useCallback(() => {
-    // Bump generation so any in-flight startMicrophone() await aborts & cleans up immediately.
-    captureGenerationRef.current += 1;
-    isStartingRef.current = false;
-    disconnectIngest();
-    if (workletNodeRef.current) {
-      workletNodeRef.current.port.onmessage = null;
-      workletNodeRef.current.disconnect();
-      workletNodeRef.current = null;
-    }
-    if (audioContextRef.current) {
-      void audioContextRef.current.close();
-      audioContextRef.current = null;
-    }
-    if (streamRef.current) {
-      for (const track of streamRef.current.getTracks()) {
-        track.stop();
+  const stopMicrophone = useCallback(
+    (options?: { disconnectWs?: boolean }) => {
+      // Bump generation so any in-flight startMicrophone() await aborts & cleans up immediately.
+      captureGenerationRef.current += 1;
+      isStartingRef.current = false;
+      if (options?.disconnectWs || roomStatusRef.current !== "ACTIVE") {
+        disconnectIngest();
       }
-      streamRef.current = null;
-    }
-    setIsMicActive(false);
-    setIsSpeech(false);
-    setRmsLevel(0);
-    wasSpeechRef.current = false;
-  }, [disconnectIngest]);
+      if (workletNodeRef.current) {
+        workletNodeRef.current.port.onmessage = null;
+        workletNodeRef.current.disconnect();
+        workletNodeRef.current = null;
+      }
+      if (audioContextRef.current) {
+        void audioContextRef.current.close();
+        audioContextRef.current = null;
+      }
+      if (streamRef.current) {
+        for (const track of streamRef.current.getTracks()) {
+          track.stop();
+        }
+        streamRef.current = null;
+      }
+      if (wasSpeechRef.current && ingestClientRef.current && !options?.disconnectWs && roomStatusRef.current === "ACTIVE") {
+        ingestClientRef.current.sendEndOfSpeech();
+      }
+      setIsMicActive(false);
+      setIsSpeech(false);
+      setRmsLevel(0);
+      wasSpeechRef.current = false;
+    },
+    [disconnectIngest]
+  );
 
   const resolveFreshToken = useCallback(async (): Promise<string | null> => {
     let session = getAuthSession();
@@ -131,6 +144,9 @@ export function HostMicPanel({
         },
         onSubtitleSegment: (payload) => {
           onSubtitleSegmentRef.current?.(payload);
+        },
+        onBillingTick: (payload) => {
+          onBillingTickRef.current?.(payload);
         },
         onAutoPaused: (message) => {
           setMicError(message);
@@ -308,25 +324,22 @@ export function HostMicPanel({
     }
   }, [connectIngest, inputSource, isMicActive, stopMicrophone]);
 
-  // Synchronize WebSocket ingest lifecycle with room status transitions.
+  // Auto-connect WS & start per-second billing as soon as room becomes ACTIVE.
   useEffect(() => {
-    if (!isMicActive) {
-      return;
-    }
     if (roomStatus === "ACTIVE") {
       connectIngest();
       return;
     }
     disconnectIngest();
     if (roomStatus === "ENDED" || roomStatus === "CLOSED") {
-      stopMicrophone();
+      stopMicrophone({ disconnectWs: true });
     }
-  }, [connectIngest, disconnectIngest, isMicActive, roomStatus, stopMicrophone]);
+  }, [connectIngest, disconnectIngest, roomStatus, stopMicrophone]);
 
   // Release microphone & WebSocket cleanly on unmount.
   useEffect(() => {
     return () => {
-      stopMicrophone();
+      stopMicrophone({ disconnectWs: true });
     };
   }, [stopMicrophone]);
 

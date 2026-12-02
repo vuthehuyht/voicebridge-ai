@@ -748,6 +748,7 @@ class RoomService:
             await self.room_repo.update(room)
             await self._set_active_segment_start(room.id, now)
             await self._sync_room_config_to_redis(room, max_duration_minutes=max_duration_minutes)
+            await self._ensure_redis_billing_wallet(host.id, room.id)
             await self._broadcast_room_event(
                 room.id,
                 event_type="ROOM_STATE_CHANGED",
@@ -805,6 +806,7 @@ class RoomService:
             await self.room_repo.update(room)
             await self._set_active_segment_start(room.id, now)
             await self._sync_room_config_to_redis(room, max_duration_minutes=max_duration_minutes)
+            await self._ensure_redis_billing_wallet(host.id, room.id)
             await self._broadcast_room_event(
                 room.id,
                 event_type="ROOM_STATE_CHANGED",
@@ -823,6 +825,7 @@ class RoomService:
             room.status = "ENDED"
             room.ended_at = now
             await self.room_repo.update(room)
+            await self._finalize_billing_on_end(room.id, host.id)
             await self._cleanup_room_redis(room.id)
             await self._broadcast_room_event(
                 room.id,
@@ -860,6 +863,41 @@ class RoomService:
         if room.host_id != host_id:
             raise RoomNotOwnedByHostException()
         return room
+
+    async def _ensure_redis_billing_wallet(self, host_id: str, room_id: str) -> None:
+        if self.redis is None:
+            return
+        wallet = await self.wallet_repo.get_by_host_id(host_id)
+        if wallet is None:
+            return
+        from app.services.billing_engine import RedisWalletLedger
+
+        try:
+            await RedisWalletLedger(self.redis).ensure_initialized(
+                host_id=host_id,
+                room_id=room_id,
+                promo=wallet.promo_credits,
+                plan=wallet.plan_credits,
+                topup=wallet.topup_credits,
+            )
+        except RedisError as exc:
+            logger.warning("Failed to seed Redis billing wallet for host %s: %s", host_id, exc)
+
+    async def _finalize_billing_on_end(self, room_id: str, host_id: str) -> None:
+        from app.services.billing_engine import RedisWalletLedger, write_room_usage_credit_ledger
+
+        await write_room_usage_credit_ledger(
+            self.room_repo.session,
+            room_id=room_id,
+            host_id=host_id,
+        )
+        if self.redis is not None:
+            try:
+                await RedisWalletLedger(self.redis).release_room(host_id, room_id)
+            except RedisError as exc:
+                logger.warning(
+                    "Failed to release Redis billing wallet for room %s: %s", room_id, exc
+                )
 
     async def _ensure_positive_balance(self, host_id: str) -> None:
         wallet = await self.wallet_repo.get_by_host_id(host_id)
@@ -1226,8 +1264,10 @@ class RoomService:
                 self._listener_meta_key(room_id),
                 self._tts_count_key(room_id),
                 self._active_langs_key(room_id),
-                self._room_state_key(room_id),
             )
+            state_key = self._room_state_key(room_id)
+            await self.redis.hset(state_key, mapping={"status": "ENDED"})
+            await self.redis.expire(state_key, 60)
         except RedisError as exc:
             logger.warning("Failed to clean up Redis keys for ended room %s: %s", room_id, exc)
 

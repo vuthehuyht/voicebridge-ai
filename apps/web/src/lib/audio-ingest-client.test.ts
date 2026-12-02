@@ -304,4 +304,44 @@ describe("AudioIngestClient", () => {
 
     client.disconnect();
   });
+
+  it("dispatches BILLING_TICK events to onBillingTick callback", () => {
+    const sockets: FakeWebSocket[] = [];
+    const onBillingTick = vi.fn();
+
+    const client = new AudioIngestClient({
+      roomId: "rm_bill",
+      token: "jwt_host_token",
+      wsBaseUrl: "ws://localhost:8000",
+      webSocketFactory: (url) => {
+        const ws = new FakeWebSocket(url);
+        sockets.push(ws);
+        return ws as unknown as WebSocket;
+      },
+      callbacks: { onBillingTick },
+    });
+
+    client.connect();
+    sockets[0].emitOpen();
+    sockets[0].emitJson({
+      event: "BILLING_TICK",
+      totalCredits: 420.5,
+      buckets: { promo: 0, plan: 120.5, topup: 300 },
+      sessionCreditsUsed: 12.34,
+      burnRatePerMinCredits: 15.0,
+      estimatedRemainingMinutes: 28.0,
+      warningLevel: "LOW_BALANCE_WARNING",
+    });
+
+    expect(onBillingTick).toHaveBeenCalledWith({
+      totalCredits: 420.5,
+      buckets: { promo: 0, plan: 120.5, topup: 300 },
+      sessionCreditsUsed: 12.34,
+      burnRatePerMinCredits: 15.0,
+      estimatedRemainingMinutes: 28.0,
+      warningLevel: "LOW_BALANCE_WARNING",
+    });
+
+    client.disconnect();
+  });
 });

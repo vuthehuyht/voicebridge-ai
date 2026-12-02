@@ -32,6 +32,7 @@ from app.integrations.transcribe import (
 )
 from app.integrations.translate import TranslateClient
 from app.schemas.ws_protocol import SUPPORTED_CODECS, BinaryAudioFrame
+from app.services.billing_engine import RoomBillingSession
 from app.services.live_transcript_store import LiveTranscriptRecord, LiveTranscriptStore
 from app.services.translation_pipeline import RealtimeTranslationPipeline
 from app.services.tts_pipeline import RealtimeTtsPipeline
@@ -71,7 +72,7 @@ def ingest_owner_lock_key(room_id: str) -> str:
 
 def room_config_hash_key(room_id: str) -> str:
     """Return the Redis Hash key synced by RoomService with live room status."""
-    return f"room:{room_id}:config"
+    return f"room:{room_id}:state"
 
 
 @dataclass(frozen=True, slots=True)
@@ -275,6 +276,9 @@ class AudioIngestSession:
         subtitle_hub: RoomSubtitleHub | None = None,
         tts_pipeline: RealtimeTtsPipeline | None = None,
         session_started_at: datetime | None = None,
+        billing_session: RoomBillingSession | None = None,
+        billing_tick_interval_seconds: float = 1.0,
+        billing_flush_interval_seconds: float = 15.0,
     ) -> None:
         self._room_id = room_id
         self._ingest_service = ingest_service
@@ -290,9 +294,17 @@ class AudioIngestSession:
         self._appsync_client = appsync_client
         self._subtitle_hub = subtitle_hub
         self._tts_pipeline = tts_pipeline
+        self._billing_session = billing_session
+        self._billing_tick_interval_seconds = max(0.05, billing_tick_interval_seconds)
+        self._billing_flush_interval_seconds = max(0.1, billing_flush_interval_seconds)
         self._tts_tasks: set[asyncio.Task[None]] = set()
         self._translation_pipeline = (
-            RealtimeTranslationPipeline(translate_client=translate_client)
+            RealtimeTranslationPipeline(
+                translate_client=translate_client,
+                on_billed_chars=(
+                    billing_session.record_mt_chars if billing_session is not None else None
+                ),
+            )
             if translate_client is not None and self._target_langs
             else None
         )
@@ -407,34 +419,38 @@ class AudioIngestSession:
                         host_ts_ms=frame.timestamp_ms,
                         server_received_ms=int(time.time() * 1000),
                     )
-                if frame.is_speech:
-                    self._last_speech_monotonic = time.monotonic()
-                    if self._stt_session is not None:
-                        try:
-                            await self._stt_session.send_audio(
-                                frame.audio_payload,
-                                seq_id=frame.seq_id,
-                                timestamp_ms=frame.timestamp_ms,
-                            )
-                        except Exception as exc:
-                            logger.warning(
-                                "STT send_audio failed for room %s: %s",
-                                self._room_id,
-                                exc,
-                            )
-                            failed_session = self._stt_session
-                            self._stt_session = None
-                            with contextlib.suppress(Exception):
-                                await failed_session.close()
-                            with contextlib.suppress(Exception):
-                                await self._send_json(
-                                    websocket,
-                                    {
-                                        "event": "ERROR",
-                                        "code": "STT_STREAM_ERROR",
-                                        "message": "Speech-to-text temporarily unavailable",
-                                    },
+                    if frame.is_speech:
+                        self._last_speech_monotonic = time.monotonic()
+                        if self._stt_session is not None:
+                            try:
+                                await self._stt_session.send_audio(
+                                    frame.audio_payload,
+                                    seq_id=frame.seq_id,
+                                    timestamp_ms=frame.timestamp_ms,
                                 )
+                                if self._billing_session is not None:
+                                    self._billing_session.record_audio_seconds(
+                                        len(frame.audio_payload) / 32000.0
+                                    )
+                            except Exception as exc:
+                                logger.warning(
+                                    "STT send_audio failed for room %s: %s",
+                                    self._room_id,
+                                    exc,
+                                )
+                                failed_session = self._stt_session
+                                self._stt_session = None
+                                with contextlib.suppress(Exception):
+                                    await failed_session.close()
+                                with contextlib.suppress(Exception):
+                                    await self._send_json(
+                                        websocket,
+                                        {
+                                            "event": "ERROR",
+                                            "code": "STT_STREAM_ERROR",
+                                            "message": "Speech-to-text temporarily unavailable",
+                                        },
+                                    )
                 continue
 
             raw_text: str | None = message.get("text")
@@ -594,6 +610,8 @@ class AudioIngestSession:
             translated_text = translations.get(target_lang)
             if translated_text is None:
                 continue
+            if self._billing_session is not None:
+                self._billing_session.record_tts_chars(len(translated_text))
             subtitle_payload: dict[str, object] = {
                 "event": "SUBTITLE_SEGMENT",
                 "roomId": self._room_id,
@@ -816,6 +834,13 @@ class AudioIngestSession:
             name=f"ws-ingest-watchdog-{self._room_id}",
         )
         tasks = {receive_task, ack_task, watchdog_task}
+        if self._billing_session is not None:
+            tasks.add(
+                asyncio.create_task(
+                    self._billing_loop(websocket),
+                    name=f"ws-ingest-billing-{self._room_id}",
+                )
+            )
         try:
             done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
             for task in pending:
@@ -847,3 +872,32 @@ class AudioIngestSession:
                     tts_task.cancel()
                     with contextlib.suppress(asyncio.CancelledError):
                         await tts_task
+            if self._billing_session is not None:
+                try:
+                    await asyncio.shield(self._billing_session.release())
+                except asyncio.CancelledError:
+                    logger.debug(
+                        "WS outer scope cancelled during billing release for room %s",
+                        self._room_id,
+                    )
+                except Exception:
+                    logger.exception(
+                        "Failed to release billing session for room %s",
+                        self._room_id,
+                    )
+
+    async def _billing_loop(self, websocket: WebSocket) -> None:
+        if self._billing_session is None:
+            return
+        last_flush = time.monotonic()
+        while True:
+            await asyncio.sleep(self._billing_tick_interval_seconds)
+            cached_status = await self._ingest_service.read_cached_room_status(self._room_id)
+            if cached_status is not None and cached_status != "ACTIVE":
+                return
+            tick_payload = await self._billing_session.tick_once()
+            await self._send_json(websocket, tick_payload)
+            now_mono = time.monotonic()
+            if now_mono - last_flush >= self._billing_flush_interval_seconds:
+                await self._billing_session.flush_to_db(cap_to_balance=True)
+                last_flush = now_mono

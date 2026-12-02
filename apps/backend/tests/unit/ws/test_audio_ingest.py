@@ -762,3 +762,163 @@ async def test_session_without_start_time_emits_null_timing() -> None:
 
     await text_redis.aclose()
     await bin_redis.aclose()
+
+
+async def test_session_emits_billing_tick_and_flushes_on_disconnect() -> None:
+    from decimal import Decimal
+
+    from sqlalchemy import select
+    from tests.conftest import TestSessionFactory
+
+    from app.integrations.transcribe import MockTranscribeClient
+    from app.integrations.translate import MockTranslateClient
+    from app.models.room import Room, UsageLedger
+    from app.models.user import User
+    from app.models.wallet import Wallet
+    from app.services.billing_engine import RoomBillingSession
+    from app.ws.audio_ingest import room_config_hash_key
+
+    assert room_config_hash_key("rm_bill_ws") == "room:rm_bill_ws:state"
+
+    async with TestSessionFactory() as db:
+        db.add(
+            User(
+                id="host-ws-bill",
+                email="host-ws-bill@example.com",
+                role="HOST",
+                status="ACTIVE",
+            )
+        )
+        db.add(
+            Wallet(
+                host_id="host-ws-bill",
+                promo_credits=Decimal("0.00"),
+                plan_credits=Decimal("10.00"),
+                topup_credits=Decimal("0.00"),
+            )
+        )
+        db.add(
+            Room(
+                id="rm_bill_ws",
+                host_id="host-ws-bill",
+                room_code="888-999",
+                title="WS Billing Room",
+                mode="BROADCAST",
+                source_language="vi-VN",
+                target_languages=["en-US"],
+                host_token_hash="test_hash",
+                max_listeners=100,
+                status="ACTIVE",
+            )
+        )
+        await db.commit()
+
+    text_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    bin_redis = fakeredis.aioredis.FakeRedis(decode_responses=False)
+    service = AudioIngestService(redis_client=text_redis, binary_redis_client=bin_redis)
+    billing_session = RoomBillingSession(
+        room_id="rm_bill_ws",
+        host_id="host-ws-bill",
+        redis_client=text_redis,
+        session_factory=TestSessionFactory,
+        baseline_burn_rate_per_min=Decimal("6.90"),
+    )
+    await billing_session.initialize(
+        promo_credits=Decimal("0.00"),
+        plan_credits=Decimal("10.00"),
+        topup_credits=Decimal("0.00"),
+    )
+
+    class _DelayedDisconnectWebSocket(_StubWebSocket):
+        async def receive(self) -> dict[str, object]:
+            if not self._incoming.empty():
+                return await self._incoming.get()
+            await asyncio.sleep(0.12)
+            return {"type": "websocket.disconnect"}
+
+    ws = _DelayedDisconnectWebSocket(
+        [{"type": "websocket.receive", "bytes": _make_pcm_frame(1, is_speech=True).to_bytes()}]
+    )
+    session = AudioIngestSession(
+        room_id="rm_bill_ws",
+        ingest_service=service,
+        ack_interval_seconds=5.0,
+        silence_timeout_seconds=60.0,
+        source_lang="vi-VN",
+        target_langs=["en-US"],
+        transcribe_client=MockTranscribeClient(),
+        translate_client=MockTranslateClient(),
+        billing_session=billing_session,
+        billing_tick_interval_seconds=0.05,
+        billing_flush_interval_seconds=15.0,
+    )
+    await session.run(ws)  # type: ignore[arg-type]
+
+    ticks = [msg for msg in ws.sent if msg.get("event") == "BILLING_TICK"]
+    assert len(ticks) >= 1
+    assert "totalCredits" in ticks[0]
+    assert "burnRatePerMinCredits" in ticks[0]
+
+    async with TestSessionFactory() as db:
+        rows = (
+            await db.execute(select(UsageLedger).where(UsageLedger.room_id == "rm_bill_ws"))
+        ).scalars().all()
+        assert len(rows) == 1
+        assert rows[0].audio_seconds >= Decimal("0.10")
+
+    await text_redis.aclose()
+    await bin_redis.aclose()
+
+
+async def test_session_skips_duplicate_frames_for_billing_and_stops_billing_when_paused() -> None:
+    from decimal import Decimal
+
+    from tests.conftest import TestSessionFactory
+
+    from app.integrations.transcribe import MockTranscribeClient
+    from app.services.billing_engine import RoomBillingSession
+
+    text_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    bin_redis = fakeredis.aioredis.FakeRedis(decode_responses=False)
+    service = AudioIngestService(redis_client=text_redis, binary_redis_client=bin_redis)
+    billing_session = RoomBillingSession(
+        room_id="rm_dup_bill",
+        host_id="host_dup_bill",
+        redis_client=text_redis,
+        session_factory=TestSessionFactory,
+        baseline_burn_rate_per_min=Decimal("6.90"),
+    )
+    await billing_session.initialize(
+        promo_credits=Decimal("0.00"),
+        plan_credits=Decimal("10.00"),
+        topup_credits=Decimal("0.00"),
+    )
+    await text_redis.hset("room:rm_dup_bill:state", mapping={"status": "PAUSED"})
+
+    # Send seq=1 twice; duplicate must NOT be billed twice
+    ws = _StubWebSocket(
+        [
+            {"type": "websocket.receive", "bytes": _make_pcm_frame(1, is_speech=True).to_bytes()},
+            {"type": "websocket.receive", "bytes": _make_pcm_frame(1, is_speech=True).to_bytes()},
+            {"type": "websocket.disconnect"},
+        ]
+    )
+    session = AudioIngestSession(
+        room_id="rm_dup_bill",
+        ingest_service=service,
+        ack_interval_seconds=5.0,
+        silence_timeout_seconds=60.0,
+        transcribe_client=MockTranscribeClient(auto_emit_on_audio=False),
+        billing_session=billing_session,
+        billing_tick_interval_seconds=0.05,
+    )
+    await session.run(ws)  # type: ignore[arg-type]
+
+    assert session.frames_ingested == 1
+    # Only 1 frame (0.1s speech) was billed, not 2 (0.2s)
+    assert billing_session._accumulator._session_credits_exact < Decimal("0.015")
+    # _billing_loop stopped because cached status was PAUSED -> no BILLING_TICK emitted
+    assert [m for m in ws.sent if m.get("event") == "BILLING_TICK"] == []
+
+    await text_redis.aclose()
+    await bin_redis.aclose()

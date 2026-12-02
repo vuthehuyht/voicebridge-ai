@@ -261,6 +261,25 @@ describe("HostRoomControlPage (/dashboard/rooms/[roomId])", () => {
     expect(screen.queryByText("Đang dịch...")).not.toBeInTheDocument();
     expect(screen.getAllByText("Xin chào mọi người")).toHaveLength(1);
 
+    act(() => {
+      activeSocket!.onmessage?.({
+        data: JSON.stringify({
+          event: "BILLING_TICK",
+          totalCredits: 325.5,
+          buckets: { promo: 0, plan: 25.5, topup: 300 },
+          sessionCreditsUsed: 4.5,
+          burnRatePerMinCredits: 12.0,
+          estimatedRemainingMinutes: 27.1,
+          warningLevel: "NONE",
+        }),
+      } as MessageEvent);
+    });
+
+    const meter = await screen.findByTestId("live-billing-meter");
+    expect(meter).toHaveTextContent("325,5 Cr");
+    expect(meter).toHaveTextContent("4,5 Cr");
+    expect(meter).toHaveTextContent("~27.1m");
+
     Object.defineProperty(navigator, "mediaDevices", {
       configurable: true,
       value: originalMediaDevices,
