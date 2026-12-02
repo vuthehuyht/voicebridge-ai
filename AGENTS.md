@@ -120,6 +120,19 @@ voicebridgeai/
 - **Function Size Gate (KISS)**: Backend `ruff check` enforces `C901` (mccabe `max-complexity = 12`) and `PLR0915` (`max-statements = 50`) on `app/` (tests and Alembic migrations are exempt). When a function hits the limit, split it into named steps (precedent: `RoomService.transition_state`, `AuthService._ensure_host_account_initialized`); never silence it with `# noqa`. Frontend: report API failures via `apiErrorMessage(error, fallback)` (`lib/api-base.ts`) instead of inline `error instanceof ApiError ? error.message : ...`.
 - **Safe Module Splits/Relocations**: Before deleting or relocating a module, grep the WHOLE `apps/backend` (or `apps/web`) tree — `app/`/`src/` AND `tests/`, not just routers/pages — for every import path touching it. Barrel-style and indirect imports frequently hide in `services/`, `integrations/`, and test files, not only in `api/v1/*.py`.
 
+### 4.7. Complexity-First Review: KISS & DRY (Strict)
+- **Review Priority**: When reviewing (or self-reviewing before a PR) ANY added or modified code, assess its complexity FIRST, before style or naming nits. Check that each changed function/component does one thing, how many branches and nesting levels it has, whether it is long or holds a lot of state, and whether it copies logic that already exists elsewhere.
+- **Too Complex → Refactor in the Same PR**: If the changed code is too complex (it trips the `C901`/`PLR0915` gate in §4.6, mixes several responsibilities, or nests deeply), refactor it before merging. The refactor must meet BOTH criteria:
+  - **KISS**: split into small named steps, each with one responsibility, and prefer the simplest design that works. No speculative abstraction, generic framework, or config layer for a single use.
+  - **DRY**: reuse the existing shared helpers (§4.6) instead of copying them. Extract new shared code only once the same logic repeats (rule of three) and the copies keep the same semantics. Never merge look-alike code whose behavior differs (e.g. different rounding/defaults), since that silently changes behavior.
+  - A local KISS/DRY refactor of the touched code may ship in the same PR, but it must not change behavior, and the existing test assertions must stay unchanged.
+- **Architectural Changes → Separate PR**: If reducing the complexity needs an architectural change, do it in a dedicated `refactor(<scope>)` PR, never mixed into a feature or fix PR. Architectural changes include moving or splitting modules or layers, changing module boundaries or dependency direction, changing a public API, WebSocket or DB contract, or reorganizing a whole domain. That PR must:
+  - be behavior-preserving, unless the behavior change is explicitly called out;
+  - keep or extend test coverage;
+  - update specs/`AGENTS.md` per §4.5.
+- **Split large restructurings**: a large restructuring goes in sequential PRs, each landed before the next starts (precedent: the 7-PR refactor #58–#64).
+- **Behavior Changes Found During Refactor**: Bugs or security gaps found while refactoring (e.g. a missing URL check) go into their own `fix` PR (precedent: #65), never into the refactor PR.
+
 ---
 
 ## 5. Mandatory Verification Commands
