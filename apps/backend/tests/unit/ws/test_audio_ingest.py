@@ -9,6 +9,7 @@ import pytest
 from fastapi import WebSocketDisconnect
 from redis.exceptions import ConnectionError as RedisConnectionError
 
+from app.integrations.transcribe import TranscriptSegmentEvent
 from app.schemas.ws_protocol import CODEC_PCM_16KHZ, FLAG_VAD_SPEECH, BinaryAudioFrame
 from app.ws.audio_ingest import (
     WS_CLOSE_ROOM_NOT_ACTIVE,
@@ -16,6 +17,7 @@ from app.ws.audio_ingest import (
     WS_CLOSE_SILENCE_TIMEOUT,
     AudioIngestService,
     AudioIngestSession,
+    _subtitle_payload,
     audio_buffer_stream_key,
     ingest_state_hash_key,
     room_config_hash_key,
@@ -1314,3 +1316,42 @@ async def test_stt_rotation_forces_close_after_grace_even_mid_utterance() -> Non
     await run_task
     await text_redis.aclose()
     await bin_redis.aclose()
+
+
+def test_subtitle_payload_carries_segment_translation_and_timing() -> None:
+    seg = TranscriptSegmentEvent(
+        segment_id="seg-1",
+        text="xin chao",
+        is_final=True,
+        seq_start=3,
+        seq_end=9,
+        timestamp_ms=1_700_000_000_000,
+        language_code="vi-VN",
+    )
+
+    payload = _subtitle_payload(
+        room_id="room-1",
+        source_lang="vi-VN",
+        seg=seg,
+        target_lang="en-US",
+        translated_text="hello",
+        tts_audio_url="https://cdn/a.mp3",
+        timing={"startTimeMs": 100, "endTimeMs": 900},
+    )
+
+    assert payload == {
+        "event": "SUBTITLE_SEGMENT",
+        "roomId": "room-1",
+        "segmentId": "seg-1",
+        "seqStart": 3,
+        "seqEnd": 9,
+        "isFinal": True,
+        "sourceLang": "vi-VN",
+        "sourceText": "xin chao",
+        "targetLang": "en-US",
+        "translatedText": "hello",
+        "ttsAudioUrl": "https://cdn/a.mp3",
+        "startTimeMs": 100,
+        "endTimeMs": 900,
+        "ts": 1_700_000_000_000,
+    }
