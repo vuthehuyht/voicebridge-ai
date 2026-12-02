@@ -43,7 +43,7 @@ from app.integrations.stripe import (
     get_stripe_client,
     verify_stripe_webhook_signature,
 )
-from app.models.plan import CreditLedger, Subscription
+from app.models.plan import CreditLedger, CreditPack, Subscription
 from app.models.user import User
 from app.models.wallet import PaymentTransaction
 from app.repositories.plan_repository import PlanRepository
@@ -937,24 +937,11 @@ class PaymentService:
         await self.entitlement_guard.require_feature(user.id, "allowAutoTopup")
 
         # Validate Stripe paymentMethodId ownership BEFORE acquiring wallet FOR UPDATE lock.
-        verified_pm_id: str | None = None
-        if req.payment_method_id is not None:
-            full_user = await self.user_repo.get_by_id(
-                user.id, include_profile=True, include_wallet=True
-            )
-            customer_id = (
-                full_user.profile.stripe_customer_id
-                if full_user and full_user.profile
-                else None
-            )
-            if not customer_id:
-                raise StripeCustomerProfileMissingException(
-                    "No Stripe customer profile found. Please save a card first."
-                )
-            pm = await self.stripe_client.retrieve_payment_method(req.payment_method_id)
-            if pm.customer_id != customer_id:
-                raise PaymentMethodNotOwnedException()
-            verified_pm_id = pm.id
+        verified_pm_id = (
+            await self._verify_owned_payment_method(user.id, req.payment_method_id)
+            if req.payment_method_id is not None
+            else None
+        )
 
         wallet = await self.wallet_repo.get_by_host_id(user.id, for_update=True)
         if wallet is None:
@@ -971,30 +958,45 @@ class PaymentService:
             if not req.pack_code:
                 raise AutoTopupPackCodeRequiredException()
 
-            pack = await self.plan_repo.get_credit_pack_by_code(req.pack_code)
-            if pack is None or not pack.is_active:
-                raise CreditPackNotFoundException(f"Credit pack '{req.pack_code}' not found")
-
-            wallet.auto_topup_enabled = True
+        pack = (
+            await self._require_active_credit_pack(req.pack_code)
+            if req.pack_code is not None
+            else None
+        )
+        # Disabling still saves any threshold/pack sent so re-enabling later keeps them.
+        wallet.auto_topup_enabled = req.enabled
+        if req.threshold_credits is not None:
             wallet.auto_topup_threshold_credits = req.threshold_credits.quantize(
                 TWO_DP, rounding=ROUND_HALF_UP
             )
+        if pack is not None:
             wallet.auto_topup_pack_id = pack.id
             wallet.auto_topup_pack = pack
-        else:
-            wallet.auto_topup_enabled = False
-            if req.threshold_credits is not None:
-                wallet.auto_topup_threshold_credits = req.threshold_credits.quantize(
-                    TWO_DP, rounding=ROUND_HALF_UP
-                )
-            if req.pack_code is not None:
-                pack = await self.plan_repo.get_credit_pack_by_code(req.pack_code)
-                if pack is None or not pack.is_active:
-                    raise CreditPackNotFoundException(f"Credit pack '{req.pack_code}' not found")
-                wallet.auto_topup_pack_id = pack.id
-                wallet.auto_topup_pack = pack
 
         await self.wallet_repo.session.flush()
         await self.wallet_repo.session.commit()
         await self.wallet_repo.session.refresh(wallet)
         return build_wallet_detail_response(wallet)
+
+    async def _verify_owned_payment_method(self, host_id: str, payment_method_id: str) -> str:
+        """Return the Stripe payment method id after checking it belongs to this host."""
+        full_user = await self.user_repo.get_by_id(
+            host_id, include_profile=True, include_wallet=True
+        )
+        customer_id = (
+            full_user.profile.stripe_customer_id if full_user and full_user.profile else None
+        )
+        if not customer_id:
+            raise StripeCustomerProfileMissingException(
+                "No Stripe customer profile found. Please save a card first."
+            )
+        pm = await self.stripe_client.retrieve_payment_method(payment_method_id)
+        if pm.customer_id != customer_id:
+            raise PaymentMethodNotOwnedException()
+        return pm.id
+
+    async def _require_active_credit_pack(self, pack_code: str) -> CreditPack:
+        pack = await self.plan_repo.get_credit_pack_by_code(pack_code)
+        if pack is None or not pack.is_active:
+            raise CreditPackNotFoundException(f"Credit pack '{pack_code}' not found")
+        return pack

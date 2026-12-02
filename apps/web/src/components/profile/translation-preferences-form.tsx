@@ -2,7 +2,7 @@
 
 import React, { useState } from "react";
 import { CheckCircle2, Globe2, Loader2, Save } from "lucide-react";
-import { ApiError } from "@/lib/api-client";
+import { apiErrorMessage } from "@/lib/api-base";
 import {
   SUPPORTED_LANGUAGE_OPTIONS,
   type UserMe,
@@ -73,11 +73,7 @@ export function TranslationPreferencesForm({
       onUpdated(updated);
       setSuccess("Đã lưu cấu hình dịch thuật mặc định.");
     } catch (err) {
-      if (err instanceof ApiError) {
-        setError(err.message);
-      } else {
-        setError("Không thể lưu cài đặt dịch thuật. Vui lòng thử lại.");
-      }
+      setError(apiErrorMessage(err, "Không thể lưu cài đặt dịch thuật. Vui lòng thử lại."));
     } finally {
       setIsSaving(false);
     }

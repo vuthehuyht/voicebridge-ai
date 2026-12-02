@@ -3,9 +3,9 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { useParams } from "next/navigation";
 import { Headphones, Info, Loader2, Lock, Users, Volume2, VolumeX } from "lucide-react";
-import { ApiError } from "@/lib/api-client";
-import { formatSessionElapsed } from "@/lib/transcript-time";
+import { apiErrorMessage } from "@/lib/api-base";
 import type { SubtitleSegmentPayload } from "@/lib/audio-ingest-client";
+import { mergeTranscriptSegments, toLiveTranscriptSegment } from "@/lib/live-transcript-segments";
 import { AdaptiveAudioQueue, resolveTtsSegmentAudioUrl } from "@/lib/adaptive-audio-queue";
 import {
   LiveTranscriptFeed,
@@ -16,43 +16,13 @@ import {
   type RoomCheckResponse,
   checkRoomCode,
   getRoomTranscripts,
+  isRoomGoneError,
   joinRoom,
   sendListenerHeartbeat,
 } from "@/lib/room-api";
 import { SubtitleSubscriber } from "@/lib/subtitle-subscriber";
 
 const HEARTBEAT_INTERVAL_MS = 15_000;
-const MAX_SEGMENTS_PER_LANG = 200;
-
-function mergeTranscriptSegments(
-  prev: LiveTranscriptSegment[],
-  incoming: LiveTranscriptSegment[]
-): LiveTranscriptSegment[] {
-  const merged = [...prev];
-  for (const seg of incoming) {
-    const idx = merged.findIndex(
-      (item) => item.segmentId === seg.segmentId && item.targetLang === seg.targetLang
-    );
-    if (idx === -1) {
-      merged.push(seg);
-    } else if (seg.isFinal || !merged[idx].isFinal) {
-      merged[idx] = seg;
-    }
-  }
-  const byLang = new Map<string, LiveTranscriptSegment[]>();
-  for (const item of merged) {
-    const bucket = byLang.get(item.targetLang) ?? [];
-    bucket.push(item);
-    byLang.set(item.targetLang, bucket);
-  }
-  const result: LiveTranscriptSegment[] = [];
-  for (const bucket of byLang.values()) {
-    bucket.sort((a, b) => a.seqStart - b.seqStart);
-    result.push(...bucket.slice(-MAX_SEGMENTS_PER_LANG));
-  }
-  return result;
-}
-
 function safeDecodeRoomCode(raw: string): string {
   try {
     return decodeURIComponent(raw);
@@ -103,21 +73,7 @@ export default function GuestRoomJoinPage() {
   }, []);
 
   const upsertLiveSegment = useCallback((payload: SubtitleSegmentPayload) => {
-    const timestampLabel = formatSessionElapsed(payload.startTimeMs);
-    setLiveSegments((prev) =>
-      mergeTranscriptSegments(prev, [
-        {
-          segmentId: payload.segmentId,
-          seqStart: payload.seqStart,
-          isFinal: payload.isFinal,
-          sourceLang: payload.sourceLang,
-          sourceText: payload.sourceText,
-          targetLang: payload.targetLang,
-          translatedText: payload.translatedText,
-          timestampLabel,
-        },
-      ])
-    );
+    setLiveSegments((prev) => mergeTranscriptSegments(prev, [toLiveTranscriptSegment(payload)]));
   }, []);
 
   useEffect(() => {
@@ -143,9 +99,7 @@ export default function GuestRoomJoinPage() {
       } catch (error) {
         if (!cancelled) {
           setCheckError(
-            error instanceof ApiError
-              ? error.message
-              : "Không tìm thấy phòng dịch hoặc phòng đã kết thúc."
+            apiErrorMessage(error, "Không tìm thấy phòng dịch hoặc phòng đã kết thúc.")
           );
         }
       } finally {
@@ -180,19 +134,7 @@ export default function GuestRoomJoinPage() {
           return;
         }
         setLiveSegments((prev) =>
-          mergeTranscriptSegments(
-            prev,
-            history.segments.map((seg) => ({
-              segmentId: seg.segmentId,
-              seqStart: seg.seqStart,
-              isFinal: seg.isFinal,
-              sourceLang: seg.sourceLang,
-              sourceText: seg.sourceText,
-              targetLang: seg.targetLang,
-              translatedText: seg.translatedText,
-              timestampLabel: formatSessionElapsed(seg.startTimeMs),
-            }))
-          )
+          mergeTranscriptSegments(prev, history.segments.map(toLiveTranscriptSegment))
         );
       } catch {
         // Non-fatal: live WebSocket subtitles continue even if history sync fails.
@@ -254,11 +196,14 @@ export default function GuestRoomJoinPage() {
         const res = await sendListenerHeartbeat(
           joinedSession.roomId,
           joinedSession.ephemeralToken,
-          { preferredLang: preferredLang || joinedSession.preferredLang, ttsEnabled }
+          {
+            preferredLang: preferredLang || joinedSession.preferredLang,
+            ttsEnabled,
+          }
         );
         setActiveListeners(res.activeListeners);
       } catch (error) {
-        if (error instanceof ApiError && (error.status === 400 || error.status === 404 || error.status === 410)) {
+        if (isRoomGoneError(error)) {
           setRoomEndedNotice("Phòng dịch đã kết thúc bởi Host.");
         }
       }
@@ -286,9 +231,7 @@ export default function GuestRoomJoinPage() {
       setJoinedSession(response);
       setActiveListeners(response.room.activeListeners);
     } catch (error) {
-      setJoinError(
-        error instanceof ApiError ? error.message : "Không thể tham gia phòng lúc này."
-      );
+      setJoinError(apiErrorMessage(error, "Không thể tham gia phòng lúc này."));
     } finally {
       setIsJoining(false);
     }
@@ -315,44 +258,24 @@ export default function GuestRoomJoinPage() {
     }
     subscriberRef.current?.switchLanguage(nextLang);
     const reqId = ++historyReqIdRef.current;
-    void getRoomTranscripts(
-      joinedSession.roomId,
-      { lang: nextLang },
-      joinedSession.ephemeralToken
-    )
+    void getRoomTranscripts(joinedSession.roomId, { lang: nextLang }, joinedSession.ephemeralToken)
       .then((history) => {
         if (!isMountedRef.current || reqId !== historyReqIdRef.current) {
           return;
         }
         setLiveSegments((prev) =>
-          mergeTranscriptSegments(
-            prev,
-            history.segments.map((seg) => ({
-              segmentId: seg.segmentId,
-              seqStart: seg.seqStart,
-              isFinal: seg.isFinal,
-              sourceLang: seg.sourceLang,
-              sourceText: seg.sourceText,
-              targetLang: seg.targetLang,
-              translatedText: seg.translatedText,
-              timestampLabel: formatSessionElapsed(seg.startTimeMs),
-            }))
-          )
+          mergeTranscriptSegments(prev, history.segments.map(toLiveTranscriptSegment))
         );
       })
       .catch(() => undefined);
     try {
-      const res = await sendListenerHeartbeat(
-        joinedSession.roomId,
-        joinedSession.ephemeralToken,
-        { preferredLang: nextLang, ttsEnabled: nextTts }
-      );
+      const res = await sendListenerHeartbeat(joinedSession.roomId, joinedSession.ephemeralToken, {
+        preferredLang: nextLang,
+        ttsEnabled: nextTts,
+      });
       setActiveListeners(res.activeListeners);
     } catch (error) {
-      if (
-        error instanceof ApiError &&
-        (error.status === 400 || error.status === 404 || error.status === 410)
-      ) {
+      if (isRoomGoneError(error)) {
         setRoomEndedNotice("Phòng dịch đã kết thúc bởi Host.");
       }
     }
@@ -368,14 +291,13 @@ export default function GuestRoomJoinPage() {
       audioQueueRef.current?.clear();
     }
     try {
-      const res = await sendListenerHeartbeat(
-        joinedSession.roomId,
-        joinedSession.ephemeralToken,
-        { preferredLang: preferredLang || joinedSession.preferredLang, ttsEnabled: nextValue }
-      );
+      const res = await sendListenerHeartbeat(joinedSession.roomId, joinedSession.ephemeralToken, {
+        preferredLang: preferredLang || joinedSession.preferredLang,
+        ttsEnabled: nextValue,
+      });
       setActiveListeners(res.activeListeners);
     } catch (error) {
-      if (error instanceof ApiError && (error.status === 400 || error.status === 404 || error.status === 410)) {
+      if (isRoomGoneError(error)) {
         setRoomEndedNotice("Phòng dịch đã kết thúc bởi Host.");
       }
     }
@@ -543,7 +465,10 @@ export default function GuestRoomJoinPage() {
             </div>
 
             <div className="space-y-1.5">
-              <label htmlFor="guest-display-name" className="block text-xs font-semibold text-foreground">
+              <label
+                htmlFor="guest-display-name"
+                className="block text-xs font-semibold text-foreground"
+              >
                 Tên hiển thị của bạn
               </label>
               <input

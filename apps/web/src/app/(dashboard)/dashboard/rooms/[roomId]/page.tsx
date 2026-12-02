@@ -5,10 +5,8 @@ import Link from "next/link";
 import { useParams } from "next/navigation";
 import {
   ArrowLeft,
-  Check,
   Clock,
   Coins,
-  Globe2,
   Loader2,
   Lock,
   Pause,
@@ -17,6 +15,7 @@ import {
   Settings2,
   Square,
   Users,
+  type LucideIcon,
 } from "lucide-react";
 import { HostMicPanel } from "@/components/rooms/host-mic-panel";
 import { QuickTopupModal } from "@/components/rooms/quick-topup-modal";
@@ -24,8 +23,15 @@ import {
   LiveTranscriptFeed,
   type LiveTranscriptSegment,
 } from "@/components/rooms/live-transcript-feed";
+import { RoomConfigDrawer } from "@/components/rooms/room-config-drawer";
 import { RoomShareQrModal } from "@/components/rooms/room-share-qr-modal";
-import { ApiError } from "@/lib/api-client";
+import { apiErrorMessage } from "@/lib/api-base";
+import {
+  type SegmentReplacePolicy,
+  mergeTranscriptSegments,
+  toLiveTranscriptSegment,
+  trimSegmentsPerLang,
+} from "@/lib/live-transcript-segments";
 import { formatSessionElapsed } from "@/lib/transcript-time";
 import type {
   BillingTickPayload,
@@ -44,36 +50,47 @@ import {
 } from "@/lib/room-api";
 import { cn, formatCredits, parseDecimalNumber } from "@/lib/utils";
 
-const MAX_SEGMENTS_PER_LANG = 200;
+const STATUS_BADGE_CLASS: Record<string, string> = {
+  ACTIVE: "bg-emerald-100 text-emerald-700",
+  PAUSED: "bg-amber-100 text-amber-800",
+  IDLE: "bg-indigo-100 text-indigo-700",
+};
 
-function trimSegmentsPerLang(segments: LiveTranscriptSegment[]): LiveTranscriptSegment[] {
-  const byLang = new Map<string, LiveTranscriptSegment[]>();
-  for (const seg of segments) {
-    const bucket = byLang.get(seg.targetLang) ?? [];
-    bucket.push(seg);
-    byLang.set(seg.targetLang, bucket);
-  }
-  const result: LiveTranscriptSegment[] = [];
-  for (const bucket of byLang.values()) {
-    bucket.sort((a, b) => a.seqStart - b.seqStart);
-    result.push(...bucket.slice(-MAX_SEGMENTS_PER_LANG));
-  }
-  return result;
-}
+const RESUME_BUTTON_CLASS = "bg-emerald-600 hover:bg-emerald-700";
 
-const AVAILABLE_TARGET_LANGS = [
-  { code: "vi-VN", label: "Tiếng Việt" },
-  { code: "en-US", label: "English (US)" },
-  { code: "ja-JP", label: "Japanese" },
-  { code: "ko-KR", label: "Korean" },
-  { code: "zh-CN", label: "Chinese" },
-  { code: "fr-FR", label: "French" },
-  { code: "de-DE", label: "German" },
-  { code: "es-ES", label: "Spanish" },
-  { code: "th-TH", label: "Thai" },
-  { code: "id-ID", label: "Indonesian" },
-  { code: "pt-BR", label: "Portuguese" },
-];
+/** The single forward action offered for each live status (END_ROOM is always available). */
+const PRIMARY_STATE_ACTION: Record<
+  string,
+  {
+    action: RoomStateAction;
+    label: string;
+    icon: LucideIcon;
+    className: string;
+  }
+> = {
+  IDLE: {
+    action: "START",
+    label: "Bắt đầu phiên (START)",
+    icon: Play,
+    className: RESUME_BUTTON_CLASS,
+  },
+  ACTIVE: {
+    action: "PAUSE",
+    label: "Tạm dừng (PAUSE)",
+    icon: Pause,
+    className: "bg-amber-600 hover:bg-amber-700",
+  },
+  PAUSED: {
+    action: "RESUME",
+    label: "Tiếp tục (RESUME)",
+    icon: Play,
+    className: RESUME_BUTTON_CLASS,
+  },
+};
+
+/** History sync only upgrades Partial rows to Final; it never overwrites newer live rows. */
+const upgradePartialToFinal: SegmentReplacePolicy = (existing, incoming) =>
+  !existing.isFinal && incoming.isFinal;
 
 export default function HostRoomControlPage() {
   const params = useParams<{ roomId: string }>();
@@ -144,29 +161,9 @@ export default function HostRoomControlPage() {
   }, []);
 
   const handleSubtitleSegment = useCallback((payload: SubtitleSegmentPayload) => {
-    const timestampLabel = formatSessionElapsed(payload.startTimeMs);
-    setLiveSegments((prev) => {
-      const nextSegment: LiveTranscriptSegment = {
-        segmentId: payload.segmentId,
-        seqStart: payload.seqStart,
-        isFinal: payload.isFinal,
-        sourceLang: payload.sourceLang,
-        sourceText: payload.sourceText,
-        targetLang: payload.targetLang,
-        translatedText: payload.translatedText,
-        timestampLabel,
-      };
-      const idx = prev.findIndex(
-        (item) =>
-          item.segmentId === payload.segmentId && item.targetLang === payload.targetLang
-      );
-      if (idx === -1) {
-        return trimSegmentsPerLang([...prev, nextSegment]);
-      }
-      const updated = [...prev];
-      updated[idx] = nextSegment;
-      return trimSegmentsPerLang(updated);
-    });
+    setLiveSegments((prev) =>
+      mergeTranscriptSegments(prev, [toLiveTranscriptSegment(payload)], () => true)
+    );
   }, []);
 
   useEffect(() => {
@@ -197,9 +194,7 @@ export default function HostRoomControlPage() {
         }
       } catch (error) {
         if (!cancelled) {
-          setErrorMessage(
-            error instanceof ApiError ? error.message : "Không thể tải thông tin phòng dịch."
-          );
+          setErrorMessage(apiErrorMessage(error, "Không thể tải thông tin phòng dịch."));
         }
       } finally {
         if (!cancelled) {
@@ -217,7 +212,12 @@ export default function HostRoomControlPage() {
   const activePreviewLangForSync = previewLang || room?.targetLangs[0] || "";
   const roomStatusForSync = room?.status;
   useEffect(() => {
-    if (!roomId || !activePreviewLangForSync || !roomStatusForSync || roomStatusForSync === "IDLE") {
+    if (
+      !roomId ||
+      !activePreviewLangForSync ||
+      !roomStatusForSync ||
+      roomStatusForSync === "IDLE"
+    ) {
       return;
     }
     let cancelled = false;
@@ -226,30 +226,13 @@ export default function HostRoomControlPage() {
         if (cancelled || history.segments.length === 0) {
           return;
         }
-        setLiveSegments((prev) => {
-          const merged = [...prev];
-          for (const seg of history.segments) {
-            const nextSeg: LiveTranscriptSegment = {
-              segmentId: seg.segmentId,
-              seqStart: seg.seqStart,
-              isFinal: seg.isFinal,
-              sourceLang: seg.sourceLang,
-              sourceText: seg.sourceText,
-              targetLang: seg.targetLang,
-              translatedText: seg.translatedText,
-              timestampLabel: formatSessionElapsed(seg.startTimeMs),
-            };
-            const idx = merged.findIndex(
-              (item) => item.segmentId === seg.segmentId && item.targetLang === seg.targetLang
-            );
-            if (idx === -1) {
-              merged.push(nextSeg);
-            } else if (!merged[idx].isFinal && nextSeg.isFinal) {
-              merged[idx] = nextSeg;
-            }
-          }
-          return trimSegmentsPerLang(merged);
-        });
+        setLiveSegments((prev) =>
+          mergeTranscriptSegments(
+            prev,
+            history.segments.map(toLiveTranscriptSegment),
+            upgradePartialToFinal
+          )
+        );
       })
       .catch(() => undefined);
     return () => {
@@ -277,9 +260,7 @@ export default function HostRoomControlPage() {
           .catch(() => undefined);
       }
     } catch (error) {
-      setErrorMessage(
-        error instanceof ApiError ? error.message : "Không thể chuyển trạng thái phòng."
-      );
+      setErrorMessage(apiErrorMessage(error, "Không thể chuyển trạng thái phòng."));
     } finally {
       setIsActionBusy(false);
     }
@@ -297,28 +278,12 @@ export default function HostRoomControlPage() {
     });
   };
 
-  const handleSaveLanguages = async () => {
-    if (!room || room.status !== "IDLE" || selectedLangs.length === 0 || isActionBusy) {
-      return;
-    }
-    setIsActionBusy(true);
-    setErrorMessage(null);
-    setStatusMessage(null);
-    try {
-      const updated = await updateRoomLanguages(room.roomId, selectedLangs);
-      setRoom(updated);
-      setSelectedLangs(updated.targetLangs);
-      setStatusMessage("Đã lưu ngôn ngữ đích của phòng.");
-    } catch (error) {
-      setErrorMessage(
-        error instanceof ApiError ? error.message : "Không thể cập nhật ngôn ngữ đích."
-      );
-    } finally {
-      setIsActionBusy(false);
-    }
-  };
-
-  const handleToggleDownloadPermission = async () => {
+  /** Runs one IDLE-only config change with the shared busy flag and banners. */
+  const runConfigAction = async (
+    action: (current: RoomItem) => Promise<RoomItem>,
+    successMessage: (updated: RoomItem) => string,
+    fallbackError: string
+  ) => {
     if (!room || room.status !== "IDLE" || isActionBusy) {
       return;
     }
@@ -326,20 +291,40 @@ export default function HostRoomControlPage() {
     setErrorMessage(null);
     setStatusMessage(null);
     try {
-      const updated = await updateRoomPermissions(room.roomId, !room.allowListenerDownload);
+      const updated = await action(room);
       setRoom(updated);
-      setStatusMessage(
-        updated.allowListenerDownload
-          ? "Đã bật quyền tải biên bản cho người nghe."
-          : "Đã tắt quyền tải biên bản cho người nghe."
-      );
+      setStatusMessage(successMessage(updated));
     } catch (error) {
-      setErrorMessage(
-        error instanceof ApiError ? error.message : "Không thể cập nhật quyền tải biên bản."
-      );
+      setErrorMessage(apiErrorMessage(error, fallbackError));
     } finally {
       setIsActionBusy(false);
     }
+  };
+
+  const handleSaveLanguages = () => {
+    if (selectedLangs.length === 0) {
+      return;
+    }
+    void runConfigAction(
+      async (current) => {
+        const updated = await updateRoomLanguages(current.roomId, selectedLangs);
+        setSelectedLangs(updated.targetLangs);
+        return updated;
+      },
+      () => "Đã lưu ngôn ngữ đích của phòng.",
+      "Không thể cập nhật ngôn ngữ đích."
+    );
+  };
+
+  const handleToggleDownloadPermission = () => {
+    void runConfigAction(
+      (current) => updateRoomPermissions(current.roomId, !current.allowListenerDownload),
+      (updated) =>
+        updated.allowListenerDownload
+          ? "Đã bật quyền tải biên bản cho người nghe."
+          : "Đã tắt quyền tải biên bản cho người nghe.",
+      "Không thể cập nhật quyền tải biên bản."
+    );
   };
 
   if (isLoading) {
@@ -372,6 +357,7 @@ export default function HostRoomControlPage() {
   // Config is only editable in the IDLE lobby; it is frozen from START onwards.
   const isConfigLocked = room.status !== "IDLE";
   const burnRate = parseDecimalNumber(room.estimatedBurnRatePerMinCredits, 0);
+  const primaryAction = PRIMARY_STATE_ACTION[room.status];
   const activePreviewLang = room.targetLangs.includes(previewLang)
     ? previewLang
     : (room.targetLangs[0] ?? "");
@@ -399,13 +385,7 @@ export default function HostRoomControlPage() {
                   data-testid="room-status-badge"
                   className={cn(
                     "rounded-full px-2.5 py-0.5 text-[11px] font-bold",
-                    room.status === "ACTIVE"
-                      ? "bg-emerald-100 text-emerald-700"
-                      : room.status === "PAUSED"
-                        ? "bg-amber-100 text-amber-800"
-                        : room.status === "IDLE"
-                          ? "bg-indigo-100 text-indigo-700"
-                          : "bg-slate-200 text-slate-700"
+                    STATUS_BADGE_CLASS[room.status] ?? "bg-slate-200 text-slate-700"
                   )}
                 >
                   {room.status}
@@ -441,9 +421,7 @@ export default function HostRoomControlPage() {
                 <span>
                   {room.mode === "1_ON_1" ? "1-on-1 Song công" : "Broadcast"} ·{" "}
                   <strong className="text-foreground">
-                    {formatCredits(
-                      billingTick ? billingTick.burnRatePerMinCredits : burnRate
-                    )}
+                    {formatCredits(billingTick ? billingTick.burnRatePerMinCredits : burnRate)}
                     /phút
                   </strong>
                   {room.duplexRouting.enabled && " (x2)"}
@@ -539,37 +517,18 @@ export default function HostRoomControlPage() {
               <span>QR</span>
             </button>
 
-            {room.status === "IDLE" && (
+            {primaryAction && (
               <button
                 type="button"
                 disabled={isActionBusy}
-                onClick={() => void handleStateAction("START")}
-                className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-60"
+                onClick={() => void handleStateAction(primaryAction.action)}
+                className={cn(
+                  "inline-flex h-9 items-center gap-1.5 rounded-xl px-3.5 text-xs font-semibold text-white disabled:opacity-60",
+                  primaryAction.className
+                )}
               >
-                <Play className="h-3.5 w-3.5" />
-                <span>Bắt đầu phiên (START)</span>
-              </button>
-            )}
-            {room.status === "ACTIVE" && (
-              <button
-                type="button"
-                disabled={isActionBusy}
-                onClick={() => void handleStateAction("PAUSE")}
-                className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-amber-600 px-3.5 text-xs font-semibold text-white hover:bg-amber-700 disabled:opacity-60"
-              >
-                <Pause className="h-3.5 w-3.5" />
-                <span>Tạm dừng (PAUSE)</span>
-              </button>
-            )}
-            {room.status === "PAUSED" && (
-              <button
-                type="button"
-                disabled={isActionBusy}
-                onClick={() => void handleStateAction("RESUME")}
-                className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-60"
-              >
-                <Play className="h-3.5 w-3.5" />
-                <span>Tiếp tục (RESUME)</span>
+                <primaryAction.icon className="h-3.5 w-3.5" />
+                <span>{primaryAction.label}</span>
               </button>
             )}
             {!isEnded && (
@@ -588,70 +547,15 @@ export default function HostRoomControlPage() {
 
         {/* Collapsible Config Drawer (open by default in IDLE, locked after START) */}
         {isConfigOpen && (
-          <div className="mt-3 flex flex-col gap-3 border-t border-border pt-3 lg:flex-row lg:items-center lg:justify-between">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="inline-flex items-center gap-1 text-xs font-semibold text-foreground">
-                <Globe2 className="h-3.5 w-3.5 text-indigo-600" />
-                Ngôn ngữ đích ({room.sourceLang}):
-              </span>
-              {isConfigLocked
-                ? room.targetLangs.map((code) => (
-                    <span
-                      key={code}
-                      className="inline-flex items-center rounded-full border border-border bg-muted px-2.5 py-1 text-xs font-medium text-foreground"
-                    >
-                      {AVAILABLE_TARGET_LANGS.find((l) => l.code === code)?.label ?? code}
-                    </span>
-                  ))
-                : AVAILABLE_TARGET_LANGS.filter((l) => l.code !== room.sourceLang).map((lang) => {
-                    const active = selectedLangs.includes(lang.code);
-                    return (
-                      <button
-                        key={lang.code}
-                        type="button"
-                        disabled={isActionBusy}
-                        onClick={() => handleToggleLang(lang.code)}
-                        className={cn(
-                          "inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors disabled:opacity-50",
-                          active
-                            ? "border-indigo-600 bg-indigo-600 text-white"
-                            : "border-border bg-background text-foreground hover:bg-muted"
-                        )}
-                      >
-                        {active && <Check className="h-3 w-3" />}
-                        <span>{lang.label}</span>
-                      </button>
-                    );
-                  })}
-              {!isConfigLocked && (
-                <button
-                  type="button"
-                  disabled={isActionBusy || selectedLangs.length === 0}
-                  onClick={() => void handleSaveLanguages()}
-                  className="inline-flex h-8 items-center rounded-lg bg-indigo-600 px-3 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-60"
-                >
-                  Lưu ngôn ngữ đích
-                </button>
-              )}
-            </div>
-
-            <div className="flex items-center gap-2.5">
-              <span className="text-xs text-muted-foreground">Tải biên bản (Business+):</span>
-              <button
-                type="button"
-                disabled={isConfigLocked || isActionBusy}
-                onClick={() => void handleToggleDownloadPermission()}
-                className={cn(
-                  "h-8 rounded-lg px-3 text-xs font-semibold transition-colors disabled:opacity-50",
-                  room.allowListenerDownload
-                    ? "bg-emerald-600 text-white hover:bg-emerald-700"
-                    : "border border-border bg-background text-foreground hover:bg-muted"
-                )}
-              >
-                {room.allowListenerDownload ? "Đang cho phép tải" : "Đang khóa tải"}
-              </button>
-            </div>
-          </div>
+          <RoomConfigDrawer
+            room={room}
+            isLocked={isConfigLocked}
+            isBusy={isActionBusy}
+            selectedLangs={selectedLangs}
+            onToggleLang={handleToggleLang}
+            onSaveLanguages={handleSaveLanguages}
+            onToggleDownloadPermission={handleToggleDownloadPermission}
+          />
         )}
       </header>
 
@@ -752,10 +656,7 @@ export default function HostRoomControlPage() {
         onClose={() => setIsQrOpen(false)}
       />
 
-      <QuickTopupModal
-        isOpen={isQuickTopupOpen}
-        onClose={() => setIsQuickTopupOpen(false)}
-      />
+      <QuickTopupModal isOpen={isQuickTopupOpen} onClose={() => setIsQuickTopupOpen(false)} />
     </div>
   );
 }

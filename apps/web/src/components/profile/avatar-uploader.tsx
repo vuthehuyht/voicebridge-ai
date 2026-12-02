@@ -2,7 +2,7 @@
 
 import React, { useRef, useState } from "react";
 import { Camera, CheckCircle2, Loader2, Upload } from "lucide-react";
-import { ApiError } from "@/lib/api-client";
+import { apiErrorMessage } from "@/lib/api-base";
 import {
   ALLOWED_AVATAR_TYPES,
   MAX_AVATAR_BYTES,
@@ -67,11 +67,7 @@ export function AvatarUploader({
       onAvatarUpdated(confirmed.avatarUrl);
       setSuccess("Đã cập nhật ảnh đại diện thành công.");
     } catch (err) {
-      if (err instanceof ApiError) {
-        setError(err.message);
-      } else {
-        setError("Không thể tải ảnh đại diện. Vui lòng thử lại.");
-      }
+      setError(apiErrorMessage(err, "Không thể tải ảnh đại diện. Vui lòng thử lại."));
     } finally {
       setIsUploading(false);
     }

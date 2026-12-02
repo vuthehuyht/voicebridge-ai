@@ -12,6 +12,7 @@ from app.core.exceptions import (
     BadRequestException,
     ConflictException,
     GoneException,
+    InvalidRoomStateTransitionException,
     PaymentRequiredException,
     TooManyRequestsException,
     UnauthorizedException,
@@ -19,6 +20,7 @@ from app.core.exceptions import (
 )
 from app.integrations.appsync import MockAppSyncClient
 from app.models.plan import Subscription
+from app.models.room import Room
 from app.models.user import User
 from app.models.wallet import Wallet
 from app.repositories.plan_repository import PlanRepository
@@ -36,6 +38,7 @@ from app.services.entitlement_guard import EntitlementGuard
 from app.services.room_service import (
     LISTENER_PRESENCE_TTL_SECONDS,
     RoomService,
+    _require_room_status,
     normalize_room_code,
 )
 
@@ -425,3 +428,21 @@ async def test_room_state_transitions_keep_live_transcript_alive(db_session: Asy
 
     assert await redis.llen(key) == 1
     await redis.aclose()
+
+
+@pytest.mark.parametrize(
+    ("status", "expected", "action"),
+    [("ACTIVE", "IDLE", "START"), ("IDLE", "ACTIVE", "PAUSE"), ("ACTIVE", "PAUSED", "RESUME")],
+)
+def test_require_room_status_rejects_unexpected_status(
+    status: str, expected: str, action: str
+) -> None:
+    with pytest.raises(InvalidRoomStateTransitionException) as exc_info:
+        _require_room_status(Room(status=status), expected, action)
+    assert str(exc_info.value.message) == (
+        f"Cannot {action} room from status '{status}'; expected '{expected}'"
+    )
+
+
+def test_require_room_status_accepts_expected_status() -> None:
+    _require_room_status(Room(status="PAUSED"), "PAUSED", "RESUME")

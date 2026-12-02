@@ -9,7 +9,7 @@ import { BillingInfoForm } from "@/components/profile/billing-info-form";
 import { ChangePasswordForm } from "@/components/profile/change-password-form";
 import { DeleteAccountSection } from "@/components/profile/delete-account-section";
 import { ProfileBasicForm } from "@/components/profile/profile-basic-form";
-import { ApiError } from "@/lib/api-client";
+import { apiErrorMessage } from "@/lib/api-base";
 import { cancelPendingRefreshes, patchAuthSessionUser } from "@/lib/auth-refresh";
 import { clearAuthSession } from "@/lib/auth-storage";
 import { type UserMe, getMe } from "@/lib/user-api";
@@ -35,11 +35,7 @@ export default function ProfilePage() {
         timezone: data.timezone,
       });
     } catch (err) {
-      if (err instanceof ApiError) {
-        setLoadError(err.message);
-      } else {
-        setLoadError("Không thể tải thông tin hồ sơ cá nhân.");
-      }
+      setLoadError(apiErrorMessage(err, "Không thể tải thông tin hồ sơ cá nhân."));
     } finally {
       setIsLoading(false);
     }

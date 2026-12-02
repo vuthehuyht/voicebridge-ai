@@ -15,6 +15,7 @@ import {
 import type { RecentRoomItem } from "@/components/dashboard/recent-rooms-list";
 import { RoomShareQrModal } from "@/components/rooms/room-share-qr-modal";
 import { ApiError } from "@/lib/api-client";
+import { apiErrorMessage } from "@/lib/api-base";
 import {
   DEFAULT_FREE_ENTITLEMENTS,
   PLAN_CODE,
@@ -181,9 +182,7 @@ export default function DashboardPage() {
           return;
         }
         setAccountError(
-          error instanceof ApiError
-            ? error.message
-            : "Không thể đồng bộ thông tin ví Credit và gói dịch vụ. Quyền tạo phòng đang tạm giới hạn ở mức Free."
+          apiErrorMessage(error, "Không thể đồng bộ thông tin ví Credit và gói dịch vụ. Quyền tạo phòng đang tạm giới hạn ở mức Free.")
         );
       } finally {
         if (!cancelled) {

@@ -1,4 +1,4 @@
-import { apiRequest, apiRequestBlob } from "@/lib/api-client";
+import { ApiError, apiRequest, apiRequestBlob } from "@/lib/api-client";
 import type { RoomModeEntitlement } from "@/lib/plan-api";
 
 export type RoomStatus = "IDLE" | "ACTIVE" | "PAUSED" | "ENDED" | "CLOSED";
@@ -264,4 +264,15 @@ export async function getRoomTranscripts(
     headers: ephemeralToken ? { Authorization: `Bearer ${ephemeralToken}` } : undefined,
     skipAuthRefresh: Boolean(ephemeralToken),
   });
+}
+
+/**
+ * Room endpoints answer 400/404/410 once the Host has ended (or deleted) the room, so guest
+ * polling treats those statuses as "room ended" rather than a transient failure.
+ */
+export function isRoomGoneError(error: unknown): boolean {
+  return (
+    error instanceof ApiError &&
+    (error.status === 400 || error.status === 404 || error.status === 410)
+  );
 }

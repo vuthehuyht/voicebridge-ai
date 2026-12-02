@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ApiError } from "@/lib/api-base";
 import { clearAuthSession, saveAuthSession } from "@/lib/auth-storage";
 import {
+  isRoomGoneError,
   checkRoomCode,
   createRoom,
   getRoomTranscripts,
@@ -97,5 +99,17 @@ describe("room-api", () => {
     const listCallInit = fetchSpy.mock.calls[1]?.[1];
     const listHeaders = new Headers(listCallInit?.headers);
     expect(listHeaders.get("Authorization")).toBe("Bearer host-jwt-123");
+  });
+});
+
+describe("isRoomGoneError", () => {
+  it.each([400, 404, 410])("treats HTTP %i from the room API as an ended room", (status) => {
+    expect(isRoomGoneError(new ApiError(status, "ROOM_ENDED", "ended"))).toBe(true);
+  });
+
+  it("ignores other API statuses and non-API failures", () => {
+    expect(isRoomGoneError(new ApiError(500, "INTERNAL", "boom"))).toBe(false);
+    expect(isRoomGoneError(new ApiError(429, "RATE_LIMITED", "slow down"))).toBe(false);
+    expect(isRoomGoneError(new Error("offline"))).toBe(false);
   });
 });

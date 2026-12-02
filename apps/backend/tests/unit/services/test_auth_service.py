@@ -894,3 +894,36 @@ async def test_confirm_keeps_original_422_when_status_lookup_fails(
 
     with pytest.raises(ValidationException, match="Invalid or expired confirmation code"):
         await service.confirm_sign_up(ConfirmRequest(email=email, otpCode="999999"))
+
+
+async def test_ensure_host_account_initialized_is_idempotent_and_reactivates_user(
+    db_session: AsyncSession,
+) -> None:
+    from app.repositories.plan_repository import PlanRepository
+
+    user_repo = UserRepository(session=db_session)
+    wallet_repo = WalletRepository(session=db_session)
+    plan_repo = PlanRepository(session=db_session)
+    service = AuthService(user_repo=user_repo, wallet_repo=wallet_repo, plan_repo=plan_repo)
+
+    first = await service._ensure_host_account_initialized(
+        user_sub="sub-idempotent", normalized_email="idem@example.com", full_name="Idem Host"
+    )
+    first.status = "PENDING"
+    await user_repo.update(first)
+
+    second = await service._ensure_host_account_initialized(
+        user_sub="sub-idempotent", normalized_email="idem@example.com", full_name="Idem Host"
+    )
+
+    assert second.id == "sub-idempotent"
+    assert second.status == "ACTIVE"
+    assert second.profile is not None
+    wallet = await wallet_repo.get_by_host_id("sub-idempotent")
+    assert wallet is not None
+    assert wallet.promo_credits == Decimal("200.00")
+    sub = await plan_repo.get_subscription_by_host_id("sub-idempotent")
+    assert sub is not None
+    assert sub.plan.code == "FREE"
+    ledger = await plan_repo.list_credit_ledger("sub-idempotent")
+    assert [row.event_type for row in ledger] == ["GRANT_PROMO"]

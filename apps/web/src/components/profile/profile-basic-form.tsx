@@ -2,7 +2,7 @@
 
 import React, { useMemo, useState } from "react";
 import { CheckCircle2, Loader2, Save, User as UserIcon } from "lucide-react";
-import { ApiError } from "@/lib/api-client";
+import { apiErrorMessage } from "@/lib/api-base";
 import {
   type UserMe,
   getAllTimezoneOptions,
@@ -62,11 +62,7 @@ export function ProfileBasicForm({ user, onUpdated }: ProfileBasicFormProps) {
       onUpdated(updated);
       setSuccess("Đã lưu thông tin cá nhân.");
     } catch (err) {
-      if (err instanceof ApiError) {
-        setError(err.message);
-      } else {
-        setError("Không thể cập nhật thông tin cá nhân. Vui lòng thử lại.");
-      }
+      setError(apiErrorMessage(err, "Không thể cập nhật thông tin cá nhân. Vui lòng thử lại."));
     } finally {
       setIsSaving(false);
     }
