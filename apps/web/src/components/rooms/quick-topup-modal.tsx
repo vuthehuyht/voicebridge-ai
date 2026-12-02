@@ -4,6 +4,7 @@ import React, { useEffect, useState } from "react";
 import { Coins, ExternalLink, Loader2, X } from "lucide-react";
 import { apiErrorMessage } from "@/lib/api-base";
 import { type CreditPackCode, type CreditPackItem, listCreditPacks } from "@/lib/plan-api";
+import { openStripeCheckoutInNewTab } from "@/lib/stripe-checkout";
 import { formatCredits, parseDecimalNumber } from "@/lib/utils";
 import { createWalletTopupCheckout } from "@/lib/wallet-api";
 
@@ -73,8 +74,9 @@ export function QuickTopupModal({ isOpen, onClose }: QuickTopupModalProps) {
         cancelUrl: `${origin}/dashboard/billing?topup=cancel`,
       });
       // Open Stripe Checkout in a new tab so the live Host Studio WebSocket & mic are never dropped.
-      if (typeof window !== "undefined") {
-        window.open(res.checkoutUrl, "_blank", "noopener,noreferrer");
+      if (!openStripeCheckoutInNewTab(res.checkoutUrl)) {
+        setErrorMessage("Liên kết thanh toán không hợp lệ. Vui lòng thử lại hoặc liên hệ hỗ trợ.");
+        return;
       }
       onClose();
     } catch (err) {

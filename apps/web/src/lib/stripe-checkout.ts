@@ -20,3 +20,15 @@ export function redirectToStripeCheckout(checkoutUrl: string): void {
     window.location.assign(checkoutUrl);
   }
 }
+
+/**
+ * Opens a Stripe Checkout session in a new tab (used from the live Host Studio so the room's
+ * WebSocket and mic stay connected). Returns false, without opening, for an untrusted URL.
+ */
+export function openStripeCheckoutInNewTab(checkoutUrl: string): boolean {
+  if (typeof window === "undefined" || !isSafeStripeCheckoutUrl(checkoutUrl)) {
+    return false;
+  }
+  window.open(checkoutUrl, "_blank", "noopener,noreferrer");
+  return true;
+}
