@@ -21,7 +21,7 @@ from app.models.wallet import Wallet
 from app.repositories.plan_repository import PlanRepository
 from app.schemas.ws_protocol import CODEC_PCM_16KHZ, FLAG_VAD_SPEECH, BinaryAudioFrame
 from app.ws.audio_ingest import audio_buffer_stream_key
-from app.ws.router import (
+from app.ws.handshake import (
     WS_CLOSE_CONFLICT,
     WS_CLOSE_FORBIDDEN,
     WS_CLOSE_NOT_FOUND,
@@ -350,6 +350,35 @@ async def test_ws_subscribe_streams_live_subtitles_and_supports_switch_lang(
         sub_ws.send_json({"type": "PING"})
         pong = sub_ws.receive_json()
         assert pong["event"] == "PONG"
+
+
+async def test_ws_subscribe_ignores_non_object_text_frames(ws_test_env: WsTestEnv) -> None:
+    client, _text_redis, _bin_redis = ws_test_env
+    await _seed_host_and_room(
+        host_id="host_sub_junk",
+        room_id="rm_sub_junk",
+        room_code="SUB-JUNK",
+        target_languages=["en-US"],
+    )
+    listener_token = create_ephemeral_listener_token(
+        listener_id="lst_sub_junk",
+        room_id="rm_sub_junk",
+        display_name="Lan",
+        preferred_lang="en-US",
+    )
+
+    with client.websocket_connect(
+        f"/ws/v1/rooms/rm_sub_junk/subscribe?token={listener_token}"
+    ) as sub_ws:
+        assert sub_ws.receive_json()["event"] == "SUBSCRIBED"
+
+        sub_ws.send_text("not json")
+        sub_ws.send_text("[1, 2]")
+        sub_ws.send_text("")
+        sub_ws.send_json({"type": "PING"})
+
+        # Only the PING is answered; the malformed frames neither reply nor close the socket.
+        assert sub_ws.receive_json()["event"] == "PONG"
 
 
 async def test_ws_subscribe_enforces_auth_and_ended_room_close_codes(
