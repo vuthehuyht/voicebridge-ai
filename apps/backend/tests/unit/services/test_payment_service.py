@@ -10,6 +10,7 @@ import fakeredis.aioredis
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import get_settings
 from app.core.exceptions import BadRequestException, ForbiddenException
 from app.integrations.ses import MockSesClient
 from app.integrations.stripe import MockStripeClient
@@ -26,7 +27,11 @@ from app.schemas.requests.wallet import (
 )
 from app.services.entitlement_guard import EntitlementGuard
 from app.services.notification_service import NotificationService
-from app.services.payment_service import PaymentService, payment_email_context
+from app.services.payment_service import (
+    PaymentService,
+    _checkout_redirect_urls,
+    payment_email_context,
+)
 from app.services.wallet_service import WalletService
 
 
@@ -392,3 +397,26 @@ async def test_topup_webhook_sends_branded_credit_purchase_email(
     assert checkout.transaction_id in email.text_body
     assert "https://app.test/dashboard/billing" in email.text_body
     await redis.aclose()
+
+
+@pytest.mark.parametrize("item_type", ["plan", "pack"])
+def test_checkout_redirect_urls_default_to_billing_page_for_item_type(item_type: str) -> None:
+    base_url = get_settings().stripe.frontend_base_url.rstrip("/")
+
+    success_url, cancel_url = _checkout_redirect_urls(None, None, item_type)
+
+    assert success_url == f"{base_url}/dashboard/billing?checkout=success&type={item_type}"
+    assert cancel_url == f"{base_url}/dashboard/billing?checkout=cancel&type={item_type}"
+
+
+def test_checkout_redirect_urls_keep_trusted_client_urls() -> None:
+    base_url = get_settings().stripe.frontend_base_url.rstrip("/")
+
+    urls = _checkout_redirect_urls(f" {base_url}/ok ", f"{base_url}/cancel", "pack")
+
+    assert urls == (f"{base_url}/ok", f"{base_url}/cancel")
+
+
+def test_checkout_redirect_urls_reject_untrusted_origin() -> None:
+    with pytest.raises(BadRequestException):
+        _checkout_redirect_urls("https://evil.example.com/ok", None, "plan")

@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from decimal import Decimal
 
-from app.utils.credits import ledger_bucket_breakdown
+import pytest
+
+from app.utils.credits import ledger_bucket_breakdown, usd_to_cents
 
 
 def test_ledger_bucket_breakdown_defaults_untouched_buckets_to_zero() -> None:
@@ -25,3 +27,11 @@ def test_ledger_bucket_breakdown_renders_signed_deltas() -> None:
 
 def test_ledger_bucket_breakdown_never_renders_negative_zero() -> None:
     assert ledger_bucket_breakdown(plan=Decimal("-0.00"))["plan"] == "0.00"
+
+
+@pytest.mark.parametrize(
+    ("amount", "expected"),
+    [(Decimal("9.99"), 999), (Decimal("0"), 0), (Decimal("1499.00"), 149900)],
+)
+def test_usd_to_cents(amount: Decimal, expected: int) -> None:
+    assert usd_to_cents(amount) == expected

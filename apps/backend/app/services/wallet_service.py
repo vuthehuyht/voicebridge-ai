@@ -288,6 +288,42 @@ class WalletService:
         await self.wallet_repo.session.refresh(wallet)
         return build_wallet_detail_response(wallet)
 
+    async def grant_bucket_credits(
+        self,
+        *,
+        host_id: str,
+        bucket: CreditBucket,
+        amount: Decimal,
+        event_type: str,
+        reference_id: str,
+        description: str,
+        expires_at: datetime | None = None,
+    ) -> Wallet:
+        """Credit one wallet bucket and record the matching credit_ledger row (no commit).
+
+        Callers own the transaction boundary and the Redis cache update, because some commit
+        before syncing Redis (payment webhooks) while others let the request commit later.
+        """
+        wallet = await self.wallet_repo.credit_bucket_atomic(
+            host_id=host_id,
+            bucket=bucket,
+            amount=amount,
+            expires_at=expires_at,
+        )
+        bucket_delta = {bucket.lower(): amount}
+        await self.plan_repo.record_credit_ledger(
+            CreditLedger(
+                host_id=host_id,
+                event_type=event_type,
+                reference_id=reference_id,
+                description=description,
+                credits_delta=amount,
+                bucket_breakdown=ledger_bucket_breakdown(**bucket_delta),
+                balance_after=wallet.total_credits,
+            )
+        )
+        return wallet
+
     async def top_up(
         self,
         host_id: str,
@@ -308,10 +344,13 @@ class WalletService:
                 f"Transaction '{transaction_id}' has already been processed"
             )
 
-        wallet = await self.wallet_repo.credit_bucket_atomic(
+        wallet = await self.grant_bucket_credits(
             host_id=host_id,
             bucket="TOPUP",
             amount=credit_amount,
+            event_type="GRANT_TOPUP",
+            reference_id=transaction_id,
+            description=f"Top-up via {provider}",
         )
 
         tx = PaymentTransaction(
@@ -328,18 +367,6 @@ class WalletService:
             completed_at=datetime.now(UTC),
         )
         await self.wallet_repo.create_transaction(tx)
-
-        await self.plan_repo.record_credit_ledger(
-            CreditLedger(
-                host_id=host_id,
-                event_type="GRANT_TOPUP",
-                reference_id=transaction_id,
-                description=f"Top-up via {provider}",
-                credits_delta=credit_amount,
-                bucket_breakdown=ledger_bucket_breakdown(topup=credit_amount),
-                balance_after=wallet.total_credits,
-            )
-        )
         await self.credit_redis_wallet_delta_if_active(host_id, "TOPUP", credit_amount)
         return wallet
 
@@ -418,14 +445,16 @@ class WalletService:
 
         credit_amount = promo.credit_amount.quantize(TWO_DP, rounding=ROUND_HALF_UP)
         promo_expires_at = promo.expires_at or (now + timedelta(days=DEFAULT_PROMO_EXPIRY_DAYS))
-        wallet = await self.wallet_repo.credit_bucket_atomic(
+        ref_id = f"promo_{promo.code}_{host_id}"
+        await self.grant_bucket_credits(
             host_id=host_id,
             bucket="PROMO",
             amount=credit_amount,
+            event_type="GRANT_PROMO",
+            reference_id=ref_id,
+            description=f"Promo code redeemed: {promo.code}",
             expires_at=promo_expires_at,
         )
-
-        ref_id = f"promo_{promo.code}_{host_id}"
         await self.wallet_repo.create_transaction(
             PaymentTransaction(
                 host_id=host_id,
@@ -439,18 +468,6 @@ class WalletService:
                 status="SUCCEEDED",
                 metadata_json={"promoCode": promo.code, "amountUsd": "0.00"},
                 completed_at=now,
-            )
-        )
-
-        await self.plan_repo.record_credit_ledger(
-            CreditLedger(
-                host_id=host_id,
-                event_type="GRANT_PROMO",
-                reference_id=ref_id,
-                description=f"Promo code redeemed: {promo.code}",
-                credits_delta=credit_amount,
-                bucket_breakdown=ledger_bucket_breakdown(promo=credit_amount),
-                balance_after=wallet.total_credits,
             )
         )
         await self.credit_redis_wallet_delta_if_active(host_id, "PROMO", credit_amount)
