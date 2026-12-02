@@ -5,7 +5,7 @@ payment transaction persistence, promo code claiming, and expiry queries.
 """
 
 from collections.abc import Sequence
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Literal
 from uuid import UUID
@@ -18,15 +18,10 @@ from app.core.exceptions import InsufficientWalletBalanceException, WalletNotFou
 from app.models.room import Room, UsageLedger
 from app.models.wallet import PaymentTransaction, PromoCode, PromoRedemption, Wallet
 from app.repositories.base import BaseRepository
+from app.utils.credits import TWO_DP, ZERO_CREDITS
+from app.utils.time import ensure_utc
 
 CreditBucket = Literal["PROMO", "PLAN", "TOPUP"]
-ZERO_CREDITS = Decimal("0.00")
-TWO_DP = Decimal("0.01")
-
-
-def _ensure_utc(dt: datetime) -> datetime:
-    """Normalize naive datetimes (e.g. from SQLite) to UTC-aware before comparison."""
-    return dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
 
 
 class WalletRepository(BaseRepository[Wallet]):
@@ -130,7 +125,7 @@ class WalletRepository(BaseRepository[Wallet]):
         if wallet is None:
             raise WalletNotFoundException()
 
-        normalized_expires = _ensure_utc(expires_at) if expires_at is not None else None
+        normalized_expires = ensure_utc(expires_at) if expires_at is not None else None
 
         if bucket == "PROMO":
             had_existing_promo = wallet.promo_credits > ZERO_CREDITS
@@ -139,7 +134,7 @@ class WalletRepository(BaseRepository[Wallet]):
                 if not had_existing_promo or wallet.promo_expires_at is None:
                     wallet.promo_expires_at = normalized_expires
                 else:
-                    existing_exp = _ensure_utc(wallet.promo_expires_at)
+                    existing_exp = ensure_utc(wallet.promo_expires_at)
                     # Keep the later expiration date when stacking active promotional credits.
                     if normalized_expires > existing_exp:
                         wallet.promo_expires_at = normalized_expires
@@ -284,9 +279,9 @@ class WalletRepository(BaseRepository[Wallet]):
         if status:
             conditions.append(PaymentTransaction.status == status.strip().upper())
         if start_date is not None:
-            conditions.append(PaymentTransaction.created_at >= _ensure_utc(start_date))
+            conditions.append(PaymentTransaction.created_at >= ensure_utc(start_date))
         if end_date is not None:
-            conditions.append(PaymentTransaction.created_at <= _ensure_utc(end_date))
+            conditions.append(PaymentTransaction.created_at <= ensure_utc(end_date))
 
         count_stmt = select(func.count(PaymentTransaction.id)).where(*conditions)
         total = int((await self.session.execute(count_stmt)).scalar_one() or 0)

@@ -48,7 +48,7 @@ from app.models.user import User
 from app.models.wallet import PaymentTransaction
 from app.repositories.plan_repository import PlanRepository
 from app.repositories.user_repository import UserRepository
-from app.repositories.wallet_repository import ZERO_CREDITS, WalletRepository
+from app.repositories.wallet_repository import WalletRepository
 from app.schemas.requests.wallet import (
     SubscriptionCheckoutRequest,
     UpdateAutoTopupRequest,
@@ -64,17 +64,17 @@ from app.schemas.responses.wallet import (
 )
 from app.services.entitlement_guard import EntitlementGuard
 from app.services.notification_service import NotificationEvent, NotificationService
+from app.services.topup_pricing import active_topup_bonus_pct, compute_topup_bonus
 from app.services.wallet_service import (
     WalletService,
     build_wallet_detail_response,
     extract_amount_usd,
 )
 from app.utils.billing_display import format_credits, format_datetime_vn, format_usd
+from app.utils.credits import HUNDRED, TWO_DP, ZERO_CREDITS, ledger_bucket_breakdown
 
 logger = logging.getLogger(__name__)
 
-HUNDRED = Decimal("100")
-TWO_DP = Decimal("0.01")
 SUBSCRIPTION_CYCLE_DAYS = 30
 
 
@@ -281,20 +281,8 @@ class PaymentService:
         subscription = await self.plan_repo.get_subscription_by_host_id(
             user.id, include_plan=True
         )
-        bonus_pct = 0
-        if (
-            subscription is not None
-            and subscription.plan is not None
-            and subscription.status in ("ACTIVE", "PAST_DUE")
-        ):
-            bonus_pct = subscription.plan.topup_bonus_pct
-
-        bonus_credits = ((pack.base_credits * Decimal(bonus_pct)) / HUNDRED).quantize(
-            TWO_DP, rounding=ROUND_HALF_UP
-        )
-        total_credits = (pack.base_credits + bonus_credits).quantize(
-            TWO_DP, rounding=ROUND_HALF_UP
-        )
+        bonus_pct = active_topup_bonus_pct(subscription)
+        bonus_credits, total_credits = compute_topup_bonus(pack.base_credits, bonus_pct)
 
         customer_id = await self._ensure_stripe_customer(user.id)
         settings = get_settings()
@@ -455,11 +443,9 @@ class PaymentService:
                     reference_id=tx.transaction_id,
                     description=f"Stripe Top-up ({metadata.get('pack_code', 'PACK')})",
                     credits_delta=Decimal(tx.credits_granted),
-                    bucket_breakdown={
-                        "promo": "0.00",
-                        "plan": "0.00",
-                        "topup": f"{tx.credits_granted:.2f}",
-                    },
+                    bucket_breakdown=ledger_bucket_breakdown(
+                        topup=Decimal(tx.credits_granted)
+                    ),
                     balance_after=wallet.total_credits,
                 )
             )
@@ -689,11 +675,7 @@ class PaymentService:
                     reference_id=f"sub_del_{external_sub_id}",
                     description="Plan credits reset after subscription cancellation",
                     credits_delta=-expired_plan_credits,
-                    bucket_breakdown={
-                        "promo": "0.00",
-                        "plan": f"-{expired_plan_credits:.2f}",
-                        "topup": "0.00",
-                    },
+                    bucket_breakdown=ledger_bucket_breakdown(plan=-expired_plan_credits),
                     balance_after=wallet.total_credits,
                 )
             )
@@ -770,11 +752,7 @@ class PaymentService:
                     reference_id=f"{reference_id}_reset",
                     description=f"Previous cycle plan credits reset before {plan_code}",
                     credits_delta=-old_plan_credits,
-                    bucket_breakdown={
-                        "promo": "0.00",
-                        "plan": f"-{old_plan_credits:.2f}",
-                        "topup": "0.00",
-                    },
+                    bucket_breakdown=ledger_bucket_breakdown(plan=-old_plan_credits),
                     balance_after=wallet.total_credits,
                 )
             )
@@ -791,11 +769,7 @@ class PaymentService:
                 reference_id=reference_id,
                 description=f"Monthly plan credits ({plan_code})",
                 credits_delta=wallet.plan_credits,
-                bucket_breakdown={
-                    "promo": "0.00",
-                    "plan": f"{wallet.plan_credits:.2f}",
-                    "topup": "0.00",
-                },
+                bucket_breakdown=ledger_bucket_breakdown(plan=wallet.plan_credits),
                 balance_after=wallet.total_credits,
             )
         )

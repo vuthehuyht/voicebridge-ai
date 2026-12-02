@@ -1,6 +1,5 @@
 """Plans, Credit Packs, and Subscription Lifecycle Business Service."""
 
-from decimal import ROUND_HALF_UP, Decimal
 
 from app.core.exceptions import (
     DefaultPlanNotConfiguredException,
@@ -18,9 +17,7 @@ from app.schemas.responses.plan import (
     PlanResponse,
     SubscriptionResponse,
 )
-
-HUNDRED = Decimal("100")
-TWO_DP = Decimal("0.01")
+from app.services.topup_pricing import compute_topup_bonus
 
 
 class PlanService:
@@ -77,10 +74,7 @@ class PlanService:
 
         items: list[CreditPackResponse] = []
         for pack in packs:
-            bonus_credits = (
-                (pack.base_credits * Decimal(bonus_pct)) / HUNDRED
-            ).quantize(TWO_DP, rounding=ROUND_HALF_UP)
-            total_credits = (pack.base_credits + bonus_credits).quantize(TWO_DP)
+            bonus_credits, total_credits = compute_topup_bonus(pack.base_credits, bonus_pct)
             items.append(
                 CreditPackResponse(
                     code=pack.code,

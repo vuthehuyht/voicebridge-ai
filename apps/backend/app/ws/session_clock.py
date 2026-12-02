@@ -8,7 +8,9 @@ and converts Host capture times into milliseconds since the session started.
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import datetime
+
+from app.utils.time import ensure_utc
 
 FRAME_DURATION_MS = 100
 # Enough to cover the longest utterance Transcribe keeps open (~60s) with headroom; older
@@ -20,12 +22,10 @@ class SessionClock:
     """Map Host frame timestamps onto the room's session timeline (server clock)."""
 
     def __init__(self, session_started_at: datetime | None) -> None:
-        if session_started_at is not None and session_started_at.tzinfo is None:
-            # Naive values are UTC (TIMESTAMPTZ read through a driver that drops tzinfo);
-            # .timestamp() would otherwise interpret them in the server's local timezone.
-            session_started_at = session_started_at.replace(tzinfo=UTC)
         self._started_at_ms = (
-            int(session_started_at.timestamp() * 1000) if session_started_at is not None else None
+            int(ensure_utc(session_started_at).timestamp() * 1000)
+            if session_started_at is not None
+            else None
         )
         # server_clock - host_clock; the minimum over frames filters out network delay,
         # which only ever makes a frame look later than it was captured.

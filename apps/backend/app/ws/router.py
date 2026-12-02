@@ -6,7 +6,6 @@ import json
 import logging
 import time
 import uuid
-from datetime import UTC
 from decimal import Decimal
 from typing import Annotated
 
@@ -40,6 +39,7 @@ from app.services.entitlement_guard import EntitlementGuard
 from app.services.live_transcript_store import LiveTranscriptStore
 from app.services.room_service import RoomService, estimate_burn_rate_per_min
 from app.services.tts_pipeline import RealtimeTtsPipeline
+from app.utils.time import ensure_utc
 from app.ws.audio_ingest import AudioIngestService, AudioIngestSession
 from app.ws.subtitle_hub import get_subtitle_hub
 
@@ -149,12 +149,7 @@ async def websocket_audio_ingest(
             except (RedisError, ValueError, TypeError):
                 seg_started_ts = None
             if seg_started_ts is None and room.started_at is not None:
-                started_at = (
-                    room.started_at.replace(tzinfo=UTC)
-                    if room.started_at.tzinfo is None
-                    else room.started_at
-                )
-                seg_started_ts = started_at.timestamp()
+                seg_started_ts = ensure_utc(room.started_at).timestamp()
             if seg_started_ts is not None:
                 prior_duration_seconds += max(0, int(time.time() - seg_started_ts))
         wallet = await WalletRepository(session=db).get_by_host_id(host_user.id)

@@ -10,7 +10,7 @@ from __future__ import annotations
 import logging
 import uuid
 from datetime import UTC, datetime
-from decimal import ROUND_HALF_UP, Decimal
+from decimal import Decimal
 
 import redis.asyncio as aioredis
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -25,13 +25,13 @@ from app.repositories.wallet_repository import WalletRepository
 from app.services.entitlement_guard import EntitlementGuard
 from app.services.notification_service import NotificationEvent, NotificationService
 from app.services.payment_service import payment_email_context
+from app.services.topup_pricing import active_topup_bonus_pct, compute_topup_bonus
 from app.services.wallet_service import WalletService
+from app.utils.credits import HUNDRED, ledger_bucket_breakdown
 
 logger = logging.getLogger(__name__)
 
 AUTO_TOPUP_LOCK_TTL_SECONDS = 300  # 5 minutes
-HUNDRED = Decimal("100")
-TWO_DP = Decimal("0.01")
 
 
 def auto_topup_lock_key(host_id: str) -> str:
@@ -108,19 +108,8 @@ class AutoTopupWorker:
                 subscription = await plan_repo.get_subscription_by_host_id(
                     host_id, include_plan=True
                 )
-                bonus_pct = (
-                    subscription.plan.topup_bonus_pct
-                    if subscription is not None
-                    and subscription.plan is not None
-                    and subscription.status in ("ACTIVE", "PAST_DUE")
-                    else 0
-                )
-                bonus_credits = ((pack.base_credits * Decimal(bonus_pct)) / HUNDRED).quantize(
-                    TWO_DP, rounding=ROUND_HALF_UP
-                )
-                total_credits = (pack.base_credits + bonus_credits).quantize(
-                    TWO_DP, rounding=ROUND_HALF_UP
-                )
+                bonus_pct = active_topup_bonus_pct(subscription)
+                bonus_credits, total_credits = compute_topup_bonus(pack.base_credits, bonus_pct)
                 amount_cents = int((pack.price_usd * HUNDRED).quantize(Decimal("1")))
                 tx_ref = f"autotopup_{uuid.uuid4().hex[:16]}"
                 now = datetime.now(UTC)
@@ -214,11 +203,7 @@ class AutoTopupWorker:
                         reference_id=tx_ref,
                         description=f"Auto Top-up {pack.name} (+{bonus_pct}% bonus)",
                         credits_delta=total_credits,
-                        bucket_breakdown={
-                            "promo": "0.00",
-                            "plan": "0.00",
-                            "topup": f"{total_credits:.2f}",
-                        },
+                        bucket_breakdown=ledger_bucket_breakdown(topup=total_credits),
                         balance_after=wallet.total_credits,
                     )
                 )
