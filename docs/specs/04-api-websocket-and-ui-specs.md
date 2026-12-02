@@ -7,10 +7,10 @@
   - **Frontend**: `Next.js 15 (App Router, TypeScript, TailwindCSS)`
   - **Backend**: `Python 3.12+ (FastAPI + asyncio/uvloop + Pydantic v2 + SQLAlchemy 2.0 Async)`
 - **Tài liệu liên quan**:
-  - [01-business-requirements-and-billing.md](file:///D:/code/ws-translation-realtime/docs/specs/01-business-requirements-and-billing.md)
-  - [02-functional-specifications.md](file:///D:/code/ws-translation-realtime/docs/specs/02-functional-specifications.md)
-  - [03-system-architecture-and-techstack.md](file:///D:/code/ws-translation-realtime/docs/specs/03-system-architecture-and-techstack.md)
-  - [epics-and-sub-epics.md](file:///D:/code/ws-translation-realtime/docs/tasks/epics-and-sub-epics.md)
+  - [01-business-requirements-and-billing.md](../specs/01-business-requirements-and-billing.md)
+  - [02-functional-specifications.md](../specs/02-functional-specifications.md)
+  - [03-system-architecture-and-techstack.md](../specs/03-system-architecture-and-techstack.md)
+  - [epics-and-sub-epics.md](../tasks/epics-and-sub-epics.md)
 
 ---
 
@@ -19,7 +19,7 @@
 Dự án được tổ chức theo mô hình Monorepo: Frontend (`apps/web`) triển khai trên **AWS Amplify Hosting**, Backend (`apps/backend/Dockerfile`) build/push lên **Amazon ECR** và triển khai lên **Amazon ECS Fargate**. Việc deploy chạy qua **GitHub Actions** (`deploy.yml`) và chỉ kích hoạt khi PR được merge vào `main` kèm label `deploy:dev`/`deploy:prod`:
 
 ```text
-ws-translation-realtime/
+voicebridgeai/
 ├── .github/
 │   └── workflows/                    # GitHub Actions: CI (backend-ci, frontend-ci, infra-ci, pr-check) + CD label-gated (deploy.yml)
 ├── apps/

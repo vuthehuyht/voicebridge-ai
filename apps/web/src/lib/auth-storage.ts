@@ -1,7 +1,7 @@
 import type { LoginTokens, UserProfile } from "./auth-api";
 
-export const AUTH_SESSION_STORAGE_KEY = "ws_translation_auth_session";
-export const AUTH_REMEMBER_ME_KEY = "ws_translation_remember_me";
+export const AUTH_SESSION_STORAGE_KEY = "voicebridgeai_auth_session";
+export const AUTH_REMEMBER_ME_KEY = "voicebridgeai_remember_me";
 
 export interface AuthSession {
   tokens: LoginTokens;

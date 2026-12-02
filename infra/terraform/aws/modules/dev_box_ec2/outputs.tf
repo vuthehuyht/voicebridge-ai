@@ -32,7 +32,7 @@ output "redis_password" {
 
 output "database_url" {
   description = "Async SQLAlchemy PostgreSQL connection string for FastAPI backend"
-  value       = "postgresql+asyncpg://postgres:${random_password.postgres.result}@${aws_instance.dev_box.public_ip}:5432/translation_db"
+  value       = "postgresql+asyncpg://postgres:${random_password.postgres.result}@${aws_instance.dev_box.public_ip}:5432/voicebridgeai_db"
   sensitive   = true
 }
 

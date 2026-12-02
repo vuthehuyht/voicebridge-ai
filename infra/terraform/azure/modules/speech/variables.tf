@@ -1,7 +1,7 @@
 variable "project_name" {
   description = "Project prefix for Azure resource naming"
   type        = string
-  default     = "ws-translation"
+  default     = "voicebridgeai"
 }
 
 variable "environment" {

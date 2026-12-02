@@ -38,8 +38,8 @@ class AppConfig(BaseModel):
     """Core FastAPI runtime metadata and security origins."""
 
     env: EnvironmentType = "local"
-    name: str = "ws-translation-backend"
-    project_name: str = "ws-translation"
+    name: str = "voicebridgeai-backend"
+    project_name: str = "voicebridgeai"
     log_level: str = "INFO"
     cors_origins: list[str] = ["http://localhost:3000"]
     cookie_secure: bool | None = None
@@ -61,7 +61,7 @@ class DatabaseConfig(BaseModel):
     """PostgreSQL 16 Async Connection Pool settings."""
 
     url: str = Field(
-        default="postgresql+asyncpg://postgres:postgres@localhost:5432/translation_db",
+        default="postgresql+asyncpg://postgres:postgres@localhost:5432/voicebridgeai_db",
         description="Asyncpg database URL connection string",
     )
     pool_size: int = 10
@@ -86,7 +86,7 @@ class CognitoConfig(BaseModel):
 class S3Config(BaseModel):
     """Amazon S3 Media Bucket and CloudFront CDN distribution."""
 
-    bucket_name: str = "ws-translation-local-media"
+    bucket_name: str = "voicebridgeai-local-media"
     cdn_base_url: str = "http://localhost:8000/media"
 
 
@@ -125,7 +125,7 @@ class SecurityConfig(BaseModel):
 class SesConfig(BaseModel):
     """Amazon SES transactional email notification settings."""
 
-    sender_email: str = "no-reply@ws-translation.local"
+    sender_email: str = "no-reply@voicebridgeai.local"
 
 
 class AntiAbuseConfig(BaseModel):
@@ -188,8 +188,8 @@ class Settings(BaseSettings):
 
     # Core Application
     env: EnvironmentType = "local"
-    app_name: str = "ws-translation-backend"
-    project_name: str = "ws-translation"
+    app_name: str = "voicebridgeai-backend"
+    project_name: str = "voicebridgeai"
     log_level: str = "INFO"
     cors_origins: list[str] = ["http://localhost:3000"]
 
@@ -205,7 +205,7 @@ class Settings(BaseSettings):
     azure_speech_endpoint: str | None = None
 
     # Database & Cache
-    database_url: str = "postgresql+asyncpg://postgres:postgres@localhost:5432/translation_db"
+    database_url: str = "postgresql+asyncpg://postgres:postgres@localhost:5432/voicebridgeai_db"
     redis_url: str = "redis://localhost:6379/0"
 
     # Cognito
@@ -213,7 +213,7 @@ class Settings(BaseSettings):
     cognito_client_id: str = "local_client_id"
 
     # S3 & CDN
-    s3_bucket_name: str = "ws-translation-local-media"
+    s3_bucket_name: str = "voicebridgeai-local-media"
     cdn_base_url: str = "http://localhost:8000/media"
 
     # AppSync
@@ -227,7 +227,7 @@ class Settings(BaseSettings):
     cookie_secure: bool | None = None
 
     # SES Notifications
-    ses_sender_email: str = "no-reply@ws-translation.local"
+    ses_sender_email: str = "no-reply@voicebridgeai.local"
 
     # Anti-Abuse (FR-101.4)
     register_ip_max_attempts: int = 5

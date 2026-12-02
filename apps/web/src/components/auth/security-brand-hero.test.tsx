@@ -9,7 +9,7 @@ describe("SecurityBrandHero component", () => {
         icon="🔐"
         title="Bảo mật Tài khoản Host"
         description="Mã bảo mật 6 số sẽ được gửi trực tiếp đến hòm thư đã đăng ký của bạn."
-        footerText="Liên hệ support@wstranslation.ai"
+        footerText="Liên hệ support@voicebridgeai.com"
       />
     );
 
@@ -18,6 +18,6 @@ describe("SecurityBrandHero component", () => {
       screen.getByText(/Mã bảo mật 6 số sẽ được gửi trực tiếp/i)
     ).toBeInTheDocument();
     expect(screen.getByText("🔐")).toBeInTheDocument();
-    expect(screen.getByText(/Liên hệ support@wstranslation.ai/i)).toBeInTheDocument();
+    expect(screen.getByText(/Liên hệ support@voicebridgeai.com/i)).toBeInTheDocument();
   });
 });

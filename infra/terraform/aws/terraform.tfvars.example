@@ -1,6 +1,6 @@
 aws_region      = "ap-southeast-1"
 environment     = "dev"
-project_name    = "ws-translation"
+project_name    = "voicebridgeai"
 vpc_cidr        = "10.0.0.0/16"
 primary_az      = "ap-southeast-1a"
 secondary_az    = "ap-southeast-1b"

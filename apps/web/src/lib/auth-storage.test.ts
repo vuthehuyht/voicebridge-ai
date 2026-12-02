@@ -94,6 +94,8 @@ describe("auth-storage", () => {
     saveAuthSession(SAMPLE_SESSION, true);
 
     const raw = window.localStorage.getItem(AUTH_SESSION_STORAGE_KEY);
+    expect(AUTH_SESSION_STORAGE_KEY).toBe("voicebridgeai_auth_session");
+    expect(AUTH_REMEMBER_ME_KEY).toBe("voicebridgeai_remember_me");
     expect(raw).not.toBeNull();
     expect(JSON.parse(raw as string).tokens.refreshToken).toBeUndefined();
     expect(window.localStorage.getItem(AUTH_REMEMBER_ME_KEY)).toBe("1");

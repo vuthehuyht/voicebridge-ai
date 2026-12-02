@@ -17,5 +17,6 @@ describe("ForgotPasswordPage (/forgot-password)", () => {
     expect(
       screen.getByRole("heading", { name: "Quên mật khẩu?" })
     ).toBeInTheDocument();
+    expect(screen.getByText("support@voicebridgeai.com")).toBeInTheDocument();
   });
 });

@@ -10,7 +10,7 @@ describe("HelpPage", () => {
       screen.getByRole("heading", { name: "Trung tâm trợ giúp" })
     ).toBeInTheDocument();
     expect(
-      screen.getByRole("link", { name: "support@voicebridge.ai" })
-    ).toHaveAttribute("href", "mailto:support@voicebridge.ai");
+      screen.getByRole("link", { name: "support@voicebridgeai.com" })
+    ).toHaveAttribute("href", "mailto:support@voicebridgeai.com");
   });
 });

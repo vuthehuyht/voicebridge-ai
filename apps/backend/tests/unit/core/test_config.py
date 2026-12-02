@@ -11,10 +11,13 @@ from app.core.config import Settings, _resolve_env_files, get_settings
 
 def test_default_settings_instantiation() -> None:
     settings = get_settings()
-    assert settings.app_name == "ws-translation-backend"
+    assert settings.app_name == "voicebridgeai-backend"
+    assert settings.project_name == "voicebridgeai"
     assert settings.env == "local"
     assert settings.app.is_local is True
-    assert "localhost" in settings.database_url
+    assert "voicebridgeai_db" in settings.database_url
+    assert settings.s3_bucket_name == "voicebridgeai-local-media"
+    assert settings.ses_sender_email == "no-reply@voicebridgeai.local"
     assert "redis://" in settings.redis.url
 
 

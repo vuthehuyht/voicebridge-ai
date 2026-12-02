@@ -19,7 +19,7 @@ variable "environment" {
 variable "project_name" {
   description = "Project identifier"
   type        = string
-  default     = "ws-translation"
+  default     = "voicebridgeai"
 }
 
 variable "db_instance_class" {
