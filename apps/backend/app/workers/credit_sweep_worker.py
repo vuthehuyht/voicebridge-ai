@@ -18,6 +18,7 @@ import asyncio
 import logging
 import math
 import uuid
+from collections.abc import Callable, Coroutine
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -75,6 +76,121 @@ def _select_vietqr_milestone(days_remaining: int) -> int | None:
         if days_remaining <= milestone:
             return milestone
     return None
+
+
+@dataclass(frozen=True, slots=True)
+class _SweepDeps:
+    """Repositories and services bound to the single DB session of one sweep run."""
+
+    session: AsyncSession
+    plan_repo: PlanRepository
+    wallet_repo: WalletRepository
+    guard: EntitlementGuard
+    wallet_svc: WalletService
+
+    @classmethod
+    def for_session(
+        cls, session: AsyncSession, redis_client: aioredis.Redis | None
+    ) -> "_SweepDeps":
+        plan_repo = PlanRepository(session=session)
+        wallet_repo = WalletRepository(session=session)
+        guard = EntitlementGuard(plan_repo=plan_repo, redis_client=redis_client)
+        return cls(
+            session=session,
+            plan_repo=plan_repo,
+            wallet_repo=wallet_repo,
+            guard=guard,
+            wallet_svc=WalletService(
+                wallet_repo=wallet_repo,
+                plan_repo=plan_repo,
+                entitlement_guard=guard,
+                redis_client=redis_client,
+            ),
+        )
+
+
+def _is_expired_paid_subscription(sub: Subscription, now: datetime) -> bool:
+    """A paid ACTIVE plan whose period ended and that will not auto-renew via webhook."""
+    return (
+        sub.plan is not None
+        and sub.plan.code != "FREE"
+        and sub.status == "ACTIVE"
+        and sub.current_period_end is not None
+        and ensure_utc(sub.current_period_end) <= now
+        # Cron expiry only downgrades unpaid/cancelled plans to FREE;
+        # paid-to-paid transitions are activated by payment webhooks.
+        and (sub.cancel_at_period_end or sub.payment_provider == "VIETQR")
+    )
+
+
+def _is_past_due_beyond_grace(sub: Subscription, grace_cutoff: datetime) -> bool:
+    """A paid PAST_DUE plan that has been unpaid since before the grace cutoff."""
+    return (
+        sub.plan is not None
+        and sub.plan.code != "FREE"
+        and sub.status == "PAST_DUE"
+        and sub.past_due_since is not None
+        and ensure_utc(sub.past_due_since) <= grace_cutoff
+    )
+
+
+async def _collect_vietqr_reminders(
+    plan_repo: PlanRepository, now: datetime
+) -> list[_PendingNotification]:
+    """Build T-7/T-3/T-1 VietQR renewal reminders for active hosts."""
+    pending: list[_PendingNotification] = []
+    for sub in await plan_repo.list_vietqr_renewal_candidates(now, max_days=7):
+        if sub.current_period_end is None or sub.host is None or sub.host.status != "ACTIVE":
+            continue
+        period_end = ensure_utc(sub.current_period_end)
+        days_remaining = max(1, math.ceil((period_end - now).total_seconds() / 86400))
+        milestone = _select_vietqr_milestone(days_remaining)
+        if milestone is None:
+            continue
+        pending.append(
+            _PendingNotification(
+                host_id=sub.host_id,
+                to_email=sub.host.email,
+                event=NotificationEvent.VIETQR_RENEWAL_REMINDER,
+                context={
+                    "planName": sub.plan.name if sub.plan else "Subscription",
+                    "daysLeft": milestone,
+                    "periodEnd": period_end.date().isoformat(),
+                },
+                dedup_key=(
+                    f"vietqr_renew:{sub.id}:{period_end.date().isoformat()}:{milestone}d"
+                ),
+                dedup_ttl_seconds=8 * 86400,
+            )
+        )
+    return pending
+
+
+async def _collect_promo_reminders(
+    wallet_repo: WalletRepository, now: datetime
+) -> list[_PendingNotification]:
+    """Build T-3 promo expiry reminders for active hosts."""
+    pending: list[_PendingNotification] = []
+    for wallet in await wallet_repo.list_wallets_with_expiring_promo(now, within_days=3):
+        if wallet.promo_expires_at is None or wallet.host is None:
+            continue
+        if wallet.host.status != "ACTIVE":
+            continue
+        expires_at = ensure_utc(wallet.promo_expires_at)
+        pending.append(
+            _PendingNotification(
+                host_id=wallet.host_id,
+                to_email=wallet.host.email,
+                event=NotificationEvent.PROMO_EXPIRING_SOON,
+                context={
+                    "promoCredits": f"{wallet.promo_credits:.2f}",
+                    "expiresAt": expires_at.date().isoformat(),
+                },
+                dedup_key=f"promo_exp:{wallet.host_id}:{expires_at.date().isoformat()}",
+                dedup_ttl_seconds=4 * 86400,
+            )
+        )
+    return pending
 
 
 class CreditSweepWorker:
@@ -179,270 +295,214 @@ class CreditSweepWorker:
     ) -> SweepSummary:
         """Execute a single sweep cycle across all expired promos, subscriptions, and reminders."""
         summary = SweepSummary()
-        settings = get_settings()
         owner_id = uuid.uuid4().hex
         if use_lock:
-            acquired = await self._acquire_lock(owner_id, settings.credit_sweep.lock_ttl_seconds)
-            if not acquired:
+            ttl_seconds = get_settings().credit_sweep.lock_ttl_seconds
+            if not await self._acquire_lock(owner_id, ttl_seconds):
                 summary.skipped_lock_held = True
                 return summary
 
         current_time = ensure_utc(now) if now is not None else datetime.now(UTC)
         grace_cutoff = current_time - timedelta(days=STRIPE_PAST_DUE_GRACE_DAYS)
-        invalidated_host_ids: set[str] = set()
-        pending_notifications: list[_PendingNotification] = []
-
         try:
             async with self.session_factory() as session:
-                plan_repo = PlanRepository(session=session)
-                wallet_repo = WalletRepository(session=session)
-                guard = EntitlementGuard(plan_repo=plan_repo, redis_client=self.redis)
-                wallet_svc = WalletService(
-                    wallet_repo=wallet_repo,
-                    plan_repo=plan_repo,
-                    entitlement_guard=guard,
-                    redis_client=self.redis,
+                deps = _SweepDeps.for_session(session, self.redis)
+                downgraded = await self._sweep_wallets_and_subscriptions(
+                    deps, current_time, grace_cutoff, summary
                 )
-
-                # Discover candidate host IDs as scalars so no stale ORM rows enter identity_map.
-                expired_promo_host_ids = await wallet_repo.list_host_ids_with_expired_promo(
-                    current_time
-                )
-                expirable_sub_host_ids = await plan_repo.list_expirable_subscription_host_ids(
-                    current_time
-                )
-                overdue_past_due_host_ids = await plan_repo.list_past_due_host_ids_exceeding_grace(
-                    grace_cutoff
-                )
-                free_plan = await plan_repo.get_plan_by_code("FREE")
-                # End read transaction before opening short per-host write transactions.
-                await session.commit()
-
-                # 1. Sweep expired promo_credits per host (never touch topup_credits)
-                for host_id in expired_promo_host_ids:
-                    try:
-                        locked = await wallet_repo.get_by_host_id(host_id, for_update=True)
-                        # Re-verify expiry after acquiring FOR UPDATE lock to prevent TOCTOU.
-                        if (
-                            locked is None
-                            or locked.promo_credits <= ZERO_CREDITS
-                            or locked.promo_expires_at is None
-                            or ensure_utc(locked.promo_expires_at) > current_time
-                        ):
-                            await session.rollback()
-                            continue
-                        expired_amount: Decimal = locked.promo_credits
-                        locked.promo_credits = ZERO_CREDITS
-                        locked.promo_expires_at = None
-                        await plan_repo.record_credit_ledger(
-                            CreditLedger(
-                                host_id=locked.host_id,
-                                event_type="CREDIT_EXPIRED",
-                                reference_id=(
-                                    f"promo_expire_{locked.host_id}_"
-                                    f"{current_time.date().isoformat()}"
-                                ),
-                                description="Promotional credits expired",
-                                credits_delta=-expired_amount,
-                                bucket_breakdown=ledger_bucket_breakdown(
-                                    promo=-expired_amount
-                                ),
-                                balance_after=locked.total_credits,
-                            )
-                        )
-                        await session.commit()
-                        await wallet_svc.sync_wallet_to_redis_if_active(locked.host_id, locked)
-                        summary.expired_promos += 1
-                    except Exception as exc:
-                        await session.rollback()
-                        logger.error(
-                            "Failed to expire promo credits for host %s: %s", host_id, exc
-                        )
-
-                # 2. Sweep expired ACTIVE paid subscriptions per host (cancel or unpaid VIETQR)
-                if free_plan is not None:
-                    free_plan_id = free_plan.id
-                    for host_id in expirable_sub_host_ids:
-                        try:
-                            # Lock Subscription BEFORE Wallet in canonical order and re-verify
-                            # expiry so a concurrent renewal webhook cannot be overwritten.
-                            locked_sub = await plan_repo.get_subscription_by_host_id(
-                                host_id, include_plan=True, for_update=True
-                            )
-                            if (
-                                locked_sub is None
-                                or locked_sub.plan is None
-                                or locked_sub.plan.code == "FREE"
-                                or locked_sub.status != "ACTIVE"
-                                or locked_sub.current_period_end is None
-                                or ensure_utc(locked_sub.current_period_end) > current_time
-                                or not (
-                                    locked_sub.cancel_at_period_end
-                                    or locked_sub.payment_provider == "VIETQR"
-                                )
-                            ):
-                                await session.rollback()
-                                continue
-                            # Cron expiry only downgrades unpaid/cancelled plans to FREE;
-                            # paid-to-paid transitions are activated by payment webhooks.
-                            free_target = await plan_repo.get_plan_by_id(free_plan_id)
-                            if free_target is None:
-                                await session.rollback()
-                                continue
-                            old_code = locked_sub.plan.code
-                            downgraded_wallet = await self._downgrade_subscription_to_free(
-                                sub=locked_sub,
-                                free_plan=free_target,
-                                wallet_repo=wallet_repo,
-                                plan_repo=plan_repo,
-                                reason=f"Subscription cycle ended ({old_code} -> FREE)",
-                            )
-                            await session.commit()
-                            if downgraded_wallet is not None:
-                                await wallet_svc.sync_wallet_to_redis_if_active(
-                                    host_id, downgraded_wallet
-                                )
-                            invalidated_host_ids.add(host_id)
-                            summary.expired_subscriptions += 1
-                        except Exception as exc:
-                            await session.rollback()
-                            logger.error(
-                                "Failed to expire subscription for host %s: %s", host_id, exc
-                            )
-
-                    # 3. Sweep Stripe PAST_DUE subscriptions exceeding 3-day Grace Period per host
-                    for host_id in overdue_past_due_host_ids:
-                        try:
-                            locked_sub = await plan_repo.get_subscription_by_host_id(
-                                host_id, include_plan=True, for_update=True
-                            )
-                            if (
-                                locked_sub is None
-                                or locked_sub.plan is None
-                                or locked_sub.plan.code == "FREE"
-                                or locked_sub.status != "PAST_DUE"
-                                or locked_sub.past_due_since is None
-                                or ensure_utc(locked_sub.past_due_since) > grace_cutoff
-                            ):
-                                await session.rollback()
-                                continue
-                            free_target = await plan_repo.get_plan_by_id(free_plan_id)
-                            if free_target is None:
-                                await session.rollback()
-                                continue
-                            downgraded_wallet = await self._downgrade_subscription_to_free(
-                                sub=locked_sub,
-                                free_plan=free_target,
-                                wallet_repo=wallet_repo,
-                                plan_repo=plan_repo,
-                                reason=(
-                                    "Stripe PAST_DUE 3-day grace period exceeded; "
-                                    "downgraded to FREE"
-                                ),
-                            )
-                            await session.commit()
-                            if downgraded_wallet is not None:
-                                await wallet_svc.sync_wallet_to_redis_if_active(
-                                    host_id, downgraded_wallet
-                                )
-                            invalidated_host_ids.add(host_id)
-                            summary.past_due_downgraded += 1
-                        except Exception as exc:
-                            await session.rollback()
-                            logger.error(
-                                "Failed to downgrade PAST_DUE subscription for host %s: %s",
-                                host_id,
-                                exc,
-                            )
-
-                # Collect reminder DTOs while session is open (eager-loaded host, zero N+1),
-                # then exit the session before making external SES HTTP calls.
-                vietqr_candidates = await plan_repo.list_vietqr_renewal_candidates(
-                    current_time, max_days=7
-                )
-                for sub in vietqr_candidates:
-                    if sub.current_period_end is None or sub.host is None:
-                        continue
-                    if sub.host.status != "ACTIVE":
-                        continue
-                    period_end = ensure_utc(sub.current_period_end)
-                    seconds_left = (period_end - current_time).total_seconds()
-                    days_remaining = max(1, math.ceil(seconds_left / 86400))
-                    milestone = _select_vietqr_milestone(days_remaining)
-                    if milestone is None:
-                        continue
-                    pending_notifications.append(
-                        _PendingNotification(
-                            host_id=sub.host_id,
-                            to_email=sub.host.email,
-                            event=NotificationEvent.VIETQR_RENEWAL_REMINDER,
-                            context={
-                                "planName": sub.plan.name if sub.plan else "Subscription",
-                                "daysLeft": milestone,
-                                "periodEnd": period_end.date().isoformat(),
-                            },
-                            dedup_key=(
-                                f"vietqr_renew:{sub.id}:{period_end.date().isoformat()}:"
-                                f"{milestone}d"
-                            ),
-                            dedup_ttl_seconds=8 * 86400,
-                        )
-                    )
-
-                expiring_promos = await wallet_repo.list_wallets_with_expiring_promo(
-                    current_time, within_days=3
-                )
-                for wallet in expiring_promos:
-                    if wallet.promo_expires_at is None or wallet.host is None:
-                        continue
-                    if wallet.host.status != "ACTIVE":
-                        continue
-                    expires_at = ensure_utc(wallet.promo_expires_at)
-                    pending_notifications.append(
-                        _PendingNotification(
-                            host_id=wallet.host_id,
-                            to_email=wallet.host.email,
-                            event=NotificationEvent.PROMO_EXPIRING_SOON,
-                            context={
-                                "promoCredits": f"{wallet.promo_credits:.2f}",
-                                "expiresAt": expires_at.date().isoformat(),
-                            },
-                            dedup_key=f"promo_exp:{wallet.host_id}:{expires_at.date().isoformat()}",
-                            dedup_ttl_seconds=4 * 86400,
-                        )
-                    )
+                # Collected while the session is open (eager-loaded hosts, zero N+1); sent below
+                # after the DB connection is back in the pool.
+                pending = await _collect_vietqr_reminders(deps.plan_repo, current_time)
+                pending += await _collect_promo_reminders(deps.wallet_repo, current_time)
 
             # Invalidate Redis entitlement cache AFTER PostgreSQL commits & session close.
-            for host_id in invalidated_host_ids:
-                await guard.invalidate(host_id)
-
-            # Dispatch SES notifications after releasing the DB connection back to the pool.
-            for item in pending_notifications:
-                try:
-                    sent = await self.notification_service.send(
-                        item.event,
-                        item.to_email,
-                        item.context,
-                        dedup_key=item.dedup_key,
-                        dedup_ttl_seconds=item.dedup_ttl_seconds,
-                    )
-                    if sent:
-                        if item.event == NotificationEvent.VIETQR_RENEWAL_REMINDER:
-                            summary.vietqr_reminders_sent += 1
-                        elif item.event == NotificationEvent.PROMO_EXPIRING_SOON:
-                            summary.promo_reminders_sent += 1
-                except Exception as exc:
-                    logger.warning(
-                        "Failed to send %s notification to host %s: %s",
-                        item.event.value,
-                        item.host_id,
-                        exc,
-                    )
-
+            for host_id in downgraded:
+                await deps.guard.invalidate(host_id)
+            await self._dispatch_notifications(pending, summary)
             return summary
         finally:
             if use_lock:
                 await self._release_lock(owner_id)
+
+    async def _sweep_wallets_and_subscriptions(
+        self,
+        deps: _SweepDeps,
+        current_time: datetime,
+        grace_cutoff: datetime,
+        summary: SweepSummary,
+    ) -> set[str]:
+        """Run sweep steps 1-3; return host IDs whose plan was downgraded to FREE."""
+        plan_repo, wallet_repo = deps.plan_repo, deps.wallet_repo
+        # Discover candidate host IDs as scalars so no stale ORM rows enter identity_map.
+        expired_promo_host_ids = await wallet_repo.list_host_ids_with_expired_promo(current_time)
+        expirable_sub_host_ids = await plan_repo.list_expirable_subscription_host_ids(
+            current_time
+        )
+        overdue_past_due_host_ids = await plan_repo.list_past_due_host_ids_exceeding_grace(
+            grace_cutoff
+        )
+        free_plan = await plan_repo.get_plan_by_code("FREE")
+        # End read transaction before opening short per-host write transactions.
+        await deps.session.commit()
+
+        # 1. Expired promo_credits (never touches topup_credits).
+        for host_id in expired_promo_host_ids:
+            if await self._run_host_step(
+                deps,
+                host_id,
+                "expire promo credits",
+                self._expire_promo_for_host(deps, host_id, current_time),
+            ):
+                summary.expired_promos += 1
+
+        if free_plan is None:
+            return set()
+        downgraded: set[str] = set()
+
+        # 2. Expired paid subscriptions (cancelled at period end or unpaid VIETQR).
+        for host_id in expirable_sub_host_ids:
+            if await self._run_host_step(
+                deps,
+                host_id,
+                "expire subscription",
+                self._downgrade_host_to_free(
+                    deps,
+                    host_id,
+                    free_plan.id,
+                    is_due=lambda sub: _is_expired_paid_subscription(sub, current_time),
+                    reason_template="Subscription cycle ended ({old_code} -> FREE)",
+                ),
+            ):
+                downgraded.add(host_id)
+                summary.expired_subscriptions += 1
+
+        # 3. Stripe PAST_DUE subscriptions beyond the 3-day grace period.
+        for host_id in overdue_past_due_host_ids:
+            if await self._run_host_step(
+                deps,
+                host_id,
+                "downgrade PAST_DUE subscription",
+                self._downgrade_host_to_free(
+                    deps,
+                    host_id,
+                    free_plan.id,
+                    is_due=lambda sub: _is_past_due_beyond_grace(sub, grace_cutoff),
+                    reason_template=(
+                        "Stripe PAST_DUE 3-day grace period exceeded; downgraded to FREE"
+                    ),
+                ),
+            ):
+                downgraded.add(host_id)
+                summary.past_due_downgraded += 1
+        return downgraded
+
+    @staticmethod
+    async def _run_host_step(
+        deps: _SweepDeps,
+        host_id: str,
+        action: str,
+        step: Coroutine[Any, Any, bool],
+    ) -> bool:
+        """Run one per-host transaction; a failure rolls back and never stops the sweep."""
+        try:
+            return await step
+        except Exception as exc:
+            await deps.session.rollback()
+            logger.error("Failed to %s for host %s: %s", action, host_id, exc)
+            return False
+
+    @staticmethod
+    async def _expire_promo_for_host(
+        deps: _SweepDeps, host_id: str, current_time: datetime
+    ) -> bool:
+        locked = await deps.wallet_repo.get_by_host_id(host_id, for_update=True)
+        # Re-verify expiry after acquiring FOR UPDATE lock to prevent TOCTOU.
+        if (
+            locked is None
+            or locked.promo_credits <= ZERO_CREDITS
+            or locked.promo_expires_at is None
+            or ensure_utc(locked.promo_expires_at) > current_time
+        ):
+            await deps.session.rollback()
+            return False
+        expired_amount: Decimal = locked.promo_credits
+        locked.promo_credits = ZERO_CREDITS
+        locked.promo_expires_at = None
+        await deps.plan_repo.record_credit_ledger(
+            CreditLedger(
+                host_id=locked.host_id,
+                event_type="CREDIT_EXPIRED",
+                reference_id=f"promo_expire_{locked.host_id}_{current_time.date().isoformat()}",
+                description="Promotional credits expired",
+                credits_delta=-expired_amount,
+                bucket_breakdown=ledger_bucket_breakdown(promo=-expired_amount),
+                balance_after=locked.total_credits,
+            )
+        )
+        await deps.session.commit()
+        await deps.wallet_svc.sync_wallet_to_redis_if_active(locked.host_id, locked)
+        return True
+
+    async def _downgrade_host_to_free(
+        self,
+        deps: _SweepDeps,
+        host_id: str,
+        free_plan_id: uuid.UUID,
+        *,
+        is_due: Callable[[Subscription], bool],
+        reason_template: str,
+    ) -> bool:
+        # Lock Subscription BEFORE Wallet in canonical order and re-verify eligibility so a
+        # concurrent renewal webhook cannot be overwritten.
+        locked_sub = await deps.plan_repo.get_subscription_by_host_id(
+            host_id, include_plan=True, for_update=True
+        )
+        if locked_sub is None or not is_due(locked_sub):
+            await deps.session.rollback()
+            return False
+        free_target = await deps.plan_repo.get_plan_by_id(free_plan_id)
+        if free_target is None:
+            await deps.session.rollback()
+            return False
+        old_code = locked_sub.plan.code if locked_sub.plan is not None else "UNKNOWN"
+        downgraded_wallet = await self._downgrade_subscription_to_free(
+            sub=locked_sub,
+            free_plan=free_target,
+            wallet_repo=deps.wallet_repo,
+            plan_repo=deps.plan_repo,
+            reason=reason_template.format(old_code=old_code),
+        )
+        await deps.session.commit()
+        if downgraded_wallet is not None:
+            await deps.wallet_svc.sync_wallet_to_redis_if_active(host_id, downgraded_wallet)
+        return True
+
+    async def _dispatch_notifications(
+        self, pending: list[_PendingNotification], summary: SweepSummary
+    ) -> None:
+        for item in pending:
+            try:
+                sent = await self.notification_service.send(
+                    item.event,
+                    item.to_email,
+                    item.context,
+                    dedup_key=item.dedup_key,
+                    dedup_ttl_seconds=item.dedup_ttl_seconds,
+                )
+            except Exception as exc:
+                logger.warning(
+                    "Failed to send %s notification to host %s: %s",
+                    item.event.value,
+                    item.host_id,
+                    exc,
+                )
+                continue
+            if not sent:
+                continue
+            if item.event == NotificationEvent.VIETQR_RENEWAL_REMINDER:
+                summary.vietqr_reminders_sent += 1
+            elif item.event == NotificationEvent.PROMO_EXPIRING_SOON:
+                summary.promo_reminders_sent += 1
 
     async def run_forever(self) -> None:
         """Run the sweep loop continuously until cancelled on application shutdown."""
