@@ -20,10 +20,12 @@ from sqlalchemy.exc import IntegrityError
 from app.core.config import get_settings
 from app.core.exceptions import (
     AlreadySubscribedToPlanException,
+    AppException,
     AutoTopupPackCodeRequiredException,
     AutoTopupPaymentMethodRequiredException,
     AutoTopupThresholdRequiredException,
     CreditPackNotFoundException,
+    DeletedHostSubscriptionCancelFailedException,
     FreePlanCheckoutNotAllowedException,
     InvalidRedirectUrlException,
     InvalidWebhookPayloadException,
@@ -40,6 +42,7 @@ from app.core.exceptions import (
 from app.integrations.stripe import (
     BaseStripeClient,
     MockStripeClient,
+    StripeResourceMissingError,
     get_stripe_client,
     verify_stripe_webhook_signature,
 )
@@ -427,6 +430,10 @@ class PaymentService:
             return False
         if tx.status == "SUCCEEDED":
             return False
+        # Lock the host row so this cannot interleave with a concurrent account deletion.
+        if await self._is_deleted_host(tx.host_id, for_update=True):
+            await self._reject_checkout_for_deleted_host(tx, session_obj)
+            return False
 
         item_type = str(metadata.get("item_type") or "")
         if item_type == "pack" or tx.type == "TOP_UP":
@@ -556,6 +563,8 @@ class PaymentService:
         )
         if subscription is None or subscription.plan is None:
             return False
+        if await self._skip_closed_account_event(subscription, event_type="invoice.paid"):
+            return False
 
         tx_ref = f"stripe_inv_{invoice_id}"
         existing = await self.wallet_repo.get_transaction_by_provider_id(tx_ref)
@@ -622,6 +631,10 @@ class PaymentService:
         )
         if subscription is None:
             return False
+        if await self._skip_closed_account_event(
+            subscription, event_type="invoice.payment_failed"
+        ):
+            return False
 
         now = datetime.now(UTC)
         subscription.status = "PAST_DUE"
@@ -651,6 +664,13 @@ class PaymentService:
             external_sub_id, for_update=True
         )
         if subscription is None:
+            return False
+        # Stripe already ended this subscription, so there is nothing left to cancel there.
+        if await self._skip_closed_account_event(
+            subscription,
+            event_type="customer.subscription.deleted",
+            cancel_on_stripe=False,
+        ):
             return False
 
         free_plan = await self.plan_repo.get_plan_by_code("FREE")
@@ -692,6 +712,100 @@ class PaymentService:
         if wallet is not None:
             await self.wallet_service.sync_wallet_to_redis_if_active(subscription.host_id, wallet)
         return True
+
+    async def _is_deleted_host(self, host_id: str, *, for_update: bool = False) -> bool:
+        # Without for_update this read relies on the user not being loaded earlier in the
+        # webhook's session; a cached row would hide a deletion committed since then.
+        user = await self.user_repo.get_by_id(host_id, for_update=for_update)
+        return user is not None and user.status == "DELETED"
+
+    async def _skip_closed_account_event(
+        self,
+        subscription: Subscription,
+        *,
+        event_type: str,
+        cancel_on_stripe: bool = True,
+    ) -> bool:
+        """Return True when a webhook must not touch this CANCELLED or deleted-host subscription.
+
+        Side effect: a legacy deleted host's subscription is retired (see below) before skipping.
+        """
+        if subscription.status == "CANCELLED":
+            # Deletion cancels on Stripe before committing, so billing events here mean an
+            # invoice was already in flight or Stripe still bills: worth a look when reconciling.
+            logger.warning(
+                "Ignoring Stripe %s for cancelled subscription %s",
+                event_type,
+                subscription.external_subscription_id,
+            )
+            return True
+        if not await self._is_deleted_host(subscription.host_id):
+            return False
+        await self._retire_deleted_host_subscription(
+            subscription, event_type=event_type, cancel_on_stripe=cancel_on_stripe
+        )
+        return True
+
+    async def _retire_deleted_host_subscription(
+        self,
+        subscription: Subscription,
+        *,
+        event_type: str,
+        cancel_on_stripe: bool,
+    ) -> None:
+        """Stop billing for an account deleted before deletion cancelled its Stripe subscription.
+
+        The row is marked CANCELLED only after Stripe confirms, so a failed cancel is retried on
+        Stripe's next delivery instead of leaving the anonymized host billed every month.
+        """
+        logger.critical(
+            "Stripe %s for deleted host %s on subscription %s; manual billing review required",
+            event_type,
+            subscription.host_id,
+            subscription.external_subscription_id,
+        )
+        if cancel_on_stripe and subscription.external_subscription_id:
+            await self._cancel_deleted_host_subscription(
+                subscription.external_subscription_id, subscription.host_id
+            )
+        await self.plan_repo.mark_subscription_cancelled(subscription)
+        await self.plan_repo.session.commit()
+
+    async def _reject_checkout_for_deleted_host(
+        self, tx: PaymentTransaction, session_obj: dict[str, Any]
+    ) -> None:
+        """Grant nothing to a deleted host, stop any subscription it created, flag the refund."""
+        if tx.metadata_json.get("refundRequired"):
+            return  # Duplicate delivery of an already handled checkout.
+        logger.critical(
+            "Stripe checkout tx=%s was paid after host %s was deleted; manual refund required",
+            tx.transaction_id,
+            tx.host_id,
+        )
+        refund_marker: dict[str, Any] = {"refundRequired": "HOST_DELETED"}
+        new_sub_id = session_obj.get("subscription")
+        if new_sub_id:
+            await self._cancel_deleted_host_subscription(str(new_sub_id), tx.host_id)
+            refund_marker["stripeSubscriptionId"] = str(new_sub_id)
+        # Reassign so SQLAlchemy sees the JSON change; tx stays PENDING (nothing was granted).
+        tx.metadata_json = {**tx.metadata_json, **refund_marker}
+        await self.wallet_repo.session.commit()
+
+    async def _cancel_deleted_host_subscription(self, subscription_id: str, host_id: str) -> None:
+        """Cancel on Stripe or raise a 503 so Stripe redelivers the webhook and we retry."""
+        try:
+            await self.stripe_client.cancel_subscription(subscription_id)
+        except StripeResourceMissingError:
+            logger.info("Stripe subscription %s is already gone", subscription_id)
+        except AppException as exc:
+            await self.wallet_repo.session.rollback()
+            logger.error(
+                "Failed to cancel Stripe subscription %s of deleted host %s: %s",
+                subscription_id,
+                host_id,
+                exc,
+            )
+            raise DeletedHostSubscriptionCancelFailedException() from exc
 
     async def _activate_or_renew_subscription(
         self,
@@ -794,7 +908,8 @@ class PaymentService:
             return
         try:
             user = await self.user_repo.get_by_id(host_id)
-            if user is not None:
+            # A deleted host's address is an anonymized placeholder; mailing it only bounces.
+            if user is not None and user.status != "DELETED":
                 await self.notification_service.send(
                     event=event,
                     to_email=user.email,

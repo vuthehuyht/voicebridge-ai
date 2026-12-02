@@ -5,6 +5,7 @@ from app.core.exceptions.base import (
     ConflictException,
     ForbiddenException,
     NotFoundException,
+    ServiceUnavailableException,
 )
 
 
@@ -48,6 +49,19 @@ class AccountHasActiveRoomsException(ConflictException):
         message: str = (
             "Cannot delete account while you have active translation rooms. "
             "Please end all active rooms first."
+        ),
+    ) -> None:
+        super().__init__(message=message)
+
+
+class AccountDeletionSubscriptionCancelFailedException(ServiceUnavailableException):
+    """The paid Stripe subscription could not be cancelled, so the account was kept (HTTP 503)."""
+
+    def __init__(
+        self,
+        message: str = (
+            "Could not cancel your paid subscription, so your account was not deleted. "
+            "Please try again shortly."
         ),
     ) -> None:
         super().__init__(message=message)

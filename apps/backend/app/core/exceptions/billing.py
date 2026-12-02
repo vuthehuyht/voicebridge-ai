@@ -10,6 +10,7 @@ from app.core.exceptions.base import (
     ConflictException,
     ForbiddenException,
     NotFoundException,
+    ServiceUnavailableException,
     ValidationException,
 )
 
@@ -272,3 +273,12 @@ class InsufficientWalletBalanceException(PaymentRequiredException):
 
     def __init__(self, message: str, details: dict[str, Any] | None = None) -> None:
         super().__init__(message=message, details=details)
+
+
+class DeletedHostSubscriptionCancelFailedException(ServiceUnavailableException):
+    """Stripe could not cancel a deleted host's subscription; 503 makes Stripe redeliver."""
+
+    def __init__(
+        self, message: str = "Could not cancel the Stripe subscription of a deleted account"
+    ) -> None:
+        super().__init__(message=message)

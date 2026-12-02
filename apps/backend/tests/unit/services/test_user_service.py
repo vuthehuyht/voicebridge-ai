@@ -8,6 +8,7 @@ from redis.exceptions import ConnectionError as RedisConnectionError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import (
+    AccountDeletionSubscriptionCancelFailedException,
     BadGatewayException,
     ConflictException,
     ForbiddenException,
@@ -16,8 +17,11 @@ from app.core.exceptions import (
 )
 from app.integrations.cognito import get_cognito_client
 from app.integrations.s3 import get_s3_client
+from app.integrations.stripe import MockStripeClient, StripeResourceMissingError, get_stripe_client
+from app.models.plan import Subscription
 from app.models.room import Room
 from app.models.user import User, UserProfile
+from app.repositories.plan_repository import PlanRepository
 from app.repositories.room_repository import RoomRepository
 from app.repositories.user_repository import UserRepository, hash_email
 from app.schemas.requests.avatar import AvatarConfirmRequest
@@ -283,3 +287,182 @@ async def test_user_service_get_me_returns_three_buckets_subscription_and_entitl
     assert me.subscription.plan_code == "PRO"
     assert me.entitlements is not None
     assert me.entitlements.allow_tts is True
+
+
+async def _create_paid_host(
+    db_session: AsyncSession,
+    *,
+    user_id: str,
+    external_sub_id: str | None = "sub_paid_1",
+    plan_code: str = "PRO",
+    status: str = "ACTIVE",
+) -> None:
+    plan = await PlanRepository(session=db_session).get_plan_by_code(plan_code)
+    assert plan is not None
+    await UserRepository(session=db_session).create_user_with_profile(
+        User(id=user_id, email=f"{user_id}@example.com", role="HOST", status="ACTIVE"),
+        UserProfile(user_id=user_id, full_name="Paid Host", stripe_customer_id="cus_paid"),
+    )
+    db_session.add(
+        Subscription(
+            host_id=user_id,
+            plan_id=plan.id,
+            status=status,
+            payment_provider="STRIPE" if external_sub_id else "SYSTEM",
+            external_subscription_id=external_sub_id,
+        )
+    )
+    await db_session.commit()
+
+
+async def _load_subscription(db_session: AsyncSession, user_id: str) -> Subscription:
+    db_session.expire_all()
+    sub = await PlanRepository(session=db_session).get_subscription_by_host_id(user_id)
+    assert sub is not None
+    return sub
+
+
+def _delete_service(db_session: AsyncSession) -> UserService:
+    return UserService(
+        user_repo=UserRepository(session=db_session),
+        room_repo=RoomRepository(session=db_session),
+    )
+
+
+async def test_delete_account_cancels_stripe_subscription_before_cognito_delete(
+    db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    await _create_paid_host(db_session, user_id="paid-host", external_sub_id="sub_pro_1")
+    stripe = get_stripe_client()
+    assert isinstance(stripe, MockStripeClient)
+    cancelled_before_cognito: list[list[str]] = []
+
+    async def record_delete_user(*, access_token: str) -> None:
+        del access_token
+        cancelled_before_cognito.append(list(stripe.cancelled_subscriptions))
+
+    monkeypatch.setattr(get_cognito_client(), "delete_user", record_delete_user)
+
+    await _delete_service(db_session).delete_account(
+        user_id="paid-host", access_token="token", expires_at=None
+    )
+
+    assert cancelled_before_cognito == [["sub_pro_1"]]
+    sub = await _load_subscription(db_session, "paid-host")
+    assert sub.status == "CANCELLED"
+    assert sub.cancel_at_period_end is False
+    assert sub.scheduled_plan_id is None
+    # The Stripe id stays on the row so late webhooks for it can still be matched and ignored.
+    assert sub.external_subscription_id == "sub_pro_1"
+
+
+async def test_delete_account_cancels_past_due_stripe_subscription(
+    db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    await _create_paid_host(
+        db_session, user_id="past-due-host", external_sub_id="sub_past_due", status="PAST_DUE"
+    )
+    monkeypatch.setattr(get_cognito_client(), "delete_user", AsyncMock())
+
+    await _delete_service(db_session).delete_account(
+        user_id="past-due-host", access_token="token", expires_at=None
+    )
+
+    stripe = get_stripe_client()
+    assert isinstance(stripe, MockStripeClient)
+    assert stripe.cancelled_subscriptions == ["sub_past_due"]
+    assert (await _load_subscription(db_session, "past-due-host")).status == "CANCELLED"
+
+
+async def test_delete_account_aborts_without_touching_cognito_when_stripe_cancel_fails(
+    db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    await _create_paid_host(db_session, user_id="stripe-down-host", external_sub_id="sub_down")
+    monkeypatch.setattr(
+        get_stripe_client(),
+        "cancel_subscription",
+        AsyncMock(side_effect=ServiceUnavailableException("Stripe outage")),
+    )
+    cognito_delete = AsyncMock()
+    monkeypatch.setattr(get_cognito_client(), "delete_user", cognito_delete)
+
+    with pytest.raises(AccountDeletionSubscriptionCancelFailedException):
+        await _delete_service(db_session).delete_account(
+            user_id="stripe-down-host", access_token="token", expires_at=None
+        )
+
+    cognito_delete.assert_not_awaited()
+    db_session.expire_all()
+    user_repo = UserRepository(session=db_session)
+    persisted = await user_repo.get_by_id("stripe-down-host")
+    assert persisted is not None
+    assert persisted.status == "ACTIVE"
+    assert persisted.email == "stripe-down-host@example.com"
+    assert (await _load_subscription(db_session, "stripe-down-host")).status == "ACTIVE"
+    deleted_record = await user_repo.get_deleted_account_by_email_hash(
+        hash_email("stripe-down-host@example.com")
+    )
+    assert deleted_record is None
+
+
+async def test_delete_account_treats_missing_stripe_subscription_as_already_cancelled(
+    db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    await _create_paid_host(db_session, user_id="gone-sub-host", external_sub_id="sub_gone")
+    monkeypatch.setattr(
+        get_stripe_client(),
+        "cancel_subscription",
+        AsyncMock(side_effect=StripeResourceMissingError("No such subscription: sub_gone")),
+    )
+    monkeypatch.setattr(get_cognito_client(), "delete_user", AsyncMock())
+
+    await _delete_service(db_session).delete_account(
+        user_id="gone-sub-host", access_token="token", expires_at=None
+    )
+
+    db_session.expire_all()
+    persisted = await UserRepository(session=db_session).get_by_id("gone-sub-host")
+    assert persisted is not None
+    assert persisted.status == "DELETED"
+    assert (await _load_subscription(db_session, "gone-sub-host")).status == "CANCELLED"
+
+
+async def test_delete_account_skips_stripe_for_free_system_subscription(
+    db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    await _create_paid_host(
+        db_session, user_id="free-host", external_sub_id=None, plan_code="FREE"
+    )
+    stripe_cancel = AsyncMock()
+    monkeypatch.setattr(get_stripe_client(), "cancel_subscription", stripe_cancel)
+    monkeypatch.setattr(get_cognito_client(), "delete_user", AsyncMock())
+
+    await _delete_service(db_session).delete_account(
+        user_id="free-host", access_token="token", expires_at=None
+    )
+
+    stripe_cancel.assert_not_awaited()
+    assert (await _load_subscription(db_session, "free-host")).status == "CANCELLED"
+
+
+async def test_delete_account_does_not_recancel_already_cancelled_subscription(
+    db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    await _create_paid_host(
+        db_session, user_id="cancelled-host", external_sub_id="sub_old", status="CANCELLED"
+    )
+    stripe_cancel = AsyncMock()
+    monkeypatch.setattr(get_stripe_client(), "cancel_subscription", stripe_cancel)
+    monkeypatch.setattr(get_cognito_client(), "delete_user", AsyncMock())
+
+    await _delete_service(db_session).delete_account(
+        user_id="cancelled-host", access_token="token", expires_at=None
+    )
+
+    stripe_cancel.assert_not_awaited()

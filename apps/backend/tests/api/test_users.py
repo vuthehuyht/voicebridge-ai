@@ -2,16 +2,21 @@
 
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from unittest.mock import AsyncMock
 
 import pytest
 from httpx import AsyncClient
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.exceptions import ServiceUnavailableException
 from app.integrations.s3 import get_s3_client
+from app.integrations.stripe import MockStripeClient, get_stripe_client
+from app.models.plan import Subscription
 from app.models.room import Room
 from app.models.user import DeletedAccountRecord, User
 from app.models.wallet import PaymentTransaction
+from app.repositories.plan_repository import PlanRepository
 from app.repositories.user_repository import hash_email
 
 pytestmark = pytest.mark.asyncio
@@ -534,6 +539,60 @@ async def test_delete_me_gdpr_anonymization_cooldown_and_no_welcome_bonus_on_rer
         )
     ).scalar_one()
     assert updated_record.deletion_count == 2
+
+
+async def test_delete_me_cancels_paid_stripe_subscription_and_fails_closed_on_stripe_error(
+    async_client: AsyncClient,
+    db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    auth = await _register_confirm_and_login(async_client, email="paid.delete@example.com")
+    headers = {"Authorization": f"Bearer {auth['access_token']}"}
+    pro = await PlanRepository(session=db_session).get_plan_by_code("PRO")
+    assert pro is not None
+    sub = (
+        await db_session.execute(
+            select(Subscription).where(Subscription.host_id == auth["user_id"])
+        )
+    ).scalar_one()
+    sub.plan_id = pro.id
+    sub.payment_provider = "STRIPE"
+    sub.external_subscription_id = "sub_api_pro"
+    await db_session.commit()
+
+    stripe = get_stripe_client()
+    assert isinstance(stripe, MockStripeClient)
+    real_cancel = stripe.cancel_subscription
+    monkeypatch.setattr(
+        stripe,
+        "cancel_subscription",
+        AsyncMock(side_effect=ServiceUnavailableException("Stripe outage")),
+    )
+
+    # Stripe outage -> 503 and the account stays fully usable (Cognito untouched).
+    failed = await async_client.request(
+        "DELETE", "/api/v1/users/me", headers=headers, json={"confirmation": "DELETE"}
+    )
+    assert failed.status_code == 503
+    assert failed.json()["error"]["code"] == "SERVICE_UNAVAILABLE"
+    still_here = await async_client.get("/api/v1/users/me", headers=headers)
+    assert still_here.status_code == 200
+    assert still_here.json()["subscription"]["planCode"] == "PRO"
+
+    # Stripe back -> deletion cancels the recurring subscription before removing the account.
+    monkeypatch.setattr(stripe, "cancel_subscription", real_cancel)
+    deleted = await async_client.request(
+        "DELETE", "/api/v1/users/me", headers=headers, json={"confirmation": "DELETE"}
+    )
+    assert deleted.status_code == 204
+    assert stripe.cancelled_subscriptions == ["sub_api_pro"]
+    db_session.expire_all()
+    stored = (
+        await db_session.execute(
+            select(Subscription).where(Subscription.host_id == auth["user_id"])
+        )
+    ).scalar_one()
+    assert stored.status == "CANCELLED"
 
 
 async def test_get_me_includes_three_bucket_wallet_subscription_and_entitlements(

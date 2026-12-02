@@ -5,13 +5,20 @@ from __future__ import annotations
 import json
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from unittest.mock import AsyncMock
 
 import fakeredis.aioredis
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
-from app.core.exceptions import BadRequestException, ForbiddenException, NotFoundException
+from app.core.exceptions import (
+    BadRequestException,
+    DeletedHostSubscriptionCancelFailedException,
+    ForbiddenException,
+    NotFoundException,
+    ServiceUnavailableException,
+)
 from app.integrations.ses import MockSesClient
 from app.integrations.stripe import MockStripeClient
 from app.models.plan import Subscription
@@ -26,7 +33,7 @@ from app.schemas.requests.wallet import (
     WalletTopupRequest,
 )
 from app.services.entitlement_guard import EntitlementGuard
-from app.services.notification_service import NotificationService
+from app.services.notification_service import NotificationEvent, NotificationService
 from app.services.payment_service import (
     PaymentService,
     _checkout_redirect_urls,
@@ -444,3 +451,369 @@ def test_checkout_redirect_urls_keep_trusted_client_urls() -> None:
 def test_checkout_redirect_urls_reject_untrusted_origin() -> None:
     with pytest.raises(BadRequestException):
         _checkout_redirect_urls("https://evil.example.com/ok", None, "plan")
+
+
+async def _mark_host_deleted(
+    db_session: AsyncSession, host_id: str, *, subscription_status: str | None = None
+) -> None:
+    """Simulate an anonymized host; legacy rows deleted before C3 keep an ACTIVE subscription."""
+    user = await UserRepository(session=db_session).get_by_id(host_id)
+    assert user is not None
+    user.status = "DELETED"
+    user.email = f"deleted_{host_id}@anonymized.invalid"
+    if subscription_status is not None:
+        sub = await PlanRepository(session=db_session).get_subscription_by_host_id(host_id)
+        assert sub is not None
+        sub.status = subscription_status
+    await db_session.commit()
+
+
+def _service_with_mailer(
+    db_session: AsyncSession,
+    stripe: MockStripeClient,
+    redis: fakeredis.aioredis.FakeRedis,
+    ses: MockSesClient,
+) -> PaymentService:
+    base = _make_service(db_session, stripe, redis)
+    return PaymentService(
+        wallet_repo=base.wallet_repo,
+        plan_repo=base.plan_repo,
+        user_repo=base.user_repo,
+        entitlement_guard=base.entitlement_guard,
+        wallet_service=base.wallet_service,
+        stripe_client=stripe,
+        redis_client=redis,
+        notification_service=NotificationService(ses_client=ses, app_url="https://app.test"),
+    )
+
+
+def _event(event_type: str, obj: dict[str, object]) -> bytes:
+    return json.dumps({"type": event_type, "data": {"object": obj}}).encode()
+
+
+def _renewal_invoice(external_sub_id: str, invoice_id: str = "in_renew_1") -> bytes:
+    return _event(
+        "invoice.paid",
+        {
+            "id": invoice_id,
+            "subscription": external_sub_id,
+            "billing_reason": "subscription_cycle",
+            "amount_paid": 1900,
+        },
+    )
+
+
+async def _load_sub(db_session: AsyncSession, host_id: str) -> Subscription:
+    db_session.expire_all()
+    sub = await PlanRepository(session=db_session).get_subscription_by_host_id(host_id)
+    assert sub is not None
+    return sub
+
+
+async def test_invoice_paid_for_deleted_host_cancels_legacy_subscription_without_credit(
+    db_session: AsyncSession,
+) -> None:
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    stripe = MockStripeClient()
+    ses = MockSesClient()
+    svc = _service_with_mailer(db_session, stripe, redis, ses)
+    await _create_host(
+        db_session, host_id="legacy_deleted", plan_code="PRO", external_sub_id="sub_legacy"
+    )
+    # Deleted before the fix: the subscription row was left ACTIVE and Stripe kept billing.
+    await _mark_host_deleted(db_session, "legacy_deleted")
+
+    result = await svc.handle_stripe_webhook(_renewal_invoice("sub_legacy"), None)
+
+    assert result.processed is False
+    assert stripe.cancelled_subscriptions == ["sub_legacy"]
+    assert (await _load_sub(db_session, "legacy_deleted")).status == "CANCELLED"
+    wallet = await WalletRepository(session=db_session).get_by_host_id("legacy_deleted")
+    assert wallet is not None
+    assert wallet.plan_credits == Decimal("0.00")
+    assert await WalletRepository(session=db_session).get_transaction_by_provider_id(
+        "stripe_inv_in_renew_1"
+    ) is None
+    assert ses.sent_emails == []
+    await redis.aclose()
+
+
+async def test_invoice_paid_for_cancelled_subscription_is_ignored(
+    db_session: AsyncSession,
+) -> None:
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    stripe = MockStripeClient()
+    svc = _make_service(db_session, stripe, redis)
+    await _create_host(
+        db_session, host_id="already_cancelled", plan_code="PRO", external_sub_id="sub_done"
+    )
+    await _mark_host_deleted(db_session, "already_cancelled", subscription_status="CANCELLED")
+
+    result = await svc.handle_stripe_webhook(_renewal_invoice("sub_done"), None)
+
+    assert result.processed is False
+    assert stripe.cancelled_subscriptions == []
+    wallet = await WalletRepository(session=db_session).get_by_host_id("already_cancelled")
+    assert wallet is not None
+    assert wallet.plan_credits == Decimal("0.00")
+    await redis.aclose()
+
+
+async def test_subscription_deleted_webhook_keeps_deleted_host_cancelled(
+    db_session: AsyncSession,
+) -> None:
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    stripe = MockStripeClient()
+    svc = _make_service(db_session, stripe, redis)
+    await _create_host(
+        db_session, host_id="gone_host", plan_code="PRO", external_sub_id="sub_gone_host"
+    )
+    await _mark_host_deleted(db_session, "gone_host", subscription_status="CANCELLED")
+
+    # Stripe emits customer.subscription.deleted right after account deletion cancels it.
+    result = await svc.handle_stripe_webhook(
+        _event("customer.subscription.deleted", {"id": "sub_gone_host"}), None
+    )
+
+    assert result.processed is False
+    sub = await _load_sub(db_session, "gone_host")
+    assert sub.status == "CANCELLED"
+    assert sub.payment_provider == "STRIPE"
+    assert sub.external_subscription_id == "sub_gone_host"
+    ledgers = await PlanRepository(session=db_session).list_credit_ledger("gone_host")
+    assert not any(row.event_type == "CREDIT_EXPIRED" for row in ledgers)
+    await redis.aclose()
+
+
+async def test_subscription_deleted_webhook_retires_legacy_deleted_host_without_stripe_call(
+    db_session: AsyncSession,
+) -> None:
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    stripe = MockStripeClient()
+    svc = _make_service(db_session, stripe, redis)
+    await _create_host(
+        db_session, host_id="legacy_gone", plan_code="PRO", external_sub_id="sub_legacy_gone"
+    )
+    await _mark_host_deleted(db_session, "legacy_gone")
+
+    result = await svc.handle_stripe_webhook(
+        _event("customer.subscription.deleted", {"id": "sub_legacy_gone"}), None
+    )
+
+    assert result.processed is False
+    assert stripe.cancelled_subscriptions == []
+    assert (await _load_sub(db_session, "legacy_gone")).status == "CANCELLED"
+    await redis.aclose()
+
+
+async def test_invoice_payment_failed_for_deleted_host_sends_no_past_due_email(
+    db_session: AsyncSession,
+) -> None:
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    stripe = MockStripeClient()
+    ses = MockSesClient()
+    svc = _service_with_mailer(db_session, stripe, redis, ses)
+    await _create_host(
+        db_session, host_id="failed_deleted", plan_code="PRO", external_sub_id="sub_fail_del"
+    )
+    await _mark_host_deleted(db_session, "failed_deleted")
+
+    result = await svc.handle_stripe_webhook(
+        _event("invoice.payment_failed", {"id": "in_fail_1", "subscription": "sub_fail_del"}),
+        None,
+    )
+
+    assert result.processed is False
+    sub = await _load_sub(db_session, "failed_deleted")
+    assert sub.status == "CANCELLED"
+    assert sub.past_due_since is None
+    assert stripe.cancelled_subscriptions == ["sub_fail_del"]
+    assert ses.sent_emails == []
+    await redis.aclose()
+
+
+async def test_plan_checkout_completed_after_deletion_cancels_new_subscription(
+    db_session: AsyncSession,
+) -> None:
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    stripe = MockStripeClient()
+    ses = MockSesClient()
+    svc = _service_with_mailer(db_session, stripe, redis, ses)
+    host = await _create_host(
+        db_session, host_id="late_checkout", plan_code="FREE", stripe_customer_id="cus_late"
+    )
+    checkout = await svc.create_subscription_checkout(
+        host, SubscriptionCheckoutRequest(planCode="PRO")
+    )
+    # The host deletes the account while the hosted checkout page is still open.
+    await _mark_host_deleted(db_session, "late_checkout", subscription_status="CANCELLED")
+
+    result = await svc.handle_stripe_webhook(
+        _event(
+            "checkout.session.completed",
+            {
+                "id": checkout.session_id,
+                "payment_status": "paid",
+                "subscription": "sub_late_pro",
+                "metadata": {
+                    "item_type": "plan",
+                    "host_id": host.id,
+                    "plan_code": "PRO",
+                    "transaction_id": checkout.transaction_id,
+                },
+            },
+        ),
+        None,
+    )
+
+    assert result.processed is False
+    assert stripe.cancelled_subscriptions == ["sub_late_pro"]
+    sub = await _load_sub(db_session, "late_checkout")
+    assert sub.status == "CANCELLED"
+    assert sub.external_subscription_id != "sub_late_pro"
+    wallet = await WalletRepository(session=db_session).get_by_host_id("late_checkout")
+    assert wallet is not None
+    assert wallet.plan_credits == Decimal("0.00")
+    assert ses.sent_emails == []
+    await redis.aclose()
+
+
+async def test_topup_checkout_completed_after_deletion_grants_no_credit_or_email(
+    db_session: AsyncSession,
+) -> None:
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    stripe = MockStripeClient()
+    ses = MockSesClient()
+    svc = _service_with_mailer(db_session, stripe, redis, ses)
+    host = await _create_host(db_session, host_id="late_topup", stripe_customer_id="cus_lt")
+    checkout = await svc.create_topup_checkout(host, WalletTopupRequest(packCode="PACK_S"))
+    await _mark_host_deleted(db_session, "late_topup", subscription_status="CANCELLED")
+
+    result = await svc.handle_stripe_webhook(
+        _event(
+            "checkout.session.completed",
+            {
+                "id": checkout.session_id,
+                "payment_status": "paid",
+                "metadata": {
+                    "item_type": "pack",
+                    "host_id": host.id,
+                    "pack_code": "PACK_S",
+                    "transaction_id": checkout.transaction_id,
+                },
+            },
+        ),
+        None,
+    )
+
+    assert result.processed is False
+    wallet = await WalletRepository(session=db_session).get_by_host_id("late_topup")
+    assert wallet is not None
+    assert wallet.topup_credits == Decimal("0.00")
+    assert ses.sent_emails == []
+    await redis.aclose()
+
+
+async def test_notify_host_skips_deleted_host_placeholder_address(
+    db_session: AsyncSession,
+) -> None:
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    ses = MockSesClient()
+    svc = _service_with_mailer(db_session, MockStripeClient(), redis, ses)
+    await _create_host(db_session, host_id="mail_deleted", plan_code="PRO")
+    await _mark_host_deleted(db_session, "mail_deleted")
+
+    await svc._notify_host(
+        host_id="mail_deleted",
+        event=NotificationEvent.STRIPE_PAST_DUE,
+        dedup_key="past_due:mail_deleted",
+        context={"planName": "Pro", "graceDays": "3"},
+    )
+
+    assert ses.sent_emails == []
+    await redis.aclose()
+
+
+async def test_legacy_deleted_host_stays_retryable_when_stripe_cancel_fails(
+    db_session: AsyncSession,
+) -> None:
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    stripe = MockStripeClient()
+    svc = _make_service(db_session, stripe, redis)
+    await _create_host(
+        db_session, host_id="legacy_retry", plan_code="PRO", external_sub_id="sub_retry"
+    )
+    await _mark_host_deleted(db_session, "legacy_retry")
+    real_cancel = stripe.cancel_subscription
+    stripe.cancel_subscription = AsyncMock(  # type: ignore[method-assign]
+        side_effect=ServiceUnavailableException("Stripe outage")
+    )
+
+    # A 5xx makes Stripe redeliver the webhook, so the cancel is retried later.
+    with pytest.raises(DeletedHostSubscriptionCancelFailedException):
+        await svc.handle_stripe_webhook(_renewal_invoice("sub_retry"), None)
+    assert (await _load_sub(db_session, "legacy_retry")).status == "ACTIVE"
+
+    stripe.cancel_subscription = real_cancel  # type: ignore[method-assign]
+    result = await svc.handle_stripe_webhook(_renewal_invoice("sub_retry"), None)
+
+    assert result.processed is False
+    assert stripe.cancelled_subscriptions == ["sub_retry"]
+    assert (await _load_sub(db_session, "legacy_retry")).status == "CANCELLED"
+    await redis.aclose()
+
+
+async def test_late_plan_checkout_stays_retryable_and_flags_refund_after_cancel(
+    db_session: AsyncSession,
+) -> None:
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    stripe = MockStripeClient()
+    svc = _make_service(db_session, stripe, redis)
+    host = await _create_host(
+        db_session, host_id="late_retry", plan_code="FREE", stripe_customer_id="cus_lr"
+    )
+    checkout = await svc.create_subscription_checkout(
+        host, SubscriptionCheckoutRequest(planCode="PRO")
+    )
+    await _mark_host_deleted(db_session, "late_retry", subscription_status="CANCELLED")
+    payload = _event(
+        "checkout.session.completed",
+        {
+            "id": checkout.session_id,
+            "payment_status": "paid",
+            "subscription": "sub_late_retry",
+            "metadata": {
+                "item_type": "plan",
+                "host_id": host.id,
+                "plan_code": "PRO",
+                "transaction_id": checkout.transaction_id,
+            },
+        },
+    )
+    real_cancel = stripe.cancel_subscription
+    stripe.cancel_subscription = AsyncMock(  # type: ignore[method-assign]
+        side_effect=ServiceUnavailableException("Stripe outage")
+    )
+
+    with pytest.raises(DeletedHostSubscriptionCancelFailedException):
+        await svc.handle_stripe_webhook(payload, None)
+
+    stripe.cancel_subscription = real_cancel  # type: ignore[method-assign]
+    result = await svc.handle_stripe_webhook(payload, None)
+
+    assert result.processed is False
+    assert stripe.cancelled_subscriptions == ["sub_late_retry"]
+    db_session.expire_all()
+    tx = await WalletRepository(session=db_session).get_transaction_by_provider_id(
+        checkout.transaction_id
+    )
+    assert tx is not None
+    assert tx.status == "PENDING"
+    assert tx.metadata_json["refundRequired"] == "HOST_DELETED"
+    assert tx.metadata_json["stripeSubscriptionId"] == "sub_late_retry"
+
+    # Stripe may deliver the same event again; a flagged checkout is not re-cancelled.
+    duplicate = await svc.handle_stripe_webhook(payload, None)
+    assert duplicate.processed is False
+    assert stripe.cancelled_subscriptions == ["sub_late_retry"]
+    await redis.aclose()

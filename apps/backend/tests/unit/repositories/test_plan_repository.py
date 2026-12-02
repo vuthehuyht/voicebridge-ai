@@ -85,3 +85,40 @@ async def test_subscription_expiry_and_reminder_queries(db_session: AsyncSession
     assert entry.id is not None
     history = await repo.list_credit_ledger(u_vietqr_exp.id)
     assert len(history) == 1
+
+
+async def test_mark_subscription_cancelled_clears_pending_changes_but_keeps_stripe_id(
+    db_session: AsyncSession,
+) -> None:
+    repo = PlanRepository(session=db_session)
+    pro = await repo.get_plan_by_code("PRO")
+    free = await repo.get_plan_by_code("FREE")
+    assert pro is not None and free is not None
+    db_session.add(User(id="cancel-host", email="cancel@example.com", role="HOST"))
+    now = datetime.now(UTC)
+    sub = Subscription(
+        host_id="cancel-host",
+        plan_id=pro.id,
+        status="PAST_DUE",
+        payment_provider="STRIPE",
+        external_subscription_id="sub_keep_me",
+        current_period_end=now + timedelta(days=10),
+        past_due_since=now,
+        cancel_at_period_end=True,
+        scheduled_plan_id=free.id,
+    )
+    db_session.add(sub)
+    await db_session.commit()
+
+    await repo.mark_subscription_cancelled(sub)
+    await db_session.commit()
+
+    db_session.expire_all()
+    stored = await repo.get_subscription_by_host_id("cancel-host")
+    assert stored is not None
+    assert stored.status == "CANCELLED"
+    assert stored.past_due_since is None
+    assert stored.cancel_at_period_end is False
+    assert stored.scheduled_plan_id is None
+    assert stored.external_subscription_id == "sub_keep_me"
+    assert stored.payment_provider == "STRIPE"
