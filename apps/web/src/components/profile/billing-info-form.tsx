@@ -2,7 +2,7 @@
 
 import React, { useState } from "react";
 import { Building2, CheckCircle2, Loader2, Save } from "lucide-react";
-import { ApiError } from "@/lib/api-client";
+import { apiErrorMessage } from "@/lib/api-base";
 import { type UserMe, updateBillingInfo } from "@/lib/user-api";
 
 interface BillingInfoFormProps {
@@ -45,11 +45,7 @@ export function BillingInfoForm({ user, onUpdated }: BillingInfoFormProps) {
       onUpdated(updated);
       setSuccess("Đã lưu thông tin xuất hóa đơn VAT.");
     } catch (err) {
-      if (err instanceof ApiError) {
-        setError(err.message);
-      } else {
-        setError("Không thể lưu thông tin hóa đơn VAT. Vui lòng thử lại.");
-      }
+      setError(apiErrorMessage(err, "Không thể lưu thông tin hóa đơn VAT. Vui lòng thử lại."));
     } finally {
       setIsSaving(false);
     }

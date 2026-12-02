@@ -11,7 +11,7 @@ import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
-from app.core.exceptions import BadRequestException, ForbiddenException
+from app.core.exceptions import BadRequestException, ForbiddenException, NotFoundException
 from app.integrations.ses import MockSesClient
 from app.integrations.stripe import MockStripeClient
 from app.models.plan import Subscription
@@ -270,6 +270,30 @@ async def test_update_auto_topup_accepts_owned_payment_method_and_blocks_foreign
     )
     assert updated.auto_topup_enabled is True
     assert updated.default_payment_method_id == own_pm.id
+    await redis.aclose()
+
+
+async def test_update_auto_topup_disable_keeps_sent_settings_and_rejects_unknown_pack(
+    db_session: AsyncSession,
+) -> None:
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    svc = _make_service(db_session, MockStripeClient(), redis)
+    host = await _create_host(db_session, host_id="host_at_disable", stripe_customer_id="cus_d")
+
+    updated = await svc.update_auto_topup(
+        host,
+        UpdateAutoTopupRequest(
+            enabled=False, thresholdCredits=Decimal("250.555"), packCode="PACK_M"
+        ),
+    )
+    assert updated.auto_topup_enabled is False
+    assert updated.auto_topup_threshold_credits == Decimal("250.56")
+    assert updated.auto_topup_pack_code == "PACK_M"
+
+    with pytest.raises(NotFoundException):
+        await svc.update_auto_topup(
+            host, UpdateAutoTopupRequest(enabled=False, packCode="PACK_XL")
+        )
     await redis.aclose()
 
 

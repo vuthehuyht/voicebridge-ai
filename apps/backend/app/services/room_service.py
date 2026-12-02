@@ -65,6 +65,7 @@ from app.models.room import Room
 from app.models.user import User
 from app.repositories.room_repository import RoomRepository
 from app.repositories.wallet_repository import WalletRepository
+from app.schemas.entitlements import PlanEntitlements
 from app.schemas.requests.room import (
     CreateRoomRequest,
     HeartbeatRequest,
@@ -729,8 +730,8 @@ class RoomService:
     ) -> RoomResponse:
         """Execute strict room state transitions: START, PAUSE, RESUME, END_ROOM (FR-205)."""
         room = await self._require_owned_room(host.id, room_id)
-        resolved = await self.entitlement_guard.get_entitlements(host.id)
-        max_duration_minutes = resolved.entitlements.max_room_duration_minutes
+        entitlements = (await self.entitlement_guard.get_entitlements(host.id)).entitlements
+        max_duration_minutes = entitlements.max_room_duration_minutes
         now = datetime.now(UTC)
         action = payload.action
 
@@ -738,104 +739,17 @@ class RoomService:
             raise RoomAlreadyEndedActionException()
 
         if action == "START":
-            if room.status != "IDLE":
-                raise InvalidRoomStateTransitionException(
-                    f"Cannot START room from status '{room.status}'; expected 'IDLE'"
-                )
+            _require_room_status(room, "IDLE", action)
             await self._ensure_positive_balance(host.id)
-            room.status = "ACTIVE"
             room.started_at = room.started_at or now
-            await self.room_repo.update(room)
-            await self._set_active_segment_start(room.id, now)
-            await self._sync_room_config_to_redis(room, max_duration_minutes=max_duration_minutes)
-            await self._ensure_redis_billing_wallet(host.id, room.id)
-            await self._broadcast_room_event(
-                room.id,
-                event_type="ROOM_STATE_CHANGED",
-                payload={"status": "ACTIVE", "action": "START"},
-            )
-
+            await self._activate_room(host.id, room, now, action, max_duration_minutes)
         elif action == "PAUSE":
-            if room.status != "ACTIVE":
-                raise InvalidRoomStateTransitionException(
-                    f"Cannot PAUSE room from status '{room.status}'; expected 'ACTIVE'"
-                )
-            elapsed = await self._consume_active_segment_seconds(
-                room.id,
-                now,
-                fallback_start=room.started_at,
-                already_accumulated_sec=int(room.total_duration_sec),
-            )
-            room.total_duration_sec = int(room.total_duration_sec) + elapsed
-            room.status = "PAUSED"
-            await self.room_repo.update(room)
-            await self._sync_room_config_to_redis(room, max_duration_minutes=max_duration_minutes)
-            await self._broadcast_room_event(
-                room.id,
-                event_type="ROOM_STATE_CHANGED",
-                payload={
-                    "status": "PAUSED",
-                    "action": "PAUSE",
-                    "totalDurationSec": room.total_duration_sec,
-                },
-            )
-
+            await self._pause_room(room, now, max_duration_minutes)
         elif action == "RESUME":
-            if room.status != "PAUSED":
-                raise InvalidRoomStateTransitionException(
-                    f"Cannot RESUME room from status '{room.status}'; expected 'PAUSED'"
-                )
-            if (
-                max_duration_minutes is not None
-                and int(room.total_duration_sec) >= max_duration_minutes * 60
-            ):
-                raise RoomDurationLimitReachedException(
-                    f"Room reached the {max_duration_minutes}-minute limit for your plan"
-                )
-            # TASK-ROOM-10: Require at least 5 minutes of estimated credits to resume
-            burn_rate = estimate_burn_rate_per_min(
-                mode=room.mode,
-                target_lang_count=len(room.target_languages or []),
-                allow_tts=resolved.entitlements.allow_tts,
-            )
-            min_resume_credits = (burn_rate * MIN_RESUME_MINUTES).quantize(
-                TWO_DP, rounding=ROUND_HALF_UP
-            )
-            await self._ensure_minimum_balance(host.id, min_resume_credits, minutes_label=5)
-            room.status = "ACTIVE"
-            await self.room_repo.update(room)
-            await self._set_active_segment_start(room.id, now)
-            await self._sync_room_config_to_redis(room, max_duration_minutes=max_duration_minutes)
-            await self._ensure_redis_billing_wallet(host.id, room.id)
-            await self._broadcast_room_event(
-                room.id,
-                event_type="ROOM_STATE_CHANGED",
-                payload={"status": "ACTIVE", "action": "RESUME"},
-            )
-
+            await self._ensure_can_resume(host.id, room, entitlements)
+            await self._activate_room(host.id, room, now, action, max_duration_minutes)
         elif action == "END_ROOM":
-            if room.status == "ACTIVE":
-                elapsed = await self._consume_active_segment_seconds(
-                    room.id,
-                    now,
-                    fallback_start=room.started_at,
-                    already_accumulated_sec=int(room.total_duration_sec),
-                )
-                room.total_duration_sec = int(room.total_duration_sec) + elapsed
-            room.status = "ENDED"
-            room.ended_at = now
-            await self.room_repo.update(room)
-            await self._finalize_billing_on_end(room.id, host.id)
-            await self._cleanup_room_redis(room.id)
-            await self._broadcast_room_event(
-                room.id,
-                event_type="ROOM_ENDED",
-                payload={
-                    "status": "ENDED",
-                    "totalDurationSec": room.total_duration_sec,
-                    "endedAt": now.isoformat(),
-                },
-            )
+            await self._end_room(host.id, room, now)
 
         await self._refresh_live_transcript_ttl(room.id)
 
@@ -845,8 +759,97 @@ class RoomService:
         return self._to_room_response(
             room,
             active_listeners=active_count,
-            allow_tts=resolved.entitlements.allow_tts,
+            allow_tts=entitlements.allow_tts,
             max_duration_minutes=max_duration_minutes,
+        )
+
+    async def _activate_room(
+        self,
+        host_id: str,
+        room: Room,
+        now: datetime,
+        action: str,
+        max_duration_minutes: int | None,
+    ) -> None:
+        """Shared START/RESUME step: go ACTIVE, open a billing segment and notify listeners."""
+        room.status = "ACTIVE"
+        await self.room_repo.update(room)
+        await self._set_active_segment_start(room.id, now)
+        await self._sync_room_config_to_redis(room, max_duration_minutes=max_duration_minutes)
+        await self._ensure_redis_billing_wallet(host_id, room.id)
+        await self._broadcast_room_event(
+            room.id,
+            event_type="ROOM_STATE_CHANGED",
+            payload={"status": "ACTIVE", "action": action},
+        )
+
+    async def _ensure_can_resume(
+        self, host_id: str, room: Room, entitlements: PlanEntitlements
+    ) -> None:
+        """RESUME guards: PAUSED state, plan duration cap, and 5 minutes of credits (ROOM-10)."""
+        _require_room_status(room, "PAUSED", "RESUME")
+        max_duration_minutes = entitlements.max_room_duration_minutes
+        if (
+            max_duration_minutes is not None
+            and int(room.total_duration_sec) >= max_duration_minutes * 60
+        ):
+            raise RoomDurationLimitReachedException(
+                f"Room reached the {max_duration_minutes}-minute limit for your plan"
+            )
+        burn_rate = estimate_burn_rate_per_min(
+            mode=room.mode,
+            target_lang_count=len(room.target_languages or []),
+            allow_tts=entitlements.allow_tts,
+        )
+        min_resume_credits = (burn_rate * MIN_RESUME_MINUTES).quantize(
+            TWO_DP, rounding=ROUND_HALF_UP
+        )
+        await self._ensure_minimum_balance(host_id, min_resume_credits, minutes_label=5)
+
+    async def _close_active_segment(self, room: Room, now: datetime) -> None:
+        """Add the seconds of the current ACTIVE segment to the room's total duration."""
+        elapsed = await self._consume_active_segment_seconds(
+            room.id,
+            now,
+            fallback_start=room.started_at,
+            already_accumulated_sec=int(room.total_duration_sec),
+        )
+        room.total_duration_sec = int(room.total_duration_sec) + elapsed
+
+    async def _pause_room(
+        self, room: Room, now: datetime, max_duration_minutes: int | None
+    ) -> None:
+        _require_room_status(room, "ACTIVE", "PAUSE")
+        await self._close_active_segment(room, now)
+        room.status = "PAUSED"
+        await self.room_repo.update(room)
+        await self._sync_room_config_to_redis(room, max_duration_minutes=max_duration_minutes)
+        await self._broadcast_room_event(
+            room.id,
+            event_type="ROOM_STATE_CHANGED",
+            payload={
+                "status": "PAUSED",
+                "action": "PAUSE",
+                "totalDurationSec": room.total_duration_sec,
+            },
+        )
+
+    async def _end_room(self, host_id: str, room: Room, now: datetime) -> None:
+        if room.status == "ACTIVE":
+            await self._close_active_segment(room, now)
+        room.status = "ENDED"
+        room.ended_at = now
+        await self.room_repo.update(room)
+        await self._finalize_billing_on_end(room.id, host_id)
+        await self._cleanup_room_redis(room.id)
+        await self._broadcast_room_event(
+            room.id,
+            event_type="ROOM_ENDED",
+            payload={
+                "status": "ENDED",
+                "totalDurationSec": room.total_duration_sec,
+                "endedAt": now.isoformat(),
+            },
         )
 
     # ------------------------------------------------------------------
@@ -1374,4 +1377,11 @@ class RoomService:
             active_listeners=active_listeners,
             max_listeners=room.max_listeners,
             is_full=active_listeners >= room.max_listeners,
+        )
+
+
+def _require_room_status(room: Room, expected: str, action: str) -> None:
+    if room.status != expected:
+        raise InvalidRoomStateTransitionException(
+            f"Cannot {action} room from status '{room.status}'; expected '{expected}'"
         )

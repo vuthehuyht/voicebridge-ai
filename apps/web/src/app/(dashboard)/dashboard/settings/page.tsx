@@ -4,7 +4,7 @@ import React, { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { ArrowLeft, Loader2, RefreshCw } from "lucide-react";
 import { TranslationPreferencesForm } from "@/components/profile/translation-preferences-form";
-import { ApiError } from "@/lib/api-client";
+import { apiErrorMessage } from "@/lib/api-base";
 import { patchAuthSessionUser } from "@/lib/auth-refresh";
 import { type UserMe, getMe } from "@/lib/user-api";
 
@@ -20,11 +20,7 @@ export default function SettingsPage() {
       const data = await getMe();
       setUser(data);
     } catch (err) {
-      if (err instanceof ApiError) {
-        setLoadError(err.message);
-      } else {
-        setLoadError("Không thể tải cấu hình cài đặt.");
-      }
+      setLoadError(apiErrorMessage(err, "Không thể tải cấu hình cài đặt."));
     } finally {
       setIsLoading(false);
     }

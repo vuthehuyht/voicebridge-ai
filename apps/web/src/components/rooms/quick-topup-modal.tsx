@@ -2,7 +2,7 @@
 
 import React, { useEffect, useState } from "react";
 import { Coins, ExternalLink, Loader2, X } from "lucide-react";
-import { ApiError } from "@/lib/api-client";
+import { apiErrorMessage } from "@/lib/api-base";
 import { type CreditPackCode, type CreditPackItem, listCreditPacks } from "@/lib/plan-api";
 import { formatCredits, parseDecimalNumber } from "@/lib/utils";
 import { createWalletTopupCheckout } from "@/lib/wallet-api";
@@ -34,7 +34,7 @@ export function QuickTopupModal({ isOpen, onClose }: QuickTopupModalProps) {
       .catch((err) => {
         if (!cancelled) {
           setErrorMessage(
-            err instanceof ApiError ? err.message : "Không thể tải danh sách gói Credit."
+            apiErrorMessage(err, "Không thể tải danh sách gói Credit.")
           );
         }
       })
@@ -79,7 +79,7 @@ export function QuickTopupModal({ isOpen, onClose }: QuickTopupModalProps) {
       onClose();
     } catch (err) {
       setErrorMessage(
-        err instanceof ApiError ? err.message : "Không thể khởi tạo thanh toán nạp nhanh."
+        apiErrorMessage(err, "Không thể khởi tạo thanh toán nạp nhanh.")
       );
     } finally {
       setBusyPack(null);

@@ -73,6 +73,17 @@ async def _handle_subscriber_message(
         await send_json({"event": "SUBSCRIBED", "roomId": room_id, "lang": next_lang})
 
 
+def _parse_json_object(raw_text: str | None) -> dict[str, Any] | None:
+    """Decode a client text frame; binary, empty, malformed or non-object frames are ignored."""
+    if not raw_text:
+        return None
+    try:
+        data = json.loads(raw_text)
+    except json.JSONDecodeError:
+        return None
+    return data if isinstance(data, dict) else None
+
+
 async def _serve_subtitle_subscriber(
     websocket: WebSocket,
     room_id: str,
@@ -97,14 +108,8 @@ async def _serve_subtitle_subscriber(
             message = await websocket.receive()
             if message.get("type") == "websocket.disconnect":
                 return
-            raw_text = message.get("text")
-            if not raw_text:
-                continue
-            try:
-                data = json.loads(raw_text)
-            except json.JSONDecodeError:
-                continue
-            if isinstance(data, dict):
+            data = _parse_json_object(message.get("text"))
+            if data is not None:
                 await _handle_subscriber_message(
                     data, hub, subscriber, room_id, allowed_langs, send_json
                 )

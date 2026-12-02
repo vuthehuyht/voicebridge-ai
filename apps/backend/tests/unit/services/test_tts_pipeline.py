@@ -10,7 +10,7 @@ from redis.exceptions import RedisError
 
 from app.integrations.s3 import MockS3Client
 from app.integrations.tts import MockTTSClient
-from app.services.tts_pipeline import RealtimeTtsPipeline
+from app.services.tts_pipeline import RealtimeTtsPipeline, langs_with_tts_listeners
 
 
 @pytest.mark.asyncio
@@ -162,3 +162,16 @@ async def test_tts_degraded_flag_skips_synthesis_even_with_active_count() -> Non
     assert result == {}
     assert tts.calls == []
     await redis_client.aclose()
+
+
+def test_langs_with_tts_listeners_keeps_only_non_empty_text_with_listeners() -> None:
+    translations = {
+        "en-US": "Hello",
+        "ja-JP": "   ",
+        "th-TH": "Sawasdee",
+        "id-ID": "Halo",
+        "ko-KR": "Annyeong",
+    }
+    counts = {"en-US": "2", "ja-JP": "3", "th-TH": "0", "id-ID": "garbage"}
+
+    assert langs_with_tts_listeners(translations, counts) == {"en-US": "Hello"}

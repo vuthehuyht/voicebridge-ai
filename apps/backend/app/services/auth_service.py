@@ -165,15 +165,45 @@ class AuthService:
         normalized_email: str,
         full_name: str,
     ) -> User:
-        """Idempotently initialize user, profile, FREE subscription, and 3-bucket wallet."""
-        session = self.user_repo.session
+        """Idempotently initialize user, profile, FREE subscription, and 3-bucket wallet.
 
-        # Idempotent ACID initialization across users, user_profiles, wallets, and ledger.
-        # Savepoints guard against concurrent duplicate requests under READ COMMITTED.
+        Each step runs in its own savepoint and treats an IntegrityError as "a concurrent
+        duplicate request already created it", which keeps the flow safe under READ COMMITTED.
+        """
+        user = await self._ensure_active_user(user_sub, normalized_email, full_name)
+
+        # Re-registered emails that previously deleted their account do not receive
+        # new-account welcome benefits (200 Cr Promo Welcome Bonus).
+        prior_deleted_record = await self.user_repo.get_deleted_account_by_email_hash(
+            hash_email(normalized_email)
+        )
+        eligible_for_welcome_bonus = prior_deleted_record is None
+        now = datetime.now(UTC)
+
+        await self._ensure_free_subscription(user_sub)
+        wallet = await self._ensure_wallet(
+            user_sub,
+            initial_promo=WELCOME_BONUS_AMOUNT if eligible_for_welcome_bonus else Decimal("0.00"),
+            promo_expires_at=(
+                now + timedelta(days=WELCOME_BONUS_EXPIRY_DAYS)
+                if eligible_for_welcome_bonus
+                else None
+            ),
+        )
+        if eligible_for_welcome_bonus:
+            await self._record_welcome_bonus(user_sub, wallet, now)
+
+        refreshed = await self.user_repo.get_by_email(normalized_email, include_profile=True)
+        return refreshed or user
+
+    async def _ensure_active_user(
+        self, user_sub: str, normalized_email: str, full_name: str
+    ) -> User:
+        """Create the HOST user + default profile, or reactivate an existing non-ACTIVE row."""
         user = await self.user_repo.get_by_id(user_sub)
         if not user:
             try:
-                async with session.begin_nested():
+                async with self.user_repo.session.begin_nested():
                     user = User(
                         id=user_sub,
                         email=normalized_email,
@@ -196,49 +226,47 @@ class AuthService:
 
         if user is None:
             raise RuntimeError(f"Failed to initialize or retrieve user {user_sub}")
+        return user
 
-        # Re-registered emails that previously deleted their account do not receive
-        # new-account welcome benefits (200 Cr Promo Welcome Bonus).
-        prior_deleted_record = await self.user_repo.get_deleted_account_by_email_hash(
-            hash_email(normalized_email)
-        )
-        eligible_for_welcome_bonus = prior_deleted_record is None
-        now = datetime.now(UTC)
-        initial_promo = WELCOME_BONUS_AMOUNT if eligible_for_welcome_bonus else Decimal("0.00")
-        promo_expires_at = (
-            now + timedelta(days=WELCOME_BONUS_EXPIRY_DAYS)
-            if eligible_for_welcome_bonus
-            else None
-        )
-
-        # Ensure host receives the default FREE subscription idempotently.
+    async def _ensure_free_subscription(self, user_sub: str) -> None:
+        """Give the host the default FREE subscription, seeding the plan catalog if empty."""
         free_plan = await self.plan_repo.get_plan_by_code("FREE")
         if free_plan is None:
             await self.plan_repo.seed_default_catalog()
             free_plan = await self.plan_repo.get_plan_by_code("FREE")
-        if free_plan is not None:
-            existing_sub = await self.plan_repo.get_subscription_by_host_id(
-                user_sub, include_plan=False
-            )
-            if existing_sub is None:
-                try:
-                    async with session.begin_nested():
-                        await self.plan_repo.create_subscription(
-                            Subscription(
-                                host_id=user_sub,
-                                plan_id=free_plan.id,
-                                status="ACTIVE",
-                                payment_provider="SYSTEM",
-                                cancel_at_period_end=False,
-                            )
-                        )
-                except IntegrityError:
-                    pass
+        if free_plan is None:
+            return
+        existing_sub = await self.plan_repo.get_subscription_by_host_id(
+            user_sub, include_plan=False
+        )
+        if existing_sub is not None:
+            return
+        try:
+            async with self.user_repo.session.begin_nested():
+                await self.plan_repo.create_subscription(
+                    Subscription(
+                        host_id=user_sub,
+                        plan_id=free_plan.id,
+                        status="ACTIVE",
+                        payment_provider="SYSTEM",
+                        cancel_at_period_end=False,
+                    )
+                )
+        except IntegrityError:
+            pass
 
+    async def _ensure_wallet(
+        self,
+        user_sub: str,
+        *,
+        initial_promo: Decimal,
+        promo_expires_at: datetime | None,
+    ) -> Wallet:
+        """Create the 3-bucket wallet (seeded with the welcome promo) unless it already exists."""
         wallet = await self.wallet_repo.get_by_host_id(user_sub)
         if not wallet:
             try:
-                async with session.begin_nested():
+                async with self.user_repo.session.begin_nested():
                     wallet = Wallet(
                         host_id=user_sub,
                         promo_credits=initial_promo,
@@ -254,45 +282,43 @@ class AuthService:
 
         if wallet is None:
             raise RuntimeError(f"Failed to initialize or retrieve wallet for user {user_sub}")
+        return wallet
 
-        if eligible_for_welcome_bonus:
-            welcome_tx_id = f"welcome_{user_sub}"
-            existing_tx = await self.wallet_repo.get_transaction_by_provider_id(welcome_tx_id)
-            if not existing_tx:
-                try:
-                    async with session.begin_nested():
-                        welcome_tx = PaymentTransaction(
-                            host_id=user_sub,
-                            transaction_id=welcome_tx_id,
-                            type="PROMO_CREDIT",
-                            provider="SYSTEM",
-                            amount=WELCOME_BONUS_AMOUNT,
-                            credits_granted=WELCOME_BONUS_AMOUNT,
-                            bonus_credits=Decimal("0.00"),
-                            bucket="PROMO",
-                            status="SUCCEEDED",
-                            metadata_json={"reason": "welcome_bonus"},
-                            completed_at=now,
-                        )
-                        await self.wallet_repo.create_transaction(welcome_tx)
-                        await self.plan_repo.record_credit_ledger(
-                            CreditLedger(
-                                host_id=user_sub,
-                                event_type="GRANT_PROMO",
-                                reference_id=welcome_tx_id,
-                                description="Welcome Bonus (200 Cr, valid for 30 days)",
-                                credits_delta=WELCOME_BONUS_AMOUNT,
-                                bucket_breakdown=ledger_bucket_breakdown(
-                                    promo=WELCOME_BONUS_AMOUNT
-                                ),
-                                balance_after=wallet.total_credits,
-                            )
-                        )
-                except IntegrityError:
-                    pass
-
-        refreshed = await self.user_repo.get_by_email(normalized_email, include_profile=True)
-        return refreshed or user
+    async def _record_welcome_bonus(self, user_sub: str, wallet: Wallet, now: datetime) -> None:
+        """Record the welcome promo transaction + ledger row once (keyed by welcome_{sub})."""
+        welcome_tx_id = f"welcome_{user_sub}"
+        if await self.wallet_repo.get_transaction_by_provider_id(welcome_tx_id):
+            return
+        try:
+            async with self.user_repo.session.begin_nested():
+                await self.wallet_repo.create_transaction(
+                    PaymentTransaction(
+                        host_id=user_sub,
+                        transaction_id=welcome_tx_id,
+                        type="PROMO_CREDIT",
+                        provider="SYSTEM",
+                        amount=WELCOME_BONUS_AMOUNT,
+                        credits_granted=WELCOME_BONUS_AMOUNT,
+                        bonus_credits=Decimal("0.00"),
+                        bucket="PROMO",
+                        status="SUCCEEDED",
+                        metadata_json={"reason": "welcome_bonus"},
+                        completed_at=now,
+                    )
+                )
+                await self.plan_repo.record_credit_ledger(
+                    CreditLedger(
+                        host_id=user_sub,
+                        event_type="GRANT_PROMO",
+                        reference_id=welcome_tx_id,
+                        description="Welcome Bonus (200 Cr, valid for 30 days)",
+                        credits_delta=WELCOME_BONUS_AMOUNT,
+                        bucket_breakdown=ledger_bucket_breakdown(promo=WELCOME_BONUS_AMOUNT),
+                        balance_after=wallet.total_credits,
+                    )
+                )
+        except IntegrityError:
+            pass
 
     async def confirm_sign_up(self, request: ConfirmRequest) -> ConfirmResponse:
         """Confirm user registration with verification code and initialize PostgreSQL records."""

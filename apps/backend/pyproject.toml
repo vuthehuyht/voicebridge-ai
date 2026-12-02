@@ -53,13 +53,24 @@ select = [
   "UP",     # pyupgrade
   "ASYNC",  # flake8-async (prevents blocking calls in async functions)
   "S",      # flake8-bandit security checks
+  "C90",    # mccabe: cap cyclomatic complexity (KISS)
+  "PLR0915", # pylint: cap statements per function (KISS)
 ]
 ignore = [
   "S101",   # allow assert in tests
 ]
 
+[tool.ruff.lint.mccabe]
+# Long or branchy functions must be split into named steps instead of growing further.
+max-complexity = 12
+
+[tool.ruff.lint.pylint]
+max-statements = 50
+
 [tool.ruff.lint.per-file-ignores]
-"tests/**/*.py" = ["S101", "S105", "S106"]
+# Scenario tests and schema migrations are intentionally linear scripts.
+"tests/**/*.py" = ["S101", "S105", "S106", "C901", "PLR0915"]
+"alembic/versions/*.py" = ["C901", "PLR0915"]
 
 [tool.ruff.lint.isort]
 known-first-party = ["app"]
