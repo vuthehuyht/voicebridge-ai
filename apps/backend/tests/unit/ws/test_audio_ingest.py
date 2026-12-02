@@ -1012,3 +1012,305 @@ async def test_session_handles_graceful_degradation_and_quota_exhausted_safely()
 
     await text_redis.aclose()
     await bin_redis.aclose()
+
+
+async def _wait_until(predicate: Any) -> None:
+    # Bounded polling (~2s) for state driven by the session's background tasks.
+    for _ in range(200):
+        if predicate():
+            return
+        await asyncio.sleep(0.01)
+    raise AssertionError("condition not met before timeout")
+
+
+def _speech_bytes(seq_id: int) -> dict[str, Any]:
+    return {"type": "websocket.receive", "bytes": _make_pcm_frame(seq_id).to_bytes()}
+
+
+def _stt_errors(ws: _StubWebSocket) -> list[dict[str, Any]]:
+    return [
+        item
+        for item in ws.sent
+        if item.get("event") == "ERROR" and item.get("code") == "STT_STREAM_ERROR"
+    ]
+
+
+async def test_session_reopens_stt_stream_after_transcribe_ends_it() -> None:
+    # Amazon Transcribe ends a stream after ~15s without audio; the next utterance must still
+    # be transcribed instead of the room losing subtitles until the Host reconnects.
+    from app.integrations.transcribe import MockTranscribeClient
+
+    text_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    bin_redis = fakeredis.aioredis.FakeRedis(decode_responses=False)
+    service = AudioIngestService(redis_client=text_redis, binary_redis_client=bin_redis)
+    transcribe = MockTranscribeClient()
+    ws = _StubWebSocket([_speech_bytes(1)])
+    session = AudioIngestSession(
+        room_id="rm_stt_reopen",
+        ingest_service=service,
+        ack_interval_seconds=5.0,
+        silence_timeout_seconds=60.0,
+        source_lang="en",
+        transcribe_client=transcribe,
+        stt_reopen_cooldown_seconds=0.0,
+    )
+    run_task = asyncio.create_task(session.run(ws))  # type: ignore[arg-type]
+    await _wait_until(lambda: len(transcribe.sessions) == 1 and transcribe.sessions[0].sent_chunks)
+
+    await transcribe.sessions[0].close()  # provider-side end of stream
+    await asyncio.sleep(0.05)
+    ws._incoming.put_nowait(_speech_bytes(2))
+    await _wait_until(lambda: len(transcribe.sessions) == 2 and transcribe.sessions[1].sent_chunks)
+    ws._incoming.put_nowait({"type": "websocket.disconnect"})
+    await run_task
+
+    assert [chunk[0] for chunk in transcribe.sessions[1].sent_chunks] == [2]
+    await text_redis.aclose()
+    await bin_redis.aclose()
+
+
+async def test_session_closes_idle_stt_stream_quietly_and_reopens_on_next_speech() -> None:
+    from app.integrations.transcribe import MockTranscribeClient
+
+    text_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    bin_redis = fakeredis.aioredis.FakeRedis(decode_responses=False)
+    service = AudioIngestService(redis_client=text_redis, binary_redis_client=bin_redis)
+    transcribe = MockTranscribeClient()
+    ws = _StubWebSocket([_speech_bytes(1)])
+    session = AudioIngestSession(
+        room_id="rm_stt_idle",
+        ingest_service=service,
+        ack_interval_seconds=5.0,
+        silence_timeout_seconds=60.0,
+        source_lang="en",
+        transcribe_client=transcribe,
+        stt_idle_close_seconds=0.2,
+        stt_reopen_cooldown_seconds=0.0,
+    )
+    run_task = asyncio.create_task(session.run(ws))  # type: ignore[arg-type]
+    await _wait_until(lambda: len(transcribe.sessions) == 1 and transcribe.sessions[0].sent_chunks)
+
+    # Closed by the server before the provider's idle timeout can fire.
+    await _wait_until(lambda: transcribe.sessions[0].closed)
+    ws._incoming.put_nowait(_speech_bytes(2))
+    await _wait_until(lambda: len(transcribe.sessions) == 2 and transcribe.sessions[1].sent_chunks)
+    ws._incoming.put_nowait({"type": "websocket.disconnect"})
+    await run_task
+
+    assert _stt_errors(ws) == []
+    await text_redis.aclose()
+    await bin_redis.aclose()
+
+
+async def test_session_rotates_stt_stream_before_provider_max_duration() -> None:
+    from app.integrations.transcribe import MockTranscribeClient
+
+    text_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    bin_redis = fakeredis.aioredis.FakeRedis(decode_responses=False)
+    service = AudioIngestService(redis_client=text_redis, binary_redis_client=bin_redis)
+    transcribe = MockTranscribeClient()
+    ws = _StubWebSocket([_speech_bytes(1)])
+    session = AudioIngestSession(
+        room_id="rm_stt_rotate",
+        ingest_service=service,
+        ack_interval_seconds=5.0,
+        silence_timeout_seconds=60.0,
+        source_lang="en",
+        transcribe_client=transcribe,
+        stt_idle_close_seconds=60.0,
+        stt_max_stream_age_seconds=0.2,
+        stt_reopen_cooldown_seconds=0.0,
+    )
+    run_task = asyncio.create_task(session.run(ws))  # type: ignore[arg-type]
+    await _wait_until(lambda: len(transcribe.sessions) == 1 and transcribe.sessions[0].sent_chunks)
+    # Finalize the utterance so rotation happens in the gap between sentences.
+    await transcribe.sessions[0].flush_utterance()
+
+    await asyncio.sleep(0.3)
+    ws._incoming.put_nowait(_speech_bytes(2))
+    await _wait_until(lambda: len(transcribe.sessions) == 2 and transcribe.sessions[1].sent_chunks)
+    ws._incoming.put_nowait({"type": "websocket.disconnect"})
+    await run_task
+
+    assert transcribe.sessions[0].closed is True
+    assert _stt_errors(ws) == []
+    await text_redis.aclose()
+    await bin_redis.aclose()
+
+
+async def test_session_retries_failed_stt_start_after_cooldown() -> None:
+    from app.integrations.transcribe import MockTranscribeClient
+
+    text_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    bin_redis = fakeredis.aioredis.FakeRedis(decode_responses=False)
+    service = AudioIngestService(redis_client=text_redis, binary_redis_client=bin_redis)
+    transcribe = MockTranscribeClient()
+    transcribe.raise_on_start = RuntimeError("Transcribe throttled")
+    ws = _StubWebSocket([_speech_bytes(1), _speech_bytes(2)])
+    session = AudioIngestSession(
+        room_id="rm_stt_retry",
+        ingest_service=service,
+        ack_interval_seconds=5.0,
+        silence_timeout_seconds=60.0,
+        source_lang="en",
+        transcribe_client=transcribe,
+        stt_reopen_cooldown_seconds=0.2,
+    )
+    run_task = asyncio.create_task(session.run(ws))  # type: ignore[arg-type]
+    await _wait_until(lambda: session.frames_ingested == 2)
+    # Within the cooldown no new attempt is made, so a failing provider is not hammered per frame.
+    assert len(_stt_errors(ws)) == 1
+
+    transcribe.raise_on_start = None
+    await asyncio.sleep(0.3)
+    ws._incoming.put_nowait(_speech_bytes(3))
+    await _wait_until(lambda: len(transcribe.sessions) == 1 and transcribe.sessions[0].sent_chunks)
+    ws._incoming.put_nowait({"type": "websocket.disconnect"})
+    await run_task
+
+    assert [chunk[0] for chunk in transcribe.sessions[0].sent_chunks] == [3]
+    await text_redis.aclose()
+    await bin_redis.aclose()
+
+
+async def test_late_final_from_retired_stream_keeps_new_stream_pending_flag() -> None:
+    # A retired stream may still drain its Final after a new stream has started an utterance;
+    # that late Final must not mark the new utterance as finalized (QUOTA_EXHAUSTED relies on it).
+    from collections.abc import AsyncIterator
+
+    from app.integrations.transcribe import (
+        MockTranscribeClient,
+        MockTranscribeStreamSession,
+        TranscriptSegmentEvent,
+    )
+
+    class _GatedSession(MockTranscribeStreamSession):
+        def __init__(self, **kwargs: Any) -> None:
+            super().__init__(**kwargs)
+            self.release_final = asyncio.Event()
+
+        async def events(self) -> AsyncIterator[TranscriptSegmentEvent]:
+            await self.release_final.wait()
+            yield TranscriptSegmentEvent(
+                segment_id="old-final",
+                text="late final",
+                is_final=True,
+                seq_start=1,
+                seq_end=1,
+                timestamp_ms=0,
+                language_code=self.language_code,
+            )
+
+    class _GatedClient(MockTranscribeClient):
+        async def start_stream(self, **kwargs: Any) -> Any:
+            gated = _GatedSession(
+                room_id=kwargs["room_id"],
+                language_code="en-US",
+                auto_emit_on_audio=False,
+            )
+            self.sessions.append(gated)
+            return gated
+
+    text_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    bin_redis = fakeredis.aioredis.FakeRedis(decode_responses=False)
+    service = AudioIngestService(redis_client=text_redis, binary_redis_client=bin_redis)
+    transcribe = _GatedClient()
+    ws = _StubWebSocket([_speech_bytes(1)])
+    session = AudioIngestSession(
+        room_id="rm_stt_late_final",
+        ingest_service=service,
+        ack_interval_seconds=5.0,
+        silence_timeout_seconds=60.0,
+        source_lang="en",
+        transcribe_client=transcribe,
+        stt_idle_close_seconds=0.2,
+        stt_reopen_cooldown_seconds=0.0,
+    )
+    run_task = asyncio.create_task(session.run(ws))  # type: ignore[arg-type]
+    await _wait_until(lambda: len(transcribe.sessions) == 1 and transcribe.sessions[0].closed)
+
+    ws._incoming.put_nowait(_speech_bytes(2))
+    await _wait_until(lambda: len(transcribe.sessions) == 2 and transcribe.sessions[1].sent_chunks)
+    old_stream = transcribe.sessions[0]
+    assert isinstance(old_stream, _GatedSession)
+    old_stream.release_final.set()
+    await asyncio.sleep(0.05)
+
+    assert session._has_pending_speech is True
+    assert not session._final_utterance_event.is_set()
+    ws._incoming.put_nowait({"type": "websocket.disconnect"})
+    await run_task
+    await text_redis.aclose()
+    await bin_redis.aclose()
+
+
+async def test_stt_rotation_waits_for_utterance_final_before_closing_stream() -> None:
+    from app.integrations.transcribe import MockTranscribeClient, TranscriptSegmentEvent
+
+    text_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    bin_redis = fakeredis.aioredis.FakeRedis(decode_responses=False)
+    service = AudioIngestService(redis_client=text_redis, binary_redis_client=bin_redis)
+    transcribe = MockTranscribeClient(auto_emit_on_audio=False)
+    ws = _StubWebSocket([_speech_bytes(1)])
+    session = AudioIngestSession(
+        room_id="rm_stt_rotate_wait",
+        ingest_service=service,
+        ack_interval_seconds=5.0,
+        silence_timeout_seconds=60.0,
+        source_lang="en",
+        transcribe_client=transcribe,
+        stt_idle_close_seconds=60.0,
+        stt_max_stream_age_seconds=0.1,
+        stt_rotation_grace_seconds=60.0,
+    )
+    run_task = asyncio.create_task(session.run(ws))  # type: ignore[arg-type]
+    await _wait_until(lambda: len(transcribe.sessions) == 1 and transcribe.sessions[0].sent_chunks)
+
+    # Past max age but mid-utterance: closing now would split the sentence across two streams.
+    await asyncio.sleep(0.3)
+    assert transcribe.sessions[0].closed is False
+
+    transcribe.sessions[0].push_event(
+        TranscriptSegmentEvent(
+            segment_id="s1",
+            text="done",
+            is_final=True,
+            seq_start=1,
+            seq_end=1,
+            timestamp_ms=0,
+            language_code="en-US",
+        )
+    )
+    await _wait_until(lambda: transcribe.sessions[0].closed)
+    ws._incoming.put_nowait({"type": "websocket.disconnect"})
+    await run_task
+    await text_redis.aclose()
+    await bin_redis.aclose()
+
+
+async def test_stt_rotation_forces_close_after_grace_even_mid_utterance() -> None:
+    from app.integrations.transcribe import MockTranscribeClient
+
+    text_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    bin_redis = fakeredis.aioredis.FakeRedis(decode_responses=False)
+    service = AudioIngestService(redis_client=text_redis, binary_redis_client=bin_redis)
+    transcribe = MockTranscribeClient(auto_emit_on_audio=False)
+    ws = _StubWebSocket([_speech_bytes(1)])
+    session = AudioIngestSession(
+        room_id="rm_stt_rotate_force",
+        ingest_service=service,
+        ack_interval_seconds=5.0,
+        silence_timeout_seconds=60.0,
+        source_lang="en",
+        transcribe_client=transcribe,
+        stt_idle_close_seconds=60.0,
+        stt_max_stream_age_seconds=0.1,
+        stt_rotation_grace_seconds=0.1,
+    )
+    run_task = asyncio.create_task(session.run(ws))  # type: ignore[arg-type]
+    # The provider hard limit must never be reached, even if no Final ever arrives.
+    await _wait_until(lambda: len(transcribe.sessions) == 1 and transcribe.sessions[0].closed)
+    ws._incoming.put_nowait({"type": "websocket.disconnect"})
+    await run_task
+    await text_redis.aclose()
+    await bin_redis.aclose()
