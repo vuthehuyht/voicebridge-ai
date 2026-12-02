@@ -120,6 +120,9 @@ async def test_provider_returning_none_is_treated_as_no_audio() -> None:
 @pytest.mark.asyncio
 async def test_redis_error_during_tts_count_lookup_is_swallowed_not_raised() -> None:
     class _FailingRedis:
+        async def hget(self, *_a: Any, **_k: Any) -> str | None:
+            raise RedisError("Redis unavailable")
+
         async def hgetall(self, *_a: Any, **_k: Any) -> dict[str, str]:
             raise RedisError("Redis unavailable")
 
@@ -137,3 +140,25 @@ async def test_redis_error_during_tts_count_lookup_is_swallowed_not_raised() -> 
     )
 
     assert result == {}
+
+
+@pytest.mark.asyncio
+async def test_tts_degraded_flag_skips_synthesis_even_with_active_count() -> None:
+    redis_client = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    await redis_client.hset("room:rm_deg:tts_count", mapping={"en-US": 2})
+    await redis_client.hset("room:rm_deg:state", mapping={"ttsDegraded": "1"})
+    tts = MockTTSClient()
+    pipeline = RealtimeTtsPipeline(
+        tts_client=tts, s3_client=MockS3Client(), redis_client=redis_client
+    )
+
+    result = await pipeline.synthesize_segment(
+        room_id="rm_deg",
+        segment_id="seg-deg",
+        translations={"en-US": "Hello"},
+        is_final=True,
+    )
+
+    assert result == {}
+    assert tts.calls == []
+    await redis_client.aclose()

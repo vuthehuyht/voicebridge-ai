@@ -6,6 +6,7 @@ import {
   AudioIngestClient,
   type BillingTickPayload,
   type IngestConnectionState,
+  type QuotaExhaustedPayload,
   type SourceTranscriptPayload,
   type StreamAckPayload,
   type SubtitleSegmentPayload,
@@ -24,6 +25,8 @@ interface HostMicPanelProps {
   onSourceTranscript?: (payload: SourceTranscriptPayload) => void;
   onSubtitleSegment?: (payload: SubtitleSegmentPayload) => void;
   onBillingTick?: (payload: BillingTickPayload) => void;
+  onGracefulDegradation?: (message: string) => void;
+  onQuotaExhausted?: (payload: QuotaExhaustedPayload) => void;
 }
 
 interface WorkletAudioFrameMessage {
@@ -42,6 +45,8 @@ export function HostMicPanel({
   onSourceTranscript,
   onSubtitleSegment,
   onBillingTick,
+  onGracefulDegradation,
+  onQuotaExhausted,
 }: HostMicPanelProps) {
   const [inputSource, setInputSource] = useState<AudioInputSource>("mic");
   const [isMicActive, setIsMicActive] = useState(false);
@@ -71,6 +76,10 @@ export function HostMicPanel({
   onSubtitleSegmentRef.current = onSubtitleSegment;
   const onBillingTickRef = useRef(onBillingTick);
   onBillingTickRef.current = onBillingTick;
+  const onGracefulDegradationRef = useRef(onGracefulDegradation);
+  onGracefulDegradationRef.current = onGracefulDegradation;
+  const onQuotaExhaustedRef = useRef(onQuotaExhausted);
+  onQuotaExhaustedRef.current = onQuotaExhausted;
   const wasSpeechRef = useRef(false);
 
   const disconnectIngest = useCallback(() => {
@@ -147,6 +156,12 @@ export function HostMicPanel({
         },
         onBillingTick: (payload) => {
           onBillingTickRef.current?.(payload);
+        },
+        onGracefulDegradation: (message) => {
+          onGracefulDegradationRef.current?.(message);
+        },
+        onQuotaExhausted: (payload) => {
+          onQuotaExhaustedRef.current?.(payload);
         },
         onAutoPaused: (message) => {
           setMicError(message);

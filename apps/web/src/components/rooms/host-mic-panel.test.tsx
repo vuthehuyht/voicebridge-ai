@@ -210,4 +210,77 @@ describe("HostMicPanel", () => {
     clearAuthSession();
     globalThis.WebSocket = originalWebSocket;
   });
+
+  it("forwards GRACEFUL_DEGRADATION and QUOTA_EXHAUSTED callbacks to Host Studio", async () => {
+    const originalWebSocket = globalThis.WebSocket;
+    const onMessageHolder: { fn: ((e: MessageEvent) => void) | null } = { fn: null };
+    class MockWS {
+      readyState = 1;
+      close = vi.fn();
+      send = vi.fn();
+      onopen: (() => void) | null = null;
+      set onmessage(fn: ((e: MessageEvent) => void) | null) {
+        onMessageHolder.fn = fn;
+      }
+      get onmessage() {
+        return onMessageHolder.fn;
+      }
+      onerror: ((e: Event) => void) | null = null;
+      onclose: ((e: CloseEvent) => void) | null = null;
+    }
+    globalThis.WebSocket = MockWS as unknown as typeof WebSocket;
+    saveAuthSession(
+      {
+        tokens: { accessToken: "host-jwt", idToken: "id-jwt", expiresIn: 3600, tokenType: "Bearer" },
+        user: {
+          id: "host-1",
+          email: "host@example.com",
+          role: "HOST",
+          status: "ACTIVE",
+          fullName: "Host",
+          avatarUrl: null,
+          defaultSourceLang: "vi-VN",
+          defaultTargetLangs: ["en-US"],
+          timezone: "Asia/Ho_Chi_Minh",
+        },
+      },
+      true
+    );
+
+    const onGracefulDegradation = vi.fn();
+    const onQuotaExhausted = vi.fn();
+    render(
+      <HostMicPanel
+        roomId="rm_cb"
+        roomStatus="ACTIVE"
+        variant="toolbar"
+        onGracefulDegradation={onGracefulDegradation}
+        onQuotaExhausted={onQuotaExhausted}
+      />
+    );
+
+    await waitFor(() => {
+      expect(onMessageHolder.fn).not.toBeNull();
+    });
+
+    onMessageHolder.fn?.({
+      data: JSON.stringify({ event: "GRACEFUL_DEGRADATION", message: "TTS paused" }),
+    } as MessageEvent);
+    expect(onGracefulDegradation).toHaveBeenCalledWith("TTS paused");
+
+    onMessageHolder.fn?.({
+      data: JSON.stringify({
+        event: "QUOTA_EXHAUSTED",
+        reason: "ZERO_CREDITS",
+        message: "Out of credits",
+      }),
+    } as MessageEvent);
+    expect(onQuotaExhausted).toHaveBeenCalledWith({
+      reason: "ZERO_CREDITS",
+      message: "Out of credits",
+    });
+
+    clearAuthSession();
+    globalThis.WebSocket = originalWebSocket;
+  });
 });

@@ -32,6 +32,10 @@ class RealtimeTtsPipeline:
     def _tts_count_key(room_id: str) -> str:
         return f"room:{room_id}:tts_count"
 
+    @staticmethod
+    def _room_state_key(room_id: str) -> str:
+        return f"room:{room_id}:state"
+
     async def synthesize_segment(
         self,
         *,
@@ -45,6 +49,9 @@ class RealtimeTtsPipeline:
             return {}
 
         try:
+            degraded = await self._redis.hget(self._room_state_key(room_id), "ttsDegraded")
+            if degraded in ("1", b"1"):
+                return {}
             counts = await self._redis.hgetall(self._tts_count_key(room_id))
         except Exception:
             logger.warning(

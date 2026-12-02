@@ -71,12 +71,19 @@ export interface BillingTickPayload {
   warningLevel: BillingWarningLevel;
 }
 
+export interface QuotaExhaustedPayload {
+  reason: string;
+  message: string;
+}
+
 export interface AudioIngestClientCallbacks {
   onStateChange?: (state: IngestConnectionState) => void;
   onAck?: (ack: StreamAckPayload, bufferedFrames: number) => void;
   onSourceTranscript?: (payload: SourceTranscriptPayload) => void;
   onSubtitleSegment?: (payload: SubtitleSegmentPayload) => void;
   onBillingTick?: (payload: BillingTickPayload) => void;
+  onGracefulDegradation?: (message: string) => void;
+  onQuotaExhausted?: (payload: QuotaExhaustedPayload) => void;
   onAutoPaused?: (message: string) => void;
   onError?: (message: string) => void;
 }
@@ -93,7 +100,7 @@ export interface AudioIngestClientOptions {
   callbacks?: AudioIngestClientCallbacks;
 }
 
-const NON_RETRYABLE_CLOSE_CODES = new Set([4400, 4401, 4403, 4404, 4408, 4409]);
+const NON_RETRYABLE_CLOSE_CODES = new Set([4400, 4401, 4402, 4403, 4404, 4408, 4409]);
 const WS_READY_STATE_CONNECTING = 0;
 const WS_READY_STATE_OPEN = 1;
 
@@ -428,6 +435,27 @@ export class AudioIngestClient {
         estimatedRemainingMinutes: toNum(parsed.estimatedRemainingMinutes),
         warningLevel,
       });
+      return;
+    }
+
+    if (eventType === "GRACEFUL_DEGRADATION") {
+      const message = String(
+        parsed.message ??
+          "Số dư Credit dưới 1 phút. Hệ thống tự động tạm tắt giọng nói TTS và giữ phụ đề văn bản."
+      );
+      this.callbacks.onGracefulDegradation?.(message);
+      return;
+    }
+
+    if (eventType === "QUOTA_EXHAUSTED") {
+      const reason = String(parsed.reason ?? "ZERO_CREDITS");
+      const message = String(
+        parsed.message ?? "Số dư Credit đã hết. Phòng họp đã được đóng an toàn."
+      );
+      this.manualDisconnect = true;
+      this.clearReconnectTimer();
+      this.setState("DISCONNECTED");
+      this.callbacks.onQuotaExhausted?.({ reason, message });
       return;
     }
 

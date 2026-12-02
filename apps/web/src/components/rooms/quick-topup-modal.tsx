@@ -1,0 +1,184 @@
+"use client";
+
+import React, { useEffect, useState } from "react";
+import { Coins, ExternalLink, Loader2, X } from "lucide-react";
+import { ApiError } from "@/lib/api-client";
+import { type CreditPackCode, type CreditPackItem, listCreditPacks } from "@/lib/plan-api";
+import { formatCredits, parseDecimalNumber } from "@/lib/utils";
+import { createWalletTopupCheckout } from "@/lib/wallet-api";
+
+interface QuickTopupModalProps {
+  isOpen: boolean;
+  onClose: () => void;
+}
+
+export function QuickTopupModal({ isOpen, onClose }: QuickTopupModalProps) {
+  const [packs, setPacks] = useState<CreditPackItem[]>([]);
+  const [isLoading, setIsLoading] = useState(false);
+  const [busyPack, setBusyPack] = useState<string | null>(null);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!isOpen) {
+      return;
+    }
+    let cancelled = false;
+    setIsLoading(true);
+    setErrorMessage(null);
+    void listCreditPacks()
+      .then((res) => {
+        if (!cancelled) {
+          setPacks(Array.isArray(res?.packs) ? res.packs : []);
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setErrorMessage(
+            err instanceof ApiError ? err.message : "Không thể tải danh sách gói Credit."
+          );
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setIsLoading(false);
+        }
+      });
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      cancelled = true;
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [isOpen, onClose]);
+
+  if (!isOpen) {
+    return null;
+  }
+
+  const handleCheckout = async (packCode: string) => {
+    if (busyPack) {
+      return;
+    }
+    setBusyPack(packCode);
+    setErrorMessage(null);
+    try {
+      const origin = typeof window !== "undefined" ? window.location.origin : "http://localhost:3000";
+      const res = await createWalletTopupCheckout(packCode as CreditPackCode, {
+        successUrl: `${origin}/dashboard/billing?topup=success`,
+        cancelUrl: `${origin}/dashboard/billing?topup=cancel`,
+      });
+      // Open Stripe Checkout in a new tab so the live Host Studio WebSocket & mic are never dropped.
+      if (typeof window !== "undefined") {
+        window.open(res.checkoutUrl, "_blank", "noopener,noreferrer");
+      }
+      onClose();
+    } catch (err) {
+      setErrorMessage(
+        err instanceof ApiError ? err.message : "Không thể khởi tạo thanh toán nạp nhanh."
+      );
+    } finally {
+      setBusyPack(null);
+    }
+  };
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="quick-topup-title"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-sm"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) {
+          onClose();
+        }
+      }}
+    >
+      <div className="w-full max-w-lg rounded-2xl border border-border bg-card p-6 shadow-xl">
+        <div className="flex items-start justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-amber-100 text-amber-700">
+              <Coins className="h-5 w-5" />
+            </div>
+            <div>
+              <h2 id="quick-topup-title" className="text-base font-bold text-foreground">
+                Nạp nhanh Credit ngay trong phiên
+              </h2>
+              <p className="text-xs text-muted-foreground">
+                Thanh toán mở ở tab mới, phiên dịch trực tiếp và Micro vẫn giữ nguyên.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            aria-label="Đóng hộp thoại nạp nhanh"
+            onClick={onClose}
+            className="rounded-lg p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        {errorMessage && (
+          <div
+            role="alert"
+            className="mt-4 rounded-xl border border-destructive/30 bg-destructive/10 px-3.5 py-2.5 text-xs font-medium text-destructive"
+          >
+            {errorMessage}
+          </div>
+        )}
+
+        {isLoading ? (
+          <div className="flex items-center justify-center gap-2 py-10 text-xs text-muted-foreground">
+            <Loader2 className="h-4 w-4 animate-spin text-indigo-600" />
+            <span>Đang tải các gói nạp nhanh...</span>
+          </div>
+        ) : (
+          <div className="mt-4 grid gap-3">
+            {packs.map((pack) => (
+              <div
+                key={pack.code}
+                className="flex items-center justify-between gap-3 rounded-xl border border-border bg-muted/30 px-4 py-3"
+              >
+                <div>
+                  <div className="flex items-center gap-2">
+                    <span className="text-sm font-bold text-foreground">{pack.name}</span>
+                    {pack.bonusPct > 0 && (
+                      <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-700">
+                        +{pack.bonusPct}% Bonus
+                      </span>
+                    )}
+                  </div>
+                  <p className="mt-0.5 text-xs text-muted-foreground">
+                    Nhận{" "}
+                    <strong className="text-foreground">
+                      {formatCredits(parseDecimalNumber(pack.totalCredits))}
+                    </strong>{" "}
+                    (${pack.priceUsd})
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={busyPack !== null}
+                  onClick={() => void handleCheckout(pack.code)}
+                  className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg bg-indigo-600 px-3 text-xs font-semibold text-white transition-colors hover:bg-indigo-700 disabled:opacity-50"
+                >
+                  {busyPack === pack.code ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <ExternalLink className="h-3.5 w-3.5" />
+                  )}
+                  <span>Nạp ngay</span>
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

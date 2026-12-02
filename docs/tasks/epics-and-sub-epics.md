@@ -30,7 +30,7 @@ Quy ước trạng thái & mức độ ưu tiên:
 | **EPIC-04** | Từ điển Chuyên ngành, Vòng đời Phòng & Tính năng Theo Gói | 5 | `MOD-02` (`FR-201`..`FR-208`), `FR-106`, `SCR-02` | `IN_PROGRESS` (3/5 Done; `EP04-S2..S4` Done) |
 | **EPIC-05** | Thu âm Client & Tầng Ingest WebSocket Nhị phân | 3 | `MOD-03` (`FR-301`..`FR-302`), `SCR-03` | `DONE` (3/3 Done) |
 | **EPIC-06** | Pipeline AI Dịch thuật Realtime & Trải nghiệm Người nghe | 5 | `MOD-03` (`FR-303`..`FR-306`), `MOD-04` (`FR-401`..`FR-405`), `SCR-03`, `SCR-04` | `DONE` (5/5 Done) |
-| **EPIC-07** | Động cơ Tính cước Theo Từng Giây & Kiểm soát Cạn Credit | 3 | `MOD-05` (`FR-504`..`FR-507`) | `IN_PROGRESS` (`EP07-S1`..`S2` Done; còn `EP07-S3`) |
+| **EPIC-07** | Động cơ Tính cước Theo Từng Giây & Kiểm soát Cạn Credit | 3 | `MOD-05` (`FR-504`..`FR-507`) | `DONE` (3/3 Done) |
 | **EPIC-08** | Biên bản Dịch thuật, AI Tóm tắt, Chia sẻ & Session Analytics | 5 | `MOD-04` (`FR-402`, `FR-406`..`FR-409`), `SCR-05`, `SCR-07` | `TODO` |
 | **EPIC-09** | Độ sẵn sàng cao, Failover 0ms, Giám sát & Cổng Quản trị Admin (`ADM-01..06`) | 7 | `MOD-06` (`FR-601`..`FR-609`), `SCR-ADM-01..06` | `TODO` |
 
@@ -167,7 +167,7 @@ flowchart TD
 | :--- | :--- | :---: | :--- | :--- | :---: |
 | **EP07-S1** | Bộ đo đếm Lưu lượng Từng Giây (`1s Redis`) & Công thức Credit | `P0` | Vòng lặp 1 giây đo chính xác `audio_seconds` (bước `0.1s`, tính cả 2 luồng ở `1-on-1`), `listener_seconds` (tổng người-giây), `mt_chars`, `tts_chars`; loại trừ 100% lỗi AI `5xx`; quy đổi ra Credits (`5.5 / 3.5 / 4.0 / 0.5 Cr`) kèm sub-cent carry-over và rolling burn rate. | `TASK-MET-01..02` | `DONE` |
 | **EP07-S2** | Khấu trừ 3 Ngăn Nguyên tử (`15s` / Event ACID Flush) & `BILLING_TICK` | `P0` | Trừ realtime mỗi 1s trên Redis `wallet:{hostId}:credits` (Lua script + `WATCH/MULTI/EXEC` fallback, an toàn khi nhiều phòng chạy song song qua `wallet:{hostId}:active_rooms`) + phát `BILLING_TICK`; flush ACID xuống PostgreSQL (`wallets` theo thứ tự `Promo -> Plan -> Top-up` + `usage_ledger`) mỗi 15s và ngay khi `PAUSE`/`END_ROOM`/`QUOTA_EXHAUSTED`; tổng hợp 1 dòng `ROOM_USAGE` vào `credit_ledger` khi kết thúc phòng; delta Redis sync & pre-flush trước `AutoTopupWorker`. | `TASK-MET-03..04` | `DONE` |
-| **EP07-S3** | Cảnh báo Cạn Credit, Hạ cấp mềm TTS & Đóng phòng An toàn | `P0` | Xử lý 3 ngưỡng chính xác tới từng giây: `< 5 phút` (`LOW_BALANCE_WARNING` + Popup mua nhanh `PACK_S/M/L`), `< 1 phút` (`GRACEFUL_DEGRADATION` tắt TTS nếu gói cho phép), `= 0 Cr` (`QUOTA_EXHAUSTED` chốt câu cuối, flush giây lẻ và đóng phòng). | `TASK-MET-05..07` | `TODO` |
+| **EP07-S3** | Cảnh báo Cạn Credit, Hạ cấp mềm TTS & Đóng phòng An toàn | `P0` | Xử lý 3 ngưỡng chính xác tới từng giây: `< 5 phút` (`LOW_BALANCE_WARNING` + Popup mua nhanh `PACK_S/M/L` mở Stripe tab mới không ngắt WS), `< 1 phút` (`GRACEFUL_DEGRADATION` set `ttsDegraded=1` trên `room:{id}:state`, xóa `tts_count`, broadcast Listener tắt TTS giữ phụ đề), `= 0 Cr` hoặc trần `15p` gói `FREE` (`QUOTA_EXHAUSTED` dừng nhận audio, chờ `Final` tối đa 4s, flush giây lẻ cuối, đóng phòng `ENDED` + `credit_ledger`, đóng WS `4402`). | `TASK-MET-05..07` | `DONE` |
 
 ---
 

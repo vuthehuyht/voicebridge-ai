@@ -6,6 +6,7 @@ import json
 import logging
 import time
 import uuid
+from datetime import UTC
 from decimal import Decimal
 from typing import Annotated
 
@@ -19,6 +20,7 @@ from app.core.config import get_settings
 from app.core.db import get_session_factory
 from app.core.exceptions import (
     ForbiddenException,
+    InvalidRoomStateTransitionException,
     ServiceUnavailableException,
     UnauthorizedException,
 )
@@ -133,6 +135,28 @@ async def websocket_audio_ingest(
         allow_tts = resolved.entitlements.allow_tts
         allow_auto_degrade_tts = resolved.entitlements.allow_auto_degrade_tts
         allow_auto_topup = resolved.entitlements.allow_auto_topup
+        max_duration_minutes = resolved.entitlements.max_room_duration_minutes
+        max_duration_seconds = (
+            max_duration_minutes * 60 if max_duration_minutes is not None else None
+        )
+        prior_duration_seconds = int(room.total_duration_sec or 0)
+        if room.status == "ACTIVE":
+            seg_started_ts: float | None = None
+            try:
+                raw_seg = await redis_client.hget(f"room:{room_id}:state", "segmentStartedAt")
+                if raw_seg is not None:
+                    seg_started_ts = float(raw_seg)
+            except (RedisError, ValueError, TypeError):
+                seg_started_ts = None
+            if seg_started_ts is None and room.started_at is not None:
+                started_at = (
+                    room.started_at.replace(tzinfo=UTC)
+                    if room.started_at.tzinfo is None
+                    else room.started_at
+                )
+                seg_started_ts = started_at.timestamp()
+            if seg_started_ts is not None:
+                prior_duration_seconds += max(0, int(time.time() - seg_started_ts))
         wallet = await WalletRepository(session=db).get_by_host_id(host_user.id)
         promo_credits = wallet.promo_credits if wallet is not None else Decimal("0.00")
         plan_credits = wallet.plan_credits if wallet is not None else Decimal("0.00")
@@ -200,6 +224,31 @@ async def websocket_audio_ingest(
             )
             await pause_db.commit()
 
+    async def end_room_on_quota_exhausted(_reason: str) -> None:
+        async with session_factory() as end_db:
+            room_repo = RoomRepository(session=end_db)
+            wallet_repo = WalletRepository(session=end_db)
+            plan_repo = PlanRepository(session=end_db)
+            entitlement_guard = EntitlementGuard(
+                plan_repo=plan_repo,
+                redis_client=redis_client,
+            )
+            room_service = RoomService(
+                room_repo=room_repo,
+                wallet_repo=wallet_repo,
+                entitlement_guard=entitlement_guard,
+                redis_client=redis_client,
+            )
+            try:
+                await room_service.transition_state(
+                    host=host_user,
+                    room_id=room_id,
+                    payload=RoomStateActionRequest(action="END_ROOM"),
+                )
+                await end_db.commit()
+            except InvalidRoomStateTransitionException:
+                await end_db.rollback()
+
     billing_settings = get_settings().billing
     billing_session = RoomBillingSession(
         room_id=room_id,
@@ -212,6 +261,8 @@ async def websocket_audio_ingest(
         auto_topup_threshold_credits=auto_topup_threshold,
         allow_auto_degrade_tts=allow_auto_degrade_tts,
         auto_degrade_tts=auto_degrade_tts,
+        max_duration_seconds=max_duration_seconds,
+        prior_duration_seconds=prior_duration_seconds,
         pricing=billing_settings,
     )
     await billing_session.initialize(
@@ -254,6 +305,7 @@ async def websocket_audio_ingest(
         billing_session=billing_session,
         billing_tick_interval_seconds=billing_settings.tick_interval_seconds,
         billing_flush_interval_seconds=billing_settings.flush_interval_seconds,
+        on_quota_exhausted=end_room_on_quota_exhausted,
     )
     logger.info("Audio ingest WS connected for room %s by host %s", room_id, host_user.id)
     try:

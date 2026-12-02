@@ -922,3 +922,93 @@ async def test_session_skips_duplicate_frames_for_billing_and_stops_billing_when
 
     await text_redis.aclose()
     await bin_redis.aclose()
+
+
+async def test_session_handles_graceful_degradation_and_quota_exhausted_safely() -> None:
+    from decimal import Decimal
+
+    from tests.conftest import TestSessionFactory
+
+    from app.integrations.appsync import MockAppSyncClient
+    from app.integrations.transcribe import MockTranscribeClient
+    from app.models.room import Room
+    from app.models.user import User
+    from app.models.wallet import Wallet
+    from app.services.billing_engine import RoomBillingSession
+    from app.ws.subtitle_hub import RoomSubtitleHub
+
+    async with TestSessionFactory() as db:
+        db.add(User(id="host-qex", email="qex@example.com", role="HOST", status="ACTIVE"))
+        db.add(Wallet(host_id="host-qex", plan_credits=Decimal("0.00")))
+        db.add(
+            Room(
+                id="rm_qex",
+                host_id="host-qex",
+                room_code="999-111",
+                title="Quota Exhausted Room",
+                mode="BROADCAST",
+                source_language="vi-VN",
+                target_languages=["en-US"],
+                host_token_hash="test_hash",
+                status="ACTIVE",
+            )
+        )
+        await db.commit()
+
+    text_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    bin_redis = fakeredis.aioredis.FakeRedis(decode_responses=False)
+    service = AudioIngestService(redis_client=text_redis, binary_redis_client=bin_redis)
+    hub = RoomSubtitleHub()
+    listener_sub = hub.subscribe("rm_qex", "en-US")
+    appsync = MockAppSyncClient()
+    exhausted_reasons: list[str] = []
+
+    async def on_exhausted(reason: str) -> None:
+        exhausted_reasons.append(reason)
+
+    billing_session = RoomBillingSession(
+        room_id="rm_qex",
+        host_id="host-qex",
+        redis_client=text_redis,
+        session_factory=TestSessionFactory,
+        baseline_burn_rate_per_min=Decimal("6.90"),
+        allow_auto_degrade_tts=True,
+        auto_degrade_tts=True,
+    )
+    await billing_session.initialize(
+        promo_credits=Decimal("0.00"),
+        plan_credits=Decimal("0.00"),
+        topup_credits=Decimal("0.00"),
+    )
+
+    class _KeepOpenUntilCloseWS(_StubWebSocket):
+        async def receive(self) -> dict[str, object]:
+            if not self._incoming.empty():
+                return await self._incoming.get()
+            await asyncio.sleep(0.3)
+            return {"type": "websocket.disconnect"}
+
+    ws = _KeepOpenUntilCloseWS([])
+    session = AudioIngestSession(
+        room_id="rm_qex",
+        ingest_service=service,
+        ack_interval_seconds=5.0,
+        silence_timeout_seconds=60.0,
+        transcribe_client=MockTranscribeClient(auto_emit_on_audio=False),
+        subtitle_hub=hub,
+        appsync_client=appsync,
+        billing_session=billing_session,
+        billing_tick_interval_seconds=0.05,
+        on_quota_exhausted=on_exhausted,
+        quota_grace_timeout_seconds=0.05,
+    )
+    await session.run(ws)  # type: ignore[arg-type]
+
+    assert exhausted_reasons == ["ZERO_CREDITS"]
+    assert ws.closed_code == 4402
+    assert any(m.get("event") == "QUOTA_EXHAUSTED" for m in ws.sent)
+    assert listener_sub.queue.get_nowait()["event"] == "QUOTA_EXHAUSTED"
+    assert any(ev["eventType"] == "QUOTA_EXHAUSTED" for ev in appsync.published_events)
+
+    await text_redis.aclose()
+    await bin_redis.aclose()

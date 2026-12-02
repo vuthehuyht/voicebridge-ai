@@ -45,6 +45,7 @@ MAX_CONSECUTIVE_INVALID_FRAMES = 20
 OWNER_LOCK_TTL_SECONDS = 15
 
 WS_CLOSE_INVALID_PROTOCOL = 4400
+WS_CLOSE_QUOTA_EXHAUSTED = 4402
 WS_CLOSE_SILENCE_TIMEOUT = 4408
 WS_CLOSE_ROOM_NOT_ACTIVE = 4409
 WS_CLOSE_SERVICE_UNAVAILABLE = 4503
@@ -279,6 +280,8 @@ class AudioIngestSession:
         billing_session: RoomBillingSession | None = None,
         billing_tick_interval_seconds: float = 1.0,
         billing_flush_interval_seconds: float = 15.0,
+        on_quota_exhausted: Callable[[str], Awaitable[None]] | None = None,
+        quota_grace_timeout_seconds: float = 4.0,
     ) -> None:
         self._room_id = room_id
         self._ingest_service = ingest_service
@@ -297,6 +300,11 @@ class AudioIngestSession:
         self._billing_session = billing_session
         self._billing_tick_interval_seconds = max(0.05, billing_tick_interval_seconds)
         self._billing_flush_interval_seconds = max(0.1, billing_flush_interval_seconds)
+        self._on_quota_exhausted = on_quota_exhausted
+        self._quota_grace_timeout_seconds = max(0.05, quota_grace_timeout_seconds)
+        self._accepting_audio = True
+        self._has_pending_speech = False
+        self._final_utterance_event = asyncio.Event()
         self._tts_tasks: set[asyncio.Task[None]] = set()
         self._translation_pipeline = (
             RealtimeTranslationPipeline(
@@ -347,6 +355,8 @@ class AudioIngestSession:
 
             raw_bytes: bytes | None = message.get("bytes")
             if raw_bytes is not None:
+                if not self._accepting_audio:
+                    continue
                 if len(raw_bytes) > self._max_frame_bytes:
                     invalid_frames += 1
                     await self._send_json(
@@ -432,6 +442,8 @@ class AudioIngestSession:
                                     self._billing_session.record_audio_seconds(
                                         len(frame.audio_payload) / 32000.0
                                     )
+                                self._has_pending_speech = True
+                                self._final_utterance_event.clear()
                             except Exception as exc:
                                 logger.warning(
                                     "STT send_audio failed for room %s: %s",
@@ -772,6 +784,9 @@ class AudioIngestSession:
                             end_time_ms=end_time_ms,
                         ),
                     )
+                if seg.is_final:
+                    self._has_pending_speech = False
+                    self._final_utterance_event.set()
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -886,10 +901,31 @@ class AudioIngestSession:
                         self._room_id,
                     )
 
+    async def _broadcast_room_control(
+        self,
+        websocket: WebSocket,
+        *,
+        event_type: str,
+        payload: dict[str, object],
+    ) -> None:
+        with contextlib.suppress(Exception):
+            await self._send_json(websocket, payload)
+        if self._subtitle_hub is not None:
+            await self._subtitle_hub.broadcast_room(self._room_id, payload)
+        if self._appsync_client is not None:
+            with contextlib.suppress(Exception):
+                await self._appsync_client.publish_subtitle_event(
+                    room_id=self._room_id,
+                    target_lang="*",
+                    event_type=event_type,
+                    payload=payload,
+                )
+
     async def _billing_loop(self, websocket: WebSocket) -> None:
         if self._billing_session is None:
             return
         last_flush = time.monotonic()
+        prev_degraded = False
         while True:
             await asyncio.sleep(self._billing_tick_interval_seconds)
             cached_status = await self._ingest_service.read_cached_room_status(self._room_id)
@@ -897,7 +933,67 @@ class AudioIngestSession:
                 return
             tick_payload = await self._billing_session.tick_once()
             await self._send_json(websocket, tick_payload)
+
+            if self._billing_session.is_tts_degraded and not prev_degraded:
+                prev_degraded = True
+                await self._broadcast_room_control(
+                    websocket,
+                    event_type="GRACEFUL_DEGRADATION",
+                    payload={
+                        "event": "GRACEFUL_DEGRADATION",
+                        "roomId": self._room_id,
+                        "reason": "LOW_BALANCE",
+                        "message": (
+                            "Số dư Credit dưới 1 phút. Hệ thống tự động tạm tắt giọng nói TTS "
+                            "và giữ phụ đề văn bản."
+                        ),
+                    },
+                )
+            elif not self._billing_session.is_tts_degraded and prev_degraded:
+                prev_degraded = False
+
+            if tick_payload.get("warningLevel") == "QUOTA_EXHAUSTED":
+                await self._handle_quota_exhausted(websocket)
+                return
+
             now_mono = time.monotonic()
             if now_mono - last_flush >= self._billing_flush_interval_seconds:
                 await self._billing_session.flush_to_db(cap_to_balance=True)
                 last_flush = now_mono
+
+    async def _handle_quota_exhausted(self, websocket: WebSocket) -> None:
+        if self._billing_session is None:
+            return
+        self._accepting_audio = False
+        if self._stt_session is not None and self._has_pending_speech:
+            with contextlib.suppress(Exception):
+                await self._stt_session.flush_utterance()
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(
+                    self._final_utterance_event.wait(),
+                    timeout=self._quota_grace_timeout_seconds,
+                )
+        await self._billing_session.flush_to_db(cap_to_balance=True, final=True)
+        reason = self._billing_session.exhausted_reason or "ZERO_CREDITS"
+        if self._on_quota_exhausted is not None:
+            try:
+                await self._on_quota_exhausted(reason)
+            except Exception:
+                logger.exception("on_quota_exhausted callback failed for room %s", self._room_id)
+        message = (
+            "Phiên dịch gói FREE đã đạt giới hạn 15 phút và được đóng an toàn."
+            if reason == "DURATION_LIMIT"
+            else "Số dư Credit đã hết (0.00 Cr). Phòng họp đã được đóng an toàn."
+        )
+        await self._broadcast_room_control(
+            websocket,
+            event_type="QUOTA_EXHAUSTED",
+            payload={
+                "event": "QUOTA_EXHAUSTED",
+                "roomId": self._room_id,
+                "reason": reason,
+                "message": message,
+            },
+        )
+        with contextlib.suppress(Exception):
+            await websocket.close(code=WS_CLOSE_QUOTA_EXHAUSTED, reason=message[:120])

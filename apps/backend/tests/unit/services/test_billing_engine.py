@@ -374,3 +374,58 @@ def test_compute_warning_level_with_zero_burn_rate_never_warns_when_positive() -
         )
         == "QUOTA_EXHAUSTED"
     )
+
+
+@pytest.mark.asyncio
+async def test_billing_session_sets_and_clears_tts_degraded_and_enforces_duration_cap() -> None:
+    await _seed_host_and_room(
+        host_id="host-deg",
+        room_id="rm-deg",
+        promo=Decimal("0.00"),
+        plan=Decimal("4.00"),
+        topup=Decimal("0.00"),
+    )
+    redis_client = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    await redis_client.hset("room:rm-deg:tts_count", mapping={"en-US": 1})
+
+    session = RoomBillingSession(
+        room_id="rm-deg",
+        host_id="host-deg",
+        redis_client=redis_client,
+        session_factory=TestSessionFactory,
+        baseline_burn_rate_per_min=Decimal("6.90"),
+        allow_auto_degrade_tts=True,
+        auto_degrade_tts=True,
+        max_duration_seconds=900,
+        prior_duration_seconds=899,
+    )
+    await session.initialize(
+        promo_credits=Decimal("0.00"),
+        plan_credits=Decimal("4.00"),
+        topup_credits=Decimal("0.00"),
+    )
+
+    # 4.00 / 6.90 = 0.6 min (< 1.0 min) -> GRACEFUL_DEGRADATION sets ttsDegraded=1 and clears count
+    tick1 = await session.tick_once()
+    assert tick1["warningLevel"] == "GRACEFUL_DEGRADATION"
+    assert session.is_tts_degraded is True
+    assert await redis_client.hget("room:rm-deg:state", "ttsDegraded") == "1"
+    assert await redis_client.exists("room:rm-deg:tts_count") == 0
+
+    # Simulating Host top-up clears ttsDegraded=0
+    await redis_client.hset(
+        wallet_redis_key("host-deg"), mapping={"topup": "50.00", "total": "54.00"}
+    )
+    session._prior_duration_seconds = 0  # keep duration below cap for recovery check
+    tick2 = await session.tick_once()
+    assert tick2["warningLevel"] == "NONE"
+    assert session.is_tts_degraded is False
+    assert await redis_client.hget("room:rm-deg:state", "ttsDegraded") == "0"
+
+    # Duration cap reached -> QUOTA_EXHAUSTED with DURATION_LIMIT
+    session._prior_duration_seconds = 900
+    tick3 = await session.tick_once()
+    assert tick3["warningLevel"] == "QUOTA_EXHAUSTED"
+    assert session.exhausted_reason == "DURATION_LIMIT"
+
+    await redis_client.aclose()

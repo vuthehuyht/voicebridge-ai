@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import {
@@ -19,6 +19,7 @@ import {
   Users,
 } from "lucide-react";
 import { HostMicPanel } from "@/components/rooms/host-mic-panel";
+import { QuickTopupModal } from "@/components/rooms/quick-topup-modal";
 import {
   LiveTranscriptFeed,
   type LiveTranscriptSegment,
@@ -91,6 +92,21 @@ export default function HostRoomControlPage() {
   const [liveSegments, setLiveSegments] = useState<LiveTranscriptSegment[]>([]);
   const [wallet, setWallet] = useState<WalletDetail | null>(null);
   const [billingTick, setBillingTick] = useState<BillingTickPayload | null>(null);
+  const [isQuickTopupOpen, setIsQuickTopupOpen] = useState(false);
+  const [degradationNotice, setDegradationNotice] = useState<string | null>(null);
+  const [quotaExhaustedNotice, setQuotaExhaustedNotice] = useState<string | null>(null);
+  const hasAutoOpenedTopupRef = useRef(false);
+
+  const handleBillingTick = useCallback((tick: BillingTickPayload) => {
+    setBillingTick(tick);
+    if (tick.warningLevel === "LOW_BALANCE_WARNING" && !hasAutoOpenedTopupRef.current) {
+      hasAutoOpenedTopupRef.current = true;
+      setIsQuickTopupOpen(true);
+    }
+    if (tick.warningLevel === "NONE" || tick.warningLevel === "LOW_BALANCE_WARNING") {
+      setDegradationNotice(null);
+    }
+  }, []);
 
   const handleSourceTranscript = useCallback((payload: SourceTranscriptPayload) => {
     const timestampLabel = formatSessionElapsed(payload.startTimeMs);
@@ -159,6 +175,9 @@ export default function HostRoomControlPage() {
     }
     let cancelled = false;
     setBillingTick(null);
+    setDegradationNotice(null);
+    setQuotaExhaustedNotice(null);
+    hasAutoOpenedTopupRef.current = false;
     const fetchInitial = async () => {
       setIsLoading(true);
       setErrorMessage(null);
@@ -480,7 +499,17 @@ export default function HostRoomControlPage() {
               variant="toolbar"
               onSourceTranscript={handleSourceTranscript}
               onSubtitleSegment={handleSubtitleSegment}
-              onBillingTick={setBillingTick}
+              onBillingTick={handleBillingTick}
+              onGracefulDegradation={(message) => {
+                setDegradationNotice(message);
+              }}
+              onQuotaExhausted={(payload) => {
+                setRoom((prev) => (prev ? { ...prev, status: "ENDED" } : prev));
+                setQuotaExhaustedNotice(payload.message);
+                void getMyWallet()
+                  .then((w) => setWallet(w))
+                  .catch(() => undefined);
+              }}
               onAutoPaused={(message) => {
                 setRoom((prev) => (prev ? { ...prev, status: "PAUSED" } : prev));
                 setStatusMessage(message);
@@ -644,6 +673,66 @@ export default function HostRoomControlPage() {
         </div>
       )}
 
+      {room.status === "ACTIVE" &&
+        billingTick?.warningLevel === "LOW_BALANCE_WARNING" &&
+        !quotaExhaustedNotice && (
+          <div
+            role="status"
+            data-testid="low-balance-banner"
+            className="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-300 bg-amber-50 px-4 py-2 text-xs font-medium text-amber-900"
+          >
+            <span>
+              Cảnh báo: Số dư Credit còn dưới 5 phút (~
+              {billingTick.estimatedRemainingMinutes.toFixed(1)} phút). Nạp thêm để tránh gián đoạn.
+            </span>
+            <button
+              type="button"
+              onClick={() => setIsQuickTopupOpen(true)}
+              className="rounded-lg bg-amber-600 px-3 py-1 text-[11px] font-bold text-white hover:bg-amber-700"
+            >
+              Nạp nhanh Credit
+            </button>
+          </div>
+        )}
+
+      {room.status === "ACTIVE" &&
+        (degradationNotice || billingTick?.warningLevel === "GRACEFUL_DEGRADATION") &&
+        !quotaExhaustedNotice && (
+          <div
+            role="status"
+            data-testid="graceful-degradation-banner"
+            className="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-xl border border-orange-300 bg-orange-50 px-4 py-2 text-xs font-medium text-orange-900"
+          >
+            <span>
+              {degradationNotice ??
+                "Số dư Credit dưới 1 phút. Hệ thống tự động tạm tắt giọng nói TTS và giữ phụ đề văn bản."}
+            </span>
+            <button
+              type="button"
+              onClick={() => setIsQuickTopupOpen(true)}
+              className="rounded-lg bg-orange-600 px-3 py-1 text-[11px] font-bold text-white hover:bg-orange-700"
+            >
+              Nạp nhanh Credit
+            </button>
+          </div>
+        )}
+
+      {quotaExhaustedNotice && (
+        <div
+          role="alert"
+          data-testid="quota-exhausted-banner"
+          className="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-xl border border-destructive/40 bg-destructive/10 px-4 py-2 text-xs font-medium text-destructive"
+        >
+          <span>{quotaExhaustedNotice}</span>
+          <Link
+            href="/dashboard/billing"
+            className="rounded-lg bg-destructive px-3 py-1 text-[11px] font-bold text-white hover:opacity-90"
+          >
+            Đi tới Ví & Thanh toán
+          </Link>
+        </div>
+      )}
+
       {/* Main 50/50 Split-Screen Transcript Workspace (~85% of viewport height) */}
       <LiveTranscriptFeed
         segments={liveSegments}
@@ -661,6 +750,11 @@ export default function HostRoomControlPage() {
         roomTitle={room.title}
         joinUrl={room.joinUrl}
         onClose={() => setIsQrOpen(false)}
+      />
+
+      <QuickTopupModal
+        isOpen={isQuickTopupOpen}
+        onClose={() => setIsQuickTopupOpen(false)}
       />
     </div>
   );

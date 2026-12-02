@@ -1,6 +1,6 @@
 import React from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import GuestRoomJoinPage from "./page";
 
 vi.mock("next/navigation", () => ({
@@ -156,5 +156,120 @@ describe("GuestRoomJoinPage (/r/[roomCode])", () => {
         body: JSON.stringify({ preferredLang: "th-TH", ttsEnabled: false }),
       })
     );
+  });
+
+  it("handles GRACEFUL_DEGRADATION and QUOTA_EXHAUSTED events on listener WebSocket", async () => {
+    const originalWebSocket = globalThis.WebSocket;
+    let latestOnMessage: ((e: MessageEvent) => void) | null = null;
+    class MockWS {
+      readyState = 1;
+      close = vi.fn();
+      send = vi.fn();
+      onopen: (() => void) | null = null;
+      private _onmessage: ((e: MessageEvent) => void) | null = null;
+      get onmessage() {
+        return this._onmessage;
+      }
+      set onmessage(fn: ((e: MessageEvent) => void) | null) {
+        this._onmessage = fn;
+        latestOnMessage = fn;
+      }
+      onerror: ((e: Event) => void) | null = null;
+      onclose: ((e: CloseEvent) => void) | null = null;
+    }
+    globalThis.WebSocket = MockWS as unknown as typeof WebSocket;
+
+    vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
+      const url = String(input);
+      if (url.includes("/api/v1/rooms/check/")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              roomId: "rm_guest_2",
+              roomCode: "849-201",
+              title: "Quota Listener Room",
+              mode: "BROADCAST",
+              status: "ACTIVE",
+              sourceLang: "vi-VN",
+              targetLangs: [{ code: "en-US", ttsSupported: true }],
+              requiresPasscode: false,
+              activeListeners: 1,
+              maxListeners: 100,
+              isFull: false,
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          )
+        );
+      }
+      if (url.endsWith("/api/v1/rooms/join")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              roomId: "rm_guest_2",
+              roomCode: "849-201",
+              listenerId: "lst_2",
+              displayName: "Lan",
+              preferredLang: "en-US",
+              ephemeralToken: "eph-jwt-2",
+              expiresIn: 14400,
+              appSyncEndpoint: "wss://mock/appsync",
+              channelPrefix: "rooms/rm_guest_2/lang/",
+              room: {
+                roomId: "rm_guest_2",
+                roomCode: "849-201",
+                title: "Quota Listener Room",
+                mode: "BROADCAST",
+                status: "ACTIVE",
+                sourceLang: "vi-VN",
+                targetLangs: [{ code: "en-US", ttsSupported: true }],
+                requiresPasscode: false,
+                activeListeners: 1,
+                maxListeners: 100,
+                isFull: false,
+              },
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          )
+        );
+      }
+      return Promise.resolve(
+        new Response(JSON.stringify({ roomId: "rm_guest_2", lang: "en-US", segments: [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        })
+      );
+    });
+
+    render(<GuestRoomJoinPage />);
+    expect(await screen.findByText("Quota Listener Room")).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Tên hiển thị của bạn"), {
+      target: { value: "Lan" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Tham gia phòng ngay" }));
+
+    expect(await screen.findByTestId("live-transcript-feed")).toBeInTheDocument();
+    expect(latestOnMessage).not.toBeNull();
+
+    act(() => {
+      latestOnMessage?.({
+        data: JSON.stringify({
+          event: "GRACEFUL_DEGRADATION",
+          message: "TTS tạm tắt để tiết kiệm Credit",
+        }),
+      } as MessageEvent);
+    });
+    expect(await screen.findByText("TTS tạm tắt để tiết kiệm Credit")).toBeInTheDocument();
+
+    act(() => {
+      latestOnMessage?.({
+        data: JSON.stringify({
+          event: "QUOTA_EXHAUSTED",
+          message: "Phòng đã đóng do hết Credit",
+        }),
+      } as MessageEvent);
+    });
+    expect(await screen.findByRole("alert")).toHaveTextContent("Phòng đã đóng do hết Credit");
+
+    globalThis.WebSocket = originalWebSocket;
   });
 });
