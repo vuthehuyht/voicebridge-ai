@@ -16,9 +16,10 @@ import contextlib
 import json
 import logging
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Coroutine, Iterable
 from dataclasses import dataclass
 from datetime import datetime
+from typing import Any
 
 import redis.asyncio as aioredis
 from fastapi import WebSocket, WebSocketDisconnect
@@ -265,6 +266,43 @@ class AudioIngestService:
         return str(status) if status else None
 
 
+def _subtitle_payload(
+    *,
+    room_id: str,
+    source_lang: str,
+    seg: TranscriptSegmentEvent,
+    target_lang: str,
+    translated_text: str,
+    tts_audio_url: str | None,
+    timing: dict[str, int | None],
+) -> dict[str, object]:
+    """Build the SUBTITLE_SEGMENT event shared by the text pass and the TTS follow-up."""
+    return {
+        "event": "SUBTITLE_SEGMENT",
+        "roomId": room_id,
+        "segmentId": seg.segment_id,
+        "seqStart": seg.seq_start,
+        "seqEnd": seg.seq_end,
+        "isFinal": seg.is_final,
+        "sourceLang": source_lang,
+        "sourceText": seg.text,
+        "targetLang": target_lang,
+        "translatedText": translated_text,
+        "ttsAudioUrl": tts_audio_url,
+        **timing,
+        "ts": seg.timestamp_ms,
+    }
+
+
+async def _cancel_and_wait(tasks: Iterable[asyncio.Task[None]]) -> None:
+    """Cancel unfinished tasks and wait for each to unwind."""
+    for task in list(tasks):
+        if not task.done():
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+
+
 class AudioIngestSession:
     """Manages one active Speaker WebSocket connection with ACK loop and silence watchdog."""
 
@@ -319,6 +357,7 @@ class AudioIngestSession:
         self._on_quota_exhausted = on_quota_exhausted
         self._quota_grace_timeout_seconds = max(0.05, quota_grace_timeout_seconds)
         self._accepting_audio = True
+        self._invalid_frames = 0
         self._has_pending_speech = False
         self._final_utterance_event = asyncio.Event()
         self._tts_tasks: set[asyncio.Task[None]] = set()
@@ -354,6 +393,9 @@ class AudioIngestSession:
         async with self._send_lock:
             await websocket.send_json(payload)
 
+    async def _send_error(self, websocket: WebSocket, code: str, message: str) -> None:
+        await self._send_json(websocket, {"event": "ERROR", "code": code, "message": message})
+
     async def _send_ack(self, websocket: WebSocket) -> None:
         self.last_committed_seq = await self._ingest_service.read_last_committed_seq(
             self._room_id,
@@ -369,154 +411,120 @@ class AudioIngestSession:
         )
 
     async def _receive_loop(self, websocket: WebSocket) -> None:
-        invalid_frames = 0
         while True:
             message = await websocket.receive()
-            msg_type = message.get("type")
-            if msg_type == "websocket.disconnect":
+            if message.get("type") == "websocket.disconnect":
                 return
-
             raw_bytes: bytes | None = message.get("bytes")
             if raw_bytes is not None:
-                if not self._accepting_audio:
-                    continue
-                if len(raw_bytes) > self._max_frame_bytes:
-                    invalid_frames += 1
-                    await self._send_json(
-                        websocket,
-                        {
-                            "event": "ERROR",
-                            "code": "FRAME_TOO_LARGE",
-                            "message": f"Audio frame exceeds {self._max_frame_bytes} bytes limit",
-                        },
-                    )
-                    if invalid_frames >= MAX_CONSECUTIVE_INVALID_FRAMES:
-                        await websocket.close(
-                            code=WS_CLOSE_INVALID_PROTOCOL,
-                            reason="Too many invalid frames",
-                        )
-                        return
-                    continue
-
-                try:
-                    frame = BinaryAudioFrame.from_bytes(raw_bytes)
-                    new_seq, accepted = await self._ingest_service.ingest_frame(
-                        self._room_id,
-                        frame,
-                        last_received_seq=self.last_received_seq,
-                    )
-                except ValueError as exc:
-                    invalid_frames += 1
-                    await self._send_json(
-                        websocket,
-                        {
-                            "event": "ERROR",
-                            "code": "INVALID_AUDIO_FRAME",
-                            "message": str(exc),
-                        },
-                    )
-                    if invalid_frames >= MAX_CONSECUTIVE_INVALID_FRAMES:
-                        await websocket.close(
-                            code=WS_CLOSE_INVALID_PROTOCOL,
-                            reason="Too many invalid frames",
-                        )
-                        return
-                    continue
-                except RedisError as exc:
-                    logger.warning(
-                        "Redis error while buffering audio frame for room %s: %s",
-                        self._room_id,
-                        exc,
-                    )
-                    with contextlib.suppress(Exception):
-                        await self._send_json(
-                            websocket,
-                            {
-                                "event": "ERROR",
-                                "code": "AUDIO_BUFFER_UNAVAILABLE",
-                                "message": "Audio ring buffer temporarily unavailable",
-                            },
-                        )
-                        await websocket.close(
-                            code=WS_CLOSE_SERVICE_UNAVAILABLE,
-                            reason="Audio buffer unavailable",
-                        )
+                if self._accepting_audio and not await self._handle_audio_bytes(
+                    websocket, raw_bytes
+                ):
                     return
-
-                invalid_frames = 0
-                self.last_received_seq = new_seq
-                if accepted:
-                    self.frames_ingested += 1
-                    self._clock.observe_frame(
-                        seq_id=frame.seq_id,
-                        host_ts_ms=frame.timestamp_ms,
-                        server_received_ms=int(time.time() * 1000),
-                    )
-                    if frame.is_speech:
-                        self._last_speech_monotonic = time.monotonic()
-                        if self._stt_session is None:
-                            await self._maybe_reopen_stt_session(websocket)
-                        if self._stt_session is not None:
-                            try:
-                                await self._stt_session.send_audio(
-                                    frame.audio_payload,
-                                    seq_id=frame.seq_id,
-                                    timestamp_ms=frame.timestamp_ms,
-                                )
-                                if self._billing_session is not None:
-                                    self._billing_session.record_audio_seconds(
-                                        len(frame.audio_payload) / 32000.0
-                                    )
-                                self._has_pending_speech = True
-                                self._final_utterance_event.clear()
-                            except Exception as exc:
-                                logger.warning(
-                                    "STT send_audio failed for room %s: %s",
-                                    self._room_id,
-                                    exc,
-                                )
-                                failed_session = self._stt_session
-                                self._stt_session = None
-                                self._stt_last_failure_monotonic = time.monotonic()
-                                with contextlib.suppress(Exception):
-                                    await failed_session.close()
-                                with contextlib.suppress(Exception):
-                                    await self._send_json(
-                                        websocket,
-                                        {
-                                            "event": "ERROR",
-                                            "code": "STT_STREAM_ERROR",
-                                            "message": "Speech-to-text temporarily unavailable",
-                                        },
-                                    )
                 continue
-
             raw_text: str | None = message.get("text")
             if raw_text is not None:
                 await self._handle_text_control(websocket, raw_text)
+
+    async def _handle_audio_bytes(self, websocket: WebSocket, raw_bytes: bytes) -> bool:
+        """Buffer one binary frame; return False when the socket has been closed."""
+        if len(raw_bytes) > self._max_frame_bytes:
+            return await self._reject_invalid_frame(
+                websocket,
+                "FRAME_TOO_LARGE",
+                f"Audio frame exceeds {self._max_frame_bytes} bytes limit",
+            )
+        try:
+            frame = BinaryAudioFrame.from_bytes(raw_bytes)
+            new_seq, accepted = await self._ingest_service.ingest_frame(
+                self._room_id,
+                frame,
+                last_received_seq=self.last_received_seq,
+            )
+        except ValueError as exc:
+            return await self._reject_invalid_frame(websocket, "INVALID_AUDIO_FRAME", str(exc))
+        except RedisError as exc:
+            logger.warning(
+                "Redis error while buffering audio frame for room %s: %s",
+                self._room_id,
+                exc,
+            )
+            with contextlib.suppress(Exception):
+                await self._send_error(
+                    websocket,
+                    "AUDIO_BUFFER_UNAVAILABLE",
+                    "Audio ring buffer temporarily unavailable",
+                )
+                await websocket.close(
+                    code=WS_CLOSE_SERVICE_UNAVAILABLE,
+                    reason="Audio buffer unavailable",
+                )
+            return False
+
+        self._invalid_frames = 0
+        self.last_received_seq = new_seq
+        if not accepted:
+            return True
+        self.frames_ingested += 1
+        self._clock.observe_frame(
+            seq_id=frame.seq_id,
+            host_ts_ms=frame.timestamp_ms,
+            server_received_ms=int(time.time() * 1000),
+        )
+        if frame.is_speech:
+            await self._forward_speech(websocket, frame)
+        return True
+
+    async def _reject_invalid_frame(self, websocket: WebSocket, code: str, message: str) -> bool:
+        """Report a bad frame; close after too many in a row. Return False once closed."""
+        self._invalid_frames += 1
+        await self._send_error(websocket, code, message)
+        if self._invalid_frames < MAX_CONSECUTIVE_INVALID_FRAMES:
+            return True
+        await websocket.close(code=WS_CLOSE_INVALID_PROTOCOL, reason="Too many invalid frames")
+        return False
+
+    async def _forward_speech(self, websocket: WebSocket, frame: BinaryAudioFrame) -> None:
+        """Send a speech frame to STT (reopening the stream if needed) and meter it."""
+        self._last_speech_monotonic = time.monotonic()
+        if self._stt_session is None:
+            await self._maybe_reopen_stt_session(websocket)
+        if self._stt_session is None:
+            return
+        try:
+            await self._stt_session.send_audio(
+                frame.audio_payload,
+                seq_id=frame.seq_id,
+                timestamp_ms=frame.timestamp_ms,
+            )
+            if self._billing_session is not None:
+                self._billing_session.record_audio_seconds(len(frame.audio_payload) / 32000.0)
+            self._has_pending_speech = True
+            self._final_utterance_event.clear()
+        except Exception as exc:
+            logger.warning("STT send_audio failed for room %s: %s", self._room_id, exc)
+            failed_session = self._stt_session
+            self._stt_session = None
+            self._stt_last_failure_monotonic = time.monotonic()
+            with contextlib.suppress(Exception):
+                await failed_session.close()
+            with contextlib.suppress(Exception):
+                await self._send_error(
+                    websocket, "STT_STREAM_ERROR", "Speech-to-text temporarily unavailable"
+                )
 
     async def _handle_text_control(self, websocket: WebSocket, raw_text: str) -> None:
         try:
             payload = json.loads(raw_text)
         except json.JSONDecodeError:
-            await self._send_json(
-                websocket,
-                {
-                    "event": "ERROR",
-                    "code": "INVALID_CONTROL_FRAME",
-                    "message": "Control frame must be valid JSON",
-                },
+            await self._send_error(
+                websocket, "INVALID_CONTROL_FRAME", "Control frame must be valid JSON"
             )
             return
 
         if not isinstance(payload, dict):
-            await self._send_json(
-                websocket,
-                {
-                    "event": "ERROR",
-                    "code": "INVALID_CONTROL_FRAME",
-                    "message": "Control frame must be a JSON object",
-                },
+            await self._send_error(
+                websocket, "INVALID_CONTROL_FRAME", "Control frame must be a JSON object"
             )
             return
 
@@ -545,13 +553,10 @@ class AudioIngestSession:
             await self._send_ack(websocket)
             return
 
-        await self._send_json(
+        await self._send_error(
             websocket,
-            {
-                "event": "ERROR",
-                "code": "UNKNOWN_CONTROL_TYPE",
-                "message": f"Unsupported control frame type: {control_type or 'missing'}",
-            },
+            "UNKNOWN_CONTROL_TYPE",
+            f"Unsupported control frame type: {control_type or 'missing'}",
         )
 
     async def _open_stt_session(self, websocket: WebSocket) -> None:
@@ -567,13 +572,8 @@ class AudioIngestSession:
             self._stt_last_failure_monotonic = time.monotonic()
             logger.warning("Failed to start STT stream for room %s: %s", self._room_id, exc)
             with contextlib.suppress(Exception):
-                await self._send_json(
-                    websocket,
-                    {
-                        "event": "ERROR",
-                        "code": "STT_STREAM_ERROR",
-                        "message": "Streaming speech-to-text unavailable",
-                    },
+                await self._send_error(
+                    websocket, "STT_STREAM_ERROR", "Streaming speech-to-text unavailable"
                 )
             return
         self._stt_session = stt_session
@@ -719,30 +719,16 @@ class AudioIngestSession:
         if not tts_urls:
             return
 
-        appsync_tasks = []
+        appsync_publishes: list[Awaitable[bool]] = []
         for target_lang, audio_url in tts_urls.items():
             translated_text = translations.get(target_lang)
             if translated_text is None:
                 continue
             if self._billing_session is not None:
                 self._billing_session.record_tts_chars(len(translated_text))
-            subtitle_payload: dict[str, object] = {
-                "event": "SUBTITLE_SEGMENT",
-                "roomId": self._room_id,
-                "segmentId": seg.segment_id,
-                "seqStart": seg.seq_start,
-                "seqEnd": seg.seq_end,
-                "isFinal": seg.is_final,
-                "sourceLang": self._source_lang,
-                "sourceText": seg.text,
-                "targetLang": target_lang,
-                "translatedText": translated_text,
-                "ttsAudioUrl": audio_url,
-                **timing,
-                "ts": seg.timestamp_ms,
-            }
+            payload = self._build_subtitle(seg, target_lang, translated_text, audio_url, timing)
             try:
-                await self._send_json(websocket, subtitle_payload)
+                publish = await self._deliver_subtitle(websocket, target_lang, payload)
             except Exception as exc:
                 logger.warning(
                     "Failed to deliver TTS follow-up for room %s segment %s lang %s: %s",
@@ -752,140 +738,59 @@ class AudioIngestSession:
                     exc,
                 )
                 return
-            if self._subtitle_hub is not None:
-                await self._subtitle_hub.publish(self._room_id, target_lang, subtitle_payload)
-            if self._appsync_client is not None:
-                appsync_tasks.append(
-                    self._appsync_client.publish_subtitle_event(
-                        room_id=self._room_id,
-                        target_lang=target_lang,
-                        event_type="SUBTITLE_SEGMENT",
-                        payload=subtitle_payload,
-                    )
-                )
-        if appsync_tasks:
-            outcomes = await asyncio.gather(*appsync_tasks, return_exceptions=True)
-            for outcome in outcomes:
-                if isinstance(outcome, BaseException):
-                    logger.warning(
-                        "AppSync fan-out failed for room %s: %s",
-                        self._room_id,
-                        outcome,
-                    )
+            if publish is not None:
+                appsync_publishes.append(publish)
+        await self._await_appsync(appsync_publishes)
+
+    def _build_subtitle(
+        self,
+        seg: TranscriptSegmentEvent,
+        target_lang: str,
+        translated_text: str,
+        tts_audio_url: str | None,
+        timing: dict[str, int | None],
+    ) -> dict[str, object]:
+        return _subtitle_payload(
+            room_id=self._room_id,
+            source_lang=self._source_lang,
+            seg=seg,
+            target_lang=target_lang,
+            translated_text=translated_text,
+            tts_audio_url=tts_audio_url,
+            timing=timing,
+        )
+
+    async def _deliver_subtitle(
+        self, websocket: WebSocket, target_lang: str, payload: dict[str, object]
+    ) -> Awaitable[bool] | None:
+        """Send to the Host and in-process subscribers; return the pending AppSync publish."""
+        await self._send_json(websocket, payload)
+        if self._subtitle_hub is not None:
+            await self._subtitle_hub.publish(self._room_id, target_lang, payload)
+        if self._appsync_client is None:
+            return None
+        return self._appsync_client.publish_subtitle_event(
+            room_id=self._room_id,
+            target_lang=target_lang,
+            event_type="SUBTITLE_SEGMENT",
+            payload=payload,
+        )
+
+    async def _await_appsync(self, publishes: list[Awaitable[bool]]) -> None:
+        """Run AppSync publishes in parallel; a failed language never blocks the others."""
+        if not publishes:
+            return
+        outcomes = await asyncio.gather(*publishes, return_exceptions=True)
+        for outcome in outcomes:
+            if isinstance(outcome, BaseException):
+                logger.warning("AppSync fan-out failed for room %s: %s", self._room_id, outcome)
 
     async def _stt_consume_loop(
         self, websocket: WebSocket, stt_session: TranscribeStreamSession
     ) -> None:
         try:
             async for seg in stt_session.events():
-                start_time_ms, end_time_ms = self._clock.segment_timing(
-                    seq_start=seg.seq_start,
-                    seq_end=seg.seq_end,
-                    fallback_ts_ms=seg.timestamp_ms,
-                )
-                timing: dict[str, int | None] = {
-                    "startTimeMs": start_time_ms,
-                    "endTimeMs": end_time_ms,
-                }
-                if seg.is_final:
-                    self._clock.forget_through(seg.seq_end)
-                    self.last_committed_seq = await self._ingest_service.commit_segment(
-                        self._room_id,
-                        seg.seq_end,
-                    )
-                await self._send_json(
-                    websocket,
-                    {
-                        "event": "SOURCE_TRANSCRIPT",
-                        "segmentId": seg.segment_id,
-                        "seqStart": seg.seq_start,
-                        "seqEnd": seg.seq_end,
-                        "isFinal": seg.is_final,
-                        "sourceLang": self._source_lang,
-                        "text": seg.text,
-                        **timing,
-                        "ts": seg.timestamp_ms,
-                    },
-                )
-                translations: dict[str, str] = {}
-                if self._translation_pipeline is not None and self._target_langs:
-                    try:
-                        translations = await self._translation_pipeline.translate_segment(
-                            segment_id=seg.segment_id,
-                            text=seg.text,
-                            is_final=seg.is_final,
-                            source_lang=self._source_lang,
-                            target_langs=self._target_langs,
-                        )
-                    except Exception as exc:
-                        logger.warning(
-                            "MT pipeline failed for room %s segment %s: %s",
-                            self._room_id,
-                            seg.segment_id,
-                            exc,
-                        )
-                        translations = {}
-                    appsync_tasks = []
-                    for target_lang, translated_text in translations.items():
-                        subtitle_payload: dict[str, object] = {
-                            "event": "SUBTITLE_SEGMENT",
-                            "roomId": self._room_id,
-                            "segmentId": seg.segment_id,
-                            "seqStart": seg.seq_start,
-                            "seqEnd": seg.seq_end,
-                            "isFinal": seg.is_final,
-                            "sourceLang": self._source_lang,
-                            "sourceText": seg.text,
-                            "targetLang": target_lang,
-                            "translatedText": translated_text,
-                            "ttsAudioUrl": None,
-                            **timing,
-                            "ts": seg.timestamp_ms,
-                        }
-                        await self._send_json(websocket, subtitle_payload)
-                        if self._subtitle_hub is not None:
-                            await self._subtitle_hub.publish(
-                                self._room_id,
-                                target_lang,
-                                subtitle_payload,
-                            )
-                        if self._appsync_client is not None:
-                            appsync_tasks.append(
-                                self._appsync_client.publish_subtitle_event(
-                                    room_id=self._room_id,
-                                    target_lang=target_lang,
-                                    event_type="SUBTITLE_SEGMENT",
-                                    payload=subtitle_payload,
-                                )
-                            )
-                    if appsync_tasks:
-                        outcomes = await asyncio.gather(*appsync_tasks, return_exceptions=True)
-                        for outcome in outcomes:
-                            if isinstance(outcome, BaseException):
-                                logger.warning(
-                                    "AppSync fan-out failed for room %s: %s",
-                                    self._room_id,
-                                    outcome,
-                                )
-                    # TTS synthesis runs in the background so a slow/stuck provider never
-                    # delays subtitle text delivery or the next STT segment in this loop.
-                    if self._tts_pipeline is not None and translations and seg.is_final:
-                        self._schedule_tts_followup(websocket, seg, dict(translations), timing)
-                if seg.is_final and self._live_transcript_store is not None:
-                    await self._live_transcript_store.append_final_segment(
-                        self._room_id,
-                        LiveTranscriptRecord(
-                            segment_id=seg.segment_id,
-                            seq_start=seg.seq_start,
-                            seq_end=seg.seq_end,
-                            source_lang=self._source_lang,
-                            source_text=seg.text,
-                            translations=translations,
-                            ts=seg.timestamp_ms,
-                            start_time_ms=start_time_ms,
-                            end_time_ms=end_time_ms,
-                        ),
-                    )
+                await self._process_segment(websocket, seg)
                 # A retired stream may still drain its Final after a newer stream has started
                 # an utterance; only the current stream (or none) may clear the pending flag.
                 if seg.is_final and self._stt_session in (stt_session, None):
@@ -901,18 +806,92 @@ class AudioIngestSession:
             with contextlib.suppress(Exception):
                 await stt_session.close()
             with contextlib.suppress(Exception):
-                await self._send_json(
-                    websocket,
-                    {
-                        "event": "ERROR",
-                        "code": "STT_STREAM_ERROR",
-                        "message": "Streaming speech-to-text stream interrupted",
-                    },
+                await self._send_error(
+                    websocket, "STT_STREAM_ERROR", "Streaming speech-to-text stream interrupted"
                 )
         else:
             # The provider ended the stream cleanly; let the next speech frame open a new one.
             if self._stt_session is stt_session:
                 self._stt_session = None
+
+    async def _process_segment(self, websocket: WebSocket, seg: TranscriptSegmentEvent) -> None:
+        """Commit, echo, translate, fan out and persist one STT segment."""
+        start_time_ms, end_time_ms = self._clock.segment_timing(
+            seq_start=seg.seq_start,
+            seq_end=seg.seq_end,
+            fallback_ts_ms=seg.timestamp_ms,
+        )
+        timing: dict[str, int | None] = {"startTimeMs": start_time_ms, "endTimeMs": end_time_ms}
+        if seg.is_final:
+            self._clock.forget_through(seg.seq_end)
+            self.last_committed_seq = await self._ingest_service.commit_segment(
+                self._room_id,
+                seg.seq_end,
+            )
+        await self._send_json(
+            websocket,
+            {
+                "event": "SOURCE_TRANSCRIPT",
+                "segmentId": seg.segment_id,
+                "seqStart": seg.seq_start,
+                "seqEnd": seg.seq_end,
+                "isFinal": seg.is_final,
+                "sourceLang": self._source_lang,
+                "text": seg.text,
+                **timing,
+                "ts": seg.timestamp_ms,
+            },
+        )
+        translations: dict[str, str] = {}
+        if self._translation_pipeline is not None and self._target_langs:
+            translations = await self._translate(self._translation_pipeline, seg)
+            appsync_publishes: list[Awaitable[bool]] = []
+            for target_lang, translated_text in translations.items():
+                payload = self._build_subtitle(seg, target_lang, translated_text, None, timing)
+                publish = await self._deliver_subtitle(websocket, target_lang, payload)
+                if publish is not None:
+                    appsync_publishes.append(publish)
+            await self._await_appsync(appsync_publishes)
+            # TTS synthesis runs in the background so a slow/stuck provider never
+            # delays subtitle text delivery or the next STT segment in this loop.
+            if self._tts_pipeline is not None and translations and seg.is_final:
+                self._schedule_tts_followup(websocket, seg, dict(translations), timing)
+        if seg.is_final and self._live_transcript_store is not None:
+            await self._live_transcript_store.append_final_segment(
+                self._room_id,
+                LiveTranscriptRecord(
+                    segment_id=seg.segment_id,
+                    seq_start=seg.seq_start,
+                    seq_end=seg.seq_end,
+                    source_lang=self._source_lang,
+                    source_text=seg.text,
+                    translations=translations,
+                    ts=seg.timestamp_ms,
+                    start_time_ms=start_time_ms,
+                    end_time_ms=end_time_ms,
+                ),
+            )
+
+    async def _translate(
+        self, pipeline: RealtimeTranslationPipeline, seg: TranscriptSegmentEvent
+    ) -> dict[str, str]:
+        """Translate into every target language; an MT failure yields no subtitles, not an error."""
+        try:
+            return await pipeline.translate_segment(
+                segment_id=seg.segment_id,
+                text=seg.text,
+                is_final=seg.is_final,
+                source_lang=self._source_lang,
+                target_langs=self._target_langs,
+            )
+        except Exception as exc:
+            logger.warning(
+                "MT pipeline failed for room %s segment %s: %s",
+                self._room_id,
+                seg.segment_id,
+                exc,
+            )
+            return {}
 
     async def run(self, websocket: WebSocket) -> None:
         """Send initial watermark ACK and run receive, ACK, STT, and watchdog coroutines."""
@@ -920,36 +899,9 @@ class AudioIngestSession:
         # Immediately synchronize sequence watermarks so reconnecting/resuming clients
         # continue monotonically above the server's persisted last_received_seq.
         await self._send_ack(websocket)
-
         await self._open_stt_session(websocket)
 
-        receive_task = asyncio.create_task(
-            self._receive_loop(websocket),
-            name=f"ws-ingest-recv-{self._room_id}",
-        )
-        ack_task = asyncio.create_task(
-            self._ack_loop(websocket),
-            name=f"ws-ingest-ack-{self._room_id}",
-        )
-        watchdog_task = asyncio.create_task(
-            self._silence_watchdog_loop(websocket),
-            name=f"ws-ingest-watchdog-{self._room_id}",
-        )
-        tasks = {receive_task, ack_task, watchdog_task}
-        if self._transcribe_client is not None:
-            tasks.add(
-                asyncio.create_task(
-                    self._stt_lifecycle_loop(),
-                    name=f"ws-ingest-stt-lifecycle-{self._room_id}",
-                )
-            )
-        if self._billing_session is not None:
-            tasks.add(
-                asyncio.create_task(
-                    self._billing_loop(websocket),
-                    name=f"ws-ingest-billing-{self._room_id}",
-                )
-            )
+        tasks = self._start_background_tasks(websocket)
         try:
             done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
             for task in pending:
@@ -964,36 +916,41 @@ class AudioIngestSession:
                 ):
                     raise task_exc
         finally:
-            self._accepting_audio = False
-            await self._retire_stt_session("ingest session ended")
-            for stt_task in list(self._stt_tasks):
-                if not stt_task.done():
-                    stt_task.cancel()
-                    with contextlib.suppress(asyncio.CancelledError):
-                        await stt_task
-            for task in tasks:
-                if not task.done():
-                    task.cancel()
-                    with contextlib.suppress(asyncio.CancelledError):
-                        await task
-            for tts_task in list(self._tts_tasks):
-                if not tts_task.done():
-                    tts_task.cancel()
-                    with contextlib.suppress(asyncio.CancelledError):
-                        await tts_task
-            if self._billing_session is not None:
-                try:
-                    await asyncio.shield(self._billing_session.release())
-                except asyncio.CancelledError:
-                    logger.debug(
-                        "WS outer scope cancelled during billing release for room %s",
-                        self._room_id,
-                    )
-                except Exception:
-                    logger.exception(
-                        "Failed to release billing session for room %s",
-                        self._room_id,
-                    )
+            await self._shutdown(tasks)
+
+    def _start_background_tasks(self, websocket: WebSocket) -> set[asyncio.Task[None]]:
+        loops: dict[str, Coroutine[Any, Any, None]] = {
+            "recv": self._receive_loop(websocket),
+            "ack": self._ack_loop(websocket),
+            "watchdog": self._silence_watchdog_loop(websocket),
+        }
+        if self._transcribe_client is not None:
+            loops["stt-lifecycle"] = self._stt_lifecycle_loop()
+        if self._billing_session is not None:
+            loops["billing"] = self._billing_loop(websocket)
+        return {
+            asyncio.create_task(loop, name=f"ws-ingest-{label}-{self._room_id}")
+            for label, loop in loops.items()
+        }
+
+    async def _shutdown(self, tasks: set[asyncio.Task[None]]) -> None:
+        """Stop STT first so no new work starts, then the loops, TTS, and finally billing."""
+        self._accepting_audio = False
+        await self._retire_stt_session("ingest session ended")
+        await _cancel_and_wait(self._stt_tasks)
+        await _cancel_and_wait(tasks)
+        await _cancel_and_wait(self._tts_tasks)
+        if self._billing_session is None:
+            return
+        try:
+            await asyncio.shield(self._billing_session.release())
+        except asyncio.CancelledError:
+            logger.debug(
+                "WS outer scope cancelled during billing release for room %s",
+                self._room_id,
+            )
+        except Exception:
+            logger.exception("Failed to release billing session for room %s", self._room_id)
 
     async def _broadcast_room_control(
         self,
