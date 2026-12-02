@@ -30,8 +30,8 @@ describe("SiteFooter", () => {
     expect(screen.queryByRole("link", { name: "Host Dashboard" })).toBeNull();
     expect(screen.queryByRole("link", { name: "Khôi phục mật khẩu" })).toBeNull();
     expect(
-      screen.getByRole("link", { name: /support@voicebridge\.ai/i })
-    ).toHaveAttribute("href", "mailto:support@voicebridge.ai");
+      screen.getByRole("link", { name: /support@voicebridgeai\.com/i })
+    ).toHaveAttribute("href", "mailto:support@voicebridgeai.com");
     expect(
       screen.getByRole("link", { name: "Trung tâm trợ giúp" })
     ).toHaveAttribute("href", "/help");

@@ -1,5 +1,5 @@
 [project]
-name = "ws-translation-backend"
+name = "voicebridgeai-backend"
 version = "0.1.0"
 description = "Realtime Speech-to-Speech & Speech-to-Text Translation Backend (FastAPI + asyncio)"
 readme = "README.md"

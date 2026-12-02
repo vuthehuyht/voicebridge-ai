@@ -4,12 +4,12 @@
 - **Phiên bản**: `3.1` (Bổ sung đầy đủ 6 phân hệ System Admin Portal `TASK-OPS-09..13` & `TASK-UI-12..13` — 124 Tasks; bổ sung `TASK-TRN-11` & `TASK-UI-14` Link chia sẻ biên bản `FR-409`, `TASK-OPS-14` & `TASK-UI-15` Diễn giả mất kết nối & bù âm thanh)
 - **Ngày cập nhật**: 2026-11-19
 - **Tài liệu tham chiếu**:
-  - [epics-and-sub-epics.md](file:///D:/code/ws-translation-realtime/docs/tasks/epics-and-sub-epics.md) *(Bản phân rã 9 Epic & 36 Sub-Epic kèm phân tầng `P0/P1/P2`)*
-  - [01-business-requirements-and-billing.md](file:///D:/code/ws-translation-realtime/docs/specs/01-business-requirements-and-billing.md)
-  - [02-functional-specifications.md](file:///D:/code/ws-translation-realtime/docs/specs/02-functional-specifications.md)
-  - [03-system-architecture-and-techstack.md](file:///D:/code/ws-translation-realtime/docs/specs/03-system-architecture-and-techstack.md)
-  - [04-api-websocket-and-ui-specs.md](file:///D:/code/ws-translation-realtime/docs/specs/04-api-websocket-and-ui-specs.md)
-  - [2026-11-12-backend-clean-architecture-postgres-redesign.md](file:///D:/code/ws-translation-realtime/docs/superpowers/specs/2026-11-12-backend-clean-architecture-postgres-redesign.md)
+  - [epics-and-sub-epics.md](../tasks/epics-and-sub-epics.md) *(Bản phân rã 9 Epic & 36 Sub-Epic kèm phân tầng `P0/P1/P2`)*
+  - [01-business-requirements-and-billing.md](../specs/01-business-requirements-and-billing.md)
+  - [02-functional-specifications.md](../specs/02-functional-specifications.md)
+  - [03-system-architecture-and-techstack.md](../specs/03-system-architecture-and-techstack.md)
+  - [04-api-websocket-and-ui-specs.md](../specs/04-api-websocket-and-ui-specs.md)
+  - [2026-11-12-backend-clean-architecture-postgres-redesign.md](../superpowers/specs/2026-11-12-backend-clean-architecture-postgres-redesign.md)
 
 ---
 
@@ -1252,7 +1252,7 @@
 
 ## 4. Kế hoạch Thực hiện Tuần tự theo Chặng (Execution Stages)
 
-> Chi tiết phân tầng ưu tiên phát hành **`P0 (MVP v1.0)` / `P1 (Growth v1.1)` / `P2 (Enterprise v2.0)`** xem tại [epics-and-sub-epics.md](file:///D:/code/ws-translation-realtime/docs/tasks/epics-and-sub-epics.md).
+> Chi tiết phân tầng ưu tiên phát hành **`P0 (MVP v1.0)` / `P1 (Growth v1.1)` / `P2 (Enterprise v2.0)`** xem tại [epics-and-sub-epics.md](../tasks/epics-and-sub-epics.md).
 
 ```text
 [Chặng 1: Nền tảng Core & Database] (TASK-DB-01 .. TASK-DB-03) [DONE]

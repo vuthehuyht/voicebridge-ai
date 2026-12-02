@@ -1,5 +1,5 @@
 {
-  "name": "web",
+  "name": "voicebridgeai-web",
   "version": "0.1.0",
   "packageManager": "pnpm@12.18.0",
   "private": true,

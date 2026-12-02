@@ -150,4 +150,4 @@ jobs:
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
 
       - name: Verify Docker build
-        run: docker build -t ws-translation/web:test ./apps/web
+        run: docker build -t voicebridgeai/web:test ./apps/web

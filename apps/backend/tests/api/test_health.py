@@ -8,4 +8,4 @@ async def test_health_endpoint_returns_ok(async_client: AsyncClient) -> None:
     assert response.status_code == 200
     payload = response.json()
     assert payload["status"] == "ok"
-    assert payload["service"] == "ws-translation-backend"
+    assert payload["service"] == "voicebridgeai-backend"

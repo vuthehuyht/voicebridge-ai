@@ -109,7 +109,7 @@ locals {
       -p 5432:5432 \
       -e POSTGRES_USER=postgres \
       -e POSTGRES_PASSWORD=${random_password.postgres.result} \
-      -e POSTGRES_DB=translation_db \
+      -e POSTGRES_DB=voicebridgeai_db \
       -v /opt/devbox/postgres_data:/var/lib/postgresql/data \
       postgres:16-alpine
 

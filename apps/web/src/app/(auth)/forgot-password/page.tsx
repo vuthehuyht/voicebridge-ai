@@ -4,6 +4,7 @@ import React from "react";
 import { useRouter } from "next/navigation";
 import { SecurityBrandHero } from "@/components/auth/security-brand-hero";
 import { ForgotPasswordForm } from "@/components/auth/forgot-password-form";
+import { getSupportEmail } from "@/lib/support-email";
 
 export default function ForgotPasswordPage() {
   const router = useRouter();
@@ -23,7 +24,7 @@ export default function ForgotPasswordPage() {
         footerText={
           <span>
             Cần trợ giúp khẩn cấp? Liên hệ:{" "}
-            <span className="text-slate-300">support@wstranslation.ai</span>
+            <span className="text-slate-300">{getSupportEmail()}</span>
           </span>
         }
         className="w-full"

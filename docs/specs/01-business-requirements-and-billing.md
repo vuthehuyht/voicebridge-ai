@@ -4,9 +4,9 @@
 - **Phiên bản**: `2.1` (Hoàn thiện Unit Economics >= 55% Margin, Language/TTS Matrix `vi-VN`, Business KPIs, Non-Goals & Edge Cases vận hành)
 - **Ngày cập nhật**: 2026-11-19
 - **Tài liệu liên quan**:
-  - [02-functional-specifications.md](file:///D:/code/ws-translation-realtime/docs/specs/02-functional-specifications.md)
-  - [03-system-architecture-and-techstack.md](file:///D:/code/ws-translation-realtime/docs/specs/03-system-architecture-and-techstack.md)
-  - [epics-and-sub-epics.md](file:///D:/code/ws-translation-realtime/docs/tasks/epics-and-sub-epics.md)
+  - [02-functional-specifications.md](../specs/02-functional-specifications.md)
+  - [03-system-architecture-and-techstack.md](../specs/03-system-architecture-and-techstack.md)
+  - [epics-and-sub-epics.md](../tasks/epics-and-sub-epics.md)
 
 ---
 

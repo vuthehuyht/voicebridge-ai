@@ -6,7 +6,7 @@ variable "environment" {
 variable "project_name" {
   description = "Project identifier"
   type        = string
-  default     = "ws-translation"
+  default     = "voicebridgeai"
 }
 
 variable "vpc_id" {
@@ -39,7 +39,7 @@ variable "engine_version" {
 variable "database_name" {
   description = "Initial PostgreSQL database name"
   type        = string
-  default     = "translation_db"
+  default     = "voicebridgeai_db"
 }
 
 variable "master_username" {

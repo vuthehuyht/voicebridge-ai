@@ -16,8 +16,8 @@ describe("getSupportEmail", () => {
     expect(getSupportEmail()).toBe("support@example.com");
   });
 
-  it("falls back to support@voicebridge.ai when unset or blank", () => {
+  it("falls back to support@voicebridgeai.com when unset or blank", () => {
     vi.stubEnv("NEXT_PUBLIC_SUPPORT_EMAIL", "");
-    expect(getSupportEmail()).toBe("support@voicebridge.ai");
+    expect(getSupportEmail()).toBe("support@voicebridgeai.com");
   });
 });

@@ -1,4 +1,4 @@
-# Top-most EditorConfig file for the ws-translation-realtime monorepo
+# Top-most EditorConfig file for the voicebridgeai monorepo
 root = true
 
 [*]

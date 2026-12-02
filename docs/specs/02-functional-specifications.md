@@ -4,11 +4,11 @@
 - **Phiên bản**: `2.2` (48 chức năng: bổ sung `FR-409` Link chia sẻ xem lại biên bản sau phiên; trước đó hoàn thiện 6 phân hệ System Admin Portal `FR-604`..`FR-609`)
 - **Ngày cập nhật**: 2026-11-29
 - **Tài liệu liên quan**:
-  - [01-business-requirements-and-billing.md](file:///D:/code/ws-translation-realtime/docs/specs/01-business-requirements-and-billing.md)
-  - [03-system-architecture-and-techstack.md](file:///D:/code/ws-translation-realtime/docs/specs/03-system-architecture-and-techstack.md)
-  - [04-api-websocket-and-ui-specs.md](file:///D:/code/ws-translation-realtime/docs/specs/04-api-websocket-and-ui-specs.md)
-  - [epics-and-sub-epics.md](file:///D:/code/ws-translation-realtime/docs/tasks/epics-and-sub-epics.md)
-  - [implementation-tasks-roadmap.md](file:///D:/code/ws-translation-realtime/docs/tasks/implementation-tasks-roadmap.md)
+  - [01-business-requirements-and-billing.md](../specs/01-business-requirements-and-billing.md)
+  - [03-system-architecture-and-techstack.md](../specs/03-system-architecture-and-techstack.md)
+  - [04-api-websocket-and-ui-specs.md](../specs/04-api-websocket-and-ui-specs.md)
+  - [epics-and-sub-epics.md](../tasks/epics-and-sub-epics.md)
+  - [implementation-tasks-roadmap.md](../tasks/implementation-tasks-roadmap.md)
 
 ---
 

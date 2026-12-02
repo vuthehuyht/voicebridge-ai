@@ -1,5 +1,5 @@
 # =============================================================================
-# Realtime Speech-to-Speech & Speech-to-Text Translation System
+# VoiceBridge AI - Realtime Speech-to-Speech & Speech-to-Text Translation
 # Makefile for Development, Testing, Linting, and Infrastructure Management
 # =============================================================================
 
@@ -18,8 +18,8 @@ RESET  := $(ESC)[0m
 .PHONY: help
 help: ## Display available commands with descriptions
 	@echo ""
-	@echo "Realtime Translation System - Available Make Targets:"
-	@echo "======================================================"
+	@echo "VoiceBridge AI - Available Make Targets:"
+	@echo "=========================================="
 	@awk 'BEGIN {FS = ":.*?## "} /^[a-zA-Z_-]+:.*?## / {printf "  $(BLUE)%-18s$(RESET) %s\n", $$1, $$2}' $(MAKEFILE_LIST)
 	@echo ""
 
@@ -97,11 +97,11 @@ build-fe: ## Build Next.js 15 Standalone application
 
 build-docker-fe: ## Build Frontend Docker container image
 	@echo "$(GREEN)==> Building Frontend Docker image...$(RESET)"
-	docker build -t ws-translation/web:test ./apps/web
+	docker build -t voicebridgeai/web:test ./apps/web
 
 build-docker-be: ## Build Backend Docker container image
 	@echo "$(GREEN)==> Building Backend Docker image...$(RESET)"
-	docker build -t ws-translation/backend:test ./apps/backend
+	docker build -t voicebridgeai/backend:test ./apps/backend
 
 build-docker: build-docker-fe build-docker-be ## Build both Frontend and Backend Docker images
 

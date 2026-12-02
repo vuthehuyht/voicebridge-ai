@@ -8,12 +8,12 @@ DO NOT read all specification files at once. Read ONLY the document relevant to 
 
 | When working on... | MUST read specification |
 | :--- | :--- |
-| Feature Epics & Sub-Epics Breakdown (`EPIC-01` .. `EPIC-09`, `EP01-S1` .. `EP09-S6`) & Current Status | [epics-and-sub-epics.md](file:///D:/code/ws-translation-realtime/docs/tasks/epics-and-sub-epics.md) |
-| Implementation Roadmap, 10 Execution Phases & Granular Task Breakdown (`TASK-AUTH-01` .. `TASK-UI-13`) | [implementation-tasks-roadmap.md](file:///D:/code/ws-translation-realtime/docs/tasks/implementation-tasks-roadmap.md) |
-| 4 Fixed Plans, 3-Bucket Credit Wallet (`1 USD = 100 Cr`), Per-Second Billing, Entitlements, Stripe/VietQR, Host/Listener permissions | [01-business-requirements-and-billing.md](file:///D:/code/ws-translation-realtime/docs/specs/01-business-requirements-and-billing.md) |
-| Detailed business logic & Acceptance Criteria for all 48 features (`FR-101` .. `FR-609`, incl. Admin Portal & `FR-409` transcript share links) | [02-functional-specifications.md](file:///D:/code/ws-translation-realtime/docs/specs/02-functional-specifications.md) |
-| AWS Single-AZ architecture, Redis keys, 10 PostgreSQL tables, Failover/Handover, Terraform & GitHub Actions CI/CD | [03-system-architecture-and-techstack.md](file:///D:/code/ws-translation-realtime/docs/specs/03-system-architecture-and-techstack.md) |
-| Monorepo structure, REST API (`/api/v1/*`), WebSocket JSON payloads, S3 schemas (`master.json`, `summary.json`), 7 UI screens | [04-api-websocket-and-ui-specs.md](file:///D:/code/ws-translation-realtime/docs/specs/04-api-websocket-and-ui-specs.md) |
+| Feature Epics & Sub-Epics Breakdown (`EPIC-01` .. `EPIC-09`, `EP01-S1` .. `EP09-S6`) & Current Status | [epics-and-sub-epics.md](docs/tasks/epics-and-sub-epics.md) |
+| Implementation Roadmap, 10 Execution Phases & Granular Task Breakdown (`TASK-AUTH-01` .. `TASK-UI-13`) | [implementation-tasks-roadmap.md](docs/tasks/implementation-tasks-roadmap.md) |
+| 4 Fixed Plans, 3-Bucket Credit Wallet (`1 USD = 100 Cr`), Per-Second Billing, Entitlements, Stripe/VietQR, Host/Listener permissions | [01-business-requirements-and-billing.md](docs/specs/01-business-requirements-and-billing.md) |
+| Detailed business logic & Acceptance Criteria for all 48 features (`FR-101` .. `FR-609`, incl. Admin Portal & `FR-409` transcript share links) | [02-functional-specifications.md](docs/specs/02-functional-specifications.md) |
+| AWS Single-AZ architecture, Redis keys, 10 PostgreSQL tables, Failover/Handover, Terraform & GitHub Actions CI/CD | [03-system-architecture-and-techstack.md](docs/specs/03-system-architecture-and-techstack.md) |
+| Monorepo structure, REST API (`/api/v1/*`), WebSocket JSON payloads, S3 schemas (`master.json`, `summary.json`), 7 UI screens | [04-api-websocket-and-ui-specs.md](docs/specs/04-api-websocket-and-ui-specs.md) |
 
 ---
 
@@ -33,7 +33,7 @@ DO NOT read all specification files at once. Read ONLY the document relevant to 
 ## 3. Monorepo Layout
 
 ```text
-ws-translation-realtime/
+voicebridgeai/
 ├── .github/workflows/deploy.yml      # CD: label-gated (deploy:dev / deploy:prod) -> backend ECR/ECS + frontend Amplify
 ├── apps/
 │   ├── web/                          # Next.js 15 (hosted on AWS Amplify Hosting)
@@ -139,8 +139,8 @@ pnpm test --run                      # Vitest
 pnpm build                           # Next.js Standalone Build
 
 # Docker Build (When modifying Dockerfiles or packaging config)
-docker build -t ws-translation/backend:test ./apps/backend
-docker build -t ws-translation/web:test ./apps/web
+docker build -t voicebridgeai/backend:test ./apps/backend
+docker build -t voicebridgeai/web:test ./apps/web
 ```
 
 ---
@@ -153,7 +153,7 @@ docker build -t ws-translation/web:test ./apps/web
   - **Code Identifiers**: Write all variables, functions, classes, filenames, API paths, and JSON/DB keys in **English** (`snake_case` for Python, `camelCase` / `PascalCase` for TypeScript and JSON).
 - **Git & Commit Conventions**:
   - **Commit Messages**: ALWAYS write in **English** and strictly follow **Conventional Commits** (`<type>(<scope>): <subject>`, e.g., `feat(backend): add per-second credit billing worker`, `fix(web): handle websocket handover event`, `docs(specs): update credit plans schema`). Allowed types: `feat`, `fix`, `perf`, `refactor`, `docs`, `test`, `build`, `ci`, `chore`.
-  - **Pull Request Template (Strict)**: When creating or updating a Pull Request, ALWAYS follow [.github/pull_request_template.md](file:///D:/code/ws-translation-realtime/.github/pull_request_template.md) verbatim (Conventional Commits PR title, non-empty `## Summary`, at least one checked option under `## Type of Change`, `## Changes Made`, `## Verification & Testing`, and `## Checklist`). Always write the PR description to a UTF-8 file and pass it via `gh pr create/edit --body-file <file>` to prevent shell-escape or control-character mangling.
+  - **Pull Request Template (Strict)**: When creating or updating a Pull Request, ALWAYS follow [.github/pull_request_template.md](.github/pull_request_template.md) verbatim (Conventional Commits PR title, non-empty `## Summary`, at least one checked option under `## Type of Change`, `## Changes Made`, `## Verification & Testing`, and `## Checklist`). Always write the PR description to a UTF-8 file and pass it via `gh pr create/edit --body-file <file>` to prevent shell-escape or control-character mangling.
   - **NO AI Attribution / Co-Author**: STRICTLY FORBIDDEN to add `Co-Authored-By:` trailers, AI signatures, or any "Generated with..." taglines to commit messages or pull requests.
   - **NEVER Commit Brainstorming or Implementation Plans**: Files under `docs/superpowers/`, `docs/plans/`, or any brainstorming/implementation plan artifacts MUST NEVER be staged or committed to Git.
   - **Explicit Trigger**: Never run `git commit` or `git push` unless explicitly instructed by the user. Never use `git add .` (stage specific files only).

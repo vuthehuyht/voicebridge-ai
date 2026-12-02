@@ -198,9 +198,9 @@ jobs:
       cancel-in-progress: false
     env:
       AWS_REGION: ${{ vars.AWS_REGION || 'ap-southeast-1' }}
-      ECR_REPOSITORY: ${{ vars.ECR_BACKEND_REPOSITORY || format('ws-translation/{0}/backend', matrix.environment) }}
-      ECS_CLUSTER_NAME: ${{ vars.ECS_CLUSTER_NAME || format('ws-translation-{0}-cluster', matrix.environment) }}
-      ECS_SERVICE_NAME: ${{ vars.ECS_BACKEND_SERVICE_NAME || format('ws-translation-{0}-backend-service', matrix.environment) }}
+      ECR_REPOSITORY: ${{ vars.ECR_BACKEND_REPOSITORY || format('voicebridgeai/{0}/backend', matrix.environment) }}
+      ECS_CLUSTER_NAME: ${{ vars.ECS_CLUSTER_NAME || format('voicebridgeai-{0}-cluster', matrix.environment) }}
+      ECS_SERVICE_NAME: ${{ vars.ECS_BACKEND_SERVICE_NAME || format('voicebridgeai-{0}-backend-service', matrix.environment) }}
       IMAGE_TAG: ${{ needs.resolve-deploy-plan.outputs.image_tag }}
 
     steps:
@@ -310,7 +310,7 @@ jobs:
             --output text)
 
           if [ "$EXIT_CODE" != "0" ]; then
-            echo "::error::Migration failed (exitCode=${EXIT_CODE}, reason=${STOPPED_REASON}). See CloudWatch log group /ecs/ws-translation-${{ matrix.environment }}-backend."
+            echo "::error::Migration failed (exitCode=${EXIT_CODE}, reason=${STOPPED_REASON}). See CloudWatch log group /ecs/voicebridgeai-${{ matrix.environment }}-backend."
             exit 1
           fi
           echo "Migrations applied successfully."
