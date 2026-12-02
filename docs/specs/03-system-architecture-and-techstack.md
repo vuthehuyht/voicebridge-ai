@@ -322,7 +322,7 @@ Speaker Client gửi các frame âm thanh mỗi `100ms` (PCM 16kHz, 16-bit, Mono
 | `room:{roomId}:ingest_online` | `STRING` | 5s | *(Planned — mục 2.6.5)* `taskId` đang giữ WebSocket ingest, gia hạn mỗi nhịp `STREAM_ACK` `500ms`. Vắng mặt = Diễn giả mất kết nối: không đo cước, phát `SPEAKER_STATUS`, quá `15 phút` thì tự `PAUSE`. |
 | `room:{roomId}:tts_count` | `HASH` | 12h | Lưu số người nghe đang bật loa theo từng ngôn ngữ (ví dụ: `{"en-US": 42, "ja-JP": 15, "ko-KR": 0}`). Worker đọc key này trước khi gọi Polly. |
 | `host:{hostId}:entitlements` | `STRING` (JSON) | 15m | Cache `planCode` và object `entitlements` của gói Subscription hiện tại phục vụ `EntitlementGuard` (`< 1ms`), tự invalidate khi nâng/hạ gói. |
-| `wallet:{hostId}:credits` | `HASH` | 24h | Số dư Credit 3 ngăn thời gian thực (`promo`, `plan`, `topup`, `total`), trừ realtime mỗi 1 giây theo Per-Second Metering và flush ACID xuống PostgreSQL. |
+| `wallet:{hostId}:credits` | `HASH` | 24h (gia hạn mỗi lần trừ) | Số dư Credit 3 ngăn thời gian thực (`promo`, `plan`, `topup`, `total`), trừ realtime mỗi 1 giây theo Per-Second Metering và flush ACID xuống PostgreSQL. Lua trừ tiền **không bao giờ tự tạo key**: nếu key mất (eviction, hết TTL, thay node Redis) thì tick billing seed lại từ PostgreSQL trừ đi phần đã trừ trên Redis nhưng chưa flush của phòng đó, thay vì coi là số dư `0` và đóng phòng `QUOTA_EXHAUSTED`. |
 | `ai:provider:killswitch` | `HASH` | No TTL | Cờ Kill-switch của System Admin (VD `{"azure_tts:vi-VN": "TEXT_ONLY"}`) để hạ nhanh provider/ngôn ngữ gặp sự cố diện rộng sang `Text-only` không cần deploy. |
 
 ### 3.3. Thiết kế Cơ sở Dữ liệu Quan hệ trên PostgreSQL 16 (10 Bảng ACID & S3 Offload)

@@ -42,9 +42,17 @@ WarningLevel = Literal[
 ]
 
 # Atomic 3-bucket deduction in Redis: promo -> plan -> topup, clamping each bucket at 0.00.
+# An empty reply means the wallet key is missing (eviction, TTL lapse, node replacement): the
+# caller must reseed from PostgreSQL instead of treating the absent hash as a 0.00 Cr balance.
+# Never create the key here, otherwise an all-zero hash would block the reseed.
 _LUA_DEDUCT_THREE_BUCKETS = """
 local key = KEYS[1]
 local amount = tonumber(ARGV[1])
+local ttl = tonumber(ARGV[2])
+if redis.call('EXISTS', key) == 0 then
+  return {}
+end
+redis.call('EXPIRE', key, ttl)
 if not amount or amount <= 0 then
   local p = tonumber(redis.call('HGET', key, 'promo') or '0')
   local l = tonumber(redis.call('HGET', key, 'plan') or '0')
@@ -211,6 +219,11 @@ class RoomUsageAccumulator:
     def session_credits_used(self) -> Decimal:
         """Total credits metered in this WS session rounded to 0.01 Cr."""
         return self._session_credits_exact.quantize(TWO_DP, rounding=ROUND_HALF_UP)
+
+    @property
+    def unflushed_deducted_credits(self) -> Decimal:
+        """Credits already deducted in Redis but not yet flushed to PostgreSQL."""
+        return self._unflushed_deducted_credits
 
     def record_audio_seconds(self, seconds: float | Decimal) -> None:
         """Record speech audio duration (only called when vad_flag=1 and STT succeeded)."""
@@ -410,8 +423,11 @@ class RedisWalletLedger:
             topup=Decimal(str(raw.get("topup", "0.00"))).quantize(TWO_DP, rounding=ROUND_HALF_UP),
         )
 
-    async def deduct_atomic(self, host_id: str, amount: Decimal) -> RedisWalletState:
-        """Atomically deduct `amount` from promo -> plan -> topup, clamping at 0.00."""
+    async def deduct_atomic(self, host_id: str, amount: Decimal) -> RedisWalletState | None:
+        """Atomically deduct `amount` from promo -> plan -> topup, clamping at 0.00.
+
+        Returns None when the wallet cache key does not exist, so callers can reseed it.
+        """
         key = wallet_redis_key(host_id)
         normalized = max(ZERO_CREDITS, amount).quantize(TWO_DP, rounding=ROUND_HALF_UP)
         try:
@@ -420,7 +436,10 @@ class RedisWalletLedger:
                 1,
                 key,
                 f"{normalized:.2f}",
+                str(WALLET_REDIS_TTL_SECONDS),
             )
+            if not res:
+                return None
             return RedisWalletState(
                 promo=Decimal(str(res[0])),
                 plan=Decimal(str(res[1])),
@@ -431,13 +450,16 @@ class RedisWalletLedger:
                 raise
             return await self._deduct_watch_fallback(key, normalized)
 
-    async def _deduct_watch_fallback(self, key: str, amount: Decimal) -> RedisWalletState:
+    async def _deduct_watch_fallback(self, key: str, amount: Decimal) -> RedisWalletState | None:
         """WATCH/MULTI/EXEC fallback when Lua EVAL is unavailable (e.g. fakeredis)."""
         async with self._redis.pipeline(transaction=True) as pipe:
             while True:
                 try:
                     await pipe.watch(key)
                     raw = await pipe.hgetall(key)
+                    if not raw:
+                        await pipe.unwatch()  # type: ignore[no-untyped-call]
+                        return None
                     promo = Decimal(str(raw.get("promo", "0.00"))).quantize(
                         TWO_DP, rounding=ROUND_HALF_UP
                     )
@@ -470,6 +492,7 @@ class RedisWalletLedger:
                             "total": f"{total:.2f}",
                         },
                     )
+                    pipe.expire(key, WALLET_REDIS_TTL_SECONDS)
                     await pipe.execute()
                     return RedisWalletState(promo=promo, plan=plan, topup=topup)
                 except WatchError:
@@ -621,6 +644,38 @@ class RoomBillingSession:
             topup=topup_credits,
         )
 
+    async def _reseed_redis_wallet_from_db(self) -> None:
+        """Rebuild a lost Redis wallet cache from PostgreSQL minus this room's unflushed usage.
+
+        Unflushed deductions of other concurrent rooms of the same Host are not visible here; they
+        still reach PostgreSQL on their next flush, so the cache can only over-state the balance by
+        at most one flush window per other room until then.
+        """
+        async with self._session_factory() as db:
+            wallet = await WalletRepository(session=db).get_by_host_id(self.host_id)
+        if wallet is None:
+            logger.error("Cannot reseed Redis wallet: no PG wallet for host %s", self.host_id)
+            return
+        remaining = self._accumulator.unflushed_deducted_credits
+        buckets: list[Decimal] = []
+        for raw in (wallet.promo_credits, wallet.plan_credits, wallet.topup_credits):
+            balance = Decimal(raw or ZERO_CREDITS)
+            taken = min(balance, remaining)
+            remaining -= taken
+            buckets.append(balance - taken)
+        logger.warning(
+            "Redis wallet cache missing for host %s (room %s); reseeded from PostgreSQL",
+            self.host_id,
+            self.room_id,
+        )
+        await self._ledger.ensure_initialized(
+            host_id=self.host_id,
+            room_id=self.room_id,
+            promo=buckets[0],
+            plan=buckets[1],
+            topup=buckets[2],
+        )
+
     def record_audio_seconds(self, seconds: float | Decimal) -> None:
         """Record speech audio duration after STT send succeeds."""
         self._accumulator.record_audio_seconds(seconds)
@@ -653,6 +708,15 @@ class RoomBillingSession:
             active_listeners=active_listeners,
         )
         wallet_state = await self._ledger.deduct_atomic(self.host_id, deductible)
+        if wallet_state is None:
+            # The reseed already subtracts this tick's deductible (it is part of the unflushed
+            # amount), so only read the balance back instead of deducting it a second time.
+            await self._reseed_redis_wallet_from_db()
+            wallet_state = await self._ledger.deduct_atomic(self.host_id, ZERO_CREDITS)
+        if wallet_state is None:
+            wallet_state = RedisWalletState(
+                promo=ZERO_CREDITS, plan=ZERO_CREDITS, topup=ZERO_CREDITS
+            )
         total = wallet_state.total
 
         if burn_rate > ZERO_CREDITS:
