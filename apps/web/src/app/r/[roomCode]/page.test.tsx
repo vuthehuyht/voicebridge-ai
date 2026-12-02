@@ -240,36 +240,40 @@ describe("GuestRoomJoinPage (/r/[roomCode])", () => {
       );
     });
 
-    render(<GuestRoomJoinPage />);
-    expect(await screen.findByText("Quota Listener Room")).toBeInTheDocument();
-    fireEvent.change(screen.getByLabelText("Tên hiển thị của bạn"), {
-      target: { value: "Lan" },
-    });
-    fireEvent.click(screen.getByRole("button", { name: "Tham gia phòng ngay" }));
+    try {
+      render(<GuestRoomJoinPage />);
+      expect(await screen.findByText("Quota Listener Room")).toBeInTheDocument();
+      fireEvent.change(screen.getByLabelText("Tên hiển thị của bạn"), {
+        target: { value: "Lan" },
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Tham gia phòng ngay" }));
 
-    expect(await screen.findByTestId("live-transcript-feed")).toBeInTheDocument();
-    expect(latestOnMessage).not.toBeNull();
+      expect(await screen.findByTestId("live-transcript-feed")).toBeInTheDocument();
+      await waitFor(() => {
+        expect(latestOnMessage).not.toBeNull();
+      });
 
-    act(() => {
-      latestOnMessage?.({
-        data: JSON.stringify({
-          event: "GRACEFUL_DEGRADATION",
-          message: "TTS tạm tắt để tiết kiệm Credit",
-        }),
-      } as MessageEvent);
-    });
-    expect(await screen.findByText("TTS tạm tắt để tiết kiệm Credit")).toBeInTheDocument();
+      act(() => {
+        latestOnMessage?.({
+          data: JSON.stringify({
+            event: "GRACEFUL_DEGRADATION",
+            message: "TTS tạm tắt để tiết kiệm Credit",
+          }),
+        } as MessageEvent);
+      });
+      expect(await screen.findByText("TTS tạm tắt để tiết kiệm Credit")).toBeInTheDocument();
 
-    act(() => {
-      latestOnMessage?.({
-        data: JSON.stringify({
-          event: "QUOTA_EXHAUSTED",
-          message: "Phòng đã đóng do hết Credit",
-        }),
-      } as MessageEvent);
-    });
-    expect(await screen.findByRole("alert")).toHaveTextContent("Phòng đã đóng do hết Credit");
-
-    globalThis.WebSocket = originalWebSocket;
+      act(() => {
+        latestOnMessage?.({
+          data: JSON.stringify({
+            event: "QUOTA_EXHAUSTED",
+            message: "Phòng đã đóng do hết Credit",
+          }),
+        } as MessageEvent);
+      });
+      expect(await screen.findByRole("alert")).toHaveTextContent("Phòng đã đóng do hết Credit");
+    } finally {
+      globalThis.WebSocket = originalWebSocket;
+    }
   });
 });
