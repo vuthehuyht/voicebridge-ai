@@ -6,8 +6,10 @@ same labels and number formats (vi-VN credits, en-US USD, Vietnam local time).
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import ROUND_HALF_UP, Decimal
+
+from app.utils.time import ensure_utc
 
 # Vietnam has no DST, so a fixed offset avoids depending on OS tzdata in slim images.
 VIETNAM_TZ = timezone(timedelta(hours=7), name="GMT+7")
@@ -78,12 +80,10 @@ def format_usd(amount: Decimal | int | float | str) -> str:
 
 def format_datetime_vn(moment: datetime) -> str:
     """Render a timestamp in Vietnam local time: "29/11/2026 13:13 (GMT+7)"."""
-    aware = moment if moment.tzinfo is not None else moment.replace(tzinfo=UTC)
-    local = aware.astimezone(VIETNAM_TZ)
+    local = ensure_utc(moment).astimezone(VIETNAM_TZ)
     return f"{local:%d/%m/%Y %H:%M} (GMT+7)"
 
 
 def format_date_vn(moment: datetime) -> str:
     """Render a calendar date in Vietnam local time: "29/11/2026"."""
-    aware = moment if moment.tzinfo is not None else moment.replace(tzinfo=UTC)
-    return f"{aware.astimezone(VIETNAM_TZ):%d/%m/%Y}"
+    return f"{ensure_utc(moment).astimezone(VIETNAM_TZ):%d/%m/%Y}"

@@ -61,6 +61,8 @@ from app.schemas.responses.auth import (
 )
 from app.services import token_blocklist
 from app.services.anti_abuse_service import AntiAbuseService
+from app.utils.credits import ledger_bucket_breakdown
+from app.utils.time import ensure_utc
 
 WELCOME_BONUS_AMOUNT = Decimal("200.00")  # Promo Credits (30-day expiry)
 WELCOME_BONUS_EXPIRY_DAYS = 30
@@ -127,11 +129,7 @@ class AuthService:
         )
         if deleted_record is not None:
             now = datetime.now(UTC)
-            re_register_at = (
-                deleted_record.re_register_allowed_at.replace(tzinfo=UTC)
-                if deleted_record.re_register_allowed_at.tzinfo is None
-                else deleted_record.re_register_allowed_at
-            )
+            re_register_at = ensure_utc(deleted_record.re_register_allowed_at)
             if now < re_register_at:
                 retry_after_seconds = max(1, math.ceil((re_register_at - now).total_seconds()))
                 raise AccountReRegistrationCooldownException(
@@ -284,11 +282,9 @@ class AuthService:
                                 reference_id=welcome_tx_id,
                                 description="Welcome Bonus (200 Cr, valid for 30 days)",
                                 credits_delta=WELCOME_BONUS_AMOUNT,
-                                bucket_breakdown={
-                                    "promo": f"{WELCOME_BONUS_AMOUNT:.2f}",
-                                    "plan": "0.00",
-                                    "topup": "0.00",
-                                },
+                                bucket_breakdown=ledger_bucket_breakdown(
+                                    promo=WELCOME_BONUS_AMOUNT
+                                ),
                                 balance_after=wallet.total_credits,
                             )
                         )

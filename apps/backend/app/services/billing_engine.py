@@ -21,12 +21,12 @@ from app.models.plan import CreditLedger
 from app.models.room import UsageLedger
 from app.repositories.plan_repository import PlanRepository
 from app.repositories.room_repository import RoomRepository
-from app.repositories.wallet_repository import ZERO_CREDITS, WalletRepository
+from app.repositories.wallet_repository import WalletRepository
 from app.services.wallet_service import wallet_active_rooms_key, wallet_redis_key
+from app.utils.credits import TWO_DP, ZERO_CREDITS, ledger_bucket_breakdown
 
 logger = logging.getLogger(__name__)
 
-TWO_DP = Decimal("0.01")
 SIX_DP = Decimal("0.000001")
 SECONDS_PER_MINUTE = Decimal("60")
 CHARS_PER_THOUSAND = Decimal("1000")
@@ -521,11 +521,11 @@ async def write_room_usage_credit_ledger(
 
     wallet = await wallet_repo.get_by_host_id(host_id)
     balance_after = wallet.total_credits if wallet is not None else ZERO_CREDITS
-    bucket_breakdown = {
-        "promo": f"-{breakdown['promo']:.2f}" if breakdown["promo"] > ZERO_CREDITS else "0.00",
-        "plan": f"-{breakdown['plan']:.2f}" if breakdown["plan"] > ZERO_CREDITS else "0.00",
-        "topup": f"-{breakdown['topup']:.2f}" if breakdown["topup"] > ZERO_CREDITS else "0.00",
-    }
+    bucket_breakdown = ledger_bucket_breakdown(
+        promo=-max(breakdown["promo"], ZERO_CREDITS),
+        plan=-max(breakdown["plan"], ZERO_CREDITS),
+        topup=-max(breakdown["topup"], ZERO_CREDITS),
+    )
 
     existing_stmt = select(CreditLedger).where(
         CreditLedger.host_id == host_id,

@@ -37,7 +37,7 @@ from app.models.plan import CreditLedger
 from app.models.wallet import PaymentTransaction, PromoRedemption, Wallet
 from app.repositories.plan_repository import PlanRepository
 from app.repositories.user_repository import UserRepository
-from app.repositories.wallet_repository import ZERO_CREDITS, CreditBucket, WalletRepository
+from app.repositories.wallet_repository import CreditBucket, WalletRepository
 from app.schemas.responses.wallet import (
     PromoRedeemResponse,
     SessionBreakdownResponse,
@@ -50,12 +50,13 @@ from app.schemas.responses.wallet import (
 )
 from app.services.entitlement_guard import EntitlementGuard
 from app.services.receipt_service import ReceiptContext, ReceiptService
+from app.utils.credits import TWO_DP, ZERO_CREDITS, ledger_bucket_breakdown
+from app.utils.time import ensure_utc
 
 logger = logging.getLogger(__name__)
 
 DEFAULT_PROMO_EXPIRY_DAYS = 30
 CREDITS_PER_USD = Decimal("100")
-TWO_DP = Decimal("0.01")
 
 
 _LUA_CREDIT_DELTA_IF_EXISTS = """
@@ -335,11 +336,7 @@ class WalletService:
                 reference_id=transaction_id,
                 description=f"Top-up via {provider}",
                 credits_delta=credit_amount,
-                bucket_breakdown={
-                    "promo": "0.00",
-                    "plan": "0.00",
-                    "topup": f"{credit_amount:.2f}",
-                },
+                bucket_breakdown=ledger_bucket_breakdown(topup=credit_amount),
                 balance_after=wallet.total_credits,
             )
         )
@@ -404,12 +401,7 @@ class WalletService:
                         or not existing.is_active
                         or (
                             existing.expires_at is not None
-                            and (
-                                existing.expires_at.replace(tzinfo=UTC)
-                                if existing.expires_at.tzinfo is None
-                                else existing.expires_at
-                            )
-                            <= now
+                            and ensure_utc(existing.expires_at) <= now
                         )
                     ):
                         raise InvalidOrExpiredPromoCodeException()
@@ -457,11 +449,7 @@ class WalletService:
                 reference_id=ref_id,
                 description=f"Promo code redeemed: {promo.code}",
                 credits_delta=credit_amount,
-                bucket_breakdown={
-                    "promo": f"{credit_amount:.2f}",
-                    "plan": "0.00",
-                    "topup": "0.00",
-                },
+                bucket_breakdown=ledger_bucket_breakdown(promo=credit_amount),
                 balance_after=wallet.total_credits,
             )
         )

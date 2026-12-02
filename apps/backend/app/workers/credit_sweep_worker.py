@@ -31,10 +31,12 @@ from app.core.config import get_settings
 from app.models.plan import CreditLedger, Plan, Subscription
 from app.models.wallet import Wallet
 from app.repositories.plan_repository import PlanRepository
-from app.repositories.wallet_repository import ZERO_CREDITS, WalletRepository
+from app.repositories.wallet_repository import WalletRepository
 from app.services.entitlement_guard import EntitlementGuard
 from app.services.notification_service import NotificationEvent, NotificationService
 from app.services.wallet_service import WalletService
+from app.utils.credits import ZERO_CREDITS, ledger_bucket_breakdown
+from app.utils.time import ensure_utc
 
 logger = logging.getLogger(__name__)
 
@@ -65,10 +67,6 @@ class _PendingNotification:
     context: dict[str, Any]
     dedup_key: str
     dedup_ttl_seconds: int
-
-
-def _ensure_utc(dt: datetime) -> datetime:
-    return dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
 
 
 def _select_vietqr_milestone(days_remaining: int) -> int | None:
@@ -151,11 +149,7 @@ class CreditSweepWorker:
                     reference_id=f"sub_expire_{sub.id}",
                     description=reason,
                     credits_delta=-expired_plan_credits,
-                    bucket_breakdown={
-                        "promo": "0.00",
-                        "plan": f"-{expired_plan_credits:.2f}",
-                        "topup": "0.00",
-                    },
+                    bucket_breakdown=ledger_bucket_breakdown(plan=-expired_plan_credits),
                     balance_after=wallet.total_credits,
                 )
             )
@@ -193,7 +187,7 @@ class CreditSweepWorker:
                 summary.skipped_lock_held = True
                 return summary
 
-        current_time = _ensure_utc(now) if now is not None else datetime.now(UTC)
+        current_time = ensure_utc(now) if now is not None else datetime.now(UTC)
         grace_cutoff = current_time - timedelta(days=STRIPE_PAST_DUE_GRACE_DAYS)
         invalidated_host_ids: set[str] = set()
         pending_notifications: list[_PendingNotification] = []
@@ -233,7 +227,7 @@ class CreditSweepWorker:
                             locked is None
                             or locked.promo_credits <= ZERO_CREDITS
                             or locked.promo_expires_at is None
-                            or _ensure_utc(locked.promo_expires_at) > current_time
+                            or ensure_utc(locked.promo_expires_at) > current_time
                         ):
                             await session.rollback()
                             continue
@@ -250,11 +244,9 @@ class CreditSweepWorker:
                                 ),
                                 description="Promotional credits expired",
                                 credits_delta=-expired_amount,
-                                bucket_breakdown={
-                                    "promo": f"-{expired_amount:.2f}",
-                                    "plan": "0.00",
-                                    "topup": "0.00",
-                                },
+                                bucket_breakdown=ledger_bucket_breakdown(
+                                    promo=-expired_amount
+                                ),
                                 balance_after=locked.total_credits,
                             )
                         )
@@ -283,7 +275,7 @@ class CreditSweepWorker:
                                 or locked_sub.plan.code == "FREE"
                                 or locked_sub.status != "ACTIVE"
                                 or locked_sub.current_period_end is None
-                                or _ensure_utc(locked_sub.current_period_end) > current_time
+                                or ensure_utc(locked_sub.current_period_end) > current_time
                                 or not (
                                     locked_sub.cancel_at_period_end
                                     or locked_sub.payment_provider == "VIETQR"
@@ -330,7 +322,7 @@ class CreditSweepWorker:
                                 or locked_sub.plan.code == "FREE"
                                 or locked_sub.status != "PAST_DUE"
                                 or locked_sub.past_due_since is None
-                                or _ensure_utc(locked_sub.past_due_since) > grace_cutoff
+                                or ensure_utc(locked_sub.past_due_since) > grace_cutoff
                             ):
                                 await session.rollback()
                                 continue
@@ -373,7 +365,7 @@ class CreditSweepWorker:
                         continue
                     if sub.host.status != "ACTIVE":
                         continue
-                    period_end = _ensure_utc(sub.current_period_end)
+                    period_end = ensure_utc(sub.current_period_end)
                     seconds_left = (period_end - current_time).total_seconds()
                     days_remaining = max(1, math.ceil(seconds_left / 86400))
                     milestone = _select_vietqr_milestone(days_remaining)
@@ -405,7 +397,7 @@ class CreditSweepWorker:
                         continue
                     if wallet.host.status != "ACTIVE":
                         continue
-                    expires_at = _ensure_utc(wallet.promo_expires_at)
+                    expires_at = ensure_utc(wallet.promo_expires_at)
                     pending_notifications.append(
                         _PendingNotification(
                             host_id=wallet.host_id,

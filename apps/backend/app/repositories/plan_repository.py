@@ -2,7 +2,7 @@
 
 import uuid
 from collections.abc import Sequence
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.exc import IntegrityError
@@ -12,6 +12,7 @@ from sqlalchemy.orm import selectinload
 from app.models.plan import CreditLedger, CreditPack, Plan, Subscription
 from app.repositories.base import BaseRepository
 from app.schemas.entitlements import DEFAULT_CREDIT_PACKS_SEED, DEFAULT_PLANS_SEED
+from app.utils.time import ensure_utc
 
 
 class PlanRepository(BaseRepository[Plan]):
@@ -182,19 +183,9 @@ class PlanRepository(BaseRepository[Plan]):
         if event_type:
             conditions.append(CreditLedger.event_type == event_type.strip().upper())
         if start_date is not None:
-            norm_start = (
-                start_date.replace(tzinfo=UTC)
-                if start_date.tzinfo is None
-                else start_date.astimezone(UTC)
-            )
-            conditions.append(CreditLedger.created_at >= norm_start)
+            conditions.append(CreditLedger.created_at >= ensure_utc(start_date))
         if end_date is not None:
-            norm_end = (
-                end_date.replace(tzinfo=UTC)
-                if end_date.tzinfo is None
-                else end_date.astimezone(UTC)
-            )
-            conditions.append(CreditLedger.created_at <= norm_end)
+            conditions.append(CreditLedger.created_at <= ensure_utc(end_date))
 
         count_stmt = select(func.count(CreditLedger.id)).where(*conditions)
         total = int((await self.session.execute(count_stmt)).scalar_one() or 0)

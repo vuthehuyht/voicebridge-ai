@@ -84,6 +84,7 @@ from app.schemas.responses.room import (
 )
 from app.services.entitlement_guard import EntitlementGuard
 from app.services.live_transcript_store import LiveTranscriptStore
+from app.utils.credits import TWO_DP
 
 logger = logging.getLogger(__name__)
 
@@ -93,7 +94,6 @@ MT_CREDITS_PER_MIN_PER_LANG = Decimal("0.40")
 TTS_CREDITS_PER_MIN_PER_LANG = Decimal("1.00")
 MIN_PREFLIGHT_MINUTES = Decimal("10")
 MIN_RESUME_MINUTES = Decimal("5")
-TWO_DP = Decimal("0.01")
 
 LISTENER_PRESENCE_TTL_SECONDS = 45
 ROOM_CODE_MAX_RETRIES = 5
