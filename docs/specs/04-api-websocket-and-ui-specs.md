@@ -84,7 +84,7 @@ Toàn bộ các endpoint của Host yêu cầu Header `Authorization: Bearer <Co
 | `POST` | `/api/v1/users/me/avatar/upload-url` | Host | `DONE` | Sinh S3 Presigned PUT URL tải ảnh đại diện (`<= 2MB`, JPEG/PNG/WebP). |
 | `POST` | `/api/v1/users/me/avatar/confirm` | Host | `DONE` | Xác nhận object S3 (`head_object`, chống IDOR) và lưu CloudFront CDN URL. |
 | `POST` | `/api/v1/users/me/change-password` | Host | `DONE` | Đổi mật khẩu qua Amazon Cognito `ChangePassword`. |
-| `DELETE` | `/api/v1/users/me` | Host | `DONE` | **Xóa tài khoản & dữ liệu cá nhân (`FR-107`, GDPR/PDPA)**: Yêu cầu `{"confirmation": "DELETE"}`, chặn `409` nếu còn phòng `ACTIVE`, xóa Cognito user, thu hồi toàn bộ phiên Redis, ẩn danh PII (giữ sổ cái kế toán), xóa avatar S3, lưu `deleted_account_records` (cooldown 7 ngày mới đăng ký lại được & không cấp quyền lợi tài khoản mới). |
+| `DELETE` | `/api/v1/users/me` | Host | `DONE` | **Xóa tài khoản & dữ liệu cá nhân (`FR-107`, GDPR/PDPA)**: Yêu cầu `{"confirmation": "DELETE"}`, chặn `409` nếu còn phòng `ACTIVE`, huỷ ngay Stripe subscription đang chạy **trước** khi xóa Cognito (Stripe lỗi -> `503 SERVICE_UNAVAILABLE`, tài khoản giữ nguyên; subscription đã không còn trên Stripe thì coi như đã huỷ) và chuyển `subscriptions.status = CANCELLED` (giữ `external_subscription_id` để đối chiếu webhook đến muộn), xóa Cognito user, thu hồi toàn bộ phiên Redis, ẩn danh PII (giữ sổ cái kế toán), xóa avatar S3, lưu `deleted_account_records` (cooldown 7 ngày mới đăng ký lại được & không cấp quyền lợi tài khoản mới). |
 
 ### 2.2. Phân hệ Quản lý Phòng & Tham gia (`Rooms & Sessions`)
 

@@ -47,6 +47,7 @@ from app.core.exceptions.billing import (
     AutoTopupThresholdRequiredException,
     CreditPackNotFoundException,
     DefaultPlanNotConfiguredException,
+    DeletedHostSubscriptionCancelFailedException,
     DuplicateTransactionException,
     FreePlanCancellationNotAllowedException,
     FreePlanCheckoutNotAllowedException,
@@ -97,6 +98,7 @@ from app.core.exceptions.rooms import (
     WalletBalanceExhaustedException,
 )
 from app.core.exceptions.users import (
+    AccountDeletionSubscriptionCancelFailedException,
     AccountHasActiveRoomsException,
     AvatarFileSizeInvalidException,
     AvatarKeyNotOwnedException,
@@ -108,6 +110,7 @@ from app.core.exceptions.users import (
 )
 
 __all__ = [
+    "AccountDeletionSubscriptionCancelFailedException",
     "AccountHasActiveRoomsException",
     "AccountNotActiveException",
     "AccountNotActiveOrSuspendedException",
@@ -128,6 +131,7 @@ __all__ = [
     "ConflictException",
     "CreditPackNotFoundException",
     "DefaultPlanNotConfiguredException",
+    "DeletedHostSubscriptionCancelFailedException",
     "DuplicateTransactionException",
     "EmailAlreadyRegisteredException",
     "ForbiddenException",

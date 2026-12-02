@@ -136,6 +136,17 @@ class PlanRepository(BaseRepository[Plan]):
         result = await self.session.execute(stmt)
         return result.scalar_one_or_none()
 
+    async def mark_subscription_cancelled(self, subscription: Subscription) -> None:
+        """Close a subscription for good, dropping any pending renewal or plan change.
+
+        The Stripe id is kept so late webhooks can still be matched to the row and ignored.
+        """
+        subscription.status = "CANCELLED"
+        subscription.past_due_since = None
+        subscription.cancel_at_period_end = False
+        subscription.scheduled_plan_id = None
+        await self.session.flush()
+
     async def create_subscription(self, subscription: Subscription) -> Subscription:
         """Persist a new host subscription record."""
         self.session.add(subscription)

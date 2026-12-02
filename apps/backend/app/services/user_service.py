@@ -8,7 +8,9 @@ from typing import Any
 import redis.asyncio as aioredis
 
 from app.core.exceptions import (
+    AccountDeletionSubscriptionCancelFailedException,
     AccountHasActiveRoomsException,
+    AppException,
     AvatarKeyNotOwnedException,
     AvatarObjectMissingException,
     ServiceUnavailableException,
@@ -17,6 +19,11 @@ from app.core.exceptions import (
 )
 from app.integrations.cognito import get_cognito_client
 from app.integrations.s3 import get_s3_client
+from app.integrations.stripe import (
+    BaseStripeClient,
+    StripeResourceMissingError,
+    get_stripe_client,
+)
 from app.models.user import User
 from app.repositories.plan_repository import PlanRepository
 from app.repositories.room_repository import RoomRepository
@@ -64,6 +71,7 @@ class UserService:
         redis_client: aioredis.Redis | None = None,
         plan_repo: PlanRepository | None = None,
         entitlement_guard: EntitlementGuard | None = None,
+        stripe_client: BaseStripeClient | None = None,
     ) -> None:
         self.user_repo = user_repo
         self.room_repo = room_repo
@@ -72,6 +80,7 @@ class UserService:
         self.entitlement_guard = entitlement_guard or EntitlementGuard(
             plan_repo=self.plan_repo, redis_client=redis_client
         )
+        self.stripe_client = stripe_client or get_stripe_client()
 
     @staticmethod
     def _build_user_me_response(
@@ -336,13 +345,21 @@ class UserService:
 
         # Stage and flush PostgreSQL changes BEFORE the irreversible Cognito deletion so any
         # DB error or constraint violation aborts cleanly without touching Cognito.
-        # Anonymize first so an explicit write transaction is active before the upsert savepoint.
+        # Lock the subscription before anonymize touches the wallet: webhooks lock
+        # subscription -> wallet, so the same order here rules out a deadlock.
+        stripe_subscription_id = await self._stage_subscription_cancellation(user_id)
+        # Anonymize before the upsert so an explicit write transaction is active for its savepoint.
         await self.user_repo.anonymize_user_account(user)
         await self.user_repo.upsert_deleted_account_record(
             email_hash=email_hash,
             deleted_at=now,
             re_register_allowed_at=re_register_allowed_at,
         )
+
+        # Cancel recurring Stripe billing BEFORE the irreversible Cognito deletion: once the
+        # identity is gone the host can no longer log in to stop the charges themselves.
+        if stripe_subscription_id is not None:
+            await self._cancel_stripe_subscription(user_id, stripe_subscription_id)
 
         try:
             await get_cognito_client().delete_user(access_token=access_token)
@@ -378,3 +395,45 @@ class UserService:
             await get_s3_client().delete_prefix(f"avatars/{user_id}/")
         except Exception as exc:
             logger.warning("Failed to delete S3 avatars for deleted user %s: %s", user_id, exc)
+
+    async def _stage_subscription_cancellation(self, user_id: str) -> str | None:
+        """Mark the host's subscription CANCELLED; return the Stripe id that must be cancelled.
+
+        The Stripe id is kept on the row so late webhooks for it can still be matched to a
+        deleted host and ignored instead of crediting (or re-activating) an anonymized account.
+        """
+        subscription = await self.plan_repo.get_subscription_by_host_id(
+            user_id, include_plan=False, for_update=True
+        )
+        if subscription is None or subscription.status == "CANCELLED":
+            return None
+
+        stripe_subscription_id = (
+            subscription.external_subscription_id
+            if subscription.payment_provider == "STRIPE"
+            else None
+        )
+        await self.plan_repo.mark_subscription_cancelled(subscription)
+        return stripe_subscription_id or None
+
+    async def _cancel_stripe_subscription(self, user_id: str, subscription_id: str) -> None:
+        """Cancel the Stripe subscription now, failing closed so deletion never orphans billing."""
+        try:
+            await self.stripe_client.cancel_subscription(subscription_id)
+        except StripeResourceMissingError:
+            # Already gone on Stripe (cancelled in the Dashboard or another account): nothing
+            # left to charge, so deletion can proceed.
+            logger.info(
+                "Stripe subscription %s for user %s no longer exists; treating as cancelled",
+                subscription_id,
+                user_id,
+            )
+        except AppException as exc:
+            await self.user_repo.session.rollback()
+            logger.error(
+                "Aborting deletion of user %s: Stripe subscription %s cancel failed: %s",
+                user_id,
+                subscription_id,
+                exc,
+            )
+            raise AccountDeletionSubscriptionCancelFailedException() from exc
