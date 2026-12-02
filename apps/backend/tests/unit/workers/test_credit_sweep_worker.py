@@ -2,8 +2,11 @@
 
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from types import SimpleNamespace
+from typing import Any
 
 import fakeredis.aioredis
+import pytest
 from tests.conftest import TestSessionFactory
 
 from app.integrations.ses import MockSesClient
@@ -13,7 +16,12 @@ from app.models.wallet import Wallet
 from app.repositories.plan_repository import PlanRepository
 from app.repositories.wallet_repository import WalletRepository
 from app.services.notification_service import NotificationService
-from app.workers.credit_sweep_worker import SWEEP_LOCK_KEY, CreditSweepWorker
+from app.workers.credit_sweep_worker import (
+    SWEEP_LOCK_KEY,
+    CreditSweepWorker,
+    _is_expired_paid_subscription,
+    _is_past_due_beyond_grace,
+)
 
 
 async def test_credit_sweep_expires_promo_and_subscriptions_preserving_topup() -> None:
@@ -350,3 +358,59 @@ async def test_credit_sweep_continues_when_one_ses_email_fails_and_handles_vietq
     assert summary.vietqr_reminders_sent == 1
     assert partial_ses.sent_to == ["healthy@example.com"]
     await fake_redis.aclose()
+
+
+def _sub(**overrides: object) -> Any:
+    fields: dict[str, object] = {
+        "plan": SimpleNamespace(code="PRO"),
+        "status": "ACTIVE",
+        "current_period_end": datetime(2026, 12, 1, tzinfo=UTC),
+        "cancel_at_period_end": True,
+        "payment_provider": "STRIPE",
+        "past_due_since": None,
+    }
+    fields.update(overrides)
+    return SimpleNamespace(**fields)
+
+
+_NOW = datetime(2026, 12, 2, tzinfo=UTC)
+
+
+@pytest.mark.parametrize(
+    ("overrides", "expected"),
+    [
+        ({}, True),
+        ({"cancel_at_period_end": False, "payment_provider": "VIETQR"}, True),
+        ({"current_period_end": datetime(2026, 12, 1)}, True),  # naive is UTC
+        ({"cancel_at_period_end": False}, False),  # Stripe auto-renew is webhook-driven
+        ({"current_period_end": datetime(2026, 12, 3, tzinfo=UTC)}, False),
+        ({"current_period_end": None}, False),
+        ({"status": "PAST_DUE"}, False),
+        ({"plan": SimpleNamespace(code="FREE")}, False),
+        ({"plan": None}, False),
+    ],
+)
+def test_is_expired_paid_subscription(overrides: dict[str, object], expected: bool) -> None:
+    assert _is_expired_paid_subscription(_sub(**overrides), _NOW) is expected
+
+
+@pytest.mark.parametrize(
+    ("overrides", "expected"),
+    [
+        ({"status": "PAST_DUE", "past_due_since": datetime(2026, 11, 28, tzinfo=UTC)}, True),
+        ({"status": "PAST_DUE", "past_due_since": datetime(2026, 11, 30, tzinfo=UTC)}, False),
+        ({"status": "PAST_DUE", "past_due_since": None}, False),
+        ({"status": "ACTIVE", "past_due_since": datetime(2026, 11, 1, tzinfo=UTC)}, False),
+        (
+            {
+                "status": "PAST_DUE",
+                "past_due_since": datetime(2026, 11, 1, tzinfo=UTC),
+                "plan": SimpleNamespace(code="FREE"),
+            },
+            False,
+        ),
+    ],
+)
+def test_is_past_due_beyond_grace(overrides: dict[str, object], expected: bool) -> None:
+    grace_cutoff = datetime(2026, 11, 29, tzinfo=UTC)
+    assert _is_past_due_beyond_grace(_sub(**overrides), grace_cutoff) is expected
