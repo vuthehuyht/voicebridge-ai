@@ -4,7 +4,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { AlertTriangle, Crown, Lock, Plus, X } from "lucide-react";
 import { CREDIT_PACK_CODE, PLAN_CODE, type CreditPackItem } from "@/lib/plan-api";
 import { sortCreditPacksByOrder } from "@/lib/plan-display";
-import { cn, formatCredits, parseDecimalNumber } from "@/lib/utils";
+import { cn, formatCredits, formatDateVi, parseDecimalNumber } from "@/lib/utils";
 
 export interface WalletBuckets {
   promoCredits: number;
@@ -41,17 +41,6 @@ const BROADCAST_CREDITS_PER_MINUTE = 15;
 const ONE_ON_ONE_CREDITS_PER_MINUTE = 7.5;
 const LOW_BALANCE_THRESHOLD_CREDITS = 100;
 const AUTO_TOP_UP_CREDITS = 1000;
-
-function formatShortDate(iso?: string | null): string | null {
-  if (!iso) {
-    return null;
-  }
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) {
-    return null;
-  }
-  return date.toLocaleDateString("vi-VN", { day: "2-digit", month: "2-digit", year: "numeric" });
-}
 
 export function WalletCard({
   balance,
@@ -122,8 +111,8 @@ export function WalletCard({
   const promoPct = bucketTotal > 0 ? (promoCredits / bucketTotal) * 100 : 0;
   const planPct = bucketTotal > 0 ? (planCredits / bucketTotal) * 100 : 0;
   const topupPct = bucketTotal > 0 ? (topupCredits / bucketTotal) * 100 : 0;
-  const promoExpiryLabel = formatShortDate(buckets?.promoExpiresAt);
-  const planExpiryLabel = formatShortDate(buckets?.planCreditsExpiresAt);
+  const promoExpiryLabel = formatDateVi(buckets?.promoExpiresAt);
+  const planExpiryLabel = formatDateVi(buckets?.planCreditsExpiresAt);
 
   const handleConfirm = () => {
     onTopUpConfirm(selectedPack.totalCredits, paymentTab, selectedPack.code);

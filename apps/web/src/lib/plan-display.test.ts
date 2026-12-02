@@ -3,6 +3,7 @@ import { DEFAULT_FREE_ENTITLEMENTS, type CreditPackItem, type PlanItem } from ".
 import {
   buildComparisonGroupsFromPlans,
   getPlanBadgeStyle,
+  getStatusBadgeClass,
   sortCreditPacksByOrder,
   sortPlansByOrder,
   summarizePlanFeatures,
@@ -126,5 +127,15 @@ describe("plan-display", () => {
     expect(getPlanBadgeStyle("UNKNOWN").className).toBe(getPlanBadgeStyle("FREE").className);
     expect(getPlanBadgeStyle(null).label).toBe("Free");
     expect(getPlanBadgeStyle(undefined).label).toBe("Free");
+  });
+});
+
+describe("getStatusBadgeClass", () => {
+  it("maps warning, failure and success statuses to badge colors", () => {
+    expect(getStatusBadgeClass("PAST_DUE")).toBe("bg-amber-100 text-amber-800");
+    expect(getStatusBadgeClass("PENDING")).toBe("bg-amber-100 text-amber-800");
+    expect(getStatusBadgeClass("CANCELLED")).toBe("bg-destructive/10 text-destructive");
+    expect(getStatusBadgeClass("FAILED")).toBe("bg-destructive/10 text-destructive");
+    expect(getStatusBadgeClass("ACTIVE")).toBe("bg-emerald-50 text-emerald-700");
   });
 });
