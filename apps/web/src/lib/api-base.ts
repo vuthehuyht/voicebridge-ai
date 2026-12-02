@@ -50,3 +50,11 @@ export function getWsBaseUrl(): string {
   }
   return "ws://localhost:8000";
 }
+
+/**
+ * Message to show for a failed API call: the server's localized message for ApiError,
+ * otherwise the caller's fallback (network errors, unexpected exceptions).
+ */
+export function apiErrorMessage(error: unknown, fallback: string): string {
+  return error instanceof ApiError ? error.message : fallback;
+}

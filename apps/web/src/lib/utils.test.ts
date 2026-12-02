@@ -3,6 +3,8 @@ import {
   cn,
   formatCredits,
   formatCurrency,
+  formatDateTimeVi,
+  formatDateVi,
   formatDuration,
   parseDecimalNumber,
 } from "./utils";
@@ -69,5 +71,30 @@ describe("utils module", () => {
     it("formats seconds into hh:mm:ss format when over 1 hour", () => {
       expect(formatDuration(3665)).toBe("01:01:05");
     });
+  });
+});
+
+describe("formatDateVi / formatDateTimeVi", () => {
+  it("formats ISO strings in vi-VN", () => {
+    const iso = "2026-12-01T08:05:00Z";
+    expect(formatDateVi(iso)).toBe(
+      new Date(iso).toLocaleDateString("vi-VN", { day: "2-digit", month: "2-digit", year: "numeric" })
+    );
+    expect(formatDateTimeVi(iso)).toBe(
+      new Date(iso).toLocaleString("vi-VN", {
+        day: "2-digit",
+        month: "2-digit",
+        year: "numeric",
+        hour: "2-digit",
+        minute: "2-digit",
+      })
+    );
+  });
+
+  it("returns null / em dash for missing or invalid dates", () => {
+    expect(formatDateVi(null)).toBeNull();
+    expect(formatDateVi("not-a-date")).toBeNull();
+    expect(formatDateTimeVi(undefined)).toBe("—");
+    expect(formatDateTimeVi("not-a-date")).toBe("—");
   });
 });

@@ -69,3 +69,37 @@ export function formatDuration(seconds: number): string {
 
   return `${mins.toString().padStart(2, "0")}:${secs.toString().padStart(2, "0")}`;
 }
+
+function parseIsoDate(iso?: string | null): Date | null {
+  if (!iso) {
+    return null;
+  }
+  const date = new Date(iso);
+  return Number.isNaN(date.getTime()) ? null : date;
+}
+
+/**
+ * Formats an ISO timestamp as a vi-VN calendar date (dd/mm/yyyy); null when missing/invalid.
+ */
+export function formatDateVi(iso?: string | null): string | null {
+  const date = parseIsoDate(iso);
+  return date
+    ? date.toLocaleDateString("vi-VN", { day: "2-digit", month: "2-digit", year: "numeric" })
+    : null;
+}
+
+/**
+ * Formats an ISO timestamp as a vi-VN date and time; "—" when missing/invalid.
+ */
+export function formatDateTimeVi(iso?: string | null): string {
+  const date = parseIsoDate(iso);
+  return date
+    ? date.toLocaleString("vi-VN", {
+        day: "2-digit",
+        month: "2-digit",
+        year: "numeric",
+        hour: "2-digit",
+        minute: "2-digit",
+      })
+    : "—";
+}

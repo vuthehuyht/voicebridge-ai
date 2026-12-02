@@ -3,6 +3,7 @@ import {
   ANALYTICS_LEVEL,
   BRANDING_LEVEL,
   ROOM_MODE,
+  SUBSCRIPTION_STATUS,
   type CreditPackItem,
   type PlanItem,
 } from "./plan-api";
@@ -241,4 +242,17 @@ export function buildComparisonGroupsFromPlans(plans: PlanItem[]): PlanCompariso
       ],
     },
   ];
+}
+
+/**
+ * Badge colors for subscription and payment transaction statuses on the billing page.
+ */
+export function getStatusBadgeClass(status: string): string {
+  if (status === SUBSCRIPTION_STATUS.PAST_DUE || status === "PENDING") {
+    return "bg-amber-100 text-amber-800";
+  }
+  if (status === SUBSCRIPTION_STATUS.CANCELLED || status === "FAILED") {
+    return "bg-destructive/10 text-destructive";
+  }
+  return "bg-emerald-50 text-emerald-700";
 }

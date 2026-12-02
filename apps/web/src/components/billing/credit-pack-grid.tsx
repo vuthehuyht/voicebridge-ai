@@ -1,0 +1,92 @@
+"use client";
+
+import React, { useState } from "react";
+import { Loader2, Sparkles } from "lucide-react";
+import { apiErrorMessage } from "@/lib/api-base";
+import type { CreditPackListResponse } from "@/lib/plan-api";
+import { redirectToStripeCheckout } from "@/lib/stripe-checkout";
+import { formatCredits, parseDecimalNumber } from "@/lib/utils";
+import { createWalletTopupCheckout } from "@/lib/wallet-api";
+import type { BillingFeedback } from "./billing-feedback";
+
+interface CreditPackGridProps {
+  creditPacks: CreditPackListResponse;
+  feedback: BillingFeedback;
+}
+
+/** The fixed Stripe Checkout credit packs, priced with the Host's plan top-up bonus. */
+export function CreditPackGrid({ creditPacks, feedback }: CreditPackGridProps) {
+  const [checkoutTarget, setCheckoutTarget] = useState<string | null>(null);
+
+  const handlePackCheckout = async (packCode: string, packName: string) => {
+    setCheckoutTarget(packCode);
+    feedback.clear();
+    try {
+      const session = await createWalletTopupCheckout(packCode);
+      feedback.showStatus(
+        `Đã khởi tạo phiên thanh toán Stripe cho ${packName} (+${formatCredits(parseDecimalNumber(session.creditsGranted))}).`
+      );
+      redirectToStripeCheckout(session.checkoutUrl);
+    } catch (error) {
+      feedback.showError(
+        apiErrorMessage(error, "Không thể tạo lệnh nạp Credit qua Stripe. Vui lòng thử lại.")
+      );
+    } finally {
+      setCheckoutTarget(null);
+    }
+  };
+
+  return (
+    <section className="space-y-4">
+      <div className="flex items-center gap-2">
+        <Sparkles className="h-4 w-4 text-indigo-600" />
+        <h2 className="text-base font-bold text-foreground">
+          Gói nạp lẻ cố định qua Stripe (Ưu đãi gói {creditPacks.planCode}: +
+          {creditPacks.topupBonusPct}% Bonus)
+        </h2>
+      </div>
+
+      <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+        {creditPacks.packs.map((pack) => {
+          const bonusNum = parseDecimalNumber(pack.bonusCredits);
+          return (
+            <div
+              key={pack.code}
+              className="flex flex-col justify-between rounded-2xl border border-border bg-card p-5 shadow-sm"
+            >
+              <div>
+                <div className="flex items-center justify-between">
+                  <h3 className="text-sm font-bold text-foreground">{pack.name}</h3>
+                  <span className="rounded-lg bg-indigo-50 px-2.5 py-1 text-xs font-bold text-indigo-700">
+                    ${parseDecimalNumber(pack.priceUsd)}
+                  </span>
+                </div>
+                <p className="mt-3 text-2xl font-bold text-foreground tabular-nums">
+                  {formatCredits(parseDecimalNumber(pack.totalCredits))}
+                </p>
+                <p className="mt-1 text-xs text-muted-foreground">
+                  Gốc: {formatCredits(parseDecimalNumber(pack.baseCredits))}
+                  {bonusNum > 0 && (
+                    <span className="ml-1 font-semibold text-emerald-700">
+                      + {formatCredits(bonusNum)} bonus (+{pack.bonusPct}%)
+                    </span>
+                  )}
+                </p>
+              </div>
+
+              <button
+                type="button"
+                disabled={checkoutTarget !== null}
+                onClick={() => void handlePackCheckout(pack.code, pack.name)}
+                className="mt-5 inline-flex h-10 w-full items-center justify-center gap-1.5 rounded-lg bg-indigo-600 text-xs font-semibold text-white transition-colors hover:bg-indigo-700 disabled:opacity-60"
+              >
+                {checkoutTarget === pack.code && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                <span>Mua {pack.name}</span>
+              </button>
+            </div>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
