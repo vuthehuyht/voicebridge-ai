@@ -71,7 +71,13 @@ from app.services.wallet_service import (
     extract_amount_usd,
 )
 from app.utils.billing_display import format_credits, format_datetime_vn, format_usd
-from app.utils.credits import HUNDRED, TWO_DP, ZERO_CREDITS, ledger_bucket_breakdown
+from app.utils.credits import (
+    HUNDRED,
+    TWO_DP,
+    ZERO_CREDITS,
+    ledger_bucket_breakdown,
+    usd_to_cents,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -96,6 +102,18 @@ def _validate_redirect_url(raw_url: str | None, default_url: str) -> str:
     if (parsed.scheme.lower(), parsed.netloc.lower()) not in allowed_origins:
         raise RedirectUrlOriginNotAllowedException()
     return raw_url.strip()
+
+
+def _checkout_redirect_urls(
+    success_url: str | None, cancel_url: str | None, item_type: str
+) -> tuple[str, str]:
+    """Validate client redirect URLs, defaulting to the billing page for this checkout type."""
+    base_url = get_settings().stripe.frontend_base_url.rstrip("/")
+    billing_url = f"{base_url}/dashboard/billing"
+    return (
+        _validate_redirect_url(success_url, f"{billing_url}?checkout=success&type={item_type}"),
+        _validate_redirect_url(cancel_url, f"{billing_url}?checkout=cancel&type={item_type}"),
+    )
 
 
 def payment_email_context(
@@ -207,14 +225,7 @@ class PaymentService:
             )
 
         customer_id = await self._ensure_stripe_customer(user.id)
-        settings = get_settings()
-        base_url = settings.stripe.frontend_base_url.rstrip("/")
-        success_url = _validate_redirect_url(
-            req.success_url, f"{base_url}/dashboard/billing?checkout=success&type=plan"
-        )
-        cancel_url = _validate_redirect_url(
-            req.cancel_url, f"{base_url}/dashboard/billing?checkout=cancel&type=plan"
-        )
+        success_url, cancel_url = _checkout_redirect_urls(req.success_url, req.cancel_url, "plan")
 
         tx_ref = f"sub_chk_{uuid.uuid4().hex[:16]}"
         metadata = {
@@ -228,7 +239,7 @@ class PaymentService:
             customer_id=customer_id,
             mode="subscription",
             price_id=plan.stripe_price_id,
-            unit_amount_cents=int((plan.price_usd * HUNDRED).quantize(Decimal("1"))),
+            unit_amount_cents=usd_to_cents(plan.price_usd),
             product_name=f"VoiceBridge {plan.name} Monthly",
             success_url=success_url,
             cancel_url=cancel_url,
@@ -285,14 +296,7 @@ class PaymentService:
         bonus_credits, total_credits = compute_topup_bonus(pack.base_credits, bonus_pct)
 
         customer_id = await self._ensure_stripe_customer(user.id)
-        settings = get_settings()
-        base_url = settings.stripe.frontend_base_url.rstrip("/")
-        success_url = _validate_redirect_url(
-            req.success_url, f"{base_url}/dashboard/billing?checkout=success&type=pack"
-        )
-        cancel_url = _validate_redirect_url(
-            req.cancel_url, f"{base_url}/dashboard/billing?checkout=cancel&type=pack"
-        )
+        success_url, cancel_url = _checkout_redirect_urls(req.success_url, req.cancel_url, "pack")
 
         tx_ref = f"topup_chk_{uuid.uuid4().hex[:16]}"
         metadata = {
@@ -308,7 +312,7 @@ class PaymentService:
             customer_id=customer_id,
             mode="payment",
             price_id=pack.stripe_price_id,
-            unit_amount_cents=int((pack.price_usd * HUNDRED).quantize(Decimal("1"))),
+            unit_amount_cents=usd_to_cents(pack.price_usd),
             product_name=f"VoiceBridge {pack.name} ({total_credits:.0f} Credits)",
             success_url=success_url,
             cancel_url=cancel_url,
@@ -424,111 +428,114 @@ class PaymentService:
         if tx.status == "SUCCEEDED":
             return False
 
-        now = datetime.now(UTC)
         item_type = str(metadata.get("item_type") or "")
-        host_id = tx.host_id
-
         if item_type == "pack" or tx.type == "TOP_UP":
-            wallet = await self.wallet_repo.credit_bucket_atomic(
-                host_id=host_id,
-                bucket="TOPUP",
-                amount=Decimal(tx.credits_granted),
-            )
-            tx.status = "SUCCEEDED"
-            tx.completed_at = now
-            await self.plan_repo.record_credit_ledger(
-                CreditLedger(
-                    host_id=host_id,
-                    event_type="GRANT_TOPUP",
-                    reference_id=tx.transaction_id,
-                    description=f"Stripe Top-up ({metadata.get('pack_code', 'PACK')})",
-                    credits_delta=Decimal(tx.credits_granted),
-                    bucket_breakdown=ledger_bucket_breakdown(
-                        topup=Decimal(tx.credits_granted)
-                    ),
-                    balance_after=wallet.total_credits,
-                )
-            )
-            await self.wallet_repo.session.commit()
-            await self.wallet_service.credit_redis_wallet_delta_if_active(
-                host_id, "TOPUP", Decimal(tx.credits_granted)
-            )
-            pack_code = str(metadata.get("pack_code") or tx.metadata_json.get("packCode") or "")
-            pack = await self.plan_repo.get_credit_pack_by_code(pack_code) if pack_code else None
-            await self._notify_host(
-                host_id=host_id,
-                event=NotificationEvent.PAYMENT_SUCCEEDED,
-                dedup_key=f"stripe_tx:{tx.transaction_id}",
-                context=payment_email_context(
-                    tx,
-                    purchase_type="TOPUP",
-                    item_name=(
-                        f"Gói credit {pack.name} ({pack.code})"
-                        if pack is not None
-                        else f"Gói credit {pack_code or 'PACK'}"
-                    ),
-                    balance_after=wallet.total_credits,
-                ),
-            )
+            await self._complete_topup_checkout(tx, metadata)
             return True
-
         if item_type == "plan" or tx.type == "SUBSCRIPTION":
-            plan_code = str(metadata.get("plan_code") or tx.metadata_json.get("planCode") or "")
-            plan = (
-                await self.plan_repo.get_plan_by_id(tx.plan_id)
-                if tx.plan_id is not None
-                else await self.plan_repo.get_plan_by_code(plan_code)
-            )
-            if plan is None:
-                logger.error("Plan missing for Stripe checkout tx=%s", tx_ref)
-                return False
-
-            period_end = now + timedelta(days=SUBSCRIPTION_CYCLE_DAYS)
-            external_sub_id = session_obj.get("subscription")
-            replaced_sub_id = await self._activate_or_renew_subscription(
-                host_id=host_id,
-                plan_id=plan.id,
-                plan_code=plan.code,
-                monthly_credits=Decimal(plan.monthly_credits),
-                external_sub_id=str(external_sub_id) if external_sub_id else None,
-                now=now,
-                period_end=period_end,
-                reference_id=tx.transaction_id,
-            )
-            tx.status = "SUCCEEDED"
-            tx.completed_at = now
-            await self.wallet_repo.session.commit()
-            if replaced_sub_id:
-                # Cancel the superseded Stripe subscription to prevent parallel double-billing.
-                try:
-                    await self.stripe_client.cancel_subscription(replaced_sub_id)
-                except Exception as exc:  # noqa: BLE001
-                    logger.error(
-                        "Failed to cancel superseded Stripe subscription %s for host %s: %s",
-                        replaced_sub_id,
-                        host_id,
-                        exc,
-                    )
-            await self.entitlement_guard.invalidate(host_id)
-            wallet = await self.wallet_service.get_wallet(host_id)
-            await self.wallet_service.sync_wallet_to_redis_if_active(host_id, wallet)
-            await self._notify_host(
-                host_id=host_id,
-                event=NotificationEvent.PAYMENT_SUCCEEDED,
-                dedup_key=f"stripe_sub:{tx.transaction_id}",
-                context=payment_email_context(
-                    tx,
-                    purchase_type="PLAN",
-                    item_name=f"Gói {plan.name}",
-                    plan_name=plan.name,
-                    credits_granted=Decimal(plan.monthly_credits),
-                    balance_after=wallet.total_credits,
-                    period_end=period_end,
-                ),
-            )
-            return True
-
+            return await self._complete_plan_checkout(tx, metadata, session_obj)
         return False
+
+    async def _complete_topup_checkout(
+        self, tx: PaymentTransaction, metadata: dict[str, Any]
+    ) -> None:
+        """Credit a paid credit-pack checkout to the TOPUP bucket and email a receipt."""
+        credits = Decimal(tx.credits_granted)
+        wallet = await self.wallet_service.grant_bucket_credits(
+            host_id=tx.host_id,
+            bucket="TOPUP",
+            amount=credits,
+            event_type="GRANT_TOPUP",
+            reference_id=tx.transaction_id,
+            description=f"Stripe Top-up ({metadata.get('pack_code', 'PACK')})",
+        )
+        tx.status = "SUCCEEDED"
+        tx.completed_at = datetime.now(UTC)
+        await self.wallet_repo.session.commit()
+        await self.wallet_service.credit_redis_wallet_delta_if_active(
+            tx.host_id, "TOPUP", credits
+        )
+        pack_code = str(metadata.get("pack_code") or tx.metadata_json.get("packCode") or "")
+        pack = await self.plan_repo.get_credit_pack_by_code(pack_code) if pack_code else None
+        await self._notify_host(
+            host_id=tx.host_id,
+            event=NotificationEvent.PAYMENT_SUCCEEDED,
+            dedup_key=f"stripe_tx:{tx.transaction_id}",
+            context=payment_email_context(
+                tx,
+                purchase_type="TOPUP",
+                item_name=(
+                    f"Gói credit {pack.name} ({pack.code})"
+                    if pack is not None
+                    else f"Gói credit {pack_code or 'PACK'}"
+                ),
+                balance_after=wallet.total_credits,
+            ),
+        )
+
+    async def _complete_plan_checkout(
+        self,
+        tx: PaymentTransaction,
+        metadata: dict[str, Any],
+        session_obj: dict[str, Any],
+    ) -> bool:
+        """Activate the purchased plan, cancel any superseded Stripe subscription, and email."""
+        host_id = tx.host_id
+        plan_code = str(metadata.get("plan_code") or tx.metadata_json.get("planCode") or "")
+        plan = (
+            await self.plan_repo.get_plan_by_id(tx.plan_id)
+            if tx.plan_id is not None
+            else await self.plan_repo.get_plan_by_code(plan_code)
+        )
+        if plan is None:
+            logger.error("Plan missing for Stripe checkout tx=%s", tx.transaction_id)
+            return False
+
+        now = datetime.now(UTC)
+        period_end = now + timedelta(days=SUBSCRIPTION_CYCLE_DAYS)
+        external_sub_id = session_obj.get("subscription")
+        replaced_sub_id = await self._activate_or_renew_subscription(
+            host_id=host_id,
+            plan_id=plan.id,
+            plan_code=plan.code,
+            monthly_credits=Decimal(plan.monthly_credits),
+            external_sub_id=str(external_sub_id) if external_sub_id else None,
+            now=now,
+            period_end=period_end,
+            reference_id=tx.transaction_id,
+        )
+        tx.status = "SUCCEEDED"
+        tx.completed_at = now
+        await self.wallet_repo.session.commit()
+        if replaced_sub_id:
+            # Cancel the superseded Stripe subscription to prevent parallel double-billing.
+            try:
+                await self.stripe_client.cancel_subscription(replaced_sub_id)
+            except Exception as exc:  # noqa: BLE001
+                logger.error(
+                    "Failed to cancel superseded Stripe subscription %s for host %s: %s",
+                    replaced_sub_id,
+                    host_id,
+                    exc,
+                )
+        await self.entitlement_guard.invalidate(host_id)
+        wallet = await self.wallet_service.get_wallet(host_id)
+        await self.wallet_service.sync_wallet_to_redis_if_active(host_id, wallet)
+        await self._notify_host(
+            host_id=host_id,
+            event=NotificationEvent.PAYMENT_SUCCEEDED,
+            dedup_key=f"stripe_sub:{tx.transaction_id}",
+            context=payment_email_context(
+                tx,
+                purchase_type="PLAN",
+                item_name=f"Gói {plan.name}",
+                plan_name=plan.name,
+                credits_granted=Decimal(plan.monthly_credits),
+                balance_after=wallet.total_credits,
+                period_end=period_end,
+            ),
+        )
+        return True
 
     async def _handle_invoice_paid(self, invoice_obj: dict[str, Any]) -> bool:
         """Process recurring Stripe subscription renewals (billing_reason=subscription_cycle)."""

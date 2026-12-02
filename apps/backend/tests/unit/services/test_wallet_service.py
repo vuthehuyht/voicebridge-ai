@@ -4,6 +4,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 import pytest
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import (
@@ -12,10 +13,11 @@ from app.core.exceptions import (
     PaymentRequiredException,
     ValidationException,
 )
+from app.models.plan import CreditLedger
 from app.models.user import User
 from app.models.wallet import PromoCode, Wallet
 from app.repositories.plan_repository import PlanRepository
-from app.repositories.wallet_repository import WalletRepository
+from app.repositories.wallet_repository import CreditBucket, WalletRepository
 from app.services.wallet_service import WalletService
 
 
@@ -183,3 +185,47 @@ async def test_credit_redis_wallet_delta_avoids_zombie_keys_when_inactive(
     assert live["topup"] == "13.30"
     assert live["total"] == "16.30"
     await redis.aclose()
+
+
+@pytest.mark.parametrize(
+    ("bucket", "expected_breakdown"),
+    [
+        ("TOPUP", {"promo": "0.00", "plan": "0.00", "topup": "12.50"}),
+        ("PROMO", {"promo": "12.50", "plan": "0.00", "topup": "0.00"}),
+    ],
+)
+async def test_grant_bucket_credits_credits_bucket_and_writes_matching_ledger_row(
+    db_session: AsyncSession, bucket: CreditBucket, expected_breakdown: dict[str, str]
+) -> None:
+    host_id = f"grant-host-{bucket.lower()}"
+    db_session.add_all(
+        [
+            User(id=host_id, email=f"{host_id}@example.com"),
+            Wallet(host_id=host_id, plan_credits=Decimal("100.00")),
+        ]
+    )
+    await db_session.flush()
+    service = WalletService(wallet_repo=WalletRepository(session=db_session))
+
+    wallet = await service.grant_bucket_credits(
+        host_id=host_id,
+        bucket=bucket,
+        amount=Decimal("12.50"),
+        event_type="GRANT_TEST",
+        reference_id=f"ref-{bucket}",
+        description="Granted in test",
+        expires_at=datetime.now(UTC) + timedelta(days=30) if bucket == "PROMO" else None,
+    )
+
+    assert wallet.total_credits == Decimal("112.50")
+    ledger = (
+        await db_session.execute(
+            select(CreditLedger).where(CreditLedger.reference_id == f"ref-{bucket}")
+        )
+    ).scalar_one()
+    assert ledger.host_id == host_id
+    assert ledger.event_type == "GRANT_TEST"
+    assert ledger.description == "Granted in test"
+    assert ledger.credits_delta == Decimal("12.50")
+    assert ledger.bucket_breakdown == expected_breakdown
+    assert ledger.balance_after == Decimal("112.50")

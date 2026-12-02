@@ -26,3 +26,8 @@ def ledger_bucket_breakdown(
         "plan": _format_delta(plan),
         "topup": _format_delta(topup),
     }
+
+
+def usd_to_cents(amount_usd: Decimal) -> int:
+    """Convert a USD Decimal amount to integer cents for Stripe."""
+    return int((amount_usd * HUNDRED).quantize(Decimal("1")))
