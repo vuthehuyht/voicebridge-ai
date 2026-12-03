@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import (
     JSON,
+    BigInteger,
     Boolean,
     CheckConstraint,
     DateTime,
@@ -19,9 +20,11 @@ from sqlalchemy import (
     Numeric,
     String,
     UniqueConstraint,
+    event,
 )
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
-from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy.engine import Connection
+from sqlalchemy.orm import Mapped, Mapper, mapped_column, object_session, relationship
 
 from app.models.base import Base, TimestampMixin
 
@@ -90,6 +93,14 @@ class Wallet(Base, TimestampMixin):
         Numeric(12, 2), nullable=True
     )
     default_payment_method_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    # Bumped in SQL (`version + 1`) by every UPDATE, see `_bump_wallet_version`. The live Redis
+    # wallet remembers the version it was seeded from, so a post-commit Redis delta can tell
+    # whether that seed already contains its change.
+    version: Mapped[int] = mapped_column(BigInteger, default=0, server_default="0", nullable=False)
+
+    # eager_defaults reads the SQL-computed version back during flush, so callers can use it
+    # after commit without an implicit (async-unsafe) lazy load.
+    __mapper_args__ = {"eager_defaults": True}
 
     # Relationships
     host: Mapped["User"] = relationship("User", back_populates="wallet", lazy="selectin")
@@ -109,6 +120,15 @@ class Wallet(Base, TimestampMixin):
     def balance(self) -> Decimal:
         """Backward-compatible alias for total_credits."""
         return self.total_credits
+
+
+@event.listens_for(Wallet, "before_update")
+def _bump_wallet_version(_mapper: Mapper[Wallet], _connection: Connection, target: Wallet) -> None:
+    # Computed by the database under the UPDATE's row lock, so concurrent writers (even ones
+    # that never took FOR UPDATE) can never write the same or a lower version.
+    session = object_session(target)
+    if session is not None and session.is_modified(target, include_collections=False):
+        target.version = Wallet.version + 1
 
 
 class PaymentTransaction(Base):

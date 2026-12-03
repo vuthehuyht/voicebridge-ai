@@ -48,7 +48,7 @@ from app.integrations.stripe import (
 )
 from app.models.plan import CreditLedger, CreditPack, Subscription
 from app.models.user import User
-from app.models.wallet import PaymentTransaction
+from app.models.wallet import PaymentTransaction, Wallet
 from app.repositories.plan_repository import PlanRepository
 from app.repositories.user_repository import UserRepository
 from app.repositories.wallet_repository import WalletRepository
@@ -93,6 +93,9 @@ class _PlanActivation(NamedTuple):
     replaced_sub_id: str | None
     # New plan bucket minus the old one, to replay on the live Redis wallet.
     plan_delta: Decimal
+    # The wallet this activation wrote, kept so its row version is the one this change
+    # committed: a re-read after commit could return a later version and double-count it.
+    wallet: Wallet
 
 
 def _validate_redirect_url(raw_url: str | None, default_url: str) -> str:
@@ -535,7 +538,7 @@ class PaymentService:
                     exc,
                 )
         await self.entitlement_guard.invalidate(host_id)
-        wallet = await self.wallet_service.get_wallet(host_id)
+        wallet = activation.wallet
         await self.wallet_service.apply_bucket_deltas_to_redis(
             wallet, plan=activation.plan_delta
         )
@@ -627,9 +630,8 @@ class PaymentService:
             await self.wallet_repo.session.rollback()
             return False
         await self.entitlement_guard.invalidate(subscription.host_id)
-        wallet = await self.wallet_service.get_wallet(subscription.host_id)
         await self.wallet_service.apply_bucket_deltas_to_redis(
-            wallet, plan=activation.plan_delta
+            activation.wallet, plan=activation.plan_delta
         )
         return True
 
@@ -909,7 +911,7 @@ class PaymentService:
                 balance_after=wallet.total_credits,
             )
         )
-        return _PlanActivation(replaced_sub_id, wallet.plan_credits - old_plan_credits)
+        return _PlanActivation(replaced_sub_id, wallet.plan_credits - old_plan_credits, wallet)
 
     async def _notify_host(
         self,

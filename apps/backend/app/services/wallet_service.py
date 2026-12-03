@@ -12,6 +12,7 @@ import csv
 import io
 import logging
 import re
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
@@ -65,10 +66,22 @@ CREDITS_PER_USD = Decimal("100")
 # the gap to the PG total is the unflushed usage, deducted from the new PG buckets in flush
 # order (promo -> plan -> topup) exactly as the next flush will. A surplus (live above PG)
 # can only come from a grant committed after the caller's PG snapshot: it goes to topup,
-# keeping the total exact until the next seed. Never creates the key, so the next room
-# still seeds it from PostgreSQL with its TTL.
+# keeping the total exact until the next seed.
+# ARGV[5] = wallet row version of the change. The hash keeps the version it was seeded from:
+# a seed at that version or later already contains the change, so it is skipped. With no
+# live wallet the key is never created (the next room seeds it from PostgreSQL with its
+# TTL); instead the version is kept as a seed floor (KEYS[2], ARGV[6] = TTL) so a room
+# whose PG snapshot predates this change re-reads PostgreSQL instead of losing it. An
+# applied change also raises the hash's 'applied' field, so `release_room` can carry it into
+# the floor when the last room deletes the hash.
 _LUA_APPLY_WALLET_CHANGE_IF_EXISTS = """
+local version = tonumber(ARGV[5])
 if redis.call('EXISTS', KEYS[1]) == 0 then
+  local floor = tonumber(redis.call('GET', KEYS[2]) or '-1')
+  redis.call('SET', KEYS[2], tostring(math.max(floor, version)), 'EX', tonumber(ARGV[6]))
+  return 0
+end
+if tonumber(redis.call('HGET', KEYS[1], 'version') or '-1') >= version then
   return 0
 end
 local fields = {'promo', 'plan', 'topup'}
@@ -92,7 +105,8 @@ redis.call('HSET', KEYS[1],
   'promo', string.format('%.2f', values[1]),
   'plan', string.format('%.2f', values[2]),
   'topup', string.format('%.2f', values[3]),
-  'total', string.format('%.2f', values[1] + values[2] + values[3])
+  'total', string.format('%.2f', values[1] + values[2] + values[3]),
+  'applied', tostring(math.max(version, tonumber(redis.call('HGET', KEYS[1], 'applied') or '-1')))
 )
 return 1
 """
@@ -119,9 +133,27 @@ def rebalance_live_wallet(
     return mapping
 
 
+@dataclass(frozen=True)
+class _WalletChange:
+    """A committed PostgreSQL wallet change to mirror onto the live Redis wallet."""
+
+    total_delta: Decimal
+    pg_buckets: tuple[Decimal, Decimal, Decimal]
+    version: int
+
+
 def wallet_redis_key(host_id: str) -> str:
     """Return Redis Hash key storing live per-second 3-bucket credit balances."""
     return f"wallet:{host_id}:credits"
+
+
+def wallet_seed_floor_key(host_id: str) -> str:
+    """Return Redis key holding the lowest wallet version a new live wallet may be seeded from."""
+    return f"wallet:{host_id}:seed_floor"
+
+
+# Must outlive the gap between a room reading its PG snapshot and seeding Redis from it.
+WALLET_SEED_FLOOR_TTL_SECONDS = 300
 
 
 def wallet_active_rooms_key(host_id: str) -> str:
@@ -202,10 +234,12 @@ class WalletService:
     ) -> None:
         """Mirror a committed PostgreSQL bucket change onto an active Redis wallet.
 
-        `wallet` holds the balances just committed; each keyword is that bucket's change
-        (new PG value - old PG value). The live hash is ahead of PostgreSQL by up to 15s of
-        unflushed room usage, so it is never overwritten with PG balances: that would
-        silently refund the usage. No-op when no room is live.
+        `wallet` holds the balances and row version just committed (call after commit, so
+        the version is final); each keyword is that bucket's change (new PG value - old PG
+        value). The live hash is ahead of PostgreSQL by up to 15s of unflushed room usage, so
+        it is never overwritten with PG balances: that would silently refund the usage. A
+        live wallet seeded at this version or later already holds the change and is left
+        alone; with no live wallet only a seed floor is recorded.
         """
         if self.redis is None:
             return
@@ -218,47 +252,63 @@ class WalletService:
             Decimal(wallet.plan_credits),
             Decimal(wallet.topup_credits),
         )
+        change = _WalletChange(total_delta, pg_buckets, int(wallet.version or 0))
         key = wallet_redis_key(wallet.host_id)
+        floor_key = wallet_seed_floor_key(wallet.host_id)
         try:
             try:
                 await self.redis.eval(
                     _LUA_APPLY_WALLET_CHANGE_IF_EXISTS,
-                    1,
+                    2,
                     key,
+                    floor_key,
                     f"{total_delta:.2f}",
                     *(f"{value:.2f}" for value in pg_buckets),
+                    str(change.version),
+                    str(WALLET_SEED_FLOOR_TTL_SECONDS),
                 )
                 return
             except ResponseError as exc:
                 if "unknown command" not in str(exc).lower():
                     raise
-            await self._apply_wallet_change_with_watch(key, total_delta, pg_buckets)
+            await self._apply_wallet_change_with_watch(key, floor_key, change)
         except RedisError as exc:
             logger.warning(
                 "Failed to apply Redis wallet delta for host %s: %s", wallet.host_id, exc
             )
 
     async def _apply_wallet_change_with_watch(
-        self, key: str, total_delta: Decimal, pg_buckets: tuple[Decimal, Decimal, Decimal]
+        self, key: str, floor_key: str, change: _WalletChange
     ) -> None:
         """WATCH/MULTI/EXEC fallback when Lua EVAL is unavailable."""
         assert self.redis is not None
         async with self.redis.pipeline(transaction=True) as pipe:
             while True:
                 try:
-                    await pipe.watch(key)
+                    await pipe.watch(key, floor_key)
                     if not await pipe.exists(key):
-                        await pipe.unwatch()  # type: ignore[no-untyped-call]
+                        floor = await pipe.get(floor_key)
+                        pipe.multi()  # type: ignore[no-untyped-call]
+                        pipe.set(
+                            floor_key,
+                            str(max(int(floor or -1), change.version)),
+                            ex=WALLET_SEED_FLOOR_TTL_SECONDS,
+                        )
+                        await pipe.execute()
                         return
                     raw = await pipe.hgetall(key)
+                    if int(raw.get("version", -1)) >= change.version:
+                        await pipe.unwatch()  # type: ignore[no-untyped-call]
+                        return
                     live_total = sum(
                         (Decimal(str(raw.get(field, "0.00"))) for field in _BUCKET_FIELDS),
                         ZERO_CREDITS,
                     )
                     pipe.multi()  # type: ignore[no-untyped-call]
                     next_values: dict[Any, str] = rebalance_live_wallet(
-                        live_total, total_delta, pg_buckets
+                        live_total, change.total_delta, change.pg_buckets
                     )
+                    next_values["applied"] = str(max(change.version, int(raw.get("applied", -1))))
                     pipe.hset(key, mapping=next_values)
                     await pipe.execute()
                     return
@@ -453,6 +503,11 @@ class WalletService:
 
     async def redeem_promo(self, host_id: str, code: str) -> Decimal:
         """Atomically redeem a promotional credit code into the host's PROMO bucket."""
+        credit_amount, _ = await self._redeem_promo(host_id, code)
+        return credit_amount
+
+    async def _redeem_promo(self, host_id: str, code: str) -> tuple[Decimal, Wallet]:
+        """Redeem a promo code (no commit); returns the credit and the wallet it wrote."""
         now = datetime.now(UTC)
         # Claim quota inside a savepoint so duplicate-user IntegrityError rolls back
         # both the redemption insert and the incremented redemptions_count cleanly.
@@ -510,15 +565,16 @@ class WalletService:
                 completed_at=now,
             )
         )
-        await self.credit_redis_wallet_delta_if_active(wallet, "PROMO", credit_amount)
-        return credit_amount
+        return credit_amount, wallet
 
     async def redeem_promo_endpoint(self, host_id: str, code: str) -> PromoRedeemResponse:
         """Redeem promo code, commit transaction, and return structured API payload."""
         normalized_code = code.strip().upper()
-        credits_granted = await self.redeem_promo(host_id, normalized_code)
+        credits_granted, wallet = await self._redeem_promo(host_id, normalized_code)
         await self.wallet_repo.session.commit()
-        wallet = await self.get_wallet(host_id)
+        # Only after commit: a failed commit must not leave the credit on the live wallet.
+        # Uses the wallet this redemption wrote (its version), never a post-commit re-read.
+        await self.credit_redis_wallet_delta_if_active(wallet, "PROMO", credits_granted)
         return PromoRedeemResponse(
             code=normalized_code,
             credits_granted=credits_granted,

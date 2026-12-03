@@ -63,6 +63,7 @@ from app.core.security import (
 from app.integrations.appsync import AppSyncClient, get_appsync_client
 from app.models.room import Room
 from app.models.user import User
+from app.models.wallet import Wallet
 from app.repositories.room_repository import RoomRepository
 from app.repositories.wallet_repository import WalletRepository
 from app.schemas.entitlements import PlanEntitlements
@@ -870,18 +871,21 @@ class RoomService:
     async def _ensure_redis_billing_wallet(self, host_id: str, room_id: str) -> None:
         if self.redis is None:
             return
-        wallet = await self.wallet_repo.get_by_host_id(host_id)
-        if wallet is None:
-            return
-        from app.services.billing_engine import RedisWalletLedger
+        from app.services.billing_engine import RedisWalletLedger, seed_live_wallet_from_postgres
+
+        async def load_wallet() -> Wallet | None:
+            wallet = await self.wallet_repo.get_by_host_id(host_id)
+            if wallet is not None:
+                # A retry must see changes committed since this session first loaded the row.
+                await self.wallet_repo.session.refresh(wallet)
+            return wallet
 
         try:
-            await RedisWalletLedger(self.redis).ensure_initialized(
+            await seed_live_wallet_from_postgres(
+                RedisWalletLedger(self.redis),
                 host_id=host_id,
                 room_id=room_id,
-                promo=wallet.promo_credits,
-                plan=wallet.plan_credits,
-                topup=wallet.topup_credits,
+                load_wallet=load_wallet,
             )
         except RedisError as exc:
             logger.warning("Failed to seed Redis billing wallet for host %s: %s", host_id, exc)

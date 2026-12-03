@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import logging
 import time
 from decimal import Decimal
 
 import fakeredis.aioredis
 import pytest
+from redis.exceptions import ResponseError
 from sqlalchemy import select
 from tests.conftest import TestSessionFactory
 
@@ -23,7 +25,13 @@ from app.services.billing_engine import (
     compute_usage_cost,
     write_room_usage_credit_ledger,
 )
-from app.services.wallet_service import WalletService, wallet_active_rooms_key, wallet_redis_key
+from app.services.wallet_service import (
+    WalletService,
+    wallet_active_rooms_key,
+    wallet_redis_key,
+    wallet_seed_floor_key,
+)
+from app.utils.credits import ZERO_CREDITS as ZERO
 
 
 async def _seed_host_and_room(
@@ -122,6 +130,7 @@ async def test_redis_wallet_ledger_deducts_promo_plan_topup_and_shares_across_ro
         promo=Decimal("1.00"),
         plan=Decimal("2.00"),
         topup=Decimal("5.00"),
+        version=0,
     )
     # Second concurrent room must not reset live deductions of first room
     s1 = await ledger.deduct_atomic("h1", Decimal("1.50"))
@@ -137,6 +146,7 @@ async def test_redis_wallet_ledger_deducts_promo_plan_topup_and_shares_across_ro
         promo=Decimal("99.00"),
         plan=Decimal("99.00"),
         topup=Decimal("99.00"),
+        version=0,
     )
     s2 = await ledger.read_state("h1")
     assert s2 is not None and s2.total == Decimal("6.50")
@@ -189,6 +199,7 @@ async def test_billing_session_ticks_flushes_acid_and_writes_matching_credit_led
         promo_credits=Decimal("0.50"),
         plan_credits=Decimal("2.00"),
         topup_credits=Decimal("50.00"),
+        version=0,
     )
 
     # Record 6.0s of speech (0.55 Cr), 100 MT chars (0.35 Cr), 100 TTS chars (0.40 Cr)
@@ -263,6 +274,7 @@ async def test_wallet_delta_redis_sync_preserves_unflushed_deductions() -> None:
         promo=Decimal("0.00"),
         plan=Decimal("10.00"),
         topup=Decimal("5.00"),
+        version=0,
     )
     # Simulate 2.00 Cr deducted in Redis before PG 15s flush
     await ledger.deduct_atomic("host-delta", Decimal("2.00"))
@@ -275,6 +287,8 @@ async def test_wallet_delta_redis_sync_preserves_unflushed_deductions() -> None:
         wallet = await svc.get_wallet("host-delta")
         # PG after the grant: plan=10.00, topup=55.00 (the 2.00 deduction is not flushed).
         wallet.topup_credits = Decimal("55.00")
+        # Write the grant so the wallet row version moves past the seed's version.
+        await db.flush()
         await svc.credit_redis_wallet_delta_if_active(wallet, "TOPUP", Decimal("50.00"))
 
     live = await ledger.read_state("host-delta")
@@ -314,6 +328,7 @@ async def test_multi_window_flush_has_zero_rounding_drift_and_credit_ledger_upse
         promo_credits=Decimal("0.00"),
         plan_credits=Decimal("20.00"),
         topup_credits=Decimal("0.00"),
+        version=0,
     )
 
     # Window 1 (15s -> 0.075 Cr exact -> Redis deducts 0.07 Cr, carries 0.005)
@@ -406,6 +421,7 @@ async def test_billing_session_sets_and_clears_tts_degraded_and_enforces_duratio
         promo_credits=Decimal("0.00"),
         plan_credits=Decimal("4.00"),
         topup_credits=Decimal("0.00"),
+        version=0,
     )
 
     # 4.00 / 6.90 = 0.6 min (< 1.0 min) -> GRACEFUL_DEGRADATION sets ttsDegraded=1 and clears count
@@ -456,6 +472,7 @@ async def test_redis_wallet_ledger_deduct_refreshes_wallet_ttl() -> None:
         promo=Decimal("0.00"),
         plan=Decimal("0.00"),
         topup=Decimal("5.00"),
+        version=0,
     )
     # Simulate a session that outlived the seed TTL window.
     await redis_client.expire(wallet_redis_key("h-ttl"), 5)
@@ -488,6 +505,7 @@ async def test_billing_session_reseeds_lost_redis_wallet_from_pg_instead_of_exha
         promo_credits=Decimal("0.00"),
         plan_credits=Decimal("3.00"),
         topup_credits=Decimal("7.00"),
+        version=0,
     )
 
     # 6.0s speech = 0.55 Cr deducted in Redis but not yet flushed to PG.
@@ -543,9 +561,239 @@ async def test_redis_wallet_ledger_watch_fallback_handles_missing_key_and_refres
         promo=Decimal("1.00"),
         plan=Decimal("0.00"),
         topup=Decimal("0.00"),
+        version=0,
     )
     await redis_client.expire(wallet_redis_key("h-fb"), 5)
     state = await ledger.deduct_atomic("h-fb", Decimal("0.40"))
     assert state is not None and state.promo == Decimal("0.60")
     assert await redis_client.ttl(wallet_redis_key("h-fb")) > 3600
+    await redis_client.aclose()
+
+
+async def _commit_topup_grant(host_id: str, amount: Decimal) -> Wallet:
+    """Commit a top-up grant to PostgreSQL and return the wallet a webhook handler holds."""
+    async with TestSessionFactory() as db:
+        wallet = await WalletService(wallet_repo=WalletRepository(session=db)).grant_bucket_credits(
+            host_id=host_id,
+            bucket="TOPUP",
+            amount=amount,
+            event_type="GRANT_TOPUP",
+            reference_id=f"race_{host_id}",
+            description="Race test top-up",
+        )
+        await db.commit()
+        return wallet
+
+
+async def _load_wallet(host_id: str) -> Wallet:
+    async with TestSessionFactory() as db:
+        wallet = await WalletRepository(session=db).get_by_host_id(host_id)
+        assert wallet is not None
+        return wallet
+
+
+def _billing_session(
+    redis_client: fakeredis.aioredis.FakeRedis, host_id: str
+) -> RoomBillingSession:
+    return RoomBillingSession(
+        room_id=f"rm-{host_id}",
+        host_id=host_id,
+        redis_client=redis_client,
+        session_factory=TestSessionFactory,
+        baseline_burn_rate_per_min=Decimal("6.90"),
+    )
+
+
+async def _seed_room_from(session: RoomBillingSession, wallet: Wallet) -> None:
+    await session.initialize(
+        promo_credits=wallet.promo_credits,
+        plan_credits=wallet.plan_credits,
+        topup_credits=wallet.topup_credits,
+        version=wallet.version,
+    )
+
+
+async def test_ensure_initialized_records_seed_version_and_refuses_a_stale_snapshot() -> None:
+    redis_client = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    ledger = RedisWalletLedger(redis_client)
+    # A delta for wallet version 4 already found no live wallet and left its floor behind.
+    await redis_client.set(wallet_seed_floor_key("host-floor"), "4")
+
+    stale = await ledger.ensure_initialized(
+        host_id="host-floor",
+        room_id="rm-floor",
+        promo=ZERO,
+        plan=Decimal("10.00"),
+        topup=ZERO,
+        version=3,
+    )
+    assert stale is False
+    assert await redis_client.exists(wallet_redis_key("host-floor")) == 0
+
+    seeded = await ledger.ensure_initialized(
+        host_id="host-floor",
+        room_id="rm-floor",
+        promo=ZERO,
+        plan=Decimal("60.00"),
+        topup=ZERO,
+        version=4,
+    )
+    assert seeded is True
+    assert await redis_client.hget(wallet_redis_key("host-floor"), "version") == "4"
+    await redis_client.aclose()
+
+
+async def test_delta_committed_before_the_seed_is_not_counted_twice() -> None:
+    await _seed_host_and_room(host_id="host-race-dup", room_id="rm-host-race-dup")
+    redis_client = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    committed = await _commit_topup_grant("host-race-dup", Decimal("50.00"))
+
+    # A room starts between the commit and the webhook's Redis delta: its PG snapshot
+    # already holds the 50.00 Cr grant.
+    await _seed_room_from(
+        _billing_session(redis_client, "host-race-dup"), await _load_wallet("host-race-dup")
+    )
+    async with TestSessionFactory() as db:
+        svc = WalletService(wallet_repo=WalletRepository(session=db), redis_client=redis_client)
+        await svc.credit_redis_wallet_delta_if_active(committed, "TOPUP", Decimal("50.00"))
+
+    live = await RedisWalletLedger(redis_client).read_state("host-race-dup")
+    assert live is not None
+    assert live.topup == Decimal("70.00")
+    assert live.total == Decimal("85.00")
+    await redis_client.aclose()
+
+
+async def test_delta_missed_by_a_stale_seed_is_recovered_from_postgres() -> None:
+    await _seed_host_and_room(host_id="host-race-lost", room_id="rm-host-race-lost")
+    redis_client = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    # The room reads its PG snapshot before the grant commits...
+    snapshot = await _load_wallet("host-race-lost")
+    committed = await _commit_topup_grant("host-race-lost", Decimal("50.00"))
+    # ...the webhook's delta finds no live wallet yet...
+    async with TestSessionFactory() as db:
+        svc = WalletService(wallet_repo=WalletRepository(session=db), redis_client=redis_client)
+        await svc.credit_redis_wallet_delta_if_active(committed, "TOPUP", Decimal("50.00"))
+    assert await redis_client.exists(wallet_redis_key("host-race-lost")) == 0
+
+    # ...and only then does the room seed from its outdated snapshot.
+    await _seed_room_from(_billing_session(redis_client, "host-race-lost"), snapshot)
+
+    live = await RedisWalletLedger(redis_client).read_state("host-race-lost")
+    assert live is not None
+    assert live.topup == Decimal("70.00")
+    assert await redis_client.hget(wallet_redis_key("host-race-lost"), "version") == str(
+        committed.version
+    )
+    await redis_client.aclose()
+
+
+def _without_eval(
+    redis_client: fakeredis.aioredis.FakeRedis, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Force the WATCH/MULTI fallbacks used when Redis has no EVAL."""
+
+    async def no_eval(*_args: object, **_kwargs: object) -> None:
+        raise ResponseError("unknown command 'EVAL'")
+
+    monkeypatch.setattr(redis_client, "eval", no_eval)
+
+
+@pytest.mark.parametrize("lua", [True, False], ids=["lua", "watch-fallback"])
+async def test_releasing_the_last_room_keeps_the_versions_it_held_as_seed_floor(
+    monkeypatch: pytest.MonkeyPatch, lua: bool
+) -> None:
+    redis_client = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    if not lua:
+        _without_eval(redis_client, monkeypatch)
+    ledger = RedisWalletLedger(redis_client)
+    wallet_key = wallet_redis_key("host-release")
+    await redis_client.sadd(wallet_active_rooms_key("host-release"), "r1", "r2")
+    # Seeded at version 6, then a delta for version 8 was applied.
+    balances = {"promo": "0", "plan": "0", "topup": "9", "total": "9"}
+    await redis_client.hset(wallet_key, mapping={**balances, "version": "6", "applied": "8"})
+
+    await ledger.release_room("host-release", "r1")
+    assert await redis_client.exists(wallet_key) == 1
+    assert await redis_client.get(wallet_seed_floor_key("host-release")) is None
+
+    await ledger.release_room("host-release", "r2")
+    assert await redis_client.exists(wallet_key) == 0
+    assert await redis_client.exists(wallet_active_rooms_key("host-release")) == 0
+    assert await redis_client.get(wallet_seed_floor_key("host-release")) == "8"
+    assert not await ledger.ensure_initialized(
+        host_id="host-release", room_id="r3", promo=ZERO, plan=ZERO, topup=ZERO, version=7
+    )
+    await redis_client.aclose()
+
+
+async def test_delta_applied_before_the_last_room_ends_survives_a_stale_seed() -> None:
+    await _seed_host_and_room(host_id="host-race-end", room_id="rm-host-race-end")
+    redis_client = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    room_a = _billing_session(redis_client, "host-race-end")
+    await _seed_room_from(room_a, await _load_wallet("host-race-end"))
+    # Room B reads its PG snapshot...
+    snapshot = await _load_wallet("host-race-end")
+    # ...a top-up commits and lands on room A's live wallet...
+    committed = await _commit_topup_grant("host-race-end", Decimal("50.00"))
+    async with TestSessionFactory() as db:
+        svc = WalletService(wallet_repo=WalletRepository(session=db), redis_client=redis_client)
+        await svc.credit_redis_wallet_delta_if_active(committed, "TOPUP", Decimal("50.00"))
+    # ...room A ends and deletes the live wallet before room B seeds.
+    await RedisWalletLedger(redis_client).release_room("host-race-end", "rm-host-race-end")
+
+    room_b = RoomBillingSession(
+        room_id="rm-host-race-end-b",
+        host_id="host-race-end",
+        redis_client=redis_client,
+        session_factory=TestSessionFactory,
+        baseline_burn_rate_per_min=Decimal("6.90"),
+    )
+    await _seed_room_from(room_b, snapshot)
+
+    live = await RedisWalletLedger(redis_client).read_state("host-race-end")
+    assert live is not None
+    assert live.topup == Decimal("70.00")
+    await redis_client.aclose()
+
+
+async def test_seed_falls_back_to_postgres_when_the_floor_is_never_reached(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    await _seed_host_and_room(host_id="host-floor-stuck", room_id="rm-host-floor-stuck")
+    redis_client = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    # A floor no committed wallet version reaches (e.g. the wallet row was recreated).
+    await redis_client.set(wallet_seed_floor_key("host-floor-stuck"), "999")
+
+    with caplog.at_level(logging.ERROR):
+        await _seed_room_from(
+            _billing_session(redis_client, "host-floor-stuck"),
+            await _load_wallet("host-floor-stuck"),
+        )
+
+    # Seeded from PostgreSQL rather than left empty (which would close the room as 0 Cr).
+    live = await RedisWalletLedger(redis_client).read_state("host-floor-stuck")
+    assert live is not None
+    assert live.total == Decimal("35.00")
+    assert "never reached" in caplog.text
+    await redis_client.aclose()
+
+
+async def test_tick_reseed_rereads_postgres_past_a_seed_floor() -> None:
+    await _seed_host_and_room(host_id="host-tick-floor", room_id="rm-host-tick-floor")
+    redis_client = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    session = _billing_session(redis_client, "host-tick-floor")
+    await _seed_room_from(session, await _load_wallet("host-tick-floor"))
+    # The live wallet is lost (eviction) while a top-up commits: its delta only leaves a floor.
+    await redis_client.delete(wallet_redis_key("host-tick-floor"))
+    committed = await _commit_topup_grant("host-tick-floor", Decimal("50.00"))
+    async with TestSessionFactory() as db:
+        svc = WalletService(wallet_repo=WalletRepository(session=db), redis_client=redis_client)
+        await svc.credit_redis_wallet_delta_if_active(committed, "TOPUP", Decimal("50.00"))
+
+    await session.tick_once()
+
+    live = await redis_client.hgetall(wallet_redis_key("host-tick-floor"))
+    assert Decimal(live["topup"]) == Decimal("70.00")
+    assert live["version"] == str(committed.version)
     await redis_client.aclose()

@@ -829,6 +829,7 @@ async def test_session_emits_billing_tick_and_flushes_on_disconnect() -> None:
         promo_credits=Decimal("0.00"),
         plan_credits=Decimal("10.00"),
         topup_credits=Decimal("0.00"),
+        version=0,
     )
 
     class _DelayedDisconnectWebSocket(_StubWebSocket):
@@ -894,6 +895,7 @@ async def test_session_skips_duplicate_frames_for_billing_and_stops_billing_when
         promo_credits=Decimal("0.00"),
         plan_credits=Decimal("10.00"),
         topup_credits=Decimal("0.00"),
+        version=0,
     )
     await text_redis.hset("room:rm_dup_bill:state", mapping={"status": "PAUSED"})
 
@@ -981,6 +983,7 @@ async def test_session_handles_graceful_degradation_and_quota_exhausted_safely()
         promo_credits=Decimal("0.00"),
         plan_credits=Decimal("0.00"),
         topup_credits=Decimal("0.00"),
+        version=0,
     )
 
     class _KeepOpenUntilCloseWS(_StubWebSocket):
