@@ -128,6 +128,7 @@ async def _start_billing_session(
         promo_credits=wallet.promo_credits if wallet is not None else ZERO_CREDITS,
         plan_credits=wallet.plan_credits if wallet is not None else ZERO_CREDITS,
         topup_credits=wallet.topup_credits if wallet is not None else ZERO_CREDITS,
+        version=wallet.version if wallet is not None else 0,
     )
     return billing_session
 

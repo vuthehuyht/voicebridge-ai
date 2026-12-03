@@ -24,6 +24,12 @@ from app.workers.credit_sweep_worker import (
 )
 
 
+async def _live_buckets(redis: fakeredis.aioredis.FakeRedis, key: str) -> dict[str, str]:
+    """Live wallet balances only, without the hash's version bookkeeping fields."""
+    live = await redis.hgetall(key)
+    return {field: live[field] for field in ("promo", "plan", "topup", "total")}
+
+
 async def test_credit_sweep_expires_promo_and_subscriptions_preserving_topup() -> None:
     now = datetime(2026, 12, 1, 12, 0, tzinfo=UTC)
     fake_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
@@ -472,14 +478,14 @@ async def test_credit_sweep_keeps_unflushed_live_usage_in_redis_wallets() -> Non
     assert summary.expired_promos == 1
     assert summary.expired_subscriptions == 1
     # Expired promo: the 40.00 spent stays owed and is flushed from plan next.
-    assert await fake_redis.hgetall("wallet:sw-live-promo:credits") == {
+    assert await _live_buckets(fake_redis, "wallet:sw-live-promo:credits") == {
         "promo": "0.00",
         "plan": "60.00",
         "topup": "500.00",
         "total": "560.00",
     }
     # Downgrade to FREE: the 60.00 spent from plan is now owed by topup.
-    assert await fake_redis.hgetall("wallet:sw-live-sub:credits") == {
+    assert await _live_buckets(fake_redis, "wallet:sw-live-sub:credits") == {
         "promo": "0.00",
         "plan": "0.00",
         "topup": "240.00",

@@ -6,6 +6,7 @@ import asyncio
 import logging
 import time
 from collections import deque
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import ROUND_DOWN, ROUND_HALF_UP, Decimal
@@ -19,10 +20,16 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.core.config import BillingConfig, get_settings
 from app.models.plan import CreditLedger
 from app.models.room import UsageLedger
+from app.models.wallet import Wallet
 from app.repositories.plan_repository import PlanRepository
 from app.repositories.room_repository import RoomRepository
 from app.repositories.wallet_repository import WalletRepository
-from app.services.wallet_service import wallet_active_rooms_key, wallet_redis_key
+from app.services.wallet_service import (
+    WALLET_SEED_FLOOR_TTL_SECONDS,
+    wallet_active_rooms_key,
+    wallet_redis_key,
+    wallet_seed_floor_key,
+)
 from app.utils.credits import TWO_DP, ZERO_CREDITS, ledger_bucket_breakdown
 
 logger = logging.getLogger(__name__)
@@ -33,6 +40,7 @@ CHARS_PER_THOUSAND = Decimal("1000")
 LISTENER_SECONDS_UNIT = Decimal("6000")
 LISTENER_TTL_SECONDS = 45
 WALLET_REDIS_TTL_SECONDS = 86400
+SEED_ATTEMPTS = 3
 
 WarningLevel = Literal[
     "NONE",
@@ -94,6 +102,27 @@ return {
   string.format('%.2f', n_topup),
   string.format('%.2f', n_total)
 }
+"""
+
+
+# KEYS: active_rooms set, live wallet hash, seed floor. ARGV: room id, floor TTL.
+# Drops the room; when it was the last one, deletes the live wallet and keeps the highest
+# wallet version it held (seed 'version' or applied delta 'applied') as the seed floor.
+_LUA_RELEASE_ROOM = """
+redis.call('SREM', KEYS[1], ARGV[1])
+if redis.call('SCARD', KEYS[1]) > 0 then
+  return 0
+end
+local held = math.max(
+  tonumber(redis.call('HGET', KEYS[2], 'version') or '-1'),
+  tonumber(redis.call('HGET', KEYS[2], 'applied') or '-1')
+)
+if held >= 0 then
+  local floor = tonumber(redis.call('GET', KEYS[3]) or '-1')
+  redis.call('SET', KEYS[3], tostring(math.max(floor, held)), 'EX', tonumber(ARGV[2]))
+end
+redis.call('DEL', KEYS[2], KEYS[1])
+return 1
 """
 
 
@@ -365,6 +394,57 @@ class RoomUsageAccumulator:
         return snapshot, credits_to_flush, final_carry
 
 
+def _deduct_in_flush_order(wallet: Wallet, amount: Decimal) -> tuple[Decimal, Decimal, Decimal]:
+    """Wallet buckets after deducting `amount` promo -> plan -> topup, as a flush would."""
+    remaining = amount
+    buckets: list[Decimal] = []
+    for raw in (wallet.promo_credits, wallet.plan_credits, wallet.topup_credits):
+        balance = Decimal(raw or ZERO_CREDITS)
+        taken = min(balance, remaining)
+        remaining -= taken
+        buckets.append(balance - taken)
+    return buckets[0], buckets[1], buckets[2]
+
+
+async def seed_live_wallet_from_postgres(
+    ledger: RedisWalletLedger,
+    *,
+    host_id: str,
+    room_id: str,
+    load_wallet: Callable[[], Awaitable[Wallet | None]],
+    unflushed: Decimal = ZERO_CREDITS,
+) -> bool:
+    """Seed the live Redis wallet from a fresh PostgreSQL read minus this room's unflushed usage.
+
+    Retries while the read is older than a change that missed the live wallet; a read taken
+    after that change committed always passes, so one retry is normally enough.
+    """
+    for attempt in range(1, SEED_ATTEMPTS + 1):
+        wallet = await load_wallet()
+        if wallet is None:
+            logger.error("Cannot seed Redis wallet: no PG wallet for host %s", host_id)
+            return False
+        last_attempt = attempt == SEED_ATTEMPTS
+        if last_attempt:
+            # A floor no fresh read reaches cannot be from a committed change; seeding from
+            # PostgreSQL beats leaving no live wallet (which closes the room as out of credit).
+            logger.error(
+                "Redis wallet seed floor for host %s never reached; seeding anyway", host_id
+            )
+        promo, plan, topup = _deduct_in_flush_order(wallet, unflushed)
+        if await ledger.ensure_initialized(
+            host_id=host_id,
+            room_id=room_id,
+            promo=promo,
+            plan=plan,
+            topup=topup,
+            version=wallet.version,
+            ignore_floor=last_attempt,
+        ):
+            return True
+    return False
+
+
 class RedisWalletLedger:
     """Atomic 3-bucket Redis wallet operations supporting concurrent rooms per Host."""
 
@@ -379,10 +459,18 @@ class RedisWalletLedger:
         promo: Decimal,
         plan: Decimal,
         topup: Decimal,
-    ) -> None:
-        """Register room in active_rooms and seed wallet:{hostId}:credits if not present."""
+        version: int,
+        ignore_floor: bool = False,
+    ) -> bool:
+        """Register room in active_rooms and seed wallet:{hostId}:credits if not present.
+
+        `version` is the wallet row version the balances were read at. Returns False, without
+        seeding, when a wallet change newer than that snapshot was committed while no live
+        wallet existed (its Redis delta had nowhere to go): re-read PostgreSQL and retry.
+        """
         active_key = wallet_active_rooms_key(host_id)
         wallet_key = wallet_redis_key(host_id)
+        floor_key = wallet_seed_floor_key(host_id)
         await self._redis.sadd(active_key, room_id)
         await self._redis.expire(active_key, WALLET_REDIS_TTL_SECONDS)
 
@@ -390,12 +478,14 @@ class RedisWalletLedger:
         async with self._redis.pipeline(transaction=True) as pipe:
             while True:
                 try:
-                    await pipe.watch(wallet_key)
-                    exists = await pipe.exists(wallet_key)
-                    if exists:
+                    await pipe.watch(wallet_key, floor_key)
+                    if await pipe.exists(wallet_key):
                         await pipe.unwatch()  # type: ignore[no-untyped-call]
                         await self._redis.expire(wallet_key, WALLET_REDIS_TTL_SECONDS)
-                        return
+                        return True
+                    if not ignore_floor and int(await pipe.get(floor_key) or -1) > version:
+                        await pipe.unwatch()  # type: ignore[no-untyped-call]
+                        return False
                     pipe.multi()  # type: ignore[no-untyped-call]
                     pipe.hset(
                         wallet_key,
@@ -404,11 +494,12 @@ class RedisWalletLedger:
                             "plan": f"{plan:.2f}",
                             "topup": f"{topup:.2f}",
                             "total": f"{total:.2f}",
+                            "version": str(version),
                         },
                     )
                     pipe.expire(wallet_key, WALLET_REDIS_TTL_SECONDS)
                     await pipe.execute()
-                    return
+                    return True
                 except WatchError:
                     continue
 
@@ -499,12 +590,51 @@ class RedisWalletLedger:
                     continue
 
     async def release_room(self, host_id: str, room_id: str) -> None:
-        """Remove room from active_rooms; delete Redis wallet cache only if no rooms remain."""
-        active_key = wallet_active_rooms_key(host_id)
+        """Remove room from active_rooms; delete Redis wallet cache only if no rooms remain.
+
+        Deleting the cache raises the seed floor to every wallet version it held, so a room
+        that read its PG snapshot before those changes re-reads PostgreSQL instead of seeding
+        a balance without them.
+        """
+        keys = (
+            wallet_active_rooms_key(host_id),
+            wallet_redis_key(host_id),
+            wallet_seed_floor_key(host_id),
+        )
+        try:
+            await self._redis.eval(
+                _LUA_RELEASE_ROOM, 3, *keys, room_id, str(WALLET_SEED_FLOOR_TTL_SECONDS)
+            )
+        except ResponseError as exc:
+            if "unknown command" not in str(exc).lower():
+                raise
+            await self._release_room_watch_fallback(*keys, room_id)
+
+    async def _release_room_watch_fallback(
+        self, active_key: str, wallet_key: str, floor_key: str, room_id: str
+    ) -> None:
+        """WATCH/MULTI/EXEC fallback when Lua EVAL is unavailable."""
         await self._redis.srem(active_key, room_id)
-        remaining = int(await self._redis.scard(active_key))
-        if remaining <= 0:
-            await self._redis.delete(wallet_redis_key(host_id), active_key)
+        async with self._redis.pipeline(transaction=True) as pipe:
+            while True:
+                try:
+                    await pipe.watch(active_key, wallet_key, floor_key)
+                    if int(await pipe.scard(active_key)) > 0:
+                        await pipe.unwatch()  # type: ignore[no-untyped-call]
+                        return
+                    raw = await pipe.hgetall(wallet_key)
+                    held = max(int(raw.get("version", -1)), int(raw.get("applied", -1)))
+                    floor = int(await pipe.get(floor_key) or -1)
+                    pipe.multi()  # type: ignore[no-untyped-call]
+                    if held >= 0:
+                        pipe.set(
+                            floor_key, str(max(floor, held)), ex=WALLET_SEED_FLOOR_TTL_SECONDS
+                        )
+                    pipe.delete(wallet_key, active_key)
+                    await pipe.execute()
+                    return
+                except WatchError:
+                    continue
 
 
 async def write_room_usage_credit_ledger(
@@ -634,15 +764,23 @@ class RoomBillingSession:
         promo_credits: Decimal,
         plan_credits: Decimal,
         topup_credits: Decimal,
+        version: int,
     ) -> None:
-        """Ensure live Redis wallet cache is initialized for this Host and room."""
-        await self._ledger.ensure_initialized(
+        """Ensure live Redis wallet cache is initialized for this Host and room.
+
+        The balances are the wallet as read at row `version`; if a newer change missed the
+        live wallet meanwhile, the cache is seeded from a fresh PostgreSQL read instead.
+        """
+        if await self._ledger.ensure_initialized(
             host_id=self.host_id,
             room_id=self.room_id,
             promo=promo_credits,
             plan=plan_credits,
             topup=topup_credits,
-        )
+            version=version,
+        ):
+            return
+        await self._seed_redis_wallet_from_db()
 
     async def _reseed_redis_wallet_from_db(self) -> None:
         """Rebuild a lost Redis wallet cache from PostgreSQL minus this room's unflushed usage.
@@ -651,29 +789,24 @@ class RoomBillingSession:
         still reach PostgreSQL on their next flush, so the cache can only over-state the balance by
         at most one flush window per other room until then.
         """
-        async with self._session_factory() as db:
-            wallet = await WalletRepository(session=db).get_by_host_id(self.host_id)
-        if wallet is None:
-            logger.error("Cannot reseed Redis wallet: no PG wallet for host %s", self.host_id)
-            return
-        remaining = self._accumulator.unflushed_deducted_credits
-        buckets: list[Decimal] = []
-        for raw in (wallet.promo_credits, wallet.plan_credits, wallet.topup_credits):
-            balance = Decimal(raw or ZERO_CREDITS)
-            taken = min(balance, remaining)
-            remaining -= taken
-            buckets.append(balance - taken)
         logger.warning(
-            "Redis wallet cache missing for host %s (room %s); reseeded from PostgreSQL",
+            "Redis wallet cache missing for host %s (room %s); reseeding from PostgreSQL",
             self.host_id,
             self.room_id,
         )
-        await self._ledger.ensure_initialized(
+        await self._seed_redis_wallet_from_db()
+
+    async def _seed_redis_wallet_from_db(self) -> None:
+        async def load_wallet() -> Wallet | None:
+            async with self._session_factory() as db:
+                return await WalletRepository(session=db).get_by_host_id(self.host_id)
+
+        await seed_live_wallet_from_postgres(
+            self._ledger,
             host_id=self.host_id,
             room_id=self.room_id,
-            promo=buckets[0],
-            plan=buckets[1],
-            topup=buckets[2],
+            load_wallet=load_wallet,
+            unflushed=self._accumulator.unflushed_deducted_credits,
         )
 
     def record_audio_seconds(self, seconds: float | Decimal) -> None:

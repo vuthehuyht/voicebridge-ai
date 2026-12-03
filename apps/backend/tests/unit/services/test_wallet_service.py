@@ -8,6 +8,7 @@ import pytest
 from redis.exceptions import ResponseError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from tests.conftest import TestSessionFactory
 
 from app.core.exceptions import (
     ConflictException,
@@ -20,7 +21,13 @@ from app.models.user import User
 from app.models.wallet import PromoCode, Wallet
 from app.repositories.plan_repository import PlanRepository
 from app.repositories.wallet_repository import CreditBucket, WalletRepository
-from app.services.wallet_service import WalletService
+from app.services.wallet_service import WalletService, wallet_seed_floor_key
+
+
+async def _live_buckets(redis: fakeredis.aioredis.FakeRedis, key: str) -> dict[str, str]:
+    """Live wallet balances only, without the hash's version bookkeeping fields."""
+    live = await redis.hgetall(key)
+    return {field: live[field] for field in ("promo", "plan", "topup", "total")}
 
 
 async def test_wallet_service_top_up_and_deduct_usage(db_session: AsyncSession) -> None:
@@ -165,13 +172,16 @@ async def test_wallet_service_promo_duplicate_user_and_expiry_guards(
         await service.redeem_promo(host_id=host_id, code="OLD5")
 
 
-def _pg_wallet(host_id: str, *, promo: str = "0", plan: str = "0", topup: str = "0") -> Wallet:
-    """PostgreSQL balances right after the committed change being mirrored to Redis."""
+def _pg_wallet(
+    host_id: str, *, promo: str = "0", plan: str = "0", topup: str = "0", version: int = 1
+) -> Wallet:
+    """PostgreSQL balances (and row version) right after the change mirrored to Redis."""
     return Wallet(
         host_id=host_id,
         promo_credits=Decimal(promo),
         plan_credits=Decimal(plan),
         topup_credits=Decimal(topup),
+        version=version,
     )
 
 
@@ -280,7 +290,7 @@ async def test_apply_bucket_deltas_keeps_unflushed_deductions(
         _pg_wallet("host-renew", plan="6000.00", topup="50.00"), plan=Decimal("5600.00")
     )
 
-    live = await redis.hgetall(key)
+    live = await _live_buckets(redis, key)
     assert live == {"promo": "0.00", "plan": "5900.00", "topup": "50.00", "total": "5950.00"}
     assert await redis.ttl(key) > 0
     await redis.aclose()
@@ -303,7 +313,7 @@ async def test_apply_bucket_deltas_carries_a_negative_bucket_into_the_next_one(
     await service.apply_bucket_deltas_to_redis(
         _pg_wallet("host-expire", plan="100.00", topup="5.00"), promo=Decimal("-50.00")
     )
-    assert await redis.hgetall(key) == {
+    assert await _live_buckets(redis, key) == {
         "promo": "0.00",
         "plan": "80.00",
         "topup": "5.00",
@@ -314,7 +324,7 @@ async def test_apply_bucket_deltas_carries_a_negative_bucket_into_the_next_one(
     await service.apply_bucket_deltas_to_redis(
         _pg_wallet("host-expire", topup="5.00"), plan=Decimal("-100.00")
     )
-    assert await redis.hgetall(key) == {
+    assert await _live_buckets(redis, key) == {
         "promo": "0.00",
         "plan": "0.00",
         "topup": "0.00",
@@ -358,10 +368,110 @@ async def test_apply_bucket_deltas_splits_unflushed_usage_like_the_next_flush(
         plan=Decimal("6000.00"),
     )
 
-    assert await redis.hgetall(key) == {
+    assert await _live_buckets(redis, key) == {
         "promo": "0.00",
         "plan": "5980.00",
         "topup": "100.00",
         "total": "6080.00",
+    }
+    await redis.aclose()
+
+
+@pytest.mark.parametrize("lua", [True, False], ids=["lua", "watch-fallback"])
+async def test_apply_bucket_deltas_skips_a_change_the_seed_already_contains(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch, lua: bool
+) -> None:
+    redis = await _live_wallet_redis(monkeypatch, lua=lua)
+    service = WalletService(wallet_repo=WalletRepository(session=db_session), redis_client=redis)
+    key = "wallet:host-seeded:credits"
+    # Seeded from wallet version 7, which already holds the 50.00 Cr top-up.
+    seeded = {"promo": "0.00", "plan": "0.00", "topup": "70.00", "total": "70.00"}
+    await redis.hset(key, mapping={**seeded, "version": "7"})
+
+    await service.credit_redis_wallet_delta_if_active(
+        _pg_wallet("host-seeded", topup="70.00", version=7), "TOPUP", Decimal("50.00")
+    )
+    assert await redis.hgetall(key) == {**seeded, "version": "7"}
+
+    # A later change (version 8) is still applied, and the seed version is kept.
+    await service.credit_redis_wallet_delta_if_active(
+        _pg_wallet("host-seeded", topup="80.00", version=8), "TOPUP", Decimal("10.00")
+    )
+    assert await redis.hgetall(key) == {
+        "promo": "0.00",
+        "plan": "0.00",
+        "topup": "80.00",
+        "total": "80.00",
+        "version": "7",
+        "applied": "8",
+    }
+    await redis.aclose()
+
+
+@pytest.mark.parametrize("lua", [True, False], ids=["lua", "watch-fallback"])
+async def test_apply_bucket_deltas_leaves_a_seed_floor_when_no_room_is_live(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch, lua: bool
+) -> None:
+    redis = await _live_wallet_redis(monkeypatch, lua=lua)
+    service = WalletService(wallet_repo=WalletRepository(session=db_session), redis_client=redis)
+    floor_key = wallet_seed_floor_key("host-floor")
+
+    await service.apply_bucket_deltas_to_redis(
+        _pg_wallet("host-floor", plan="10.00", version=5), plan=Decimal("10.00")
+    )
+    # An older change arriving late never lowers the floor.
+    await service.apply_bucket_deltas_to_redis(
+        _pg_wallet("host-floor", plan="4.00", version=3), plan=Decimal("-6.00")
+    )
+
+    assert await redis.get(floor_key) == "5"
+    assert 0 < await redis.ttl(floor_key) <= 300
+    assert await redis.exists("wallet:host-floor:credits") == 0
+    await redis.aclose()
+
+
+async def _seed_promo_host(redis: fakeredis.aioredis.FakeRedis, host_id: str, code: str) -> str:
+    async with TestSessionFactory() as setup:
+        setup.add_all(
+            [
+                User(id=host_id, email=f"{host_id}@example.com"),
+                Wallet(host_id=host_id, topup_credits=Decimal("20.00")),
+                PromoCode(
+                    code=code,
+                    credit_amount=Decimal("10.0000"),
+                    max_redemptions=5,
+                    redemptions_count=0,
+                    is_active=True,
+                ),
+            ]
+        )
+        await setup.commit()
+    key = f"wallet:{host_id}:credits"
+    live = {"promo": "0.00", "plan": "0.00", "topup": "20.00", "total": "20.00"}
+    await redis.hset(key, mapping={**live, "version": "0"})
+    return key
+
+
+async def test_redeem_promo_reaches_the_live_wallet_only_after_commit() -> None:
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    pending_key = await _seed_promo_host(redis, "host-promo-pending", "PENDING10")
+    live_key = await _seed_promo_host(redis, "host-promo-live", "LIVE10")
+
+    # redeem_promo does not commit, so it must leave the live wallet untouched.
+    async with TestSessionFactory() as db:
+        service = WalletService(wallet_repo=WalletRepository(session=db), redis_client=redis)
+        await service.redeem_promo("host-promo-pending", "PENDING10")
+    assert (await redis.hgetall(pending_key))["promo"] == "0.00"
+
+    async with TestSessionFactory() as db:
+        service = WalletService(wallet_repo=WalletRepository(session=db), redis_client=redis)
+        response = await service.redeem_promo_endpoint("host-promo-live", "live10")
+
+    assert response.credits_granted == Decimal("10.00")
+    assert await _live_buckets(redis, live_key) == {
+        "promo": "10.00",
+        "plan": "0.00",
+        "topup": "20.00",
+        "total": "30.00",
     }
     await redis.aclose()

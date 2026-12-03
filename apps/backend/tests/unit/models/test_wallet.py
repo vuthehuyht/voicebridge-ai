@@ -6,6 +6,7 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
+from tests.conftest import TestSessionFactory
 
 from app.models.user import User
 from app.models.wallet import PaymentTransaction, PromoCode, PromoRedemption, Wallet
@@ -77,3 +78,38 @@ async def test_promo_codes_and_redemptions(db_session: AsyncSession) -> None:
     with pytest.raises(IntegrityError):
         await db_session.flush()
     await db_session.rollback()
+
+
+async def test_wallet_version_is_bumped_in_sql_by_every_real_update() -> None:
+    async with TestSessionFactory() as setup:
+        setup.add_all(
+            [
+                User(id="host-wallet-version", email="wallet_version@example.com"),
+                Wallet(host_id="host-wallet-version", plan_credits=Decimal("10.00")),
+            ]
+        )
+        await setup.commit()
+
+    async with TestSessionFactory() as stale, TestSessionFactory() as fresh:
+        stale_wallet = (
+            await stale.execute(select(Wallet).where(Wallet.host_id == "host-wallet-version"))
+        ).scalar_one()
+        fresh_wallet = (
+            await fresh.execute(select(Wallet).where(Wallet.host_id == "host-wallet-version"))
+        ).scalar_one()
+        assert stale_wallet.version == fresh_wallet.version == 0
+
+        fresh_wallet.plan_credits = Decimal("5.00")
+        await fresh.commit()
+        # Read back from the flush (eager_defaults): no lazy load after commit.
+        assert fresh_wallet.version == 1
+
+        # A writer holding an outdated copy still moves the version forward, never back.
+        stale_wallet.auto_degrade_tts = False
+        await stale.commit()
+        assert stale_wallet.version == 2
+
+        # A flush with no column change does not bump it.
+        await stale.flush()
+        await stale.commit()
+        assert stale_wallet.version == 2

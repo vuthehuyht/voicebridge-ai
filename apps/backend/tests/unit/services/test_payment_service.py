@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock
 import fakeredis.aioredis
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
+from tests.conftest import TestSessionFactory
 
 from app.core.config import get_settings
 from app.core.exceptions import (
@@ -32,6 +33,7 @@ from app.schemas.requests.wallet import (
     UpdateAutoTopupRequest,
     WalletTopupRequest,
 )
+from app.services.billing_engine import RedisWalletLedger
 from app.services.entitlement_guard import EntitlementGuard
 from app.services.notification_service import NotificationEvent, NotificationService
 from app.services.payment_service import (
@@ -40,6 +42,12 @@ from app.services.payment_service import (
     payment_email_context,
 )
 from app.services.wallet_service import WalletService, wallet_redis_key
+
+
+async def _live_buckets(redis: fakeredis.aioredis.FakeRedis, key: str) -> dict[str, str]:
+    """Live wallet balances only, without the hash's version bookkeeping fields."""
+    live = await redis.hgetall(key)
+    return {field: live[field] for field in ("promo", "plan", "topup", "total")}
 
 
 async def _create_host(
@@ -1088,7 +1096,7 @@ async def test_invoice_paid_renewal_keeps_unflushed_live_usage_in_redis(
     # The plan bucket is reset to the new cycle; the 50.00 spent from the old plan bucket
     # stays spent because the next flush deducts it from the new allocation.
     expected_plan = monthly - Decimal("50.00")
-    assert await redis.hgetall(key) == {
+    assert await _live_buckets(redis, key) == {
         "promo": "0.00",
         "plan": f"{expected_plan:.2f}",
         "topup": "0.00",
@@ -1161,10 +1169,81 @@ async def test_subscription_deleted_keeps_unflushed_live_usage_in_redis(
 
     assert result.processed is True
     # Plan credits expire; the next flush takes the 50.00 still owed from topup.
-    assert await redis.hgetall(key) == {
+    assert await _live_buckets(redis, key) == {
         "promo": "0.00",
         "plan": "0.00",
         "topup": "50.00",
         "total": "50.00",
     }
+    await redis.aclose()
+
+
+async def test_plan_checkout_delta_uses_its_own_wallet_version_not_a_later_reread(
+    db_session: AsyncSession,
+) -> None:
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    stripe = MockStripeClient()
+    svc = _make_service(db_session, stripe, redis)
+    host = await _create_host(
+        db_session,
+        host_id="live_version",
+        plan_code="PRO",
+        stripe_customer_id="cus_lv",
+        external_sub_id="sub_lv_old",
+    )
+    checkout = await svc.create_subscription_checkout(
+        host, SubscriptionCheckoutRequest(planCode="BUSINESS")
+    )
+    real_cancel = stripe.cancel_subscription
+
+    async def room_starts_and_flushes_during_cancel(sub_id: str) -> None:
+        # Between the checkout commit and its Redis delta: a room seeds the live wallet from
+        # PostgreSQL (already holding the new plan), then another room's flush commits.
+        async with TestSessionFactory() as room_db:
+            fresh = await WalletRepository(session=room_db).get_by_host_id("live_version")
+            assert fresh is not None
+            await RedisWalletLedger(redis).ensure_initialized(
+                host_id="live_version",
+                room_id="rm-live-version",
+                promo=fresh.promo_credits,
+                plan=fresh.plan_credits,
+                topup=fresh.topup_credits,
+                version=fresh.version,
+            )
+            await WalletRepository(session=room_db).deduct_credits_atomic(
+                "live_version", Decimal("30.00")
+            )
+            await room_db.commit()
+        # The webhook session no longer holds its wallet object (as after garbage collection).
+        db_session.expunge_all()
+        await real_cancel(sub_id)
+
+    stripe.cancel_subscription = room_starts_and_flushes_during_cancel  # type: ignore[method-assign]
+
+    result = await svc.handle_stripe_webhook(
+        _event(
+            "checkout.session.completed",
+            {
+                "id": checkout.session_id,
+                "payment_status": "paid",
+                "subscription": "sub_lv_new",
+                "metadata": {
+                    "item_type": "plan",
+                    "host_id": host.id,
+                    "plan_code": "BUSINESS",
+                    "transaction_id": checkout.transaction_id,
+                },
+            },
+        ),
+        None,
+    )
+
+    assert result.processed is True
+    business = await PlanRepository(session=db_session).get_plan_by_code("BUSINESS")
+    assert business is not None
+    # Seeded with promo 200 + the BUSINESS allocation; the seed already holds the grant,
+    # so the delta must not add it again (the 30.00 flush never touched the live hash).
+    live = await redis.hgetall(wallet_redis_key("live_version"))
+    assert Decimal(live["plan"]) == Decimal(business.monthly_credits)
+    assert Decimal(live["total"]) == Decimal(business.monthly_credits) + Decimal("200.00")
     await redis.aclose()

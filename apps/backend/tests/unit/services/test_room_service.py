@@ -7,6 +7,7 @@ from decimal import Decimal
 import fakeredis.aioredis
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
+from tests.conftest import TestSessionFactory
 
 from app.core.exceptions import (
     BadRequestException,
@@ -41,6 +42,7 @@ from app.services.room_service import (
     _require_room_status,
     normalize_room_code,
 )
+from app.services.wallet_service import WalletService
 
 
 async def _seed_host(
@@ -446,3 +448,58 @@ def test_require_room_status_rejects_unexpected_status(
 
 def test_require_room_status_accepts_expected_status() -> None:
     _require_room_status(Room(status="PAUSED"), "PAUSED", "RESUME")
+
+
+async def test_room_start_reseeds_live_wallet_when_its_snapshot_missed_a_grant(
+    db_session: AsyncSession,
+) -> None:
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    service = RoomService(
+        room_repo=RoomRepository(db_session),
+        wallet_repo=WalletRepository(db_session),
+        entitlement_guard=EntitlementGuard(
+            plan_repo=PlanRepository(db_session), redis_client=redis
+        ),
+        redis_client=redis,
+        appsync_client=MockAppSyncClient(),
+    )
+    host = await _seed_host(
+        db_session, host_id="host-seed-race", plan_code="PRO", credits=Decimal("500.00")
+    )
+    room = await service.create_room(
+        host,
+        CreateRoomRequest(
+            title="Seed Race", mode="1_ON_1", sourceLang="vi-VN", targetLangs=["en-US"]
+        ),
+    )
+    await db_session.commit()
+    # This session still caches the pre-grant wallet row.
+    cached = await WalletRepository(db_session).get_by_host_id(host.id)
+    assert cached is not None
+
+    # A webhook commits a top-up in its own session while no room is live yet, so its
+    # Redis delta can only leave a seed floor behind.
+    async with TestSessionFactory() as webhook_db:
+        webhook_wallets = WalletService(
+            wallet_repo=WalletRepository(session=webhook_db), redis_client=redis
+        )
+        granted = await webhook_wallets.grant_bucket_credits(
+            host_id=host.id,
+            bucket="TOPUP",
+            amount=Decimal("50.00"),
+            event_type="GRANT_TOPUP",
+            reference_id="seed_race_topup",
+            description="Seed race top-up",
+        )
+        await webhook_db.commit()
+        await webhook_wallets.credit_redis_wallet_delta_if_active(
+            granted, "TOPUP", Decimal("50.00")
+        )
+
+    await service.transition_state(host, room.room_id, RoomStateActionRequest(action="START"))
+
+    live = await redis.hgetall(f"wallet:{host.id}:credits")
+    assert Decimal(live["topup"]) == Decimal(granted.topup_credits)
+    assert Decimal(live["total"]) == Decimal(granted.total_credits)
+    assert live["version"] == str(granted.version)
+    await redis.aclose()
