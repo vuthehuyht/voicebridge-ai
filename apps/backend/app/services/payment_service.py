@@ -44,6 +44,7 @@ from app.integrations.stripe import (
     MockStripeClient,
     StripeResourceMissingError,
     get_stripe_client,
+    invoice_billing_period,
     verify_stripe_webhook_signature,
 )
 from app.models.plan import CreditLedger, CreditPack, Subscription
@@ -81,6 +82,7 @@ from app.utils.credits import (
     ledger_bucket_breakdown,
     usd_to_cents,
 )
+from app.utils.time import ensure_utc
 
 logger = logging.getLogger(__name__)
 
@@ -650,6 +652,13 @@ class PaymentService:
             subscription, event_type="invoice.payment_failed"
         ):
             return False
+        if await self._is_settled_or_stale_invoice(invoice_obj, subscription):
+            logger.info(
+                "Ignoring invoice.payment_failed for settled or past-period invoice %s (%s)",
+                invoice_obj.get("id"),
+                external_sub_id,
+            )
+            return False
 
         now = datetime.now(UTC)
         subscription.status = "PAST_DUE"
@@ -668,6 +677,30 @@ class PaymentService:
             },
         )
         return True
+
+    async def _is_settled_or_stale_invoice(
+        self, invoice_obj: dict[str, Any], subscription: Subscription
+    ) -> bool:
+        """True when a failed invoice no longer says anything about the current period.
+
+        Stripe does not order webhooks: a failure can arrive after the retry that paid the
+        same invoice, or long after a newer cycle was paid. Only a failure for a period after
+        the one already activated may start the Grace Period.
+        """
+        # The payload is the invoice as it was when the event was created (usually "open"), so
+        # this rarely fires; the transaction lookup below is the check that catches late events.
+        if invoice_obj.get("status") == "paid":
+            return True
+        invoice_id = str(invoice_obj.get("id") or "")
+        if invoice_id and await self.wallet_repo.get_transaction_by_provider_id(
+            f"stripe_inv_{invoice_id}"
+        ):
+            return True
+        period = invoice_billing_period(invoice_obj)
+        if period is None or subscription.current_period_start is None:
+            return False
+        # Equal starts mean this invoice's period is the one already activated (i.e. paid).
+        return period[0] <= ensure_utc(subscription.current_period_start)
 
     async def _handle_subscription_deleted(self, sub_obj: dict[str, Any]) -> bool:
         """Downgrade host to FREE when Stripe terminates the subscription, preserving top-up."""

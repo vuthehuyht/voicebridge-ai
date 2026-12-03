@@ -614,6 +614,81 @@ async def test_subscription_deleted_webhook_retires_legacy_deleted_host_without_
     await redis.aclose()
 
 
+def _failed_invoice(
+    external_sub_id: str,
+    invoice_id: str,
+    *,
+    period_start: datetime | None = None,
+    status: str = "open",
+) -> bytes:
+    invoice: dict[str, object] = {
+        "id": invoice_id,
+        "subscription": external_sub_id,
+        "status": status,
+    }
+    if period_start is not None:
+        start = int(period_start.timestamp())
+        invoice["lines"] = {"data": [{"period": {"start": start, "end": start + 30 * 86400}}]}
+    return _event("invoice.payment_failed", invoice)
+
+
+async def test_late_payment_failed_for_an_invoice_already_paid_keeps_the_plan_active(
+    db_session: AsyncSession,
+) -> None:
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    svc = _make_service(db_session, MockStripeClient(), redis)
+    await _create_host(db_session, host_id="late_fail", plan_code="PRO", external_sub_id="sub_lf")
+    # Stripe retried the card successfully; the earlier failure is delivered afterwards.
+    assert (await svc.handle_stripe_webhook(_renewal_invoice("sub_lf", "in_lf"), None)).processed
+
+    result = await svc.handle_stripe_webhook(_failed_invoice("sub_lf", "in_lf"), None)
+
+    assert result.processed is False
+    sub = await _load_sub(db_session, "late_fail")
+    assert (sub.status, sub.past_due_since) == ("ACTIVE", None)
+    await redis.aclose()
+
+
+async def test_payment_failed_for_a_past_period_invoice_keeps_the_plan_active(
+    db_session: AsyncSession,
+) -> None:
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    svc = _make_service(db_session, MockStripeClient(), redis)
+    await _create_host(db_session, host_id="old_fail", plan_code="PRO", external_sub_id="sub_of")
+
+    result = await svc.handle_stripe_webhook(
+        _failed_invoice("sub_of", "in_old", period_start=datetime.now(UTC) - timedelta(days=30)),
+        None,
+    )
+    paid_snapshot = await svc.handle_stripe_webhook(
+        _failed_invoice("sub_of", "in_paid", status="paid"), None
+    )
+
+    assert (result.processed, paid_snapshot.processed) == (False, False)
+    sub = await _load_sub(db_session, "old_fail")
+    assert (sub.status, sub.past_due_since) == ("ACTIVE", None)
+    await redis.aclose()
+
+
+async def test_payment_failed_for_the_next_period_starts_the_grace_period(
+    db_session: AsyncSession,
+) -> None:
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    svc = _make_service(db_session, MockStripeClient(), redis)
+    await _create_host(db_session, host_id="new_fail", plan_code="PRO", external_sub_id="sub_nf")
+
+    result = await svc.handle_stripe_webhook(
+        _failed_invoice("sub_nf", "in_new", period_start=datetime.now(UTC) + timedelta(days=30)),
+        None,
+    )
+
+    assert result.processed is True
+    sub = await _load_sub(db_session, "new_fail")
+    assert sub.status == "PAST_DUE"
+    assert sub.past_due_since is not None
+    await redis.aclose()
+
+
 async def test_invoice_payment_failed_for_deleted_host_sends_no_past_due_email(
     db_session: AsyncSession,
 ) -> None:
@@ -1246,4 +1321,18 @@ async def test_plan_checkout_delta_uses_its_own_wallet_version_not_a_later_rerea
     live = await redis.hgetall(wallet_redis_key("live_version"))
     assert Decimal(live["plan"]) == Decimal(business.monthly_credits)
     assert Decimal(live["total"]) == Decimal(business.monthly_credits) + Decimal("200.00")
+    await redis.aclose()
+
+
+async def test_payment_failed_without_a_line_period_starts_the_grace_period(
+    db_session: AsyncSession,
+) -> None:
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    svc = _make_service(db_session, MockStripeClient(), redis)
+    await _create_host(db_session, host_id="fail_np", plan_code="PRO", external_sub_id="sub_fnp")
+
+    result = await svc.handle_stripe_webhook(_failed_invoice("sub_fnp", "in_fnp"), None)
+
+    assert result.processed is True
+    assert (await _load_sub(db_session, "fail_np")).status == "PAST_DUE"
     await redis.aclose()

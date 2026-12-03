@@ -146,7 +146,7 @@ sequenceDiagram
 - **Quy tắc Nâng/Hạ gói, Grace Period & Gia hạn VietQR**:
   - **Upgrade**: Thanh toán giá cố định gói mới (Stripe hoặc VietQR) -> kích hoạt chu kỳ 30 ngày mới ngay lập tức, mở khóa `entitlements` và cấp trọn `plan_credits` gói mới.
   - **Downgrade / Hủy gia hạn**: Giữ quyền lợi đến hết chu kỳ hiện tại; khi hết kỳ chuyển về gói mới, `plan_credits` dư về `0`, **bảo toàn 100% `topup_credits`**.
-  - **Stripe `PAST_DUE` Grace Period**: Nếu gia hạn thẻ thất bại, giữ quyền gói trong **3 ngày ân hạn** (gửi email cảnh báo + retry tự động); quá 3 ngày không thành công mới chuyển về `FREE`.
+  - **Stripe `PAST_DUE` Grace Period**: Nếu gia hạn thẻ thất bại, giữ quyền gói trong **3 ngày ân hạn** (gửi email cảnh báo + retry tự động); quá 3 ngày không thành công mới chuyển về `FREE`. Webhook `invoice.payment_failed` đến muộn (hoá đơn đó đã được trả, hoặc thuộc kỳ không mới hơn kỳ đang hiệu lực theo `lines.data[].period`) bị bỏ qua, không đưa gói đã trả tiền về `PAST_DUE`.
   - **Nhắc gia hạn VietQR**: Vì VietQR không tự thu tiền định kỳ, hệ thống gửi Email & In-app nhắc gia hạn trước **7 ngày, 3 ngày và 1 ngày** trước `current_period_end`.
 - **Chống lạm dụng gói `FREE` (Anti-Abuse)**: Chặn domain email dùng một lần (disposable email blocklist), giới hạn đăng ký theo IP, giới hạn tối đa `15 phút/phòng` và `1` phòng đồng thời cho tài khoản `FREE`.
 
