@@ -251,8 +251,12 @@ class CreditSweepWorker:
         wallet_repo: WalletRepository,
         plan_repo: PlanRepository,
         reason: str,
-    ) -> Wallet | None:
-        """Downgrade a FOR UPDATE-locked subscription to FREE and reset plan_credits to 0."""
+    ) -> tuple[Wallet | None, Decimal]:
+        """Downgrade a FOR UPDATE-locked subscription to FREE and reset plan_credits to 0.
+
+        Returns the wallet and its expired plan credits to replay on the live Redis wallet.
+        """
+        expired_plan_credits = ZERO_CREDITS
         wallet = await wallet_repo.get_by_host_id(sub.host_id, for_update=True)
         if wallet is not None and wallet.plan_credits > ZERO_CREDITS:
             expired_plan_credits = wallet.plan_credits
@@ -285,7 +289,7 @@ class CreditSweepWorker:
         sub.scheduled_plan = None
 
         await plan_repo.session.flush()
-        return wallet
+        return wallet, Decimal(expired_plan_credits)
 
     async def run_sweep_once(
         self,
@@ -440,7 +444,7 @@ class CreditSweepWorker:
             )
         )
         await deps.session.commit()
-        await deps.wallet_svc.sync_wallet_to_redis_if_active(locked.host_id, locked)
+        await deps.wallet_svc.apply_bucket_deltas_to_redis(locked, promo=-expired_amount)
         return True
 
     async def _downgrade_host_to_free(
@@ -465,7 +469,7 @@ class CreditSweepWorker:
             await deps.session.rollback()
             return False
         old_code = locked_sub.plan.code if locked_sub.plan is not None else "UNKNOWN"
-        downgraded_wallet = await self._downgrade_subscription_to_free(
+        wallet, expired_plan_credits = await self._downgrade_subscription_to_free(
             sub=locked_sub,
             free_plan=free_target,
             wallet_repo=deps.wallet_repo,
@@ -473,8 +477,8 @@ class CreditSweepWorker:
             reason=reason_template.format(old_code=old_code),
         )
         await deps.session.commit()
-        if downgraded_wallet is not None:
-            await deps.wallet_svc.sync_wallet_to_redis_if_active(host_id, downgraded_wallet)
+        if wallet is not None:
+            await deps.wallet_svc.apply_bucket_deltas_to_redis(wallet, plan=-expired_plan_credits)
         return True
 
     async def _dispatch_notifications(

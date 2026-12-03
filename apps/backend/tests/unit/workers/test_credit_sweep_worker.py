@@ -414,3 +414,75 @@ def test_is_expired_paid_subscription(overrides: dict[str, object], expected: bo
 def test_is_past_due_beyond_grace(overrides: dict[str, object], expected: bool) -> None:
     grace_cutoff = datetime(2026, 11, 29, tzinfo=UTC)
     assert _is_past_due_beyond_grace(_sub(**overrides), grace_cutoff) is expected
+
+
+async def test_credit_sweep_keeps_unflushed_live_usage_in_redis_wallets() -> None:
+    now = datetime(2026, 12, 1, 12, 0, tzinfo=UTC)
+    fake_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    async with TestSessionFactory() as session:
+        plan_repo = PlanRepository(session=session)
+        pro = await plan_repo.get_plan_by_code("PRO")
+        assert pro is not None
+        session.add_all(
+            [
+                User(id="sw-live-promo", email="sw_live_promo@example.com"),
+                Wallet(
+                    host_id="sw-live-promo",
+                    promo_credits=Decimal("150.00"),
+                    promo_expires_at=now - timedelta(minutes=5),
+                    plan_credits=Decimal("100.00"),
+                    topup_credits=Decimal("500.00"),
+                ),
+                User(id="sw-live-sub", email="sw_live_sub@example.com"),
+                Wallet(
+                    host_id="sw-live-sub",
+                    plan_credits=Decimal("400.00"),
+                    topup_credits=Decimal("300.00"),
+                ),
+                Subscription(
+                    host_id="sw-live-sub",
+                    plan_id=pro.id,
+                    status="ACTIVE",
+                    payment_provider="STRIPE",
+                    current_period_end=now - timedelta(minutes=1),
+                    cancel_at_period_end=True,
+                ),
+            ]
+        )
+        await session.commit()
+    # Live rooms spent 40.00 Cr (promo) and 60.00 Cr (plan) not flushed to PostgreSQL yet.
+    for host_id, buckets in (
+        ("sw-live-promo", {"promo": "110.00", "plan": "100.00", "topup": "500.00"}),
+        ("sw-live-sub", {"promo": "0.00", "plan": "340.00", "topup": "300.00"}),
+    ):
+        total = sum((Decimal(v) for v in buckets.values()), Decimal("0.00"))
+        await fake_redis.hset(
+            f"wallet:{host_id}:credits", mapping={**buckets, "total": f"{total:.2f}"}
+        )
+
+    worker = CreditSweepWorker(
+        session_factory=TestSessionFactory,
+        redis_client=fake_redis,
+        notification_service=NotificationService(
+            ses_client=MockSesClient(), redis_client=fake_redis
+        ),
+    )
+    summary = await worker.run_sweep_once(now=now)
+
+    assert summary.expired_promos == 1
+    assert summary.expired_subscriptions == 1
+    # Expired promo: the 40.00 spent stays owed and is flushed from plan next.
+    assert await fake_redis.hgetall("wallet:sw-live-promo:credits") == {
+        "promo": "0.00",
+        "plan": "60.00",
+        "topup": "500.00",
+        "total": "560.00",
+    }
+    # Downgrade to FREE: the 60.00 spent from plan is now owed by topup.
+    assert await fake_redis.hgetall("wallet:sw-live-sub:credits") == {
+        "promo": "0.00",
+        "plan": "0.00",
+        "topup": "240.00",
+        "total": "240.00",
+    }
+    await fake_redis.aclose()

@@ -59,22 +59,64 @@ DEFAULT_PROMO_EXPIRY_DAYS = 30
 CREDITS_PER_USD = Decimal("100")
 
 
-_LUA_CREDIT_DELTA_IF_EXISTS = """
+# Mirrors a committed PostgreSQL wallet change onto a live wallet hash without dropping the
+# per-second usage it holds that is not flushed yet. ARGV[1] = total PG change, ARGV[2..4] =
+# PG promo/plan/topup after the change. The new live total is the old one plus the change;
+# the gap to the PG total is the unflushed usage, deducted from the new PG buckets in flush
+# order (promo -> plan -> topup) exactly as the next flush will. A surplus (live above PG)
+# can only come from a grant committed after the caller's PG snapshot: it goes to topup,
+# keeping the total exact until the next seed. Never creates the key, so the next room
+# still seeds it from PostgreSQL with its TTL.
+_LUA_APPLY_WALLET_CHANGE_IF_EXISTS = """
 if redis.call('EXISTS', KEYS[1]) == 0 then
   return 0
 end
-local field = ARGV[1]
-local delta = tonumber(ARGV[2]) or 0
-local curr = tonumber(redis.call('HGET', KEYS[1], field) or '0')
-local total = tonumber(redis.call('HGET', KEYS[1], 'total') or '0')
-local next_val = math.max(0, curr + delta)
-local next_total = math.max(0, total + delta)
+local fields = {'promo', 'plan', 'topup'}
+local live = 0
+for _, field in ipairs(fields) do
+  live = live + tonumber(redis.call('HGET', KEYS[1], field) or '0')
+end
+local total = math.max(0, live + tonumber(ARGV[1]))
+local pg = {tonumber(ARGV[2]), tonumber(ARGV[3]), tonumber(ARGV[4])}
+local unflushed = pg[1] + pg[2] + pg[3] - total
+local values = {}
+for i = 1, 3 do
+  local take = math.min(pg[i], math.max(0, unflushed))
+  values[i] = pg[i] - take
+  unflushed = unflushed - take
+end
+if unflushed < 0 then
+  values[3] = values[3] - unflushed
+end
 redis.call('HSET', KEYS[1],
-  field, string.format('%.2f', next_val),
-  'total', string.format('%.2f', next_total)
+  'promo', string.format('%.2f', values[1]),
+  'plan', string.format('%.2f', values[2]),
+  'topup', string.format('%.2f', values[3]),
+  'total', string.format('%.2f', values[1] + values[2] + values[3])
 )
 return 1
 """
+
+_BUCKET_FIELDS: tuple[str, str, str] = ("promo", "plan", "topup")
+
+
+def rebalance_live_wallet(
+    live_total: Decimal, total_delta: Decimal, pg_buckets: tuple[Decimal, Decimal, Decimal]
+) -> dict[str, str]:
+    """Python twin of `_LUA_APPLY_WALLET_CHANGE_IF_EXISTS` for the WATCH/MULTI fallback."""
+    total = max(ZERO_CREDITS, live_total + total_delta)
+    unflushed = sum(pg_buckets, ZERO_CREDITS) - total
+    values: list[Decimal] = []
+    for pg_value in pg_buckets:
+        take = min(pg_value, max(ZERO_CREDITS, unflushed))
+        values.append(pg_value - take)
+        unflushed -= take
+    if unflushed < ZERO_CREDITS:
+        values[-1] -= unflushed
+    values = [value.quantize(TWO_DP, rounding=ROUND_HALF_UP) for value in values]
+    mapping = {field: f"{value:.2f}" for field, value in zip(_BUCKET_FIELDS, values, strict=True)}
+    mapping["total"] = f"{sum(values, ZERO_CREDITS):.2f}"
+    return mapping
 
 
 def wallet_redis_key(host_id: str) -> str:
@@ -150,96 +192,94 @@ class WalletService:
             raise WalletNotFoundException(f"Wallet for host '{host_id}' not found")
         return wallet
 
-    async def sync_wallet_to_redis_if_active(self, host_id: str, wallet: Wallet) -> None:
-        """Update live Redis wallet Hash when a host has an active billing session."""
-        if self.redis is None:
-            return
-        key = wallet_redis_key(host_id)
-        try:
-            exists = await self.redis.exists(key)
-            if exists:
-                total = (
-                    Decimal(wallet.promo_credits)
-                    + Decimal(wallet.plan_credits)
-                    + Decimal(wallet.topup_credits)
-                ).quantize(TWO_DP, rounding=ROUND_HALF_UP)
-                await self.redis.hset(
-                    key,
-                    mapping={
-                        "promo": f"{wallet.promo_credits:.2f}",
-                        "plan": f"{wallet.plan_credits:.2f}",
-                        "topup": f"{wallet.topup_credits:.2f}",
-                        "total": f"{total:.2f}",
-                    },
-                )
-        except RedisError as exc:
-            logger.warning("Failed to sync Redis wallet cache for host %s: %s", host_id, exc)
-
-    async def credit_redis_wallet_delta_if_active(
+    async def apply_bucket_deltas_to_redis(
         self,
-        host_id: str,
-        bucket: CreditBucket,
-        delta: Decimal,
+        wallet: Wallet,
+        *,
+        promo: Decimal = ZERO_CREDITS,
+        plan: Decimal = ZERO_CREDITS,
+        topup: Decimal = ZERO_CREDITS,
     ) -> None:
-        """Atomically add a granted credit delta to an active Redis wallet without overwriting
-        unflushed per-second deductions from running rooms.
+        """Mirror a committed PostgreSQL bucket change onto an active Redis wallet.
+
+        `wallet` holds the balances just committed; each keyword is that bucket's change
+        (new PG value - old PG value). The live hash is ahead of PostgreSQL by up to 15s of
+        unflushed room usage, so it is never overwritten with PG balances: that would
+        silently refund the usage. No-op when no room is live.
         """
         if self.redis is None:
             return
-        normalized = delta.quantize(TWO_DP, rounding=ROUND_HALF_UP)
-        if normalized <= ZERO_CREDITS:
-            return
-        field_map: dict[CreditBucket, str] = {
-            "PROMO": "promo",
-            "PLAN": "plan",
-            "TOPUP": "topup",
-        }
-        field = field_map[bucket]
-        key = wallet_redis_key(host_id)
+        total_delta = sum(
+            (d.quantize(TWO_DP, rounding=ROUND_HALF_UP) for d in (promo, plan, topup)),
+            ZERO_CREDITS,
+        )
+        pg_buckets = (
+            Decimal(wallet.promo_credits),
+            Decimal(wallet.plan_credits),
+            Decimal(wallet.topup_credits),
+        )
+        key = wallet_redis_key(wallet.host_id)
         try:
             try:
                 await self.redis.eval(
-                    _LUA_CREDIT_DELTA_IF_EXISTS,
+                    _LUA_APPLY_WALLET_CHANGE_IF_EXISTS,
                     1,
                     key,
-                    field,
-                    f"{normalized:.2f}",
+                    f"{total_delta:.2f}",
+                    *(f"{value:.2f}" for value in pg_buckets),
                 )
                 return
             except ResponseError as exc:
                 if "unknown command" not in str(exc).lower():
                     raise
-            # WATCH/MULTI/EXEC fallback when Lua EVAL is unavailable (e.g. fakeredis).
-            async with self.redis.pipeline(transaction=True) as pipe:
-                while True:
-                    try:
-                        await pipe.watch(key)
-                        if not await pipe.exists(key):
-                            await pipe.unwatch()  # type: ignore[no-untyped-call]
-                            return
-                        raw = await pipe.hgetall(key)
-                        curr = Decimal(str(raw.get(field, "0.00"))).quantize(
-                            TWO_DP, rounding=ROUND_HALF_UP
-                        )
-                        total = Decimal(str(raw.get("total", "0.00"))).quantize(
-                            TWO_DP, rounding=ROUND_HALF_UP
-                        )
-                        next_val = (curr + normalized).quantize(TWO_DP, rounding=ROUND_HALF_UP)
-                        next_total = (total + normalized).quantize(TWO_DP, rounding=ROUND_HALF_UP)
-                        pipe.multi()  # type: ignore[no-untyped-call]
-                        pipe.hset(
-                            key,
-                            mapping={
-                                field: f"{next_val:.2f}",
-                                "total": f"{next_total:.2f}",
-                            },
-                        )
-                        await pipe.execute()
-                        return
-                    except WatchError:
-                        continue
+            await self._apply_wallet_change_with_watch(key, total_delta, pg_buckets)
         except RedisError as exc:
-            logger.warning("Failed to apply Redis wallet delta for host %s: %s", host_id, exc)
+            logger.warning(
+                "Failed to apply Redis wallet delta for host %s: %s", wallet.host_id, exc
+            )
+
+    async def _apply_wallet_change_with_watch(
+        self, key: str, total_delta: Decimal, pg_buckets: tuple[Decimal, Decimal, Decimal]
+    ) -> None:
+        """WATCH/MULTI/EXEC fallback when Lua EVAL is unavailable."""
+        assert self.redis is not None
+        async with self.redis.pipeline(transaction=True) as pipe:
+            while True:
+                try:
+                    await pipe.watch(key)
+                    if not await pipe.exists(key):
+                        await pipe.unwatch()  # type: ignore[no-untyped-call]
+                        return
+                    raw = await pipe.hgetall(key)
+                    live_total = sum(
+                        (Decimal(str(raw.get(field, "0.00"))) for field in _BUCKET_FIELDS),
+                        ZERO_CREDITS,
+                    )
+                    pipe.multi()  # type: ignore[no-untyped-call]
+                    next_values: dict[Any, str] = rebalance_live_wallet(
+                        live_total, total_delta, pg_buckets
+                    )
+                    pipe.hset(key, mapping=next_values)
+                    await pipe.execute()
+                    return
+                except WatchError:
+                    continue
+
+    async def credit_redis_wallet_delta_if_active(
+        self,
+        wallet: Wallet,
+        bucket: CreditBucket,
+        delta: Decimal,
+    ) -> None:
+        """Mirror a positive credit grant to one bucket onto an active Redis wallet."""
+        if delta.quantize(TWO_DP, rounding=ROUND_HALF_UP) <= ZERO_CREDITS:
+            return
+        await self.apply_bucket_deltas_to_redis(
+            wallet,
+            promo=delta if bucket == "PROMO" else ZERO_CREDITS,
+            plan=delta if bucket == "PLAN" else ZERO_CREDITS,
+            topup=delta if bucket == "TOPUP" else ZERO_CREDITS,
+        )
 
     async def get_wallet_detail(self, host_id: str) -> WalletDetailResponse:
         """Return 3-bucket wallet balances, merged with live Redis session counters if active."""
@@ -367,7 +407,7 @@ class WalletService:
             completed_at=datetime.now(UTC),
         )
         await self.wallet_repo.create_transaction(tx)
-        await self.credit_redis_wallet_delta_if_active(host_id, "TOPUP", credit_amount)
+        await self.credit_redis_wallet_delta_if_active(wallet, "TOPUP", credit_amount)
         return wallet
 
     async def deduct_usage(
@@ -446,7 +486,7 @@ class WalletService:
         credit_amount = promo.credit_amount.quantize(TWO_DP, rounding=ROUND_HALF_UP)
         promo_expires_at = promo.expires_at or (now + timedelta(days=DEFAULT_PROMO_EXPIRY_DAYS))
         ref_id = f"promo_{promo.code}_{host_id}"
-        await self.grant_bucket_credits(
+        wallet = await self.grant_bucket_credits(
             host_id=host_id,
             bucket="PROMO",
             amount=credit_amount,
@@ -470,7 +510,7 @@ class WalletService:
                 completed_at=now,
             )
         )
-        await self.credit_redis_wallet_delta_if_active(host_id, "PROMO", credit_amount)
+        await self.credit_redis_wallet_delta_if_active(wallet, "PROMO", credit_amount)
         return credit_amount
 
     async def redeem_promo_endpoint(self, host_id: str, code: str) -> PromoRedeemResponse:

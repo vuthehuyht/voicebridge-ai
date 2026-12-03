@@ -272,7 +272,10 @@ async def test_wallet_delta_redis_sync_preserves_unflushed_deductions() -> None:
             wallet_repo=WalletRepository(session=db),
             redis_client=redis_client,
         )
-        await svc.credit_redis_wallet_delta_if_active("host-delta", "TOPUP", Decimal("50.00"))
+        wallet = await svc.get_wallet("host-delta")
+        # PG after the grant: plan=10.00, topup=55.00 (the 2.00 deduction is not flushed).
+        wallet.topup_credits = Decimal("55.00")
+        await svc.credit_redis_wallet_delta_if_active(wallet, "TOPUP", Decimal("50.00"))
 
     live = await ledger.read_state("host-delta")
     assert live is not None
