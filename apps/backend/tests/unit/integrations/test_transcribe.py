@@ -142,6 +142,94 @@ async def test_aws_transcribe_stream_session_parses_transcript_events() -> None:
     assert len(input_stream.chunks) == 3  # 2 audio chunks + 1 silence flush
 
 
+def _timed_event(
+    result_id: str, text: str, *, start: float, end: float, partial: bool
+) -> TranscriptEvent:
+    return TranscriptEvent(
+        transcript=Transcript(
+            results=[
+                Result(
+                    result_id=result_id,
+                    start_time=start,
+                    end_time=end,
+                    is_partial=partial,
+                    alternatives=[Alternative(transcript=text, items=[], entities=[])],
+                )
+            ]
+        )
+    )
+
+
+_FRAME_100MS = b"\x01\x00" * 1600  # 100ms of 16kHz 16-bit mono PCM
+
+
+@pytest.mark.asyncio
+async def test_aws_transcribe_stream_session_maps_result_times_to_covered_frames() -> None:
+    # Frames 10..15 (600ms) are sent before Transcribe returns the first sentence's Final,
+    # which only covers 0.0-0.3s. Its seq range must stop at frame 12, not the latest sent.
+    fake_stream = SimpleNamespace(
+        input_stream=_FakeInputStream(),
+        output_stream=_FakeOutputStream(
+            [
+                _timed_event("r1", "first sentence", start=0.0, end=0.3, partial=False),
+                _timed_event("r2", "second", start=0.31, end=0.55, partial=True),
+            ]
+        ),
+    )
+    session = AwsTranscribeStreamSession(stream=fake_stream, language_code="en-US")
+    for seq in range(10, 16):
+        await session.send_audio(_FRAME_100MS, seq_id=seq, timestamp_ms=seq * 100)
+
+    events = [ev async for ev in session.events()]
+
+    assert [(ev.seq_start, ev.seq_end, ev.timestamp_ms) for ev in events] == [
+        (10, 12, 1200),
+        (13, 15, 1500),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_aws_transcribe_stream_session_counts_flush_silence_on_the_timeline() -> None:
+    fake_stream = SimpleNamespace(
+        input_stream=_FakeInputStream(),
+        output_stream=_FakeOutputStream(
+            # 0.2s of speech + 0.32s flush silence: the next frame starts at 0.52s.
+            [_timed_event("r3", "next", start=0.53, end=0.6, partial=False)]
+        ),
+    )
+    session = AwsTranscribeStreamSession(stream=fake_stream, language_code="en-US")
+    await session.send_audio(_FRAME_100MS, seq_id=1, timestamp_ms=100)
+    await session.send_audio(_FRAME_100MS, seq_id=2, timestamp_ms=200)
+    await session.flush_utterance()
+    await session.send_audio(_FRAME_100MS, seq_id=3, timestamp_ms=300)
+
+    events = [ev async for ev in session.events()]
+
+    assert [(ev.seq_start, ev.seq_end) for ev in events] == [(3, 3)]
+
+
+@pytest.mark.asyncio
+async def test_aws_transcribe_stream_session_falls_back_when_times_do_not_map() -> None:
+    # A result before any tracked frame (here: frames already pruned by an earlier Final)
+    # keeps the previous behaviour instead of inventing a range.
+    fake_stream = SimpleNamespace(
+        input_stream=_FakeInputStream(),
+        output_stream=_FakeOutputStream(
+            [
+                _timed_event("r1", "done", start=0.0, end=0.2, partial=False),
+                _timed_event("r1", "done again", start=0.0, end=0.1, partial=False),
+            ]
+        ),
+    )
+    session = AwsTranscribeStreamSession(stream=fake_stream, language_code="en-US")
+    for seq in (1, 2, 3):
+        await session.send_audio(_FRAME_100MS, seq_id=seq, timestamp_ms=seq * 100)
+
+    events = [ev async for ev in session.events()]
+
+    assert [(ev.seq_start, ev.seq_end) for ev in events] == [(1, 2), (3, 3)]
+
+
 def test_get_transcribe_client_uses_singleton_override() -> None:
     custom = MockTranscribeClient(auto_emit_on_audio=False)
     set_transcribe_client(custom)
