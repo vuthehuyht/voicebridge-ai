@@ -413,7 +413,7 @@ Cơ sở dữ liệu chính của hệ thống là **PostgreSQL 16**, kết nố
 10. **Bảng `usage_ledger`** (`app/models/room.py` — Sổ cái kiểm toán chi phí theo từng giây thực tế):
     - `id`: `UUID` Primary Key
     - `room_id`: `VARCHAR(64)` NOT NULL (FK $\rightarrow$ `rooms.id` ON DELETE CASCADE, Indexed)
-    - `interval_index`: `INTEGER` NOT NULL
+    - `interval_index`: `INTEGER` NOT NULL (**`UNIQUE (room_id, interval_index)`**, migration `0007_billing_ledger_uniqueness`; flush khoá dòng `rooms` (`FOR NO KEY UPDATE`, sau khi đã khoá ví) trước khi lấy `max + 1`, nên 2 phiên cùng phòng (vd. lúc handover) không lấy trùng số)
     - `start_time` / `end_time`: `TIMESTAMPTZ` NOT NULL
     - `audio_seconds`: `NUMERIC(8, 2)` NOT NULL
     - `stt_cost`: `NUMERIC(10, 6)` NOT NULL DEFAULT `0`

@@ -99,6 +99,17 @@ class RoomRepository(BaseRepository[Room]):
         await self.session.flush()
         return merged
 
+    async def lock_for_update(self, room_id: str) -> None:
+        """Row-lock the room until the transaction ends.
+
+        Serializes writers of one room's billing rows (usage_ledger interval_index, the
+        ROOM_USAGE credit_ledger summary) so a read-then-write never races another session.
+        FOR NO KEY UPDATE (what an UPDATE of the row takes) still serializes those writers but,
+        unlike FOR UPDATE, does not block inserts of rows referencing the room by foreign key.
+        """
+        stmt = select(Room.id).where(Room.id == room_id).with_for_update(key_share=True)
+        await self.session.execute(stmt)
+
     async def record_usage_ledger(self, ledger: UsageLedger) -> UsageLedger:
         """Record 10-second micro-billing ledger entry."""
         self.session.add(ledger)

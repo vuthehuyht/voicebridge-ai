@@ -88,3 +88,37 @@ async def test_plan_subscription_credit_pack_and_ledger_persistence(
 
     assert sub.plan_id == plan.id
     assert ledger.credits_delta == Decimal("1800.00")
+
+
+async def test_credit_ledger_allows_one_room_usage_row_per_room(
+    db_session: AsyncSession,
+) -> None:
+    user = User(id="usr-room-usage-uq", email="room_usage_uq@example.com")
+    db_session.add(user)
+    await db_session.flush()
+
+    def _entry(event_type: str, reference_id: str) -> CreditLedger:
+        return CreditLedger(
+            host_id=user.id,
+            event_type=event_type,
+            reference_id=reference_id,
+            description="test",
+            credits_delta=Decimal("-1.00"),
+            balance_after=Decimal("10.00"),
+        )
+
+    # Other event types may repeat a reference; ROOM_USAGE for another room is fine.
+    db_session.add_all(
+        [
+            _entry("ROOM_USAGE", "rm-uq-1"),
+            _entry("ROOM_USAGE", "rm-uq-2"),
+            _entry("ADMIN_ADJUSTMENT", "rm-uq-1"),
+            _entry("ADMIN_ADJUSTMENT", "rm-uq-1"),
+        ]
+    )
+    await db_session.flush()
+
+    db_session.add(_entry("ROOM_USAGE", "rm-uq-1"))
+    with pytest.raises(IntegrityError):
+        await db_session.flush()
+    await db_session.rollback()

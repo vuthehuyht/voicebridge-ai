@@ -3,7 +3,9 @@
 from datetime import UTC, datetime
 from decimal import Decimal
 
+import pytest
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.room import Room, RoomTranscript, UsageLedger
@@ -99,3 +101,39 @@ async def test_room_ep03_tier_fields_and_usage_ledger_credit_columns(
     assert transcript.expires_at is not None
     assert ledger.credits_deducted == Decimal("3.25")
     assert ledger.listener_seconds == 150
+
+
+async def test_usage_ledger_interval_index_is_unique_per_room(db_session: AsyncSession) -> None:
+    user = User(id="host-interval-uq", email="interval_uq@example.com")
+    rooms = [
+        Room(
+            id=room_id,
+            host_id=user.id,
+            title="Interval uniqueness",
+            source_language="vi-VN",
+            target_languages=["en-US"],
+            status="ACTIVE",
+            host_token_hash="hash-uq",
+        )
+        for room_id in ("rm-interval-a", "rm-interval-b")
+    ]
+
+    def _interval(room_id: str) -> UsageLedger:
+        now = datetime.now(UTC)
+        return UsageLedger(
+            room_id=room_id,
+            interval_index=1,
+            start_time=now,
+            end_time=now,
+            audio_seconds=Decimal("1.00"),
+            total_cost=Decimal("0.000100"),
+        )
+
+    # The same index in another room is fine; a second one in the same room is not.
+    db_session.add_all([user, *rooms, _interval("rm-interval-a"), _interval("rm-interval-b")])
+    await db_session.flush()
+
+    db_session.add(_interval("rm-interval-a"))
+    with pytest.raises(IntegrityError):
+        await db_session.flush()
+    await db_session.rollback()

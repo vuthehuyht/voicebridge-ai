@@ -18,6 +18,7 @@ from sqlalchemy import (
     Numeric,
     String,
     desc,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
@@ -139,6 +140,17 @@ class CreditLedger(Base):
     __tablename__ = "credit_ledger"
     __table_args__ = (
         Index("ix_credit_ledger_host_created", "host_id", desc("created_at")),
+        # REST END_ROOM and the WS release() both upsert a room's ROOM_USAGE summary; only
+        # that event type is one-per-reference (other events may repeat a reference_id).
+        Index(
+            "uq_credit_ledger_room_usage",
+            "host_id",
+            "event_type",
+            "reference_id",
+            unique=True,
+            postgresql_where=text("event_type = 'ROOM_USAGE'"),
+            sqlite_where=text("event_type = 'ROOM_USAGE'"),
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(

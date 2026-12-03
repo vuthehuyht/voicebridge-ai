@@ -671,7 +671,13 @@ async def write_room_usage_credit_ledger(
     room_id: str,
     host_id: str,
 ) -> CreditLedger | None:
-    """Idempotently upsert 1 aggregated ROOM_USAGE row into credit_ledger on END_ROOM."""
+    """Idempotently upsert 1 aggregated ROOM_USAGE row into credit_ledger on END_ROOM.
+
+    REST END_ROOM and the WS release() both call this. The room row lock makes the later
+    writer wait for the earlier one to commit, so it finds that row and updates it with a sum
+    that includes every flush committed so far, instead of inserting a duplicate.
+    """
+    await RoomRepository(session=db).lock_for_update(room_id)
     wallet_repo = WalletRepository(session=db)
     total_deducted, breakdown = await wallet_repo.sum_usage_ledgers_for_room(room_id)
     if total_deducted <= ZERO_CREDITS:
@@ -1042,6 +1048,9 @@ class RoomBillingSession:
             breakdown["promo"] + breakdown["plan"] + breakdown["topup"]
         ).quantize(TWO_DP, rounding=ROUND_HALF_UP)
 
+        # Locked after the wallet (the order every flush takes) so concurrent sessions of one
+        # room never both take max + 1.
+        await room_repo.lock_for_update(self.room_id)
         interval_index = await wallet_repo.get_next_usage_interval_index(self.room_id)
         ledger = UsageLedger(
             room_id=self.room_id,

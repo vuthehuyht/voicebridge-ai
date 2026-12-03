@@ -19,6 +19,7 @@ from app.models.plan import CreditLedger
 from app.models.room import Room, UsageLedger
 from app.models.user import User
 from app.models.wallet import Wallet
+from app.repositories.room_repository import RoomRepository
 from app.repositories.wallet_repository import WalletRepository
 from app.services.billing_engine import (
     RedisWalletLedger,
@@ -698,6 +699,59 @@ async def test_failing_auto_topup_attempt_still_waits_for_the_cooldown(
     await _tick_below_threshold(session, 5)
 
     assert calls == ["host-b3-err"]
+
+
+def _record_call_order(monkeypatch: pytest.MonkeyPatch, *names: str) -> list[str]:
+    """Spy on repository methods so a test can assert the room lock comes first."""
+    order: list[str] = []
+    for name in names:
+        owner = RoomRepository if hasattr(RoomRepository, name) else WalletRepository
+        real = getattr(owner, name)
+
+        def _spy(*args: object, _real: object = real, _name: str = name, **kwargs: object):  # type: ignore[no-untyped-def]
+            order.append(_name)
+            return _real(*args, **kwargs)  # type: ignore[operator]
+
+        monkeypatch.setattr(owner, name, _spy)
+    return order
+
+
+@pytest.mark.asyncio
+async def test_room_usage_ledger_locks_the_room_before_summing_usage(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # REST END_ROOM and the WS release() both write ROOM_USAGE; locking the room row makes the
+    # second writer wait, then see and update the first one's row instead of inserting another.
+    session, _ = await _start_flush_failure_session("host-b4-end", "rm-b4-end")
+    session.record_audio_seconds(Decimal("6.0"))
+    await session.tick_once()
+    await session.flush_to_db(cap_to_balance=True)
+    order = _record_call_order(monkeypatch, "lock_for_update", "sum_usage_ledgers_for_room")
+
+    async with TestSessionFactory() as db:
+        entry = await write_room_usage_credit_ledger(db, room_id="rm-b4-end", host_id="host-b4-end")
+        await db.commit()
+
+    assert entry is not None
+    assert order == ["lock_for_update", "sum_usage_ledgers_for_room"]
+
+
+@pytest.mark.asyncio
+async def test_flush_locks_the_room_before_picking_the_interval_index(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Two sessions of one room (e.g. during a handover) must not both take max + 1.
+    session, _ = await _start_flush_failure_session("host-b4-idx", "rm-b4-idx")
+    session.record_audio_seconds(Decimal("6.0"))
+    await session.tick_once()
+    order = _record_call_order(
+        monkeypatch, "deduct_credits_atomic", "lock_for_update", "get_next_usage_interval_index"
+    )
+
+    await session.flush_to_db(cap_to_balance=True)
+
+    # Wallet before room: the order every flush has always locked in, so no deadlock cycle.
+    assert order == ["deduct_credits_atomic", "lock_for_update", "get_next_usage_interval_index"]
 
 
 def test_compute_warning_level_with_zero_burn_rate_never_warns_when_positive() -> None:
