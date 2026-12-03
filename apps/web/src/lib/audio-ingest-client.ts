@@ -100,6 +100,15 @@ export interface AudioIngestClientOptions {
   callbacks?: AudioIngestClientCallbacks;
 }
 
+interface UnsyncedFrame {
+  pcmPayload: Uint8Array;
+  isSpeech: boolean;
+  timestampMs: number;
+  endOfTurn: boolean;
+  codec: number;
+  endOfSpeechAfter: boolean;
+}
+
 const NON_RETRYABLE_CLOSE_CODES = new Set([4400, 4401, 4402, 4403, 4404, 4408, 4409]);
 const WS_READY_STATE_CONNECTING = 0;
 const WS_READY_STATE_OPEN = 1;
@@ -119,6 +128,10 @@ export class AudioIngestClient {
   private ws: WebSocket | null = null;
   private state: IngestConnectionState = "DISCONNECTED";
   private seqCounter = 0;
+  // A fresh instance does not know the room's server-side seq yet; frames captured before
+  // the first STREAM_ACK wait here unnumbered so they are never mistaken for duplicates.
+  private seqSynced = false;
+  private unsyncedFrames: UnsyncedFrame[] = [];
   private lastReceivedSeq = 0;
   private lastCommittedSeq = 0;
   private reconnectAttempts = 0;
@@ -275,28 +288,64 @@ export class AudioIngestClient {
   /**
    * Pack one 100ms PCM frame with 16-byte header, store in the 5s ring buffer,
    * and transmit immediately if WebSocket is open.
+   *
+   * Until the first STREAM_ACK tells this instance the server's `lastReceivedSeq`, the
+   * frame is held unnumbered and `null` is returned; it is numbered and sent on that ACK.
    */
   sendAudioFrame(
     pcmPayload: Uint8Array,
     isSpeech: boolean,
     options?: { timestampMs?: number; endOfTurn?: boolean; codec?: number }
-  ): number {
+  ): number | null {
+    const frame: UnsyncedFrame = {
+      pcmPayload,
+      isSpeech,
+      timestampMs: options?.timestampMs ?? Date.now(),
+      endOfTurn: options?.endOfTurn ?? false,
+      codec: options?.codec ?? AUDIO_CODEC_PCM_16KHZ,
+      endOfSpeechAfter: false,
+    };
+    if (!this.seqSynced) {
+      this.unsyncedFrames.push(frame);
+      // Bounded like the ring buffer: a client that never connects keeps the newest audio.
+      if (this.unsyncedFrames.length > this.ringBuffer.capacity) {
+        this.unsyncedFrames.shift();
+      }
+      return null;
+    }
+    return this.numberAndSend(frame);
+  }
+
+  sendEndOfSpeech(): void {
+    if (!this.seqSynced) {
+      // Keep END_OF_SPEECH behind the held frames it closes.
+      const last = this.unsyncedFrames[this.unsyncedFrames.length - 1];
+      if (last) {
+        last.endOfSpeechAfter = true;
+      }
+      return;
+    }
+    if (this.ws && this.ws.readyState === WS_READY_STATE_OPEN) {
+      this.ws.send(JSON.stringify({ type: "END_OF_SPEECH" }));
+    }
+  }
+
+  private numberAndSend(frame: UnsyncedFrame): number {
     this.seqCounter += 1;
     const seqId = this.seqCounter;
-    const timestampMs = options?.timestampMs ?? Date.now();
     const packet = packAudioFrame({
       seqId,
-      timestampMs,
-      codec: options?.codec ?? AUDIO_CODEC_PCM_16KHZ,
-      isSpeech,
-      endOfTurn: options?.endOfTurn ?? false,
-      audioPayload: pcmPayload,
+      timestampMs: frame.timestampMs,
+      codec: frame.codec,
+      isSpeech: frame.isSpeech,
+      endOfTurn: frame.endOfTurn,
+      audioPayload: frame.pcmPayload,
     });
 
     this.ringBuffer.push({
       seqId,
-      timestampMs,
-      isSpeech,
+      timestampMs: frame.timestampMs,
+      isSpeech: frame.isSpeech,
       packet,
     });
 
@@ -306,9 +355,14 @@ export class AudioIngestClient {
     return seqId;
   }
 
-  sendEndOfSpeech(): void {
-    if (this.ws && this.ws.readyState === WS_READY_STATE_OPEN) {
-      this.ws.send(JSON.stringify({ type: "END_OF_SPEECH" }));
+  private flushUnsyncedFrames(): void {
+    const held = this.unsyncedFrames;
+    this.unsyncedFrames = [];
+    for (const frame of held) {
+      this.numberAndSend(frame);
+      if (frame.endOfSpeechAfter) {
+        this.sendEndOfSpeech();
+      }
     }
   }
 
@@ -345,6 +399,10 @@ export class AudioIngestClient {
         // Ensure new client instances (after Pause/Resume, mic toggle, or page reload)
         // never emit seq_id <= server's persisted last_received_seq.
         this.seqCounter = Math.max(this.seqCounter, this.lastReceivedSeq);
+      }
+      if (!this.seqSynced) {
+        this.seqSynced = true;
+        this.flushUnsyncedFrames();
       }
       if (Number.isFinite(committed)) {
         this.lastCommittedSeq = Math.max(this.lastCommittedSeq, committed);
