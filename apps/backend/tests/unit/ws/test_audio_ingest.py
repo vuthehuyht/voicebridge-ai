@@ -17,6 +17,7 @@ from app.ws.audio_ingest import (
     WS_CLOSE_SILENCE_TIMEOUT,
     AudioIngestService,
     AudioIngestSession,
+    IngestStateSnapshot,
     _subtitle_payload,
     audio_buffer_stream_key,
     ingest_state_hash_key,
@@ -100,6 +101,63 @@ async def test_ingest_frame_buffers_in_redis_stream_preserves_committed_seq_and_
     assert state["last_received_seq"] == "51"
     assert state["last_committed_seq"] == "50"
     assert "last_speech_at_ms" in state
+
+    await text_redis.aclose()
+    await bin_redis.aclose()
+
+
+async def test_read_uncommitted_frames_returns_buffered_frames_between_watermarks() -> None:
+    text_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    bin_redis = fakeredis.aioredis.FakeRedis(decode_responses=False)
+    service = AudioIngestService(redis_client=text_redis, binary_redis_client=bin_redis)
+
+    last_seq = 0
+    for seq in range(1, 6):
+        last_seq, _ = await service.ingest_frame(
+            "rm_replay_read",
+            _make_pcm_frame(seq, is_speech=seq != 4),
+            last_received_seq=last_seq,
+        )
+
+    frames = await service.read_uncommitted_frames("rm_replay_read", after_seq=2, through_seq=4)
+
+    assert [(f.frame.seq_id, f.frame.is_speech) for f in frames] == [(3, True), (4, False)]
+    assert frames[0].frame.timestamp_ms == _make_pcm_frame(3).timestamp_ms
+    assert frames[0].frame.audio_payload == _make_pcm_frame(3).audio_payload
+    assert frames[0].received_at_ms is not None
+
+    await text_redis.aclose()
+    await bin_redis.aclose()
+
+
+async def test_read_uncommitted_frames_is_empty_when_nothing_pending_or_redis_fails() -> None:
+    text_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    bin_redis = fakeredis.aioredis.FakeRedis(decode_responses=False)
+    service = AudioIngestService(redis_client=text_redis, binary_redis_client=bin_redis)
+
+    assert await service.read_uncommitted_frames("rm_none", after_seq=5, through_seq=5) == []
+
+    # Entries missing fields (or written before `rx` existed) are skipped / still decoded.
+    await bin_redis.xadd(audio_buffer_stream_key("rm_none"), {b"seq": b"1"})
+    legacy = _make_pcm_frame(2)
+    await bin_redis.xadd(
+        audio_buffer_stream_key("rm_none"),
+        {
+            b"seq": b"2",
+            b"ts": str(legacy.timestamp_ms).encode(),
+            b"codec": str(legacy.codec).encode(),
+            b"flags": str(legacy.flags).encode(),
+            b"data": legacy.audio_payload,
+        },
+    )
+    frames = await service.read_uncommitted_frames("rm_none", after_seq=0, through_seq=9)
+    assert [(f.frame.seq_id, f.received_at_ms) for f in frames] == [(2, None)]
+
+    async def fail_xrange(*_args: Any, **_kwargs: Any) -> Any:
+        raise RedisConnectionError("ElastiCache timeout")
+
+    bin_redis.xrange = fail_xrange  # type: ignore[method-assign]
+    assert await service.read_uncommitted_frames("rm_none", after_seq=0, through_seq=9) == []
 
     await text_redis.aclose()
     await bin_redis.aclose()
@@ -340,6 +398,138 @@ async def test_session_streams_speech_to_transcribe_and_emits_source_transcript(
     assert transcript_events[1]["seqEnd"] == 2
     assert session.last_committed_seq == 2
     assert await service.read_last_committed_seq("rm_stt_live", 0) == 2
+
+    await text_redis.aclose()
+    await bin_redis.aclose()
+
+
+async def _seed_received_frames(
+    service: AudioIngestService, room_id: str, *, through_seq: int, committed_seq: int
+) -> IngestStateSnapshot:
+    """Simulate an earlier connection that received 1..through_seq (seq 4 = silence)."""
+    last_seq = 0
+    for seq in range(1, through_seq + 1):
+        last_seq, _ = await service.ingest_frame(
+            room_id, _make_pcm_frame(seq, is_speech=seq != 4), last_received_seq=last_seq
+        )
+    return await service.read_state(room_id, client_last_committed_seq=committed_seq)
+
+
+class _RecordingBilling:
+    def __init__(self) -> None:
+        self.audio_seconds: list[float] = []
+
+    def record_audio_seconds(self, seconds: float) -> None:
+        self.audio_seconds.append(seconds)
+
+    def record_mt_chars(self, chars: int) -> None:
+        return None
+
+    async def release(self) -> None:
+        return None
+
+
+async def test_session_replays_uncommitted_speech_on_its_own_stt_stream() -> None:
+    # A previous connection received seq 1..5 but only committed through seq 2. The client's
+    # resend of seq 3..5 is deduplicated, so the session recovers them from the Redis buffer.
+    from app.integrations.transcribe import MockTranscribeClient
+
+    text_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    bin_redis = fakeredis.aioredis.FakeRedis(decode_responses=False)
+    service = AudioIngestService(redis_client=text_redis, binary_redis_client=bin_redis)
+    state = await _seed_received_frames(service, "rm_replay", through_seq=5, committed_seq=2)
+    # Keep the billing loop idle; this test only checks what the ingest path meters.
+    await text_redis.hset(room_config_hash_key("rm_replay"), "status", "PAUSED")
+
+    billing = _RecordingBilling()
+    transcribe = MockTranscribeClient()
+    ws = _StubWebSocket([_speech_bytes(3), _speech_bytes(4), _speech_bytes(5), _speech_bytes(6)])
+    session = AudioIngestSession(
+        room_id="rm_replay",
+        ingest_service=service,
+        ack_interval_seconds=5.0,
+        silence_timeout_seconds=60.0,
+        source_lang="en",
+        transcribe_client=transcribe,
+        billing_session=billing,  # type: ignore[arg-type]
+        initial_last_received_seq=state.last_received_seq,
+        initial_last_committed_seq=state.last_committed_seq,
+        replay_frame_interval_seconds=0.0,
+    )
+    run_task = asyncio.create_task(session.run(ws))  # type: ignore[arg-type]
+    await _wait_until(lambda: len(transcribe.sessions) == 2 and transcribe.sessions[1].closed)
+    await _wait_until(lambda: session.last_committed_seq == 5)
+    ws._incoming.put_nowait({"type": "websocket.disconnect"})
+    await run_task
+
+    live_stream, replay_stream = transcribe.sessions
+    # Replayed speech (3, 5; 4 was silence) goes to its own stream; live keeps only seq 6.
+    assert [chunk[0] for chunk in replay_stream.sent_chunks] == [3, 5]
+    assert [chunk[0] for chunk in live_stream.sent_chunks] == [6]
+    finals = [m for m in ws.sent if m.get("event") == "SOURCE_TRANSCRIPT" and m["isFinal"]]
+    assert any(m["seqStart"] == 3 and m["seqEnd"] == 5 for m in finals)
+    # Replayed audio was already metered by the previous connection: only seq 6 is billed.
+    assert billing.audio_seconds == [0.1]
+
+    await text_redis.aclose()
+    await bin_redis.aclose()
+
+
+async def test_session_skips_replay_when_committed_or_buffered_speech_is_stale() -> None:
+    from app.integrations.transcribe import MockTranscribeClient
+
+    text_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    bin_redis = fakeredis.aioredis.FakeRedis(decode_responses=False)
+    service = AudioIngestService(redis_client=text_redis, binary_redis_client=bin_redis)
+    state = await _seed_received_frames(service, "rm_no_replay", through_seq=3, committed_seq=1)
+
+    for committed, max_age in ((3, 60.0), (1, 0.0)):
+        transcribe = MockTranscribeClient()
+        ws = _StubWebSocket([{"type": "websocket.disconnect"}])
+        session = AudioIngestSession(
+            room_id="rm_no_replay",
+            ingest_service=service,
+            ack_interval_seconds=5.0,
+            silence_timeout_seconds=60.0,
+            transcribe_client=transcribe,
+            initial_last_received_seq=state.last_received_seq,
+            initial_last_committed_seq=committed,
+            replay_max_age_seconds=max_age,
+        )
+        await asyncio.sleep(0.01)  # make the buffered frames strictly older than max_age=0
+        await session.run(ws)  # type: ignore[arg-type]
+        # Only the live stream is opened: nothing pending, or pending speech too old.
+        assert len(transcribe.sessions) == 1
+
+    await text_redis.aclose()
+    await bin_redis.aclose()
+
+
+async def test_session_shutdown_cancels_an_in_flight_replay() -> None:
+    from app.integrations.transcribe import MockTranscribeClient
+
+    text_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    bin_redis = fakeredis.aioredis.FakeRedis(decode_responses=False)
+    service = AudioIngestService(redis_client=text_redis, binary_redis_client=bin_redis)
+    state = await _seed_received_frames(service, "rm_replay_cut", through_seq=5, committed_seq=0)
+
+    transcribe = MockTranscribeClient()
+    ws = _StubWebSocket([{"type": "websocket.disconnect"}])
+    session = AudioIngestSession(
+        room_id="rm_replay_cut",
+        ingest_service=service,
+        ack_interval_seconds=5.0,
+        silence_timeout_seconds=60.0,
+        transcribe_client=transcribe,
+        initial_last_received_seq=state.last_received_seq,
+        initial_last_committed_seq=state.last_committed_seq,
+        replay_frame_interval_seconds=10.0,
+    )
+    await asyncio.wait_for(session.run(ws), timeout=2.0)  # type: ignore[arg-type]
+
+    replay_stream = transcribe.sessions[1]
+    assert [chunk[0] for chunk in replay_stream.sent_chunks] == [1]
+    assert replay_stream.closed is True
 
     await text_redis.aclose()
     await bin_redis.aclose()

@@ -92,7 +92,7 @@ Khi `ECS Task #1` đang xử lý câu nói dở dang của Speaker mà bị cras
 2. **Tiếp quản & Khôi phục từ Redis Ring Buffer**:
    - ALB định tuyến kết nối mới vào `ECS Task #2` (đang chạy sẵn trong cùng `AZ-a`).
    - `ECS Task #2` truy vấn Redis key `room:{id}:state` để lấy `last_committed_seq` (số thứ tự frame cuối cùng của câu `Final` trước đó).
-   - `ECS Task #2` đọc toàn bộ các frame âm thanh từ `last_committed_seq + 1` đến hiện tại từ Redis Stream `room:{id}:audio_buffer` và bơm tốc độ cao (Fast-replay) vào phiên **Amazon Transcribe Streaming** mới mở, sau đó ghép nối liền mạch với các frame mới từ Speaker Client gửi lên.
+   - `ECS Task #2` đọc các frame tiếng nói từ `last_committed_seq + 1` đến `last_received_seq` trong Redis Stream `room:{id}:audio_buffer` và replay ở nền vào một phiên **Amazon Transcribe Streaming** riêng theo nhịp `1×` thời gian thực (AWS khuyến nghị gửi gần thời gian thực, gửi nhanh hơn có thể bị `LimitExceededException`); phần âm thanh này không tính cước lần hai. Luồng live mở phiên Transcribe chính và nhận frame mới từ Speaker Client ngay, không phải đợi replay (`app/ws/ingest_replay.py`).
    - **Kết quả**: Câu đang nói dở vẫn được nhận diện và dịch trọn vẹn, không mất chữ nào; 1.000 người nghe trên AppSync Events không hề bị ngắt kết nối.
 
 ### 2.2. Kịch bản 2: Thu hẹp hệ thống (Scale-In) hoặc Cập nhật phần mềm (Rolling Deploy)
@@ -315,7 +315,7 @@ Speaker Client gửi các frame âm thanh mỗi `100ms` (PCM 16kHz, 16-bit, Mono
 | Redis Key Pattern | Kiểu dữ liệu | TTL | Mục đích sử dụng |
 | :--- | :--- | :---: | :--- |
 | `room:{roomId}:meta` | `HASH` | 12h | Lưu thông tin nhanh của phòng: `hostId`, `mode`, `sourceLang`, `targetLangs` (JSON), `status`, `activeWorkerId`, `backfill_version` *(Planned — số lần bù biên bản đã hoàn tất, mục 2.6.5)*. |
-| `room:{roomId}:audio_buffer` | `STREAM` | 60s | Lưu cuốn chiếu tối đa `100` entries gần nhất (`MAXLEN ~ 100`, tương ứng 10 giây âm thanh) gồm `seq_id`, `timestamp`, `pcm_bytes` để phục vụ Hot-Failover. |
+| `room:{roomId}:audio_buffer` | `STREAM` | 3600s | Lưu cuốn chiếu tối đa `100` entries gần nhất (`MAXLEN ~ 100`, tương ứng 10 giây âm thanh) gồm `seq`, `ts`, `codec`, `flags`, `vad`, `rx` (giờ server nhận frame, ms) và `data` (PCM) để phục vụ Hot-Failover: khi Host kết nối lại, phiên ingest mới đọc các frame tiếng nói `last_committed_seq < seq ≤ last_received_seq` (bỏ frame có `rx` cũ hơn `60s`) và replay chúng ở nền trên một phiên Transcribe **riêng**, nhịp `1×` thời gian thực, không tính cước lần hai, trong khi luồng live chạy ngay (client gửi lại các seq này sẽ bị bỏ qua do trùng). |
 | `room:{roomId}:checkpoint` | `HASH` | 12h | Lưu `last_received_seq` và `last_committed_seq` (mốc frame của câu `Final` gần nhất đã dịch xong). |
 | `room:{roomId}:transcript_log` | `ZSET` | 12h | Log bền các câu `Final` của phòng đang hoạt động (`score = seqStart`, member = JSON câu gốc + mọi bản dịch). Nguồn lấy bù cho Listener reconnect / vào muộn / F5 (mục 2.4). Gia hạn TTL ở mỗi lần ghi và mỗi lần chuyển trạng thái phòng. Thay thế List `room:{roomId}:live_transcripts` (giữ fallback đọc trong 1 release). |
 | `room:{roomId}:subtitles` | Pub/Sub channel | — | Bus realtime at-most-once phát `SUBTITLE_SEGMENT` / `ROOM_ENDED` (và `SPEAKER_STATUS` / `BACKFILL_COMPLETED` — mục 2.6) tới mọi ECS Task có Listener của phòng (mục 2.4). |

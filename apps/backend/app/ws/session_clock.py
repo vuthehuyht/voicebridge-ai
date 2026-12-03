@@ -36,11 +36,18 @@ class SessionClock:
     def skew_ms(self) -> int | None:
         return self._skew_ms
 
-    def observe_frame(self, *, seq_id: int, host_ts_ms: int, server_received_ms: int) -> None:
-        """Record a live frame's Host capture time and refine the clock-skew estimate."""
-        sample = server_received_ms - host_ts_ms
-        if self._skew_ms is None or sample < self._skew_ms:
-            self._skew_ms = sample
+    def observe_frame(
+        self, *, seq_id: int, host_ts_ms: int, server_received_ms: int | None
+    ) -> None:
+        """Record a frame's Host capture time and refine the clock-skew estimate.
+
+        `server_received_ms=None` (a replayed frame whose arrival time is unknown) records
+        the capture time only: guessing "now" would inflate the skew by the frame's age.
+        """
+        if server_received_ms is not None:
+            sample = server_received_ms - host_ts_ms
+            if self._skew_ms is None or sample < self._skew_ms:
+                self._skew_ms = sample
         self._frame_ts[seq_id] = host_ts_ms
         if len(self._frame_ts) > MAX_TRACKED_FRAMES:
             for stale in sorted(self._frame_ts)[: len(self._frame_ts) - MAX_TRACKED_FRAMES]:

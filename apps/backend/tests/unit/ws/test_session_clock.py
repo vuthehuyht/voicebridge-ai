@@ -27,6 +27,19 @@ def test_skew_keeps_minimum_sample_to_filter_network_delay() -> None:
     assert clock.skew_ms == 30
 
 
+def test_frame_without_receive_time_records_timestamp_but_not_skew() -> None:
+    clock = SessionClock(STARTED_AT)
+    clock.observe_frame(seq_id=1, host_ts_ms=STARTED_AT_MS + 500, server_received_ms=None)
+
+    assert clock.skew_ms is None
+    clock.observe_frame(
+        seq_id=2, host_ts_ms=STARTED_AT_MS + 600, server_received_ms=STARTED_AT_MS + 600
+    )
+    start_ms, _ = clock.segment_timing(seq_start=1, seq_end=2, fallback_ts_ms=0)
+    assert clock.skew_ms == 0
+    assert start_ms == 500
+
+
 def test_offset_is_none_without_session_start_or_frames() -> None:
     assert SessionClock(None).offset_ms(123) is None
     assert SessionClock(STARTED_AT).offset_ms(123) is None
