@@ -527,3 +527,47 @@ def test_invoice_billing_period_reads_the_subscription_line_period() -> None:
 )
 def test_invoice_billing_period_is_none_without_a_line_period(invoice: dict[str, object]) -> None:
     assert invoice_billing_period(invoice) is None
+
+
+async def test_live_stripe_subscription_period_reads_both_api_shapes() -> None:
+    # Before Stripe API 2025-03-31 the period sits on the subscription, after it on its items.
+    bodies = {
+        "/v1/subscriptions/sub_legacy": {
+            "id": "sub_legacy",
+            "current_period_start": 1_767_225_600,
+            "current_period_end": 1_769_904_000,
+        },
+        "/v1/subscriptions/sub_items": {
+            "id": "sub_items",
+            "items": {
+                "data": [
+                    {"current_period_start": 1_767_225_600, "current_period_end": 1_769_904_000}
+                ]
+            },
+        },
+        "/v1/subscriptions/sub_none": {"id": "sub_none"},
+    }
+    client = StripeClient(
+        secret_key="sk_test_dummy",
+        transport=httpx.MockTransport(
+            lambda request: httpx.Response(200, json=bodies[request.url.path])
+        ),
+    )
+    expected = (datetime(2026, 1, 1, tzinfo=UTC), datetime(2026, 2, 1, tzinfo=UTC))
+    try:
+        assert await client.retrieve_subscription_period("sub_legacy") == expected
+        assert await client.retrieve_subscription_period("sub_items") == expected
+        assert await client.retrieve_subscription_period("sub_none") is None
+    finally:
+        await client.aclose()
+
+
+async def test_mock_and_unconfigured_stripe_subscription_period() -> None:
+    mock = MockStripeClient()
+    period = (datetime(2026, 1, 1, tzinfo=UTC), datetime(2026, 2, 1, tzinfo=UTC))
+    assert await mock.retrieve_subscription_period("sub_unknown") is None
+    mock.subscription_periods["sub_known"] = period
+    assert await mock.retrieve_subscription_period("sub_known") == period
+
+    with pytest.raises(ServiceUnavailableException):
+        await UnconfiguredStripeClient().retrieve_subscription_period("sub_x")

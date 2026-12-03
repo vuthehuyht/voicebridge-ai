@@ -42,6 +42,7 @@ from app.services.payment_service import (
     payment_email_context,
 )
 from app.services.wallet_service import WalletService, wallet_redis_key
+from app.utils.time import ensure_utc
 
 
 async def _live_buckets(redis: fakeredis.aioredis.FakeRedis, key: str) -> dict[str, str]:
@@ -611,6 +612,81 @@ async def test_subscription_deleted_webhook_retires_legacy_deleted_host_without_
     assert result.processed is False
     assert stripe.cancelled_subscriptions == []
     assert (await _load_sub(db_session, "legacy_gone")).status == "CANCELLED"
+    await redis.aclose()
+
+
+async def test_plan_checkout_uses_the_stripe_billing_period(
+    db_session: AsyncSession,
+) -> None:
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    stripe = MockStripeClient()
+    svc = _make_service(db_session, stripe, redis)
+    host = await _create_host(
+        db_session, host_id="period_chk", plan_code="FREE", stripe_customer_id="cus_period"
+    )
+    checkout = await svc.create_subscription_checkout(
+        host, SubscriptionCheckoutRequest(planCode="PRO")
+    )
+    # A 31-day month: a fixed 30-day cycle would end (and be swept) a day early.
+    start = datetime(2026, 12, 1, 8, tzinfo=UTC)
+    end = datetime(2027, 1, 1, 8, tzinfo=UTC)
+    stripe.subscription_periods["sub_period"] = (start, end)
+
+    result = await svc.handle_stripe_webhook(
+        _event(
+            "checkout.session.completed",
+            {
+                "id": checkout.session_id,
+                "payment_status": "paid",
+                "subscription": "sub_period",
+                "metadata": {
+                    "item_type": "plan",
+                    "host_id": host.id,
+                    "plan_code": "PRO",
+                    "transaction_id": checkout.transaction_id,
+                },
+            },
+        ),
+        None,
+    )
+
+    assert result.processed is True
+    sub = await _load_sub(db_session, "period_chk")
+    assert (ensure_utc(sub.current_period_start), ensure_utc(sub.current_period_end)) == (
+        start,
+        end,
+    )
+    wallet = await WalletRepository(session=db_session).get_by_host_id("period_chk")
+    assert wallet is not None
+    assert wallet.plan_credits_expires_at is not None
+    assert ensure_utc(wallet.plan_credits_expires_at) == end
+    await redis.aclose()
+
+
+async def test_renewal_uses_the_invoice_billing_period(db_session: AsyncSession) -> None:
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    svc = _make_service(db_session, MockStripeClient(), redis)
+    await _create_host(db_session, host_id="period_rn", plan_code="PRO", external_sub_id="sub_rn")
+    start = datetime(2027, 1, 1, 8, tzinfo=UTC)
+    end = datetime(2027, 2, 1, 8, tzinfo=UTC)
+    invoice = {
+        "id": "in_rn",
+        "subscription": "sub_rn",
+        "billing_reason": "subscription_cycle",
+        "amount_paid": 1900,
+        "lines": {
+            "data": [{"period": {"start": int(start.timestamp()), "end": int(end.timestamp())}}]
+        },
+    }
+
+    result = await svc.handle_stripe_webhook(_event("invoice.paid", invoice), None)
+
+    assert result.processed is True
+    sub = await _load_sub(db_session, "period_rn")
+    assert (ensure_utc(sub.current_period_start), ensure_utc(sub.current_period_end)) == (
+        start,
+        end,
+    )
     await redis.aclose()
 
 
@@ -1336,3 +1412,89 @@ async def test_payment_failed_without_a_line_period_starts_the_grace_period(
     assert result.processed is True
     assert (await _load_sub(db_session, "fail_np")).status == "PAST_DUE"
     await redis.aclose()
+
+
+async def test_checkout_redelivery_skips_the_stripe_period_lookup(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    stripe = MockStripeClient()
+    svc = _make_service(db_session, stripe, redis)
+    host = await _create_host(
+        db_session, host_id="redeliver", plan_code="FREE", stripe_customer_id="cus_redeliver"
+    )
+    checkout = await svc.create_subscription_checkout(
+        host, SubscriptionCheckoutRequest(planCode="PRO")
+    )
+    lookups: list[str] = []
+    real_lookup = stripe.retrieve_subscription_period
+
+    async def _count(subscription_id: str):  # type: ignore[no-untyped-def]
+        lookups.append(subscription_id)
+        return await real_lookup(subscription_id)
+
+    monkeypatch.setattr(stripe, "retrieve_subscription_period", _count)
+    event = _event(
+        "checkout.session.completed",
+        {
+            "id": checkout.session_id,
+            "payment_status": "paid",
+            "subscription": "sub_redeliver",
+            "metadata": {
+                "item_type": "plan",
+                "host_id": host.id,
+                "plan_code": "PRO",
+                "transaction_id": checkout.transaction_id,
+            },
+        },
+    )
+
+    assert (await svc.handle_stripe_webhook(event, None)).processed is True
+    assert (await svc.handle_stripe_webhook(event, None)).processed is False
+    assert lookups == ["sub_redeliver"]
+    await redis.aclose()
+
+
+async def test_plan_checkout_falls_back_to_30_days_when_stripe_period_is_unavailable(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.core.exceptions import ServiceUnavailableException
+
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    stripe = MockStripeClient()
+    svc = _make_service(db_session, stripe, redis)
+    host = await _create_host(
+        db_session, host_id="period_down", plan_code="FREE", stripe_customer_id="cus_pd"
+    )
+    checkout = await svc.create_subscription_checkout(
+        host, SubscriptionCheckoutRequest(planCode="PRO")
+    )
+
+    async def _stripe_down(subscription_id: str) -> None:
+        raise ServiceUnavailableException("Stripe unavailable")
+
+    monkeypatch.setattr(stripe, "retrieve_subscription_period", _stripe_down)
+    result = await svc.handle_stripe_webhook(
+        _event(
+            "checkout.session.completed",
+            {
+                "id": checkout.session_id,
+                "payment_status": "paid",
+                "subscription": "sub_period_down",
+                "metadata": {
+                    "item_type": "plan",
+                    "host_id": host.id,
+                    "plan_code": "PRO",
+                    "transaction_id": checkout.transaction_id,
+                },
+            },
+        ),
+        None,
+    )
+
+    assert result.processed is True
+    sub = await _load_sub(db_session, "period_down")
+    start, end = ensure_utc(sub.current_period_start), ensure_utc(sub.current_period_end)
+    assert end - start == timedelta(days=30)
+    await redis.aclose()
+

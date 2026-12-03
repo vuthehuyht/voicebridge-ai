@@ -127,6 +127,12 @@ class BaseStripeClient(ABC):
     async def cancel_subscription(self, subscription_id: str) -> None: ...
 
     @abstractmethod
+    async def retrieve_subscription_period(
+        self, subscription_id: str
+    ) -> tuple[datetime, datetime] | None:
+        """Current billing period of a subscription, or None when Stripe reports none."""
+
+    @abstractmethod
     async def set_subscription_cancel_at_period_end(
         self,
         subscription_id: str,
@@ -420,6 +426,20 @@ class StripeClient(BaseStripeClient):
     async def cancel_subscription(self, subscription_id: str) -> None:
         await self._request("DELETE", f"/v1/subscriptions/{subscription_id}")
 
+    async def retrieve_subscription_period(
+        self, subscription_id: str
+    ) -> tuple[datetime, datetime] | None:
+        data = await self._request("GET", f"/v1/subscriptions/{subscription_id}")
+        # API versions before 2025-03-31 carry the period on the subscription, later ones only
+        # on its items.
+        holders = [data, *((data.get("items") or {}).get("data") or [])]
+        for holder in holders:
+            start = holder.get("current_period_start")
+            end = holder.get("current_period_end")
+            if isinstance(start, int) and isinstance(end, int):
+                return datetime.fromtimestamp(start, UTC), datetime.fromtimestamp(end, UTC)
+        return None
+
     async def set_subscription_cancel_at_period_end(
         self,
         subscription_id: str,
@@ -476,6 +496,8 @@ class MockStripeClient(BaseStripeClient):
         self._payment_methods: dict[str, list[StripePaymentMethod]] = {}
         self._pm_owner: dict[str, str] = {}
         self.cancelled_subscriptions: list[str] = []
+        # Tests set a subscription's Stripe period here; unknown ids report none.
+        self.subscription_periods: dict[str, tuple[datetime, datetime]] = {}
         self.cancel_at_period_end_updates: list[tuple[str, bool]] = []
         self._fail_next_off_session: bool = False
         self._deleted_customers: set[str] = set()
@@ -491,6 +513,7 @@ class MockStripeClient(BaseStripeClient):
         self._payment_methods.clear()
         self._pm_owner.clear()
         self.cancelled_subscriptions.clear()
+        self.subscription_periods.clear()
         self.cancel_at_period_end_updates.clear()
         self._fail_next_off_session = False
         self._deleted_customers.clear()
@@ -635,6 +658,11 @@ class MockStripeClient(BaseStripeClient):
     async def cancel_subscription(self, subscription_id: str) -> None:
         self.cancelled_subscriptions.append(subscription_id)
 
+    async def retrieve_subscription_period(
+        self, subscription_id: str
+    ) -> tuple[datetime, datetime] | None:
+        return self.subscription_periods.get(subscription_id)
+
     async def set_subscription_cancel_at_period_end(
         self,
         subscription_id: str,
@@ -730,6 +758,11 @@ class UnconfiguredStripeClient(BaseStripeClient):
         raise self._unavailable()
 
     async def cancel_subscription(self, subscription_id: str) -> None:
+        raise self._unavailable()
+
+    async def retrieve_subscription_period(
+        self, subscription_id: str
+    ) -> tuple[datetime, datetime] | None:
         raise self._unavailable()
 
     async def set_subscription_cancel_at_period_end(

@@ -86,7 +86,17 @@ from app.utils.time import ensure_utc
 
 logger = logging.getLogger(__name__)
 
+# Fallback cycle when Stripe does not report a billing period (e.g. the mock client).
 SUBSCRIPTION_CYCLE_DAYS = 30
+
+
+def _billing_period_or_default(
+    period: tuple[datetime, datetime] | None, now: datetime
+) -> tuple[datetime, datetime]:
+    """Stripe's own billing period, so local expiry matches Stripe's calendar-month cycle."""
+    if period is not None:
+        return period
+    return now, now + timedelta(days=SUBSCRIPTION_CYCLE_DAYS)
 
 
 class _PlanActivation(NamedTuple):
@@ -439,6 +449,12 @@ class PaymentService:
             logger.warning("Stripe checkout.session.completed missing transaction_id metadata")
             return False
 
+        # Redeliveries of a completed checkout need neither the Stripe call nor the lock.
+        seen = await self.wallet_repo.get_transaction_by_provider_id(tx_ref)
+        if seen is not None and seen.status == "SUCCEEDED":
+            return False
+        # Fetched before any row lock so no lock is held across the Stripe HTTP call.
+        stripe_period = await self._subscription_period(session_obj.get("subscription"))
         tx = await self.wallet_repo.get_transaction_by_provider_id(tx_ref, for_update=True)
         if tx is None:
             logger.warning("Stripe webhook referenced unknown transaction_id=%s", tx_ref)
@@ -455,8 +471,24 @@ class PaymentService:
             await self._complete_topup_checkout(tx, metadata)
             return True
         if item_type == "plan" or tx.type == "SUBSCRIPTION":
-            return await self._complete_plan_checkout(tx, metadata, session_obj)
+            return await self._complete_plan_checkout(tx, metadata, session_obj, stripe_period)
         return False
+
+    async def _subscription_period(
+        self, external_sub_id: object
+    ) -> tuple[datetime, datetime] | None:
+        """Stripe's current period for a checkout's subscription; None falls back to 30 days."""
+        if not external_sub_id:
+            return None
+        try:
+            return await self.stripe_client.retrieve_subscription_period(str(external_sub_id))
+        except AppException as exc:
+            logger.warning(
+                "Could not read the billing period of Stripe subscription %s: %s",
+                external_sub_id,
+                exc,
+            )
+            return None
 
     async def _complete_topup_checkout(
         self, tx: PaymentTransaction, metadata: dict[str, Any]
@@ -498,6 +530,7 @@ class PaymentService:
         tx: PaymentTransaction,
         metadata: dict[str, Any],
         session_obj: dict[str, Any],
+        stripe_period: tuple[datetime, datetime] | None,
     ) -> bool:
         """Activate the purchased plan, cancel any superseded Stripe subscription, and email."""
         host_id = tx.host_id
@@ -512,7 +545,7 @@ class PaymentService:
             return False
 
         now = datetime.now(UTC)
-        period_end = now + timedelta(days=SUBSCRIPTION_CYCLE_DAYS)
+        period_start, period_end = _billing_period_or_default(stripe_period, now)
         external_sub_id = session_obj.get("subscription")
         activation = await self._activate_or_renew_subscription(
             host_id=host_id,
@@ -520,7 +553,7 @@ class PaymentService:
             plan_code=plan.code,
             monthly_credits=Decimal(plan.monthly_credits),
             external_sub_id=str(external_sub_id) if external_sub_id else None,
-            now=now,
+            period_start=period_start,
             period_end=period_end,
             reference_id=tx.transaction_id,
         )
@@ -588,7 +621,9 @@ class PaymentService:
             return False
 
         now = datetime.now(UTC)
-        period_end = now + timedelta(days=SUBSCRIPTION_CYCLE_DAYS)
+        period_start, period_end = _billing_period_or_default(
+            invoice_billing_period(invoice_obj), now
+        )
         plan = subscription.plan
 
         try:
@@ -598,7 +633,7 @@ class PaymentService:
                 plan_code=plan.code,
                 monthly_credits=Decimal(plan.monthly_credits),
                 external_sub_id=external_sub_id,
-                now=now,
+                period_start=period_start,
                 period_end=period_end,
                 reference_id=tx_ref,
             )
@@ -865,7 +900,7 @@ class PaymentService:
         plan_code: str,
         monthly_credits: Decimal,
         external_sub_id: str | None,
-        now: datetime,
+        period_start: datetime,
         period_end: datetime,
         reference_id: str,
     ) -> _PlanActivation:
@@ -881,7 +916,7 @@ class PaymentService:
                 status="ACTIVE",
                 payment_provider="STRIPE",
                 external_subscription_id=external_sub_id,
-                current_period_start=now,
+                current_period_start=period_start,
                 current_period_end=period_end,
                 past_due_since=None,
                 cancel_at_period_end=False,
@@ -900,7 +935,7 @@ class PaymentService:
             subscription.payment_provider = "STRIPE"
             if external_sub_id:
                 subscription.external_subscription_id = external_sub_id
-            subscription.current_period_start = now
+            subscription.current_period_start = period_start
             subscription.current_period_end = period_end
             subscription.past_due_since = None
             subscription.cancel_at_period_end = False
