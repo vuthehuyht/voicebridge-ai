@@ -44,6 +44,19 @@ class SubscriptionCheckoutRequest(BaseModel):
         return value.strip().upper()
 
 
+class SubscriptionDowngradeRequest(BaseModel):
+    """Schedule a lower paid plan to start at the end of the current billing period."""
+
+    plan_code: str = Field(..., alias="planCode", min_length=2, max_length=32)
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    @field_validator("plan_code")
+    @classmethod
+    def _normalize_plan_code(cls, value: str) -> str:
+        return value.strip().upper()
+
+
 class WalletTopupRequest(BaseModel):
     """Create a Stripe Checkout Session for a fixed one-time Credit Pack."""
 

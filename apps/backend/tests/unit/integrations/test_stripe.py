@@ -18,6 +18,7 @@ from app.integrations.stripe import (
     StripeResourceMissingError,
     UnconfiguredStripeClient,
     invoice_billing_period,
+    invoice_cycle_price_id,
     verify_stripe_webhook_signature,
 )
 
@@ -529,6 +530,39 @@ def test_invoice_billing_period_is_none_without_a_line_period(invoice: dict[str,
     assert invoice_billing_period(invoice) is None
 
 
+@pytest.mark.parametrize(
+    "cycle_line",
+    [
+        # Before Stripe API 2025-03-31 the line carries `price`, after it `pricing.price_details`.
+        {"price": {"id": "price_pro"}},
+        {"pricing": {"price_details": {"price": "price_pro"}}},
+    ],
+)
+def test_invoice_cycle_price_id_reads_the_cycle_line_in_both_api_shapes(
+    cycle_line: dict[str, object],
+) -> None:
+    invoice = {
+        "lines": {
+            "data": [
+                {"period": {"start": 1_764_547_200, "end": 1_765_000_000}, "price": {"id": "old"}},
+                {"period": {"start": 1_767_225_600, "end": 1_769_904_000}, **cycle_line},
+            ]
+        }
+    }
+
+    assert invoice_cycle_price_id(invoice) == "price_pro"
+
+
+@pytest.mark.parametrize(
+    "invoice",
+    [{}, {"lines": {"data": [{"period": {"start": 1, "end": 2}}]}}],
+)
+def test_invoice_cycle_price_id_is_none_without_a_priced_cycle_line(
+    invoice: dict[str, object],
+) -> None:
+    assert invoice_cycle_price_id(invoice) is None
+
+
 async def test_live_stripe_subscription_period_reads_both_api_shapes() -> None:
     # Before Stripe API 2025-03-31 the period sits on the subscription, after it on its items.
     bodies = {
@@ -571,3 +605,39 @@ async def test_mock_and_unconfigured_stripe_subscription_period() -> None:
 
     with pytest.raises(ServiceUnavailableException):
         await UnconfiguredStripeClient().retrieve_subscription_period("sub_x")
+
+
+async def test_live_stripe_price_change_swaps_the_item_price_without_proration() -> None:
+    posted: list[dict[str, str]] = []
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/v1/subscriptions/sub_down"
+        if request.method == "GET":
+            return httpx.Response(200, json={"id": "sub_down", "items": {"data": [{"id": "si_1"}]}})
+        posted.append(dict(httpx.QueryParams(request.content.decode("utf-8"))))
+        return httpx.Response(200, json={"id": "sub_down"})
+
+    client = StripeClient(secret_key="sk_test_dummy", transport=httpx.MockTransport(_handler))
+    try:
+        await client.schedule_subscription_price_change("sub_down", "price_pro")
+    finally:
+        await client.aclose()
+
+    # No proration: nothing is charged or credited now; the next renewal bills the new price.
+    assert posted == [
+        {
+            "items[0][id]": "si_1",
+            "items[0][price]": "price_pro",
+            "proration_behavior": "none",
+            "cancel_at_period_end": "false",
+        }
+    ]
+
+
+async def test_mock_and_unconfigured_stripe_price_change() -> None:
+    mock = MockStripeClient()
+    await mock.schedule_subscription_price_change("sub_m", "price_pro")
+    assert mock.price_changes == [("sub_m", "price_pro")]
+
+    with pytest.raises(ServiceUnavailableException):
+        await UnconfiguredStripeClient().schedule_subscription_price_change("sub_x", "price_y")

@@ -10,6 +10,7 @@ from pydantic import ValidationError
 from app.schemas.requests.wallet import (
     PromoRedeemRequest,
     SubscriptionCheckoutRequest,
+    SubscriptionDowngradeRequest,
     UpdateAutoTopupRequest,
     UpdateWalletSettingsRequest,
     WalletTopupRequest,
@@ -47,3 +48,9 @@ def test_wallet_request_schemas_reject_invalid_values() -> None:
 
     with pytest.raises(ValidationError):
         UpdateAutoTopupRequest(enabled=True, thresholdCredits=Decimal("50.00"), packCode="PACK_S")
+
+
+def test_subscription_downgrade_request_normalizes_the_plan_code() -> None:
+    assert SubscriptionDowngradeRequest(planCode=" pro ").plan_code == "PRO"
+    with pytest.raises(ValidationError):
+        SubscriptionDowngradeRequest(planCode="")

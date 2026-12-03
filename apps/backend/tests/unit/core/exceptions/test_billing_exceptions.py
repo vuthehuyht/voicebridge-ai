@@ -20,7 +20,10 @@ from app.core.exceptions.billing import (
     PaymentMethodNotFoundException,
     PaymentMethodNotOwnedException,
     PaymentTransactionNotFoundException,
+    PlanDowngradeNotAvailableException,
+    PlanDowngradeRequiresScheduleException,
     PlanNotFoundException,
+    PlanStripePriceNotConfiguredException,
     PromoCodeAlreadyRedeemedException,
     PromoCodeRedemptionLimitReachedException,
     ReceiptNotAvailableException,
@@ -215,3 +218,20 @@ def test_insufficient_wallet_balance_matches_prior_payment_required_exception() 
     assert exc.status_code == 402
     assert exc.error_code == "INSUFFICIENT_FUNDS"
     assert exc.message == "Insufficient credits: current balance is 1.00 Cr, required 5.00 Cr"
+
+
+def test_scheduled_downgrade_exceptions() -> None:
+    schedule = PlanDowngradeRequiresScheduleException()
+    assert (schedule.status_code, schedule.error_code) == (400, "PLAN_DOWNGRADE_REQUIRES_SCHEDULE")
+    assert "/api/v1/subscriptions/downgrade" in schedule.message
+
+    unavailable = PlanDowngradeNotAvailableException("planCode must be a lower paid plan")
+    assert (unavailable.status_code, unavailable.message) == (
+        400,
+        "planCode must be a lower paid plan",
+    )
+    assert unavailable.error_code == "PLAN_DOWNGRADE_NOT_AVAILABLE"
+
+    price = PlanStripePriceNotConfiguredException("PRO")
+    assert (price.status_code, price.error_code) == (503, "PLAN_STRIPE_PRICE_NOT_CONFIGURED")
+    assert "PRO" in price.message

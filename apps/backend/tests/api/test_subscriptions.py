@@ -102,3 +102,57 @@ async def test_subscription_checkout_endpoint(async_client: AsyncClient) -> None
     assert body["provider"] == "STRIPE"
     assert body["sessionId"].startswith("cs_test_mock_")
     assert "mock_stripe=1" in body["checkoutUrl"]
+
+
+async def test_subscription_downgrade_endpoint(
+    async_client: AsyncClient,
+    db_session: AsyncSession,
+) -> None:
+    token, user_id = await _register_and_login(async_client, email="sub_down@example.com")
+    headers = {"Authorization": f"Bearer {token}"}
+    plan_repo = PlanRepository(session=db_session)
+    biz_plan = await plan_repo.get_plan_by_code("BUSINESS")
+    pro_plan = await plan_repo.get_plan_by_code("PRO")
+    sub = await plan_repo.get_subscription_by_host_id(user_id)
+    assert biz_plan is not None and pro_plan is not None and sub is not None
+    pro_plan.stripe_price_id = "price_pro_api"
+    biz_plan.stripe_price_id = "price_business_api"
+    sub.plan_id = biz_plan.id
+    sub.payment_provider = "STRIPE"
+    sub.external_subscription_id = "sub_stripe_down_001"
+    sub.current_period_start = datetime.now(UTC)
+    sub.current_period_end = datetime.now(UTC) + timedelta(days=30)
+    await db_session.commit()
+
+    checkout = await async_client.post(
+        "/api/v1/subscriptions/checkout",
+        json={"planCode": "PRO", "provider": "STRIPE"},
+        headers=headers,
+    )
+    assert checkout.status_code == 400
+
+    resp = await async_client.post(
+        "/api/v1/subscriptions/downgrade", json={"planCode": "PRO"}, headers=headers
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert (body["planCode"], body["scheduledPlanCode"], body["cancelAtPeriodEnd"]) == (
+        "BUSINESS",
+        "PRO",
+        False,
+    )
+    stripe_client = get_stripe_client()
+    assert isinstance(stripe_client, MockStripeClient)
+    assert ("sub_stripe_down_001", "price_pro_api") in stripe_client.price_changes
+
+    not_lower = await async_client.post(
+        "/api/v1/subscriptions/downgrade", json={"planCode": "ENTERPRISE"}, headers=headers
+    )
+    assert not_lower.status_code == 400
+
+    undo = await async_client.delete("/api/v1/subscriptions/downgrade", headers=headers)
+    assert undo.status_code == 200
+    assert (undo.json()["planCode"], undo.json()["scheduledPlanCode"]) == ("BUSINESS", None)
+    assert stripe_client.price_changes[-1] == ("sub_stripe_down_001", "price_business_api")
+    nothing_to_undo = await async_client.delete("/api/v1/subscriptions/downgrade", headers=headers)
+    assert nothing_to_undo.status_code == 400

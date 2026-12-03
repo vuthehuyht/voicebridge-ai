@@ -10,10 +10,12 @@ import {
   ROOM_MODE,
   SUBSCRIPTION_STATUS,
   cancelMySubscription,
+  cancelScheduledDowngrade,
   createSubscriptionCheckout,
   getMySubscription,
   listCreditPacks,
   listPlans,
+  scheduleSubscriptionDowngrade,
 } from "./plan-api";
 
 describe("plan-api", () => {
@@ -152,6 +154,48 @@ describe("plan-api", () => {
     expect(String(fetchSpy.mock.calls[1][0])).toContain("/api/v1/subscriptions/me");
     expect(String(fetchSpy.mock.calls[2][0])).toContain("/api/v1/subscriptions/cancel");
     expect(fetchSpy.mock.calls[2][1]?.method).toBe("POST");
+    expect((fetchSpy.mock.calls[0][1]?.headers as Headers).get("Authorization")).toBe(
+      "Bearer plan-access-token"
+    );
+  });
+
+  it("schedules a downgrade with the plan code and returns the updated subscription", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          planCode: "BUSINESS",
+          planName: "Business",
+          status: "ACTIVE",
+          paymentProvider: "STRIPE",
+          currentPeriodStart: "2026-11-01T00:00:00Z",
+          currentPeriodEnd: "2026-12-01T00:00:00Z",
+          pastDueSince: null,
+          cancelAtPeriodEnd: false,
+          scheduledPlanCode: "PRO",
+          entitlements: DEFAULT_FREE_ENTITLEMENTS,
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      )
+    );
+
+    const updated = await scheduleSubscriptionDowngrade("PRO");
+
+    expect(updated.planCode).toBe("BUSINESS");
+    expect(updated.scheduledPlanCode).toBe("PRO");
+    expect(String(fetchSpy.mock.calls[0][0])).toContain("/api/v1/subscriptions/downgrade");
+    expect(fetchSpy.mock.calls[0][1]?.method).toBe("POST");
+    expect(JSON.parse(String(fetchSpy.mock.calls[0][1]?.body))).toEqual({ planCode: "PRO" });
+
+    fetchSpy.mockResolvedValueOnce(
+      new Response(JSON.stringify({ ...updated, scheduledPlanCode: null }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      })
+    );
+    const kept = await cancelScheduledDowngrade();
+    expect(kept.scheduledPlanCode).toBeNull();
+    expect(String(fetchSpy.mock.calls[1][0])).toContain("/api/v1/subscriptions/downgrade");
+    expect(fetchSpy.mock.calls[1][1]?.method).toBe("DELETE");
     expect((fetchSpy.mock.calls[0][1]?.headers as Headers).get("Authorization")).toBe(
       "Bearer plan-access-token"
     );

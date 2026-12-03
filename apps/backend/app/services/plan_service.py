@@ -4,6 +4,9 @@
 from app.core.exceptions import (
     DefaultPlanNotConfiguredException,
     FreePlanCancellationNotAllowedException,
+    PlanDowngradeNotAvailableException,
+    PlanNotFoundException,
+    PlanStripePriceNotConfiguredException,
     SubscriptionAlreadyCancelledException,
 )
 from app.integrations.stripe import BaseStripeClient, get_stripe_client
@@ -94,6 +97,108 @@ class PlanService:
             packs=items,
         )
 
+    async def schedule_downgrade(self, host_id: str, plan_code: str) -> SubscriptionResponse:
+        """Schedule a lower paid plan from the next renewal; the current plan runs to period end.
+
+        Stripe bills the new price from the next invoice (no proration), whose invoice.paid
+        activates the scheduled plan. Spec 01 §5.1: downgrades keep the paid benefits until the
+        cycle ends.
+        """
+        target = await self.plan_repo.get_plan_by_code(plan_code)
+        if target is None or not target.is_active:
+            raise PlanNotFoundException(f"Plan '{plan_code}' not found")
+        # Read without FOR UPDATE before calling Stripe so DB row locks are never held across HTTP.
+        await self.plan_repo.lock_subscription_changes(host_id)
+        snapshot = await self.plan_repo.get_subscription_by_host_id(host_id, include_plan=True)
+        checked, _, external_sub_id = self._ensure_downgradable(snapshot, target)
+        if not target.stripe_price_id:
+            raise PlanStripePriceNotConfiguredException(target.code)
+        if checked.scheduled_plan_id != target.id or checked.cancel_at_period_end:
+            stripe = self._stripe_override or get_stripe_client()
+            await stripe.schedule_subscription_price_change(external_sub_id, target.stripe_price_id)
+
+        subscription, current, _ = self._ensure_downgradable(
+            await self.plan_repo.get_subscription_by_host_id(
+                host_id, include_plan=True, for_update=True
+            ),
+            target,
+        )
+        subscription.scheduled_plan_id = target.id
+        subscription.scheduled_plan = target
+        subscription.cancel_at_period_end = False
+        return await self._commit_subscription(subscription, current)
+
+    async def cancel_scheduled_downgrade(self, host_id: str) -> SubscriptionResponse:
+        """Keep the current plan: swap the Stripe price back and drop the scheduled downgrade."""
+        await self.plan_repo.lock_subscription_changes(host_id)
+        snapshot = await self.plan_repo.get_subscription_by_host_id(host_id, include_plan=True)
+        _, current, external_sub_id = self._ensure_downgrade_scheduled(snapshot)
+        if not current.stripe_price_id:
+            raise PlanStripePriceNotConfiguredException(current.code)
+        stripe = self._stripe_override or get_stripe_client()
+        await stripe.schedule_subscription_price_change(external_sub_id, current.stripe_price_id)
+
+        subscription, current, _ = self._ensure_downgrade_scheduled(
+            await self.plan_repo.get_subscription_by_host_id(
+                host_id, include_plan=True, for_update=True
+            )
+        )
+        subscription.scheduled_plan_id = None
+        subscription.scheduled_plan = None
+        return await self._commit_subscription(subscription, current)
+
+    async def _commit_subscription(
+        self, subscription: Subscription, current: Plan
+    ) -> SubscriptionResponse:
+        await self.plan_repo.session.flush()
+        await self.plan_repo.session.commit()
+        return self._build_subscription_response(subscription, current)
+
+    @staticmethod
+    def _ensure_stripe_paid_subscription(
+        subscription: Subscription | None,
+    ) -> tuple[Subscription, Plan, str]:
+        """Return (subscription, current plan, Stripe id) for an active paid Stripe plan."""
+        current = subscription.plan if subscription is not None else None
+        if subscription is None or current is None or current.code == "FREE":
+            raise PlanDowngradeNotAvailableException("Only a paid plan can be downgraded")
+        if subscription.status != "ACTIVE":
+            raise PlanDowngradeNotAvailableException(
+                "Only an active subscription can schedule a downgrade"
+            )
+        if subscription.payment_provider != "STRIPE" or not subscription.external_subscription_id:
+            raise PlanDowngradeNotAvailableException(
+                "Scheduled downgrades are only available for Stripe subscriptions"
+            )
+        return subscription, current, subscription.external_subscription_id
+
+    @classmethod
+    def _ensure_downgradable(
+        cls, subscription: Subscription | None, target: Plan
+    ) -> tuple[Subscription, Plan, str]:
+        """Validate that `target` is a valid scheduled downgrade from the current plan."""
+        checked = cls._ensure_stripe_paid_subscription(subscription)
+        if target.code == "FREE":
+            raise PlanDowngradeNotAvailableException(
+                "Use POST /api/v1/subscriptions/cancel to move to the FREE plan"
+            )
+        if target.sort_order >= checked[1].sort_order:
+            raise PlanDowngradeNotAvailableException(
+                "planCode must be a paid plan below the current plan"
+            )
+        return checked
+
+    @classmethod
+    def _ensure_downgrade_scheduled(
+        cls, subscription: Subscription | None
+    ) -> tuple[Subscription, Plan, str]:
+        """Validate that a paid-plan downgrade is scheduled and can still be withdrawn."""
+        checked = cls._ensure_stripe_paid_subscription(subscription)
+        scheduled = checked[0].scheduled_plan
+        if checked[0].cancel_at_period_end or scheduled is None or scheduled.code == "FREE":
+            raise PlanDowngradeNotAvailableException("No scheduled downgrade to cancel")
+        return checked
+
     @staticmethod
     def _build_subscription_response(
         subscription: Subscription | None,
@@ -132,6 +237,7 @@ class PlanService:
     async def cancel_subscription(self, host_id: str) -> SubscriptionResponse:
         """Schedule cancellation at end of current billing period (retains plan until expiry)."""
         # Read without FOR UPDATE before calling Stripe so DB row locks are never held across HTTP.
+        await self.plan_repo.lock_subscription_changes(host_id)
         snapshot = await self.plan_repo.get_subscription_by_host_id(host_id, include_plan=True)
         if snapshot is None or snapshot.plan is None or snapshot.plan.code == "FREE":
             raise FreePlanCancellationNotAllowedException()

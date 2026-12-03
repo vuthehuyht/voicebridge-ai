@@ -4,7 +4,7 @@ import uuid
 from collections.abc import Sequence
 from datetime import datetime, timedelta
 
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import Select, and_, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -13,6 +13,12 @@ from app.models.plan import CreditLedger, CreditPack, Plan, Subscription
 from app.repositories.base import BaseRepository
 from app.schemas.entitlements import DEFAULT_CREDIT_PACKS_SEED, DEFAULT_PLANS_SEED
 from app.utils.time import ensure_utc
+
+
+def subscription_change_lock_stmt(host_id: str) -> Select[tuple[None]]:
+    """Transaction-scoped PostgreSQL advisory lock keyed by host for Host plan changes."""
+    key = func.hashtextextended(f"subscription_change:{host_id}", 0)
+    return select(func.pg_advisory_xact_lock(key))
 
 
 class PlanRepository(BaseRepository[Plan]):
@@ -96,6 +102,18 @@ class PlanRepository(BaseRepository[Plan]):
         stmt = select(CreditPack).where(CreditPack.code == code.strip().upper())
         result = await self.session.execute(stmt)
         return result.scalar_one_or_none()
+
+    async def lock_subscription_changes(self, host_id: str) -> None:
+        """Serialize one Host's plan changes (cancel, schedule/undo downgrade) until commit.
+
+        Each change calls Stripe before taking the subscription row lock, so two concurrent
+        changes could leave Stripe holding one request's state and the DB the other's. An
+        advisory lock (not a row lock) spans the Stripe call without blocking webhooks that lock
+        the subscription row. SQLite (tests) has no advisory locks and runs one writer anyway.
+        """
+        if self.session.get_bind().dialect.name != "postgresql":
+            return
+        await self.session.execute(subscription_change_lock_stmt(host_id))
 
     async def get_subscription_by_host_id(
         self,
