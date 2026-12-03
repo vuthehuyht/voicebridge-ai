@@ -1,5 +1,5 @@
 import React from "react";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { HostMicPanel } from "./host-mic-panel";
 import { clearAuthSession, saveAuthSession } from "@/lib/auth-storage";
@@ -328,5 +328,100 @@ describe("HostMicPanel", () => {
 
     clearAuthSession();
     globalThis.WebSocket = originalWebSocket;
+  });
+
+  describe("ingest connection notice", () => {
+    class ClosableWS {
+      static instances: ClosableWS[] = [];
+      readyState = 0;
+      binaryType = "blob";
+      close = vi.fn();
+      send = vi.fn();
+      onopen: (() => void) | null = null;
+      onmessage: ((e: MessageEvent) => void) | null = null;
+      onerror: (() => void) | null = null;
+      onclose: ((e: CloseEvent) => void) | null = null;
+      constructor() {
+        ClosableWS.instances.push(this);
+      }
+      emitClose(code: number): void {
+        this.readyState = 3;
+        this.onclose?.({ code, reason: "" } as CloseEvent);
+      }
+    }
+    const originalWebSocket = globalThis.WebSocket;
+
+    function setup(): void {
+      ClosableWS.instances = [];
+      globalThis.WebSocket = ClosableWS as unknown as typeof WebSocket;
+      seedHostAuthSession();
+    }
+
+    function teardown(): void {
+      vi.useRealTimers();
+      clearAuthSession();
+      globalThis.WebSocket = originalWebSocket;
+    }
+
+    it("shows a reconnecting banner while the client retries", async () => {
+      setup();
+      try {
+        render(<HostMicPanel roomId="rm_rc" roomStatus="ACTIVE" />);
+        await waitFor(() => expect(ClosableWS.instances).toHaveLength(1));
+        act(() => ClosableWS.instances[0].emitClose(1006));
+
+        expect(await screen.findByRole("status")).toHaveTextContent(/Đang kết nối lại/i);
+      } finally {
+        teardown();
+      }
+    });
+
+    it("offers 'Thử lại ngay' once OFFLINE and retries without waiting 15s", async () => {
+      setup();
+      try {
+        render(<HostMicPanel roomId="rm_off" roomStatus="ACTIVE" variant="toolbar" />);
+        await waitFor(() => expect(ClosableWS.instances).toHaveLength(1));
+        vi.useFakeTimers();
+        // The first drop plus 5 failed retries (1 immediate, 4 after 5s) reach OFFLINE.
+        for (let attempt = 0; attempt < 6; attempt += 1) {
+          const sockets = ClosableWS.instances.length;
+          act(() => ClosableWS.instances[sockets - 1].emitClose(1006));
+          if (attempt < 5) {
+            await act(async () => {
+              await vi.advanceTimersByTimeAsync(5_000);
+            });
+            expect(ClosableWS.instances).toHaveLength(sockets + 1);
+          }
+        }
+
+        const notice = screen.getByRole("alertdialog", { name: /Mất kết nối âm thanh/i });
+        expect(notice).toHaveTextContent(/mỗi 15 giây/i);
+        const before = ClosableWS.instances.length;
+        await act(async () => {
+          fireEvent.click(screen.getByRole("button", { name: /Thử lại ngay/i }));
+          await vi.advanceTimersByTimeAsync(0);
+        });
+        expect(ClosableWS.instances).toHaveLength(before + 1);
+      } finally {
+        teardown();
+      }
+    });
+
+    it("replaces a client stuck in ERROR when the Host clicks 'Kết nối lại'", async () => {
+      setup();
+      try {
+        render(<HostMicPanel roomId="rm_err" roomStatus="ACTIVE" />);
+        await waitFor(() => expect(ClosableWS.instances).toHaveLength(1));
+        act(() => ClosableWS.instances[0].emitClose(4410));
+
+        fireEvent.click(await screen.findByRole("button", { name: /Kết nối lại/i }));
+
+        await waitFor(() => expect(ClosableWS.instances).toHaveLength(2));
+        expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+        expect(screen.getByTestId("ws-ingest-state")).toHaveTextContent("CONNECTING");
+      } finally {
+        teardown();
+      }
+    });
   });
 });

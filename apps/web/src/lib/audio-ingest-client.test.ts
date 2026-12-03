@@ -60,7 +60,6 @@ describe("AudioIngestClient", () => {
       roomId: "rm_123",
       token: "jwt_host_token",
       wsBaseUrl: "ws://localhost:8000",
-      reconnectBaseDelayMs: 100,
       webSocketFactory: (url) => {
         const ws = new FakeWebSocket(url);
         sockets.push(ws);
@@ -182,7 +181,6 @@ describe("AudioIngestClient", () => {
       roomId: "rm_two_tabs",
       token: "jwt_host_token",
       wsBaseUrl: "ws://localhost:8000",
-      reconnectBaseDelayMs: 100,
       webSocketFactory: (url) => {
         const ws = new FakeWebSocket(url);
         sockets.push(ws);
@@ -242,7 +240,6 @@ describe("AudioIngestClient", () => {
       roomId: "rm_resume",
       getToken,
       wsBaseUrl: "ws://localhost:8000",
-      reconnectBaseDelayMs: 100,
       webSocketFactory: (url) => {
         const ws = new FakeWebSocket(url);
         sockets.push(ws);
@@ -477,5 +474,115 @@ describe("AudioIngestClient", () => {
     vi.advanceTimersByTime(1000);
     expect(sockets).toHaveLength(1);
     vi.useRealTimers();
+  });
+
+  function makeReconnectingClient(onStateChange = vi.fn(), onError = vi.fn()) {
+    const sockets: FakeWebSocket[] = [];
+    const client = new AudioIngestClient({
+      roomId: "rm_retry",
+      token: "jwt_host_token",
+      wsBaseUrl: "ws://localhost:8000",
+      webSocketFactory: (url) => {
+        const ws = new FakeWebSocket(url);
+        sockets.push(ws);
+        return ws as unknown as WebSocket;
+      },
+      callbacks: { onStateChange, onError },
+    });
+    return { client, sockets, onStateChange, onError };
+  }
+
+  it("retries at once, then 4 times 5s apart, then goes OFFLINE and keeps retrying every 15s", () => {
+    vi.useFakeTimers();
+    const { client, sockets, onStateChange } = makeReconnectingClient();
+    client.connect();
+    sockets[0].emitOpen();
+
+    sockets[0].emitClose(1006);
+    vi.advanceTimersByTime(0);
+    expect(sockets).toHaveLength(2); // immediate first retry
+    for (let attempt = 2; attempt <= 5; attempt += 1) {
+      sockets[sockets.length - 1].emitClose(1006);
+      vi.advanceTimersByTime(4_999);
+      expect(sockets).toHaveLength(attempt);
+      vi.advanceTimersByTime(1);
+      expect(sockets).toHaveLength(attempt + 1);
+    }
+    expect(client.connectionState).toBe("RECONNECTING");
+
+    // The 5th retry fails too: OFFLINE, but retrying continues in the background.
+    sockets[5].emitClose(1006);
+    expect(client.connectionState).toBe("OFFLINE");
+    vi.advanceTimersByTime(14_999);
+    expect(sockets).toHaveLength(6);
+    vi.advanceTimersByTime(1);
+    expect(sockets).toHaveLength(7);
+    expect(client.connectionState).toBe("OFFLINE");
+    sockets[6].emitClose(1006);
+    vi.advanceTimersByTime(15_000);
+    expect(sockets).toHaveLength(8);
+
+    sockets[7].emitOpen();
+    expect(client.connectionState).toBe("CONNECTED");
+    expect(onStateChange).toHaveBeenCalledWith("OFFLINE");
+
+    // A successful connection resets the policy: the next drop retries at once again.
+    sockets[7].emitClose(1006);
+    vi.advanceTimersByTime(0);
+    expect(sockets).toHaveLength(9);
+    client.disconnect();
+  });
+
+  it("does not raise an error alert for each failed retry", () => {
+    vi.useFakeTimers();
+    const { client, sockets, onError } = makeReconnectingClient();
+    client.connect();
+    sockets[0].emitOpen();
+    sockets[0].emitClose(1006);
+    vi.advanceTimersByTime(0);
+    sockets[1].onerror?.();
+    sockets[1].emitClose(1006);
+    expect(onError).not.toHaveBeenCalled();
+    client.disconnect();
+  });
+
+  it("retryNow, coming back online and the tab becoming visible skip the wait", () => {
+    vi.useFakeTimers();
+    const { client, sockets } = makeReconnectingClient();
+    client.connect();
+    sockets[0].emitOpen();
+    sockets[0].emitClose(1006);
+    vi.advanceTimersByTime(0);
+
+    sockets[1].emitClose(1006); // next retry is 5s away
+    client.retryNow();
+    expect(sockets).toHaveLength(3);
+
+    sockets[2].emitClose(1006);
+    window.dispatchEvent(new Event("online"));
+    expect(sockets).toHaveLength(4);
+
+    sockets[3].emitClose(1006);
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(sockets).toHaveLength(5);
+
+    // Nothing pending: retryNow must not open a second socket next to a live one.
+    client.retryNow();
+    expect(sockets).toHaveLength(5);
+    client.disconnect();
+  });
+
+  it("ignores network recovery events after disconnect", () => {
+    vi.useFakeTimers();
+    const { client, sockets } = makeReconnectingClient();
+    client.connect();
+    sockets[0].emitOpen();
+    client.disconnect();
+
+    window.dispatchEvent(new Event("online"));
+    client.retryNow();
+    vi.advanceTimersByTime(60_000);
+    expect(sockets).toHaveLength(1);
+    expect(client.connectionState).toBe("DISCONNECTED");
   });
 });

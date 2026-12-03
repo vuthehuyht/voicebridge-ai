@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { Activity, Mic, MicOff, Monitor, Wifi, WifiOff } from "lucide-react";
+import { Activity, Mic, MicOff, Monitor, RefreshCw, Wifi, WifiOff } from "lucide-react";
 import {
   AudioIngestClient,
   type BillingTickPayload,
@@ -35,6 +35,62 @@ interface WorkletAudioFrameMessage {
   isSpeech: boolean;
   rmsLevel: number;
   timestampMs: number;
+}
+
+interface IngestConnectionNoticeProps {
+  wsState: IngestConnectionState;
+  compact: boolean;
+  onRetryNow: () => void;
+  onReconnect: () => void;
+}
+
+/** Spec 04 §3.1: tell the Host while audio is not reaching the server and offer a retry. */
+function IngestConnectionNotice({
+  wsState,
+  compact,
+  onRetryNow,
+  onReconnect,
+}: IngestConnectionNoticeProps) {
+  const boxClass = compact
+    ? "inline-flex items-center gap-2 rounded-lg px-2.5 py-1 text-[11px] font-medium"
+    : "mt-4 flex flex-wrap items-center justify-between gap-2 rounded-xl px-4 py-2.5 text-xs font-medium";
+  const buttonClass =
+    "inline-flex items-center gap-1 rounded-md bg-indigo-600 px-2 py-0.5 text-[11px] font-semibold text-white hover:bg-indigo-700";
+
+  if (wsState === "RECONNECTING") {
+    return (
+      <div
+        role="status"
+        data-testid="ingest-connection-notice"
+        className={cn(boxClass, "border border-amber-300 bg-amber-50 text-amber-800")}
+      >
+        Đang kết nối lại luồng âm thanh…
+      </div>
+    );
+  }
+  if (wsState === "OFFLINE" || wsState === "ERROR") {
+    const offline = wsState === "OFFLINE";
+    return (
+      <div
+        role="alertdialog"
+        aria-label="Mất kết nối âm thanh"
+        data-testid="ingest-connection-notice"
+        className={cn(boxClass, "border border-destructive/30 bg-destructive/10 text-destructive")}
+      >
+        <span>
+          <strong>Mất kết nối âm thanh.</strong>{" "}
+          {offline
+            ? "Hệ thống vẫn tự thử lại mỗi 15 giây."
+            : "Luồng âm thanh đã dừng, bấm để kết nối lại."}
+        </span>
+        <button type="button" onClick={offline ? onRetryNow : onReconnect} className={buttonClass}>
+          <RefreshCw className="h-3 w-3" />
+          {offline ? "Thử lại ngay" : "Kết nối lại"}
+        </button>
+      </div>
+    );
+  }
+  return null;
 }
 
 export function HostMicPanel({
@@ -175,6 +231,20 @@ export function HostMicPanel({
     ingestClientRef.current = client;
     client.connect();
   }, [resolveFreshToken, roomId]);
+
+  const retryIngestNow = useCallback(() => {
+    ingestClientRef.current?.retryNow();
+  }, []);
+
+  // An ERROR client never retries on its own, so replace it with a fresh one.
+  const reconnectIngest = useCallback(() => {
+    if (roomStatusRef.current !== "ACTIVE") {
+      return;
+    }
+    disconnectIngest();
+    setMicError(null);
+    connectIngest();
+  }, [connectIngest, disconnectIngest]);
 
   const startMicrophone = useCallback(async () => {
     if (isStartingRef.current || isMicActive) {
@@ -489,6 +559,15 @@ export function HostMicPanel({
           </span>
         </div>
 
+        {roomStatus === "ACTIVE" && (
+          <IngestConnectionNotice
+          wsState={wsState}
+          compact={true}
+          onRetryNow={retryIngestNow}
+          onReconnect={reconnectIngest}
+        />
+        )}
+
         {micError && (
           <span
             role="alert"
@@ -593,6 +672,15 @@ export function HostMicPanel({
           </button>
         </div>
       </div>
+
+      {roomStatus === "ACTIVE" && (
+        <IngestConnectionNotice
+          wsState={wsState}
+          compact={false}
+          onRetryNow={retryIngestNow}
+          onReconnect={reconnectIngest}
+        />
+      )}
 
       {micError && (
         <div

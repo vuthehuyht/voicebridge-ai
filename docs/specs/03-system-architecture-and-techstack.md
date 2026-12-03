@@ -228,7 +228,7 @@ Khi `ECS Task #1` đang xử lý câu nói dở dang của Speaker mà bị cras
 > Giai đoạn 2 của lộ trình ở mục 2.4. Áp dụng cho WebSocket ingest của Host/Speaker (`/ws/v1/rooms/{roomId}/ingest`). Handover chủ động khi `SIGTERM` (`FR-602`) và crash replay phía server (mục 2.1) giữ nguyên; mục này xử lý sự cố **phía client/mạng** (đổi Wi-Fi, 4G chập chờn, laptop ngủ, ALB/Task mất kết nối).
 
 #### 2.6.1. Vấn đề cần giải quyết
-- Client chỉ thử lại `5` lần với backoff `300ms × 2^n` (tổng khoảng `9 giây`) rồi dừng hẳn ở trạng thái `ERROR`; mạng có trở lại cũng không tự nối.
+- ~~Client chỉ thử lại `5` lần với backoff `300ms × 2^n` (tổng khoảng `9 giây`) rồi dừng hẳn ở trạng thái `ERROR`; mạng có trở lại cũng không tự nối.~~ **Đã sửa**: client làm theo chính sách mục 2.6.2 (trạng thái `OFFLINE` thử nền mỗi `15s`, `retryNow()`); `HostMicPanel` có banner đang kết nối lại, ô *"Mất kết nối âm thanh"* với nút **Thử lại ngay**, và nút **Kết nối lại** khi client đã dừng ở `ERROR`.
 - Bộ đệm âm thanh cục bộ chỉ giữ `50` frame (`5 giây`) và lặng lẽ ghi đè frame cũ: mất mạng lâu hơn 5 giây là mất luôn phần Host đã nói.
 - Nếu dồn toàn bộ âm thanh tồn đọng vào luồng live khi nối lại, server đẩy tuần tự vào Amazon Transcribe nên **phụ đề live bị trễ bằng đúng thời gian mất kết nối cho tới hết buổi**.
 

@@ -14,6 +14,8 @@ export type IngestConnectionState =
   | "CONNECTING"
   | "CONNECTED"
   | "RECONNECTING"
+  // All quick retries failed; still retrying in the background (spec 04 §3.1 popup).
+  | "OFFLINE"
   | "AUTO_PAUSED"
   | "ERROR";
 
@@ -93,8 +95,11 @@ export interface AudioIngestClientOptions {
   token?: string;
   getToken?: () => Promise<string | null>;
   wsBaseUrl?: string;
-  maxReconnectAttempts?: number;
-  reconnectBaseDelayMs?: number;
+  /** Quick retries before going OFFLINE: the first is immediate, the rest `autoRetryIntervalMs` apart. */
+  maxAutoRetries?: number;
+  autoRetryIntervalMs?: number;
+  /** Retry interval once OFFLINE; retrying never stops on its own. */
+  backgroundRetryIntervalMs?: number;
   ringBufferMaxFrames?: number;
   webSocketFactory?: (url: string) => WebSocket;
   callbacks?: AudioIngestClientCallbacks;
@@ -124,6 +129,9 @@ const NON_RETRYABLE_CLOSE_CODES = new Set([
 ]);
 const SUPERSEDED_MESSAGE =
   "Micro của phòng đã được mở ở một kết nối khác (tab hoặc thiết bị khác). Kết nối này đã dừng.";
+const DEFAULT_MAX_AUTO_RETRIES = 5;
+const DEFAULT_AUTO_RETRY_INTERVAL_MS = 5_000;
+const DEFAULT_BACKGROUND_RETRY_INTERVAL_MS = 15_000;
 const WS_READY_STATE_CONNECTING = 0;
 const WS_READY_STATE_OPEN = 1;
 
@@ -132,8 +140,9 @@ export class AudioIngestClient {
   private readonly staticToken: string | undefined;
   private readonly getToken?: () => Promise<string | null>;
   private readonly wsBaseUrl: string;
-  private readonly maxReconnectAttempts: number;
-  private readonly reconnectBaseDelayMs: number;
+  private readonly maxAutoRetries: number;
+  private readonly autoRetryIntervalMs: number;
+  private readonly backgroundRetryIntervalMs: number;
   private readonly webSocketFactory: (url: string) => WebSocket;
   private readonly callbacks: AudioIngestClientCallbacks;
 
@@ -161,8 +170,10 @@ export class AudioIngestClient {
     this.staticToken = options.token;
     this.getToken = options.getToken;
     this.wsBaseUrl = (options.wsBaseUrl ?? getWsBaseUrl()).replace(/\/+$/, "");
-    this.maxReconnectAttempts = options.maxReconnectAttempts ?? 5;
-    this.reconnectBaseDelayMs = options.reconnectBaseDelayMs ?? 300;
+    this.maxAutoRetries = options.maxAutoRetries ?? DEFAULT_MAX_AUTO_RETRIES;
+    this.autoRetryIntervalMs = options.autoRetryIntervalMs ?? DEFAULT_AUTO_RETRY_INTERVAL_MS;
+    this.backgroundRetryIntervalMs =
+      options.backgroundRetryIntervalMs ?? DEFAULT_BACKGROUND_RETRY_INTERVAL_MS;
     this.webSocketFactory = options.webSocketFactory ?? ((url) => new WebSocket(url));
     this.callbacks = options.callbacks ?? {};
     this.ringBuffer = new ClientAudioRingBuffer(options.ringBufferMaxFrames);
@@ -196,7 +207,10 @@ export class AudioIngestClient {
     }
     this.manualDisconnect = false;
     this.clearReconnectTimer();
-    this.setState(this.reconnectAttempts > 0 ? "RECONNECTING" : "CONNECTING");
+    this.watchNetworkRecovery();
+    if (this.state !== "OFFLINE") {
+      this.setState(this.reconnectAttempts > 0 ? "RECONNECTING" : "CONNECTING");
+    }
 
     const generation = ++this.connectGeneration;
     if (this.getToken) {
@@ -256,7 +270,9 @@ export class AudioIngestClient {
     };
 
     socket.onerror = () => {
-      if (this.ws !== socket) {
+      // While retrying, the RECONNECTING/OFFLINE state already tells the Host; an error
+      // per failed attempt (every 15s once OFFLINE) would only spam the alert.
+      if (this.ws !== socket || this.state === "RECONNECTING" || this.state === "OFFLINE") {
         return;
       }
       this.callbacks.onError?.("Lỗi kết nối WebSocket truyền âm thanh.");
@@ -286,10 +302,20 @@ export class AudioIngestClient {
     };
   }
 
+  /** Retry right away (popup button, `online`, tab back to `visible`) instead of waiting. */
+  retryNow(): void {
+    if (this.manualDisconnect || this.reconnectTimer === null) {
+      return;
+    }
+    this.clearReconnectTimer();
+    this.connect();
+  }
+
   disconnect(): void {
     this.manualDisconnect = true;
     this.connectGeneration += 1;
     this.clearReconnectTimer();
+    this.unwatchNetworkRecovery();
     if (this.ws) {
       const socket = this.ws;
       this.ws = null;
@@ -552,18 +578,43 @@ export class AudioIngestClient {
   }
 
   private scheduleReconnect(): void {
-    if (this.reconnectAttempts >= this.maxReconnectAttempts) {
-      this.setState("ERROR");
-      this.callbacks.onError?.("Không thể kết nối lại luồng âm thanh sau nhiều lần thử.");
-      return;
-    }
     this.reconnectAttempts += 1;
-    const delayMs = this.reconnectBaseDelayMs * 2 ** (this.reconnectAttempts - 1);
-    this.setState("RECONNECTING");
+    let delayMs: number;
+    if (this.reconnectAttempts <= this.maxAutoRetries) {
+      delayMs = this.reconnectAttempts === 1 ? 0 : this.autoRetryIntervalMs;
+      this.setState("RECONNECTING");
+    } else {
+      delayMs = this.backgroundRetryIntervalMs;
+      this.setState("OFFLINE");
+    }
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;
       this.connect();
     }, delayMs);
+  }
+
+  private readonly handleNetworkRecovery = (): void => {
+    if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+      return;
+    }
+    this.retryNow();
+  };
+
+  private watchNetworkRecovery(): void {
+    if (typeof window === "undefined") {
+      return;
+    }
+    // add/removeEventListener dedupe the same handler, so repeated connect() calls are safe.
+    window.addEventListener("online", this.handleNetworkRecovery);
+    document.addEventListener("visibilitychange", this.handleNetworkRecovery);
+  }
+
+  private unwatchNetworkRecovery(): void {
+    if (typeof window === "undefined") {
+      return;
+    }
+    window.removeEventListener("online", this.handleNetworkRecovery);
+    document.removeEventListener("visibilitychange", this.handleNetworkRecovery);
   }
 
   private clearReconnectTimer(): void {
