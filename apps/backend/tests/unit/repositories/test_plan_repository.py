@@ -7,7 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.plan import CreditLedger, Subscription
 from app.models.user import User
-from app.repositories.plan_repository import PlanRepository
+from app.repositories.plan_repository import PlanRepository, subscription_change_lock_stmt
 
 
 async def test_seed_default_catalog_is_idempotent(db_session: AsyncSession) -> None:
@@ -122,3 +122,35 @@ async def test_mark_subscription_cancelled_clears_pending_changes_but_keeps_stri
     assert stored.scheduled_plan_id is None
     assert stored.external_subscription_id == "sub_keep_me"
     assert stored.payment_provider == "STRIPE"
+
+
+def test_subscription_change_lock_is_a_transaction_advisory_lock_keyed_by_host() -> None:
+    from sqlalchemy.dialects import postgresql
+
+    compiled = subscription_change_lock_stmt("host-42").compile(
+        dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}
+    )
+
+    assert str(compiled) == (
+        "SELECT pg_advisory_xact_lock(hashtextextended('subscription_change:host-42', 0)) "
+        "AS pg_advisory_xact_lock_1"
+    )
+
+
+async def test_lock_subscription_changes_is_a_no_op_without_postgresql(
+    db_session: AsyncSession,
+) -> None:
+    statements: list[object] = []
+    real_execute = db_session.execute
+
+    async def _capture(stmt, *args, **kwargs):  # type: ignore[no-untyped-def]
+        statements.append(stmt)
+        return await real_execute(stmt, *args, **kwargs)
+
+    db_session.execute = _capture  # type: ignore[method-assign]
+    try:
+        await PlanRepository(session=db_session).lock_subscription_changes("host-42")
+    finally:
+        db_session.execute = real_execute  # type: ignore[method-assign]
+
+    assert statements == []

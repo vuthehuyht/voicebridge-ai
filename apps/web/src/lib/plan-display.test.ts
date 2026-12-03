@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
+import { ApiError } from "./api-base";
 import { DEFAULT_FREE_ENTITLEMENTS, type CreditPackItem, type PlanItem } from "./plan-api";
 import {
   buildComparisonGroupsFromPlans,
   getPlanBadgeStyle,
   getStatusBadgeClass,
+  planChangeErrorMessage,
   sortCreditPacksByOrder,
   sortPlansByOrder,
   summarizePlanFeatures,
@@ -137,5 +139,20 @@ describe("getStatusBadgeClass", () => {
     expect(getStatusBadgeClass("CANCELLED")).toBe("bg-destructive/10 text-destructive");
     expect(getStatusBadgeClass("FAILED")).toBe("bg-destructive/10 text-destructive");
     expect(getStatusBadgeClass("ACTIVE")).toBe("bg-emerald-50 text-emerald-700");
+  });
+});
+
+describe("planChangeErrorMessage", () => {
+  it("translates known plan change codes and falls back to the API or caller message", () => {
+    expect(
+      planChangeErrorMessage(
+        new ApiError(400, "PLAN_DOWNGRADE_NOT_AVAILABLE", "Only an active subscription..."),
+        "fallback"
+      )
+    ).toBe("Không thể thay đổi lịch hạ gói với trạng thái gói hiện tại.");
+    expect(
+      planChangeErrorMessage(new ApiError(503, "STRIPE_UNAVAILABLE", "Stripe down"), "fallback")
+    ).toBe("Stripe down");
+    expect(planChangeErrorMessage(new Error("network"), "fallback")).toBe("fallback");
   });
 });

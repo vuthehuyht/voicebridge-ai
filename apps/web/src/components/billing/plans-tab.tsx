@@ -1,20 +1,21 @@
 "use client";
 
 import React, { useCallback, useRef, useState } from "react";
-import { apiErrorMessage } from "@/lib/api-base";
 import {
   PLAN_CODE,
   SUBSCRIPTION_STATUS,
   type PlanItem,
   type SubscriptionDetail,
+  cancelScheduledDowngrade,
   createSubscriptionCheckout,
+  scheduleSubscriptionDowngrade,
 } from "@/lib/plan-api";
-import { getStatusBadgeClass } from "@/lib/plan-display";
+import { getStatusBadgeClass, planChangeErrorMessage } from "@/lib/plan-display";
 import { redirectToStripeCheckout } from "@/lib/stripe-checkout";
 import { cn, formatDateVi, parseDecimalNumber } from "@/lib/utils";
 import type { BillingFeedback } from "./billing-feedback";
 import { CancelSubscriptionModal } from "./cancel-subscription-modal";
-import { PlanCard, getPlanCardRelation } from "./plan-card";
+import { PlanCard, type PlanCardRelation, getPlanCardRelation } from "./plan-card";
 
 interface PlansTabProps {
   plans: PlanItem[];
@@ -31,6 +32,43 @@ function canCancel(subscription: SubscriptionDetail | null): boolean {
     (subscription.status === SUBSCRIPTION_STATUS.ACTIVE ||
       subscription.status === SUBSCRIPTION_STATUS.PAST_DUE)
   );
+}
+
+/** Marks the "keep current plan" request in the shared busy state; never a plan code. */
+const KEEP_PLAN_TARGET = "__keep_current_plan__";
+
+/**
+ * How a lower paid plan is reached: an active Stripe plan schedules it for the next renewal,
+ * an unpaid PAST_DUE plan may switch right away through checkout, anything else cannot.
+ */
+function downgradeRoute(
+  subscription: SubscriptionDetail | null
+): "schedule" | "checkout" | "unavailable" {
+  if (subscription?.status === SUBSCRIPTION_STATUS.PAST_DUE) {
+    return "checkout";
+  }
+  if (
+    subscription?.status === SUBSCRIPTION_STATUS.ACTIVE &&
+    subscription.paymentProvider === "STRIPE"
+  ) {
+    return "schedule";
+  }
+  return "unavailable";
+}
+
+function lockedDowngradeLabel(
+  relation: PlanCardRelation,
+  planCode: string,
+  scheduledDowngradeCode: string | null,
+  route: ReturnType<typeof downgradeRoute>
+): string | undefined {
+  if (relation !== "downgrade") {
+    return undefined;
+  }
+  if (planCode === scheduledDowngradeCode) {
+    return "Đã lên lịch";
+  }
+  return route === "unavailable" ? "Chưa hỗ trợ hạ gói" : undefined;
 }
 
 export function PlansTab({
@@ -56,6 +94,34 @@ export function PlansTab({
     );
   };
 
+  const handlePlanDowngrade = async (plan: PlanItem) => {
+    setCheckoutTarget(plan.code);
+    feedback.clear();
+    try {
+      onSubscriptionChange(await scheduleSubscriptionDowngrade(plan.code));
+      feedback.showStatus(
+        `Đã lên lịch hạ xuống gói ${plan.name}. Gói hiện tại giữ nguyên quyền lợi đến hết chu kỳ; gói ${plan.name} được áp dụng từ kỳ gia hạn tiếp theo.`
+      );
+    } catch (error) {
+      feedback.showError(planChangeErrorMessage(error, "Không thể lên lịch hạ gói. Vui lòng thử lại."));
+    } finally {
+      setCheckoutTarget(null);
+    }
+  };
+
+  const handleKeepCurrentPlan = async () => {
+    setCheckoutTarget(KEEP_PLAN_TARGET);
+    feedback.clear();
+    try {
+      onSubscriptionChange(await cancelScheduledDowngrade());
+      feedback.showStatus("Đã hủy lịch hạ gói. Gói hiện tại sẽ tiếp tục được gia hạn như cũ.");
+    } catch (error) {
+      feedback.showError(planChangeErrorMessage(error, "Không thể hủy lịch hạ gói. Vui lòng thử lại."));
+    } finally {
+      setCheckoutTarget(null);
+    }
+  };
+
   const handlePlanCheckout = async (plan: PlanItem) => {
     setCheckoutTarget(plan.code);
     feedback.clear();
@@ -67,7 +133,7 @@ export function PlansTab({
       redirectToStripeCheckout(session.checkoutUrl);
     } catch (error) {
       feedback.showError(
-        apiErrorMessage(error, "Không thể khởi tạo phiên thanh toán Stripe. Vui lòng thử lại.")
+        planChangeErrorMessage(error, "Không thể khởi tạo phiên thanh toán Stripe. Vui lòng thử lại.")
       );
     } finally {
       setCheckoutTarget(null);
@@ -77,6 +143,11 @@ export function PlansTab({
   const periodEndFormatted = formatDateVi(subscription?.currentPeriodEnd);
   const currentPlanCode = subscription?.planCode ?? null;
   const currentPlanSortOrder = plans.find((p) => p.code === currentPlanCode)?.sortOrder ?? 0;
+  const scheduledDowngradeCode =
+    subscription && !subscription.cancelAtPeriodEnd ? subscription.scheduledPlanCode : null;
+  const scheduledDowngradeName =
+    plans.find((p) => p.code === scheduledDowngradeCode)?.name ?? scheduledDowngradeCode;
+  const route = downgradeRoute(subscription);
 
   return (
     <div className="space-y-6">
@@ -120,6 +191,24 @@ export function PlansTab({
                   .
                 </p>
               )}
+              {scheduledDowngradeCode && (
+                <p
+                  data-testid="downgrade-scheduled-banner"
+                  className="text-xs font-semibold text-amber-700"
+                >
+                  Đã lên lịch hạ xuống gói {scheduledDowngradeName}{" "}
+                  {periodEndFormatted ? `từ sau ngày ${periodEndFormatted}` : "từ kỳ gia hạn tiếp theo"}
+                  .{" "}
+                  <button
+                    type="button"
+                    disabled={checkoutTarget !== null}
+                    onClick={() => void handleKeepCurrentPlan()}
+                    className="font-semibold text-indigo-700 underline underline-offset-2 hover:text-indigo-800 disabled:opacity-60"
+                  >
+                    Giữ gói hiện tại
+                  </button>
+                </p>
+              )}
             </div>
 
             {canCancel(subscription) && (
@@ -138,16 +227,24 @@ export function PlansTab({
 
       {plans.length > 0 && (
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-4">
-          {plans.map((plan) => (
-            <PlanCard
-              key={plan.code}
-              plan={plan}
-              relation={getPlanCardRelation(plan, currentPlanCode, currentPlanSortOrder)}
-              isBusy={checkoutTarget === plan.code}
-              isCheckoutLocked={checkoutTarget !== null}
-              onCheckout={(target) => void handlePlanCheckout(target)}
-            />
-          ))}
+          {plans.map((plan) => {
+            const relation = getPlanCardRelation(plan, currentPlanCode, currentPlanSortOrder);
+            return (
+              <PlanCard
+                key={plan.code}
+                plan={plan}
+                relation={relation}
+                isBusy={checkoutTarget === plan.code}
+                isCheckoutLocked={checkoutTarget !== null}
+                lockedLabel={lockedDowngradeLabel(relation, plan.code, scheduledDowngradeCode, route)}
+                onCheckout={(target) =>
+                  void (relation === "downgrade" && route === "schedule"
+                    ? handlePlanDowngrade(target)
+                    : handlePlanCheckout(target))
+                }
+              />
+            );
+          })}
         </div>
       )}
 

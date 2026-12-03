@@ -15,6 +15,13 @@ export const CREDIT_PACK_CODE = {
 } as const;
 export type CreditPackCode = (typeof CREDIT_PACK_CODE)[keyof typeof CREDIT_PACK_CODE];
 
+/** Backend error codes of the plan change routes (checkout, downgrade). */
+export const PLAN_CHANGE_ERROR_CODE = {
+  PLAN_DOWNGRADE_REQUIRES_SCHEDULE: "PLAN_DOWNGRADE_REQUIRES_SCHEDULE",
+  PLAN_DOWNGRADE_NOT_AVAILABLE: "PLAN_DOWNGRADE_NOT_AVAILABLE",
+  PLAN_STRIPE_PRICE_NOT_CONFIGURED: "PLAN_STRIPE_PRICE_NOT_CONFIGURED",
+} as const;
+
 export const SUBSCRIPTION_STATUS = {
   ACTIVE: "ACTIVE",
   PAST_DUE: "PAST_DUE",
@@ -175,6 +182,26 @@ export function getMySubscription(): Promise<SubscriptionDetail> {
 export function cancelMySubscription(): Promise<SubscriptionDetail> {
   return apiRequest<SubscriptionDetail>("/api/v1/subscriptions/cancel", {
     method: "POST",
+    auth: true,
+  });
+}
+
+/**
+ * Schedule a downgrade to a lower paid plan. The current plan stays active until the period
+ * ends; the next renewal bills and activates the scheduled plan (no proration).
+ */
+export function scheduleSubscriptionDowngrade(planCode: string): Promise<SubscriptionDetail> {
+  return apiRequest<SubscriptionDetail>("/api/v1/subscriptions/downgrade", {
+    method: "POST",
+    auth: true,
+    body: JSON.stringify({ planCode }),
+  });
+}
+
+/** Withdraw a scheduled downgrade; the current plan keeps renewing. */
+export function cancelScheduledDowngrade(): Promise<SubscriptionDetail> {
+  return apiRequest<SubscriptionDetail>("/api/v1/subscriptions/downgrade", {
+    method: "DELETE",
     auth: true,
   });
 }

@@ -83,4 +83,23 @@ describe("PlanCard", () => {
     );
     expect(screen.getByRole("button", { name: "Nâng lên Business" })).toBeDisabled();
   });
+
+  it("shows a locked label instead of the CTA and disables the button", () => {
+    const onCheckout = vi.fn();
+    render(
+      <PlanCard
+        plan={makePlan("PRO", 2)}
+        relation="downgrade"
+        isBusy={false}
+        isCheckoutLocked={false}
+        onCheckout={onCheckout}
+        lockedLabel="Đã lên lịch"
+      />
+    );
+
+    const button = screen.getByRole("button", { name: "Đã lên lịch" });
+    expect(button).toBeDisabled();
+    fireEvent.click(button);
+    expect(onCheckout).not.toHaveBeenCalled();
+  });
 });

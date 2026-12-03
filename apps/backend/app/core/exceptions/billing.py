@@ -162,6 +162,36 @@ class AlreadySubscribedToPlanException(BadRequestException):
         super().__init__(message=message)
 
 
+class PlanDowngradeRequiresScheduleException(BadRequestException):
+    """Checkout only buys or upgrades; a lower plan starts at the period end (HTTP 400)."""
+
+    def __init__(
+        self,
+        message: str = (
+            "A lower plan takes effect at the end of the current period; "
+            "schedule it with POST /api/v1/subscriptions/downgrade"
+        ),
+    ) -> None:
+        super().__init__(message=message)
+        self.error_code = "PLAN_DOWNGRADE_REQUIRES_SCHEDULE"
+
+
+class PlanDowngradeNotAvailableException(BadRequestException):
+    """The requested plan change cannot be scheduled as a downgrade (HTTP 400)."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message=message)
+        self.error_code = "PLAN_DOWNGRADE_NOT_AVAILABLE"
+
+
+class PlanStripePriceNotConfiguredException(ServiceUnavailableException):
+    """A scheduled plan change needs the plan's Stripe Price, which is not configured (503)."""
+
+    def __init__(self, plan_code: str) -> None:
+        super().__init__(message=f"Plan {plan_code} has no Stripe price configured")
+        self.error_code = "PLAN_STRIPE_PRICE_NOT_CONFIGURED"
+
+
 class CreditPackNotFoundException(NotFoundException):
     """No credit pack exists for the given pack code (HTTP 404)."""
 
