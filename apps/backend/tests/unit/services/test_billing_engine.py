@@ -570,6 +570,136 @@ async def test_failed_final_carry_deduction_is_retried_once_by_the_next_final_fl
     assert live.plan == Decimal("19.99")
 
 
+async def _start_auto_topup_session(
+    host_id: str, room_id: str, *, retry_cooldown_seconds: float
+) -> RoomBillingSession:
+    """A session whose live balance (20 Cr) sits below its 100 Cr auto top-up threshold."""
+    await _seed_host_and_room(
+        host_id=host_id,
+        room_id=room_id,
+        promo=Decimal("0.00"),
+        plan=Decimal("20.00"),
+        topup=Decimal("0.00"),
+    )
+    async with TestSessionFactory() as db:
+        wallet = await WalletRepository(session=db).get_by_host_id(host_id)
+        assert wallet is not None
+        wallet.auto_topup_enabled = True
+        wallet.auto_topup_threshold_credits = Decimal("100.00")
+        await db.commit()
+    session = RoomBillingSession(
+        room_id=room_id,
+        host_id=host_id,
+        redis_client=fakeredis.aioredis.FakeRedis(decode_responses=True),
+        session_factory=TestSessionFactory,
+        baseline_burn_rate_per_min=Decimal("6.90"),
+        allow_auto_topup=True,
+        auto_topup_enabled=True,
+        auto_topup_threshold_credits=Decimal("100.00"),
+        auto_topup_retry_cooldown_seconds=retry_cooldown_seconds,
+    )
+    await session.initialize(
+        promo_credits=Decimal("0.00"),
+        plan_credits=Decimal("20.00"),
+        topup_credits=Decimal("0.00"),
+        version=0,
+    )
+    return session
+
+
+async def _tick_below_threshold(session: RoomBillingSession, ticks: int) -> None:
+    for _ in range(ticks):
+        session.record_audio_seconds(Decimal("1.0"))
+        await session.tick_once()
+        # No public hook exists for the background attempt; awaiting it keeps the test
+        # deterministic instead of racing the next tick.
+        task = session._auto_topup_task
+        if task is not None:
+            await task
+
+
+@pytest.mark.asyncio
+async def test_unanswered_auto_topup_is_retried_at_most_once_per_cooldown(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session = await _start_auto_topup_session(
+        "host-b3-cool", "rm-b3-cool", retry_cooldown_seconds=60.0
+    )
+    calls: list[str] = []
+
+    async def _lock_held(_worker: object, host_id: str) -> bool:
+        calls.append(host_id)  # e.g. another room's charge still holds the 5-minute lock
+        return False
+
+    monkeypatch.setattr(
+        "app.workers.auto_topup_worker.AutoTopupWorker.trigger_if_needed", _lock_held
+    )
+    await _tick_below_threshold(session, 5)
+
+    assert calls == ["host-b3-cool"]
+    assert len(await _usage_rows("rm-b3-cool")) == 1  # one pre-flush, not one per tick
+
+
+class _FakeClock:
+    """Stands in for the `time` module inside billing_engine so a test can skip ahead."""
+
+    def __init__(self) -> None:
+        self.offset = 0.0
+
+    def monotonic(self) -> float:
+        return time.monotonic() + self.offset
+
+    def time(self) -> float:
+        return time.time() + self.offset
+
+
+@pytest.mark.asyncio
+async def test_auto_topup_is_retried_after_the_cooldown_once_the_host_fixes_the_card(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clock = _FakeClock()
+    monkeypatch.setattr("app.services.billing_engine.time", clock)
+    session = await _start_auto_topup_session(
+        "host-b3-retry", "rm-b3-retry", retry_cooldown_seconds=60.0
+    )
+    calls: list[str] = []
+
+    async def _declined_then_paid(_worker: object, host_id: str) -> bool:
+        calls.append(host_id)
+        return len(calls) > 1  # the card is declined first, then the host replaces it
+
+    monkeypatch.setattr(
+        "app.workers.auto_topup_worker.AutoTopupWorker.trigger_if_needed", _declined_then_paid
+    )
+    await _tick_below_threshold(session, 3)
+    assert calls == ["host-b3-retry"]
+
+    clock.offset = 61.0
+    await _tick_below_threshold(session, 1)
+    assert calls == ["host-b3-retry", "host-b3-retry"]
+
+
+@pytest.mark.asyncio
+async def test_failing_auto_topup_attempt_still_waits_for_the_cooldown(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session = await _start_auto_topup_session(
+        "host-b3-err", "rm-b3-err", retry_cooldown_seconds=60.0
+    )
+    calls: list[str] = []
+
+    async def _stripe_down(_worker: object, host_id: str) -> bool:
+        calls.append(host_id)
+        raise RuntimeError("stripe unavailable")
+
+    monkeypatch.setattr(
+        "app.workers.auto_topup_worker.AutoTopupWorker.trigger_if_needed", _stripe_down
+    )
+    await _tick_below_threshold(session, 5)
+
+    assert calls == ["host-b3-err"]
+
+
 def test_compute_warning_level_with_zero_burn_rate_never_warns_when_positive() -> None:
     from app.services.billing_engine import compute_warning_level
 
