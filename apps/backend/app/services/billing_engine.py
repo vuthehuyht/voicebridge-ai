@@ -41,6 +41,11 @@ LISTENER_SECONDS_UNIT = Decimal("6000")
 LISTENER_TTL_SECONDS = 45
 WALLET_REDIS_TTL_SECONDS = 86400
 SEED_ATTEMPTS = 3
+# An attempt that did not credit the wallet (lock held, charge pending, card declined) must
+# not be retried by every 1s tick: each attempt pre-flushes, i.e. one PG transaction and one
+# usage_ledger row. The worker re-reads the Auto Top-up settings from PostgreSQL on every
+# attempt, so a host who re-enables it mid-room is picked up within one cooldown.
+AUTO_TOPUP_RETRY_COOLDOWN_SECONDS = 60.0
 
 WarningLevel = Literal[
     "NONE",
@@ -741,6 +746,7 @@ class RoomBillingSession:
         allow_auto_topup: bool = False,
         auto_topup_enabled: bool = False,
         auto_topup_threshold_credits: Decimal | None = None,
+        auto_topup_retry_cooldown_seconds: float = AUTO_TOPUP_RETRY_COOLDOWN_SECONDS,
         allow_auto_degrade_tts: bool = False,
         auto_degrade_tts: bool = True,
         max_duration_seconds: int | None = None,
@@ -770,6 +776,8 @@ class RoomBillingSession:
         self._flush_lock = asyncio.Lock()
         self._auto_topup_inflight = False
         self._auto_topup_task: asyncio.Task[None] | None = None
+        self._auto_topup_retry_cooldown_seconds = auto_topup_retry_cooldown_seconds
+        self._auto_topup_next_attempt_mono = float("-inf")
 
     @property
     def is_tts_degraded(self) -> bool:
@@ -938,7 +946,11 @@ class RoomBillingSession:
             or self._auto_topup_inflight
         ):
             return
+        now = time.monotonic()
+        if now < self._auto_topup_next_attempt_mono:
+            return
 
+        self._auto_topup_next_attempt_mono = now + self._auto_topup_retry_cooldown_seconds
         self._auto_topup_inflight = True
         self._auto_topup_task = asyncio.create_task(self._run_auto_topup_with_preflush())
 
