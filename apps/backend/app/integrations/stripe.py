@@ -252,6 +252,13 @@ class StripeClient(BaseStripeClient):
         if response.status_code >= 400:
             error = body.get("error", {})
             err_msg = error.get("message", "Stripe payment request failed")
+            # Rate limits and idempotency conflicts say nothing about the original request
+            # under this key (it may have charged), so callers must retry, not treat it as
+            # a decline.
+            if response.status_code in (409, 429) or error.get("type") == "idempotency_error":
+                raise ServiceUnavailableException(
+                    "Stripe asked us to retry this request shortly."
+                )
             if response.status_code == 404 and error.get("code") == "resource_missing":
                 raise StripeResourceMissingError(str(err_msg))
             raise BadRequestException(str(err_msg))
@@ -434,7 +441,8 @@ class StripeClient(BaseStripeClient):
         )
         return StripePaymentIntent(
             id=str(data["id"]),
-            status=str(data.get("status") or "succeeded"),
+            # Never assume success: an intent without status must not credit anything.
+            status=str(data.get("status") or "unknown"),
             amount_cents=int(data.get("amount") or amount_cents),
             currency=str(data.get("currency") or currency),
         )
@@ -451,6 +459,11 @@ class MockStripeClient(BaseStripeClient):
         self.cancel_at_period_end_updates: list[tuple[str, bool]] = []
         self._fail_next_off_session: bool = False
         self._deleted_customers: set[str] = set()
+        # Off-session charges keyed by idempotency key, replayed like Stripe does.
+        self.off_session_intents: dict[str, StripePaymentIntent] = {}
+        self._declined_off_session_keys: dict[str, str] = {}
+        self._next_off_session_status: str | None = None
+        self._timeout_after_next_off_session_charge: bool = False
 
     def reset(self) -> None:
         """Clear all mock state between unit/integration tests."""
@@ -461,6 +474,18 @@ class MockStripeClient(BaseStripeClient):
         self.cancel_at_period_end_updates.clear()
         self._fail_next_off_session = False
         self._deleted_customers.clear()
+        self.off_session_intents.clear()
+        self._declined_off_session_keys.clear()
+        self._next_off_session_status = None
+        self._timeout_after_next_off_session_charge = False
+
+    def set_next_off_session_status(self, status: str) -> None:
+        """Make the next new off-session charge end in `status` (e.g. processing)."""
+        self._next_off_session_status = status
+
+    def set_timeout_after_next_off_session_charge(self) -> None:
+        """Charge the next new off-session intent, then fail as if the response was lost."""
+        self._timeout_after_next_off_session_charge = True
 
     def set_fail_next_off_session(self, should_fail: bool = True) -> None:
         """Force the next off-session charge to fail (for Auto Top-up error path tests)."""
@@ -608,16 +633,31 @@ class MockStripeClient(BaseStripeClient):
         metadata: dict[str, str],
         idempotency_key: str,
     ) -> StripePaymentIntent:
-        del customer_id, payment_method_id, metadata, idempotency_key
+        del customer_id, payment_method_id, metadata
+        # Stripe returns the first outcome again for a reused idempotency key.
+        if idempotency_key in self.off_session_intents:
+            return self.off_session_intents[idempotency_key]
+        if idempotency_key in self._declined_off_session_keys:
+            raise BadRequestException(self._declined_off_session_keys[idempotency_key])
         if self._fail_next_off_session:
             self._fail_next_off_session = False
-            raise BadRequestException("Your card was declined (mock off-session failure)")
-        return StripePaymentIntent(
+            message = "Your card was declined (mock off-session failure)"
+            self._declined_off_session_keys[idempotency_key] = message
+            raise BadRequestException(message)
+        intent = StripePaymentIntent(
             id=f"pi_mock_{uuid.uuid4().hex[:12]}",
-            status="succeeded",
+            status=self._next_off_session_status or "succeeded",
             amount_cents=amount_cents,
             currency=currency,
         )
+        self._next_off_session_status = None
+        self.off_session_intents[idempotency_key] = intent
+        if self._timeout_after_next_off_session_charge:
+            self._timeout_after_next_off_session_charge = False
+            raise ServiceUnavailableException(
+                "Payment gateway temporarily unavailable. Please try again."
+            )
+        return intent
 
 
 STRIPE_NOT_CONFIGURED_MESSAGE = "Payment provider is not configured"

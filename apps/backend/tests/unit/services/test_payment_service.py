@@ -817,3 +817,230 @@ async def test_late_plan_checkout_stays_retryable_and_flags_refund_after_cancel(
     assert duplicate.processed is False
     assert stripe.cancelled_subscriptions == ["sub_late_retry"]
     await redis.aclose()
+
+
+def _mailing_service(
+    db_session: AsyncSession,
+    stripe: MockStripeClient,
+    redis: fakeredis.aioredis.FakeRedis,
+    ses: MockSesClient,
+) -> PaymentService:
+    base = _make_service(db_session, stripe, redis)
+    return PaymentService(
+        wallet_repo=base.wallet_repo,
+        plan_repo=base.plan_repo,
+        user_repo=base.user_repo,
+        entitlement_guard=base.entitlement_guard,
+        wallet_service=base.wallet_service,
+        stripe_client=stripe,
+        redis_client=redis,
+        notification_service=NotificationService(ses_client=ses, app_url="https://app.test"),
+    )
+
+
+async def _seed_pending_auto_topup(
+    db_session: AsyncSession, *, host_id: str, tx_ref: str = "autotopup_pending_1"
+) -> None:
+    await _create_host(db_session, host_id=host_id, stripe_customer_id=f"cus_{host_id}")
+    pack = await PlanRepository(session=db_session).get_credit_pack_by_code("PACK_S")
+    assert pack is not None
+    wallet = await WalletRepository(session=db_session).get_by_host_id(host_id)
+    assert wallet is not None
+    wallet.auto_topup_enabled = True
+    wallet.auto_topup_pack_id = pack.id
+    wallet.auto_topup_threshold_credits = Decimal("500.00")
+    wallet.default_payment_method_id = "pm_auto"
+    db_session.add(
+        PaymentTransaction(
+            host_id=host_id,
+            transaction_id=tx_ref,
+            type="AUTO_TOP_UP",
+            provider="STRIPE",
+            amount=Decimal("1100.00"),
+            credits_granted=Decimal("1100.00"),
+            bonus_credits=Decimal("100.00"),
+            bucket="TOPUP",
+            credit_pack_id=pack.id,
+            status="PENDING",
+            metadata_json={"amountUsd": "10.00", "packCode": "PACK_S", "bonusPct": 10},
+        )
+    )
+    await db_session.commit()
+
+
+def _intent_event(event_type: str, tx_ref: str, **extra: object) -> bytes:
+    obj: dict[str, object] = {"id": "pi_webhook_1", "metadata": {"transaction_id": tx_ref}}
+    obj.update(extra)
+    return json.dumps({"type": event_type, "data": {"object": obj}}).encode()
+
+
+async def _auto_tx(db_session: AsyncSession, tx_ref: str) -> PaymentTransaction:
+    db_session.expire_all()
+    tx = await WalletRepository(session=db_session).get_transaction_by_provider_id(tx_ref)
+    assert tx is not None
+    return tx
+
+
+async def test_payment_intent_succeeded_settles_pending_auto_topup_exactly_once(
+    db_session: AsyncSession,
+) -> None:
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    ses = MockSesClient()
+    svc = _mailing_service(db_session, MockStripeClient(), redis, ses)
+    await _seed_pending_auto_topup(db_session, host_id="auto_settle_ok")
+    event = _intent_event("payment_intent.succeeded", "autotopup_pending_1")
+
+    first = await svc.handle_stripe_webhook(event, None)
+    duplicate = await svc.handle_stripe_webhook(event, None)
+
+    assert first.processed is True
+    assert duplicate.processed is False
+    tx = await _auto_tx(db_session, "autotopup_pending_1")
+    assert tx.status == "SUCCEEDED"
+    assert tx.completed_at is not None
+    assert tx.metadata_json["stripePaymentIntentId"] == "pi_webhook_1"
+    wallet = await WalletRepository(session=db_session).get_by_host_id("auto_settle_ok")
+    assert wallet is not None
+    assert wallet.topup_credits == Decimal("1100.00")
+    ledgers = await PlanRepository(session=db_session).list_credit_ledger("auto_settle_ok")
+    assert [row.event_type for row in ledgers].count("GRANT_AUTO_TOPUP") == 1
+    assert len(ses.sent_emails) == 1
+    await redis.aclose()
+
+
+async def test_payment_intent_failed_marks_auto_topup_failed_and_pauses_it(
+    db_session: AsyncSession,
+) -> None:
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    ses = MockSesClient()
+    svc = _mailing_service(db_session, MockStripeClient(), redis, ses)
+    await _seed_pending_auto_topup(db_session, host_id="auto_settle_fail")
+
+    result = await svc.handle_stripe_webhook(
+        _intent_event(
+            "payment_intent.payment_failed",
+            "autotopup_pending_1",
+            last_payment_error={"message": "Your card has insufficient funds."},
+        ),
+        None,
+    )
+
+    assert result.processed is True
+    tx = await _auto_tx(db_session, "autotopup_pending_1")
+    assert tx.status == "FAILED"
+    assert tx.credits_granted == Decimal("0.00")
+    assert tx.bonus_credits == Decimal("0.00")
+    assert tx.metadata_json["error"] == "Your card has insufficient funds."
+    wallet = await WalletRepository(session=db_session).get_by_host_id("auto_settle_fail")
+    assert wallet is not None
+    assert wallet.auto_topup_enabled is False
+    assert wallet.topup_credits == Decimal("0.00")
+    assert len(ses.sent_emails) == 1
+    await redis.aclose()
+
+
+async def test_payment_intent_events_ignore_non_auto_topup_and_unknown_transactions(
+    db_session: AsyncSession,
+) -> None:
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    stripe = MockStripeClient()
+    svc = _make_service(db_session, stripe, redis)
+    host = await _create_host(db_session, host_id="auto_ignore", stripe_customer_id="cus_ign")
+    # Checkout top-ups settle through checkout.session.completed, never through the intent.
+    checkout = await svc.create_topup_checkout(host, WalletTopupRequest(packCode="PACK_S"))
+
+    checkout_intent = await svc.handle_stripe_webhook(
+        _intent_event("payment_intent.succeeded", checkout.transaction_id), None
+    )
+    unknown = await svc.handle_stripe_webhook(
+        _intent_event("payment_intent.succeeded", "autotopup_missing"), None
+    )
+    no_metadata = await svc.handle_stripe_webhook(
+        json.dumps(
+            {"type": "payment_intent.succeeded", "data": {"object": {"id": "pi_x"}}}
+        ).encode(),
+        None,
+    )
+
+    assert checkout_intent.processed is False
+    assert unknown.processed is False
+    assert no_metadata.processed is False
+    assert (await _auto_tx(db_session, checkout.transaction_id)).status == "PENDING"
+    wallet = await WalletRepository(session=db_session).get_by_host_id("auto_ignore")
+    assert wallet is not None
+    assert wallet.topup_credits == Decimal("0.00")
+    await redis.aclose()
+
+
+async def test_settle_auto_topup_failed_does_not_override_succeeded_charge(
+    db_session: AsyncSession,
+) -> None:
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    svc = _make_service(db_session, MockStripeClient(), redis)
+    await _seed_pending_auto_topup(db_session, host_id="auto_order")
+
+    assert await svc.settle_auto_topup_succeeded(
+        "autotopup_pending_1", payment_intent_id="pi_ok"
+    )
+    # A late or out-of-order failure event must not undo a confirmed charge.
+    assert not await svc.settle_auto_topup_failed("autotopup_pending_1", reason="late")
+
+    tx = await _auto_tx(db_session, "autotopup_pending_1")
+    assert tx.status == "SUCCEEDED"
+    wallet = await WalletRepository(session=db_session).get_by_host_id("auto_order")
+    assert wallet is not None
+    assert wallet.topup_credits == Decimal("1100.00")
+    assert wallet.auto_topup_enabled is True
+    await redis.aclose()
+
+
+async def test_payment_intent_succeeded_recovers_auto_topup_wrongly_marked_failed(
+    db_session: AsyncSession,
+) -> None:
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    svc = _make_service(db_session, MockStripeClient(), redis)
+    await _seed_pending_auto_topup(db_session, host_id="auto_recover")
+    # e.g. a replay hit an error that looked final, but Stripe had charged the first try.
+    assert await svc.settle_auto_topup_failed("autotopup_pending_1", reason="looked final")
+    event = _intent_event("payment_intent.succeeded", "autotopup_pending_1")
+
+    recovered = await svc.handle_stripe_webhook(event, None)
+    duplicate = await svc.handle_stripe_webhook(event, None)
+
+    assert recovered.processed is True
+    assert duplicate.processed is False
+    tx = await _auto_tx(db_session, "autotopup_pending_1")
+    assert tx.status == "SUCCEEDED"
+    assert tx.credits_granted == Decimal("1100.00")
+    assert tx.bonus_credits == Decimal("100.00")
+    wallet = await WalletRepository(session=db_session).get_by_host_id("auto_recover")
+    assert wallet is not None
+    assert wallet.topup_credits == Decimal("1100.00")
+    await redis.aclose()
+
+
+async def test_payment_intent_succeeded_for_deleted_host_flags_refund_instead_of_crediting(
+    db_session: AsyncSession,
+) -> None:
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    ses = MockSesClient()
+    svc = _mailing_service(db_session, MockStripeClient(), redis, ses)
+    await _seed_pending_auto_topup(db_session, host_id="auto_deleted")
+    # The host deleted the account while the charge was still unsettled.
+    await _mark_host_deleted(db_session, "auto_deleted")
+    event = _intent_event("payment_intent.succeeded", "autotopup_pending_1")
+
+    first = await svc.handle_stripe_webhook(event, None)
+    duplicate = await svc.handle_stripe_webhook(event, None)
+
+    assert first.processed is False
+    assert duplicate.processed is False
+    tx = await _auto_tx(db_session, "autotopup_pending_1")
+    assert tx.status == "PENDING"
+    assert tx.metadata_json["refundRequired"] == "HOST_DELETED"
+    assert tx.metadata_json["stripePaymentIntentId"] == "pi_webhook_1"
+    wallet = await WalletRepository(session=db_session).get_by_host_id("auto_deleted")
+    assert wallet is not None
+    assert wallet.topup_credits == Decimal("0.00")
+    assert ses.sent_emails == []
+    await redis.aclose()

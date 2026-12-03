@@ -396,6 +396,8 @@ class PaymentService:
             processed = await self._handle_invoice_payment_failed(data_obj)
         elif event_type == "customer.subscription.deleted":
             processed = await self._handle_subscription_deleted(data_obj)
+        elif event_type in ("payment_intent.succeeded", "payment_intent.payment_failed"):
+            processed = await self._handle_payment_intent_event(event_type, data_obj)
         else:
             logger.info("Ignoring unhandled Stripe webhook event type: %s", event_type)
 
@@ -922,6 +924,131 @@ class PaymentService:
     # -------------------------------------------------------------------------
     # EP03-S4: Saved Payment Methods (PCI-DSS SetupIntent) & Auto Top-up
     # -------------------------------------------------------------------------
+
+    async def _handle_payment_intent_event(
+        self, event_type: str, intent_obj: dict[str, Any]
+    ) -> bool:
+        """Settle an Auto Top-up charge whose outcome the worker could not confirm.
+
+        Covers Stripe timeouts and `processing` intents. Checkout payments also emit these
+        events but settle via checkout.session.completed, so only AUTO_TOP_UP rows react.
+        """
+        metadata = intent_obj.get("metadata") or {}
+        tx_ref = str(metadata.get("transaction_id") or "")
+        if not tx_ref:
+            return False
+        if event_type == "payment_intent.succeeded":
+            return await self.settle_auto_topup_succeeded(
+                tx_ref, payment_intent_id=str(intent_obj.get("id") or "")
+            )
+        last_error = intent_obj.get("last_payment_error") or {}
+        reason = str(last_error.get("message") or "Payment failed")
+        return await self.settle_auto_topup_failed(tx_ref, reason=reason)
+
+    async def _lock_auto_topup(
+        self, transaction_id: str, *, statuses: tuple[str, ...]
+    ) -> PaymentTransaction | None:
+        tx = await self.wallet_repo.get_transaction_by_provider_id(transaction_id, for_update=True)
+        if tx is None or tx.type != "AUTO_TOP_UP" or tx.status not in statuses:
+            return None
+        return tx
+
+    async def settle_auto_topup_succeeded(
+        self, transaction_id: str, *, payment_intent_id: str
+    ) -> bool:
+        """Credit a confirmed Auto Top-up charge once; False if it was already settled.
+
+        Stripe's success is authoritative: a row already marked FAILED (an error that looked
+        final but was not) is still credited, from the amounts saved when it failed.
+        """
+        tx = await self._lock_auto_topup(transaction_id, statuses=("PENDING", "FAILED"))
+        if tx is None:
+            return False
+        # Lock the host row (tx -> user, as in checkout) against a concurrent account deletion.
+        if await self._is_deleted_host(tx.host_id, for_update=True):
+            await self._flag_auto_topup_refund(tx, payment_intent_id)
+            return False
+        if tx.status == "FAILED":
+            tx.credits_granted = Decimal(str(tx.metadata_json["intendedCredits"]))
+            tx.bonus_credits = Decimal(str(tx.metadata_json["intendedBonusCredits"]))
+        pack_code = str(tx.metadata_json.get("packCode") or "")
+        pack = await self.plan_repo.get_credit_pack_by_code(pack_code) if pack_code else None
+        pack_name = pack.name if pack is not None else pack_code or "PACK"
+        credits = Decimal(tx.credits_granted)
+        wallet = await self.wallet_service.grant_bucket_credits(
+            host_id=tx.host_id,
+            bucket="TOPUP",
+            amount=credits,
+            event_type="GRANT_AUTO_TOPUP",
+            reference_id=tx.transaction_id,
+            description=(
+                f"Auto Top-up {pack_name} (+{tx.metadata_json.get('bonusPct', 0)}% bonus)"
+            ),
+        )
+        tx.status = "SUCCEEDED"
+        tx.completed_at = datetime.now(UTC)
+        tx.metadata_json = {**tx.metadata_json, "stripePaymentIntentId": payment_intent_id}
+        await self.wallet_repo.session.commit()
+        await self.wallet_service.credit_redis_wallet_delta_if_active(
+            tx.host_id, "TOPUP", credits
+        )
+        await self._notify_host(
+            host_id=tx.host_id,
+            event=NotificationEvent.PAYMENT_SUCCEEDED,
+            dedup_key=f"auto_topup_ok:{tx.transaction_id}",
+            context=payment_email_context(
+                tx,
+                purchase_type="AUTO_TOPUP",
+                item_name=f"Gói credit {pack_name} ({pack_code or 'PACK'})",
+                balance_after=wallet.total_credits,
+            ),
+        )
+        return True
+
+    async def _flag_auto_topup_refund(
+        self, tx: PaymentTransaction, payment_intent_id: str
+    ) -> None:
+        """Grant nothing to a deleted host; flag the captured charge for a manual refund."""
+        if tx.metadata_json.get("refundRequired"):
+            return  # Duplicate delivery of an already flagged charge.
+        logger.critical(
+            "Auto Top-up tx=%s was charged after host %s was deleted; manual refund required",
+            tx.transaction_id,
+            tx.host_id,
+        )
+        tx.metadata_json = {
+            **tx.metadata_json,
+            "refundRequired": "HOST_DELETED",
+            "stripePaymentIntentId": payment_intent_id,
+        }
+        await self.wallet_repo.session.commit()
+
+    async def settle_auto_topup_failed(self, transaction_id: str, *, reason: str) -> bool:
+        """Record a definitively failed Auto Top-up and pause it so the card is not retried."""
+        tx = await self._lock_auto_topup(transaction_id, statuses=("PENDING",))
+        if tx is None:
+            return False
+        wallet = await self.wallet_repo.get_by_host_id(tx.host_id, for_update=True)
+        if wallet is not None:
+            wallet.auto_topup_enabled = False
+        tx.metadata_json = {
+            **tx.metadata_json,
+            "error": reason,
+            # Kept so a later payment_intent.succeeded can still credit the right amount.
+            "intendedCredits": str(tx.credits_granted),
+            "intendedBonusCredits": str(tx.bonus_credits),
+        }
+        tx.status = "FAILED"
+        tx.credits_granted = ZERO_CREDITS
+        tx.bonus_credits = ZERO_CREDITS
+        await self.wallet_repo.session.commit()
+        await self._notify_host(
+            host_id=tx.host_id,
+            event=NotificationEvent.AUTO_TOPUP_FAILED,
+            dedup_key=f"auto_topup_fail:{tx.transaction_id}",
+            context={"packCode": str(tx.metadata_json.get("packCode") or ""), "reason": reason},
+        )
+        return True
 
     async def create_setup_intent(self, user: User) -> SetupIntentResponse:
         """Create a Stripe SetupIntent for saving a card off-session (BUSINESS+ only)."""

@@ -218,6 +218,27 @@ class WalletRepository(BaseRepository[Wallet]):
         result = await self.session.execute(stmt)
         return result.scalar_one_or_none()
 
+    async def get_latest_pending_auto_topup(
+        self,
+        host_id: str,
+        *,
+        created_after: datetime,
+    ) -> PaymentTransaction | None:
+        """Newest unsettled Auto Top-up charge of a host created after `created_after`."""
+        stmt = (
+            select(PaymentTransaction)
+            .where(
+                PaymentTransaction.host_id == host_id,
+                PaymentTransaction.type == "AUTO_TOP_UP",
+                PaymentTransaction.status == "PENDING",
+                PaymentTransaction.created_at > created_after,
+            )
+            .order_by(PaymentTransaction.created_at.desc())
+            .limit(1)
+        )
+        result = await self.session.execute(stmt)
+        return result.scalar_one_or_none()
+
     async def get_transaction_by_id(
         self,
         tx_id: UUID,

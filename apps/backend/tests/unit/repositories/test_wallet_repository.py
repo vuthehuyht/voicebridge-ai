@@ -271,3 +271,55 @@ async def test_wallet_repository_cap_to_balance_and_usage_ledger_aggregates(
     )
     assert drained.total_credits == Decimal("0.00")
     assert bd["promo"] == Decimal("1.20")
+
+
+async def test_get_latest_pending_auto_topup_ignores_other_types_states_and_stale_rows(
+    db_session: AsyncSession,
+) -> None:
+    repo = WalletRepository(session=db_session)
+    now = datetime.now(UTC)
+    db_session.add_all(
+        [
+            User(id="auto-pending-host", email="autopending@example.com"),
+            User(id="other-host", email="other@example.com"),
+        ]
+    )
+
+    def _tx(ref: str, *, host: str = "auto-pending-host", **kwargs: object) -> PaymentTransaction:
+        values: dict[str, object] = {
+            "type": "AUTO_TOP_UP",
+            "status": "PENDING",
+            "created_at": now - timedelta(minutes=5),
+        }
+        values.update(kwargs)
+        return PaymentTransaction(
+            host_id=host,
+            transaction_id=ref,
+            provider="STRIPE",
+            amount=Decimal("1100.00"),
+            credits_granted=Decimal("1100.00"),
+            **values,
+        )
+
+    db_session.add_all(
+        [
+            _tx("autotopup_old_pending", created_at=now - timedelta(minutes=30)),
+            _tx("autotopup_latest_pending", created_at=now - timedelta(minutes=1)),
+            _tx("autotopup_stale", created_at=now - timedelta(hours=30)),
+            _tx("autotopup_failed", status="FAILED"),
+            _tx("topup_checkout_pending", type="TOP_UP", created_at=now),
+            _tx("autotopup_other_host", host="other-host", created_at=now),
+        ]
+    )
+    await db_session.commit()
+
+    pending = await repo.get_latest_pending_auto_topup(
+        "auto-pending-host", created_after=now - timedelta(hours=23)
+    )
+    assert pending is not None
+    assert pending.transaction_id == "autotopup_latest_pending"
+
+    none_left = await repo.get_latest_pending_auto_topup(
+        "auto-pending-host", created_after=now
+    )
+    assert none_left is None
