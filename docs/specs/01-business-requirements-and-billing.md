@@ -201,7 +201,7 @@ $$\text{Credits} = \left(\frac{S_{\text{audio}}}{60} \times R_{\text{stt}}\right
 ## 6. Yêu cầu Phi chức năng, Ngôn ngữ Hỗ trợ, Thông báo & Quyền riêng tư
 
 1. **Tính minh bạch & Đối soát (Auditability)**:
-   - Mọi cửa sổ flush theo từng giây đều lưu vết bất biến vào `usage_ledger` và tổng hợp từng phiên vào `credit_ledger` (kèm `deducted_breakdown` 3 ngăn `Promo / Plan / Top-up`) để Host đối soát & xuất báo cáo CSV/PDF.
+   - Mọi cửa sổ flush theo từng giây đều lưu vết bất biến vào `usage_ledger` và tổng hợp từng phiên vào `credit_ledger` (kèm `deducted_breakdown` 3 ngăn `Promo / Plan / Top-up`) để Host đối soát & xuất báo cáo CSV/PDF. Mỗi phòng có **đúng 1** dòng `ROOM_USAGE` (unique index partial `(host_id, event_type, reference_id) WHERE event_type = 'ROOM_USAGE'`): REST `END_ROOM` và WS `release()` cùng upsert dòng này sau khi khoá dòng `rooms` (`FOR NO KEY UPDATE`), bên ghi sau cập nhật tổng thay vì chèn dòng thứ hai.
 2. **Không tính phí khi lỗi hệ thống**:
    - Nếu xảy ra lỗi `5xx` từ phía dịch vụ AI (Transcribe / Translate / TTS), các frame âm thanh/ký tự bị lỗi đó **tuyệt đối không được cộng vào bộ đếm trừ Credit** (`0 Cr`).
 3. **Ma trận Ngôn ngữ Hỗ trợ & Chiến lược TTS Tiếng Việt (`Language Support Matrix`)**:

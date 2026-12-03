@@ -174,3 +174,27 @@ async def test_room_repository_code_lookup_and_open_counts(db_session: AsyncSess
 
     ended_only = await repo.list_by_host(host_id, status="ENDED")
     assert [r.id for r in ended_only] == ["rm_code_2"]
+
+
+async def test_lock_for_update_takes_a_no_key_update_row_lock_on_the_room(
+    db_session: AsyncSession,
+) -> None:
+    from sqlalchemy.dialects import postgresql
+
+    repo = RoomRepository(session=db_session)
+    statements: list[str] = []
+    real_execute = db_session.execute
+
+    async def _capture(stmt, *args, **kwargs):  # type: ignore[no-untyped-def]
+        statements.append(str(stmt.compile(dialect=postgresql.dialect())))
+        return await real_execute(stmt, *args, **kwargs)
+
+    db_session.execute = _capture  # type: ignore[method-assign]
+    try:
+        await repo.lock_for_update("rm-lock-missing")
+    finally:
+        db_session.execute = real_execute  # type: ignore[method-assign]
+
+    assert len(statements) == 1
+    assert "FROM rooms" in statements[0]
+    assert statements[0].rstrip().endswith("FOR NO KEY UPDATE")
