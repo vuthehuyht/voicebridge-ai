@@ -73,6 +73,8 @@ describe("AudioIngestClient", () => {
     expect(sockets).toHaveLength(1);
     expect(sockets[0].url).toContain("/ws/v1/rooms/rm_123/ingest?token=jwt_host_token");
     sockets[0].emitOpen();
+    // Handshake ACK of a brand-new room: numbering starts at 1.
+    sockets[0].emitJson({ event: "STREAM_ACK", lastReceivedSeq: 0, lastCommittedSeq: 0 });
 
     const seq1 = client.sendAudioFrame(new Uint8Array(3200), true);
     const seq2 = client.sendAudioFrame(new Uint8Array(3200), false);
@@ -102,6 +104,72 @@ describe("AudioIngestClient", () => {
     sockets[1].emitOpen();
     expect(sockets[1].sent).toHaveLength(1);
     expect(unpackAudioFrame(sockets[1].sent[0] as Uint8Array).seqId).toBe(2);
+
+    client.disconnect();
+  });
+
+  it("holds frames captured before the handshake ACK and numbers them after lastReceivedSeq", () => {
+    const sockets: FakeWebSocket[] = [];
+    const client = new AudioIngestClient({
+      roomId: "rm_resume_mic",
+      token: "jwt_host_token",
+      wsBaseUrl: "ws://localhost:8000",
+      webSocketFactory: (url) => {
+        const ws = new FakeWebSocket(url);
+        sockets.push(ws);
+        return ws as unknown as WebSocket;
+      },
+    });
+
+    client.connect();
+    sockets[0].emitOpen();
+    // Mic audio arrives before the server says where the room's seq stands.
+    expect(client.sendAudioFrame(new Uint8Array(3200), true, { timestampMs: 10 })).toBeNull();
+    expect(client.sendAudioFrame(new Uint8Array(3200), true, { timestampMs: 20 })).toBeNull();
+    client.sendEndOfSpeech();
+    expect(sockets[0].sent).toHaveLength(0);
+    expect(client.ringBuffer.size).toBe(0);
+
+    sockets[0].emitJson({ event: "STREAM_ACK", lastReceivedSeq: 1200, lastCommittedSeq: 1190 });
+
+    const [first, second, eos] = sockets[0].sent;
+    expect(unpackAudioFrame(first as Uint8Array)).toMatchObject({ seqId: 1201, timestampMs: 10n });
+    expect(unpackAudioFrame(second as Uint8Array)).toMatchObject({ seqId: 1202, timestampMs: 20n });
+    expect(eos).toBe(JSON.stringify({ type: "END_OF_SPEECH" }));
+    expect(client.ringBuffer.size).toBe(2);
+    // Once synced, frames go out immediately with the next seq.
+    expect(client.sendAudioFrame(new Uint8Array(3200), false)).toBe(1203);
+
+    client.disconnect();
+  });
+
+  it("keeps only the newest frames while waiting for the handshake ACK", () => {
+    const sockets: FakeWebSocket[] = [];
+    const client = new AudioIngestClient({
+      roomId: "rm_slow_handshake",
+      token: "jwt_host_token",
+      wsBaseUrl: "ws://localhost:8000",
+      ringBufferMaxFrames: 3,
+      webSocketFactory: (url) => {
+        const ws = new FakeWebSocket(url);
+        sockets.push(ws);
+        return ws as unknown as WebSocket;
+      },
+    });
+
+    client.connect();
+    for (let ts = 1; ts <= 5; ts += 1) {
+      client.sendAudioFrame(new Uint8Array(3200), true, { timestampMs: ts });
+    }
+    sockets[0].emitOpen();
+    sockets[0].emitJson({ event: "STREAM_ACK", lastReceivedSeq: 7, lastCommittedSeq: 7 });
+
+    const sent = sockets[0].sent.map((packet) => unpackAudioFrame(packet as Uint8Array));
+    expect(sent.map((frame) => [frame.seqId, Number(frame.timestampMs)])).toEqual([
+      [8, 3],
+      [9, 4],
+      [10, 5],
+    ]);
 
     client.disconnect();
   });

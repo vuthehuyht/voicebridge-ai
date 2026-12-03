@@ -179,6 +179,7 @@ Tất cả các endpoint ghi/sửa/xóa dưới đây bắt buộc gửi trườ
 - **Chiều Client -> Server**:
   - **Binary Frame**: Khung âm thanh 16-byte Header + PCM/Opus Payload (như đã định nghĩa tại mục 3.1 của `DOC-03-SAD`).
   - **Text Control Frame**: `{"type": "END_OF_SPEECH"}` hoặc `{"type": "PING"}`.
+  - **Đánh số `seq_id`**: `seq` tăng đơn điệu theo phòng, liên tục qua Pause/Resume, reload và bật lại mic. Một client mới khởi tạo **chưa gửi frame nào** cho tới khi nhận `STREAM_ACK` đầu tiên: frame thu được trước đó được giữ lại chưa đánh số (tối đa bằng dung lượng ring buffer, đầy thì bỏ frame cũ nhất), rồi đánh số tiếp từ `lastReceivedSeq + 1` và gửi theo đúng thứ tự (kể cả `END_OF_SPEECH` nằm giữa). Server coi frame có `seq ≤ last_received_seq` là bản trùng và bỏ qua.
   - **Bù âm thanh tồn đọng sau khi kết nối lại** *(Planned — `03` mục 2.6)*: khi phần tồn đọng `> 2 giây`, client gửi `{"type": "BACKFILL_START", "backfillId": "bf_...", "fromSeq": 1421, "toSeq": 2260, "frameCount": 610}`, sau đó các Binary Frame tồn đọng mang cờ `backfill` (`flags` bit `2`) theo nhịp `1×` thời gian thực xen kẽ frame live, và kết thúc bằng `{"type": "BACKFILL_END", "backfillId": "bf_..."}`. Mỗi phiên ingest chỉ có 1 luồng bù tại một thời điểm.
   - **Chính sách kết nối lại**: thử ngay khi socket đóng, rồi thêm 4 lần mỗi `5s` (thử ngay khi có `online`/`visible`); sau 5 lần thất bại hiện popup *"Mất kết nối âm thanh"* và tiếp tục thử nền mỗi `15s`. `4401` làm mới token, không tính lượt; `4403`/`4404`/`4409` dừng hẳn.
 - **Chiều Server -> Client (Text JSON Frame)**:
