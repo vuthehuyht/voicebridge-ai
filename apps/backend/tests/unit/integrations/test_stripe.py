@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import time
+from datetime import UTC, datetime
 
 import httpx
 import pytest
@@ -16,6 +17,7 @@ from app.integrations.stripe import (
     StripeClient,
     StripeResourceMissingError,
     UnconfiguredStripeClient,
+    invoice_billing_period,
     verify_stripe_webhook_signature,
 )
 
@@ -500,3 +502,28 @@ async def test_live_stripe_payment_intent_without_status_is_not_treated_as_succe
         assert intent.status == "unknown"
     finally:
         await client.aclose()
+
+
+def test_invoice_billing_period_reads_the_subscription_line_period() -> None:
+    invoice = {
+        "lines": {
+            "data": [
+                # A proration line for the old period comes before the new cycle's line.
+                {"period": {"start": 1_764_547_200, "end": 1_765_000_000}},
+                {"period": {"start": 1_767_225_600, "end": 1_769_904_000}},
+            ]
+        }
+    }
+
+    assert invoice_billing_period(invoice) == (
+        datetime(2026, 1, 1, tzinfo=UTC),
+        datetime(2026, 2, 1, tzinfo=UTC),
+    )
+
+
+@pytest.mark.parametrize(
+    "invoice",
+    [{}, {"lines": {"data": []}}, {"lines": {"data": [{"period": {"start": None}}]}}],
+)
+def test_invoice_billing_period_is_none_without_a_line_period(invoice: dict[str, object]) -> None:
+    assert invoice_billing_period(invoice) is None

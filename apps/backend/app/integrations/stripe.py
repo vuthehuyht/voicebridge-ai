@@ -16,6 +16,7 @@ import time
 import uuid
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any
 
 import httpx
@@ -144,6 +145,25 @@ class BaseStripeClient(ABC):
         metadata: dict[str, str],
         idempotency_key: str,
     ) -> StripePaymentIntent: ...
+
+
+def invoice_billing_period(invoice: dict[str, Any]) -> tuple[datetime, datetime] | None:
+    """Return the billing period an invoice pays for, read from its line items.
+
+    Line item periods are present in every Stripe API version (the invoice's own
+    period_start/period_end describe the previous usage period instead). The line ending last is
+    the subscription cycle; earlier ones are prorations. None when no line carries a period.
+    """
+    periods: list[tuple[int, int]] = []
+    for line in (invoice.get("lines") or {}).get("data") or []:
+        period = line.get("period") or {}
+        start, end = period.get("start"), period.get("end")
+        if isinstance(start, int) and isinstance(end, int):
+            periods.append((end, start))
+    if not periods:
+        return None
+    end, start = max(periods)
+    return datetime.fromtimestamp(start, UTC), datetime.fromtimestamp(end, UTC)
 
 
 def verify_stripe_webhook_signature(
