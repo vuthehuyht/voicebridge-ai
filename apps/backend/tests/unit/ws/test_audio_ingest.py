@@ -195,12 +195,40 @@ async def test_refresh_owner_lock_retakes_expired_lock_and_survives_redis_errors
     assert await service.refresh_owner_lock("rm_exp", "owner-1") is True
     assert await text_redis.get("room:rm_exp:ingest_owner") == "owner-1"
 
-    async def fail_get(*_args: Any, **_kwargs: Any) -> Any:
+    async def fail_eval(*_args: Any, **_kwargs: Any) -> Any:
         raise RedisConnectionError("ElastiCache timeout")
 
-    text_redis.get = fail_get  # type: ignore[method-assign]
+    text_redis.eval = fail_eval  # type: ignore[method-assign]
     assert await service.refresh_owner_lock("rm_exp", "owner-1") is True
 
+    await bin_redis.aclose()
+
+
+async def test_owner_lock_refresh_and_release_compare_and_act_in_one_redis_step() -> None:
+    # A separate GET then DEL/EXPIRE leaves a window where a newer connection claims the
+    # lock and the old session deletes (or extends) it; each must be one atomic command.
+    text_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    bin_redis = fakeredis.aioredis.FakeRedis(decode_responses=False)
+    service = AudioIngestService(redis_client=text_redis, binary_redis_client=bin_redis)
+    await service.claim_owner_lock("rm_atomic", "conn-1")
+
+    split_calls: list[str] = []
+    for name in ("get", "delete", "expire"):
+        original = getattr(text_redis, name)
+
+        async def spy(*args: Any, _name: str = name, _orig: Any = original, **kwargs: Any) -> Any:
+            split_calls.append(_name)
+            return await _orig(*args, **kwargs)
+
+        setattr(text_redis, name, spy)
+
+    assert await service.refresh_owner_lock("rm_atomic", "conn-1") is True
+    await service.release_owner_lock("rm_atomic", "conn-1")
+
+    assert split_calls == []
+    assert await text_redis.exists("room:rm_atomic:ingest_owner") == 0
+
+    await text_redis.aclose()
     await bin_redis.aclose()
 
 
