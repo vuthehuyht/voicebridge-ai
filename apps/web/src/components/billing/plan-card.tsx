@@ -15,6 +15,8 @@ interface PlanCardProps {
   isBusy: boolean;
   isCheckoutLocked: boolean;
   onCheckout: (plan: PlanItem) => void;
+  /** Replaces the relation's CTA label and disables the button (e.g. an already scheduled plan). */
+  lockedLabel?: string;
 }
 
 const CTA_CLASS: Record<PlanCardRelation, string> = {
@@ -58,7 +60,14 @@ export function getPlanCardRelation(
   return "upgrade";
 }
 
-export function PlanCard({ plan, relation, isBusy, isCheckoutLocked, onCheckout }: PlanCardProps) {
+export function PlanCard({
+  plan,
+  relation,
+  isBusy,
+  isCheckoutLocked,
+  onCheckout,
+  lockedLabel,
+}: PlanCardProps) {
   const isCurrent = relation === "current";
   const priceNum = parseDecimalNumber(plan.priceUsd);
   const monthlyCreditsNum = parseDecimalNumber(plan.monthlyCredits);
@@ -103,7 +112,7 @@ export function PlanCard({ plan, relation, isBusy, isCheckoutLocked, onCheckout 
 
       <button
         type="button"
-        disabled={isCurrent || relation === "free" || isCheckoutLocked}
+        disabled={isCurrent || relation === "free" || isCheckoutLocked || lockedLabel !== undefined}
         onClick={() => onCheckout(plan)}
         className={cn(
           "mt-5 inline-flex h-10 w-full items-center justify-center gap-1.5 rounded-lg text-xs font-semibold transition-all disabled:opacity-70",
@@ -111,7 +120,7 @@ export function PlanCard({ plan, relation, isBusy, isCheckoutLocked, onCheckout 
         )}
       >
         {isBusy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-        <span>{ctaLabel(relation, plan.name)}</span>
+        <span>{lockedLabel ?? ctaLabel(relation, plan.name)}</span>
       </button>
     </section>
   );

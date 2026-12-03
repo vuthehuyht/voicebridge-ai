@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, status
 
 from app.api.deps import get_current_user, get_payment_service, get_plan_service
 from app.models.user import User
-from app.schemas.requests.wallet import SubscriptionCheckoutRequest
+from app.schemas.requests.wallet import SubscriptionCheckoutRequest, SubscriptionDowngradeRequest
 from app.schemas.responses.plan import SubscriptionResponse
 from app.schemas.responses.wallet import CheckoutSessionResponse
 from app.services.payment_service import PaymentService
@@ -56,3 +56,32 @@ async def cancel_my_subscription(
 ) -> SubscriptionResponse:
     """Set cancel_at_period_end=True and schedule downgrade to FREE when the cycle ends."""
     return await plan_service.cancel_subscription(current_user.id)
+
+
+@router.post(
+    "/downgrade",
+    response_model=SubscriptionResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Schedule a lower paid plan to start at the end of the current billing period",
+)
+async def schedule_subscription_downgrade(
+    payload: SubscriptionDowngradeRequest,
+    current_user: Annotated[User, Depends(get_current_user)],
+    plan_service: Annotated[PlanService, Depends(get_plan_service)],
+) -> SubscriptionResponse:
+    """Keep the current plan until period end; the next renewal bills and grants the new plan."""
+    return await plan_service.schedule_downgrade(current_user.id, payload.plan_code)
+
+
+@router.delete(
+    "/downgrade",
+    response_model=SubscriptionResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Withdraw a scheduled downgrade and keep the current plan",
+)
+async def cancel_subscription_downgrade(
+    current_user: Annotated[User, Depends(get_current_user)],
+    plan_service: Annotated[PlanService, Depends(get_plan_service)],
+) -> SubscriptionResponse:
+    """Swap the Stripe price back to the current plan and clear the scheduled plan."""
+    return await plan_service.cancel_scheduled_downgrade(current_user.id)

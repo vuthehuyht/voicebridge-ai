@@ -7,7 +7,9 @@ import {
   type PlanItem,
   type SubscriptionDetail,
   cancelMySubscription,
+  cancelScheduledDowngrade,
   createSubscriptionCheckout,
+  scheduleSubscriptionDowngrade,
 } from "@/lib/plan-api";
 import { redirectToStripeCheckout } from "@/lib/stripe-checkout";
 import { PlansTab } from "./plans-tab";
@@ -15,7 +17,9 @@ import { PlansTab } from "./plans-tab";
 vi.mock("@/lib/plan-api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/plan-api")>()),
   cancelMySubscription: vi.fn(),
+  cancelScheduledDowngrade: vi.fn(),
   createSubscriptionCheckout: vi.fn(),
+  scheduleSubscriptionDowngrade: vi.fn(),
 }));
 
 vi.mock("@/lib/stripe-checkout", () => ({ redirectToStripeCheckout: vi.fn() }));
@@ -127,5 +131,107 @@ describe("PlansTab", () => {
     await waitFor(() =>
       expect(feedback.showError).toHaveBeenCalledWith("Stripe tạm thời không khả dụng.")
     );
+  });
+
+  it("schedules a downgrade instead of opening checkout and shows the scheduled plan", async () => {
+    const business = { ...PRO_SUBSCRIPTION, planCode: "BUSINESS", planName: "Business" };
+    const updated = { ...business, scheduledPlanCode: "PRO" };
+    vi.mocked(scheduleSubscriptionDowngrade).mockResolvedValueOnce(updated);
+    const feedback = makeFeedback();
+    const onSubscriptionChange = vi.fn();
+    const { rerender } = render(
+      <PlansTab
+        plans={PLANS}
+        subscription={business}
+        onSubscriptionChange={onSubscriptionChange}
+        feedback={feedback}
+      />
+    );
+    expect(screen.queryByTestId("downgrade-scheduled-banner")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Hạ xuống Pro" }));
+
+    await waitFor(() => expect(onSubscriptionChange).toHaveBeenCalledWith(updated));
+    expect(scheduleSubscriptionDowngrade).toHaveBeenCalledWith("PRO");
+    expect(createSubscriptionCheckout).not.toHaveBeenCalled();
+    expect(redirectToStripeCheckout).not.toHaveBeenCalled();
+    expect(feedback.showStatus).toHaveBeenCalledWith(
+      expect.stringContaining("Đã lên lịch hạ xuống gói Pro")
+    );
+
+    rerender(
+      <PlansTab
+        plans={PLANS}
+        subscription={updated}
+        onSubscriptionChange={onSubscriptionChange}
+        feedback={feedback}
+      />
+    );
+    expect(screen.getByTestId("downgrade-scheduled-banner")).toHaveTextContent(
+      "Đã lên lịch hạ xuống gói Pro từ sau ngày 01/12/2026"
+    );
+    expect(screen.queryByTestId("cancel-scheduled-banner")).toBeNull();
+    expect(screen.getByRole("button", { name: "Đã lên lịch" })).toBeDisabled();
+
+    vi.mocked(cancelScheduledDowngrade).mockResolvedValueOnce(business);
+    fireEvent.click(screen.getByRole("button", { name: "Giữ gói hiện tại" }));
+    await waitFor(() => expect(onSubscriptionChange).toHaveBeenLastCalledWith(business));
+    expect(feedback.showStatus).toHaveBeenLastCalledWith(
+      expect.stringContaining("Đã hủy lịch hạ gói")
+    );
+  });
+
+  it("reports a failed downgrade request in Vietnamese", async () => {
+    vi.mocked(scheduleSubscriptionDowngrade).mockRejectedValueOnce(
+      new ApiError(400, "PLAN_DOWNGRADE_NOT_AVAILABLE", "Only an active subscription can schedule a downgrade")
+    );
+    const feedback = makeFeedback();
+    const onSubscriptionChange = vi.fn();
+    render(
+      <PlansTab
+        plans={PLANS}
+        subscription={{ ...PRO_SUBSCRIPTION, planCode: "BUSINESS", planName: "Business" }}
+        onSubscriptionChange={onSubscriptionChange}
+        feedback={feedback}
+      />
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Hạ xuống Pro" }));
+
+    await waitFor(() =>
+      expect(feedback.showError).toHaveBeenCalledWith(
+        "Không thể thay đổi lịch hạ gói với trạng thái gói hiện tại."
+      )
+    );
+    expect(onSubscriptionChange).not.toHaveBeenCalled();
+  });
+
+  it("sends a PAST_DUE downgrade to checkout and locks it for non-Stripe plans", async () => {
+    vi.mocked(createSubscriptionCheckout).mockResolvedValueOnce({
+      checkoutUrl: "https://checkout.stripe.com/c/pay/cs_down",
+    } as Awaited<ReturnType<typeof createSubscriptionCheckout>>);
+    const business = { ...PRO_SUBSCRIPTION, planCode: "BUSINESS", planName: "Business" };
+    const { rerender } = render(
+      <PlansTab
+        plans={PLANS}
+        subscription={{ ...business, status: "PAST_DUE" }}
+        onSubscriptionChange={vi.fn()}
+        feedback={makeFeedback()}
+      />
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Hạ xuống Pro" }));
+    await waitFor(() => expect(createSubscriptionCheckout).toHaveBeenCalledWith("PRO"));
+    expect(scheduleSubscriptionDowngrade).not.toHaveBeenCalled();
+
+    rerender(
+      <PlansTab
+        plans={PLANS}
+        subscription={{ ...business, paymentProvider: "VIETQR" }}
+        onSubscriptionChange={vi.fn()}
+        feedback={makeFeedback()}
+      />
+    );
+    expect(screen.getByRole("button", { name: "Chưa hỗ trợ hạ gói" })).toBeDisabled();
   });
 });
