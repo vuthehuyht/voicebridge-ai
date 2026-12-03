@@ -19,7 +19,7 @@ import time
 from collections.abc import Awaitable, Callable, Coroutine, Iterable
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any
+from typing import Any, cast
 
 import redis.asyncio as aioredis
 from fastapi import WebSocket, WebSocketDisconnect
@@ -73,6 +73,27 @@ STT_ROTATION_GRACE_SECONDS = 8 * 60
 STT_REOPEN_COOLDOWN_SECONDS = 2.0
 # Buffered speech older than this is not replayed on reconnect (e.g. after a long pause).
 REPLAY_MAX_AGE_SECONDS = 60.0
+
+# Compare-and-act on the speaker lock in one Redis step: a separate GET then DEL/EXPIRE
+# could act on a lock a newer connection took over in between (e.g. delete its lock).
+_LUA_REFRESH_OWNER_LOCK = """
+local current = redis.call('GET', KEYS[1])
+if not current then
+  redis.call('SET', KEYS[1], ARGV[1], 'EX', ARGV[2])
+  return 1
+end
+if current == ARGV[1] then
+  redis.call('EXPIRE', KEYS[1], ARGV[2])
+  return 1
+end
+return 0
+"""
+_LUA_RELEASE_OWNER_LOCK = """
+if redis.call('GET', KEYS[1]) == ARGV[1] then
+  return redis.call('DEL', KEYS[1])
+end
+return 0
+"""
 
 
 def audio_buffer_stream_key(room_id: str) -> str:
@@ -165,28 +186,30 @@ class AudioIngestService:
         An expired lock (e.g. after a long event-loop stall) is re-taken if still free. A
         Redis error is treated as still owning, so a Redis blip never drops a live speaker.
         """
-        key = ingest_owner_lock_key(room_id)
         try:
-            current = await self._redis.get(key)
-            if current is None:
-                retaken = await self._redis.set(
-                    key, owner_id, ex=self._owner_lock_ttl_seconds, nx=True
-                )
-                return bool(retaken) or await self._redis.get(key) == owner_id
-            if current != owner_id:
-                return False
-            await self._redis.expire(key, self._owner_lock_ttl_seconds)
-            return True
+            owned = await cast(
+                Any,
+                self._redis.eval(
+                    _LUA_REFRESH_OWNER_LOCK,
+                    1,
+                    ingest_owner_lock_key(room_id),
+                    owner_id,
+                    str(self._owner_lock_ttl_seconds),
+                ),
+            )
         except RedisError:
             return True
+        return bool(owned)
 
     async def release_owner_lock(self, room_id: str, owner_id: str) -> None:
         """Release the room ingest lock only if still held by this connection."""
-        key = ingest_owner_lock_key(room_id)
         with contextlib.suppress(RedisError):
-            current = await self._redis.get(key)
-            if current == owner_id:
-                await self._redis.delete(key)
+            await cast(
+                Any,
+                self._redis.eval(
+                    _LUA_RELEASE_OWNER_LOCK, 1, ingest_owner_lock_key(room_id), owner_id
+                ),
+            )
 
     async def read_state(
         self,
