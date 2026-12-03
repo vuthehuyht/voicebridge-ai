@@ -7,6 +7,7 @@ in production and an in-memory mock for local development and offline pytest run
 from __future__ import annotations
 
 import asyncio
+import bisect
 import logging
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator
@@ -37,6 +38,59 @@ _TRANSCRIBE_LANGUAGE_MAP: dict[str, str] = {
 
 # 320ms of 16kHz 16-bit mono PCM silence used to encourage endpointing on END_OF_SPEECH.
 _SILENCE_FLUSH_CHUNK = b"\x00" * (16000 * 2 * 320 // 1000)
+
+_PCM_BYTES_PER_SAMPLE = 2
+
+
+@dataclass(frozen=True, slots=True)
+class _SentChunk:
+    """Where one sent frame sits on the stream's audio timeline (byte offset)."""
+
+    offset_bytes: int
+    seq_id: int
+    timestamp_ms: int
+
+
+class _StreamAudioTimeline:
+    """Map Transcribe result times (seconds from stream start) back to sent frame seqs.
+
+    Transcribe's clock only advances with the audio it receives, so a byte offset into
+    everything sent (speech frames plus silence flushes) pinpoints the frame a result
+    covers. Using the latest sent frame instead overshoots by the STT latency.
+    """
+
+    def __init__(self, sample_rate_hz: int) -> None:
+        self._bytes_per_second = sample_rate_hz * _PCM_BYTES_PER_SAMPLE
+        self._sent_bytes = 0
+        self._chunks: list[_SentChunk] = []
+
+    def record_frame(self, size_bytes: int, *, seq_id: int, timestamp_ms: int) -> None:
+        self._chunks.append(_SentChunk(self._sent_bytes, seq_id, timestamp_ms))
+        self._sent_bytes += size_bytes
+
+    def record_padding(self, size_bytes: int) -> None:
+        self._sent_bytes += size_bytes
+
+    def frames_between(
+        self, start_sec: float, end_sec: float
+    ) -> tuple[_SentChunk, _SentChunk] | None:
+        """First and last sent frames overlapping `[start_sec, end_sec)`, if any."""
+        if not self._chunks:
+            return None
+        start = round(start_sec * self._bytes_per_second)
+        end = max(start + 1, round(end_sec * self._bytes_per_second))
+        first_idx = bisect.bisect_right(self._chunks, start, key=lambda c: c.offset_bytes) - 1
+        last_idx = bisect.bisect_left(self._chunks, end, key=lambda c: c.offset_bytes) - 1
+        if last_idx < 0:
+            return None
+        return self._chunks[max(0, first_idx)], self._chunks[last_idx]
+
+    def forget_through(self, seq_id: int) -> None:
+        """Drop frames a Final already covered so the timeline stays bounded."""
+        keep_from = 0
+        while keep_from < len(self._chunks) and self._chunks[keep_from].seq_id <= seq_id:
+            keep_from += 1
+        del self._chunks[:keep_from]
 
 
 def normalize_transcribe_language_code(language_code: str) -> str:
@@ -100,9 +154,11 @@ class AwsTranscribeStreamSession(TranscribeStreamSession):
         *,
         stream: Any,
         language_code: str,
+        sample_rate_hz: int = 16000,
     ) -> None:
         self._stream = stream
         self._language_code = language_code
+        self._timeline = _StreamAudioTimeline(sample_rate_hz)
         self._closed = False
         self._current_seq_start: int | None = None
         self._last_seq_id: int = 0
@@ -115,11 +171,13 @@ class AwsTranscribeStreamSession(TranscribeStreamSession):
             self._current_seq_start = seq_id
         self._last_seq_id = max(self._last_seq_id, seq_id)
         self._last_timestamp_ms = max(self._last_timestamp_ms, timestamp_ms)
+        self._timeline.record_frame(len(pcm_bytes), seq_id=seq_id, timestamp_ms=timestamp_ms)
         await self._stream.input_stream.send_audio_event(audio_chunk=pcm_bytes)
 
     async def flush_utterance(self) -> None:
         if self._closed:
             return
+        self._timeline.record_padding(len(_SILENCE_FLUSH_CHUNK))
         await self._stream.input_stream.send_audio_event(audio_chunk=_SILENCE_FLUSH_CHUNK)
 
     async def events(self) -> AsyncIterator[TranscriptSegmentEvent]:
@@ -136,12 +194,7 @@ class AwsTranscribeStreamSession(TranscribeStreamSession):
                 if not text:
                     continue
                 is_final = not bool(getattr(result, "is_partial", True))
-                seq_start = (
-                    self._current_seq_start
-                    if self._current_seq_start is not None
-                    else self._last_seq_id
-                )
-                seq_end = self._last_seq_id
+                seq_start, seq_end, timestamp_ms = self._result_span(result)
                 segment_id = str(getattr(result, "result_id", None) or f"seg-{seq_start}")
                 yield TranscriptSegmentEvent(
                     segment_id=segment_id,
@@ -149,11 +202,27 @@ class AwsTranscribeStreamSession(TranscribeStreamSession):
                     is_final=is_final,
                     seq_start=seq_start,
                     seq_end=seq_end,
-                    timestamp_ms=self._last_timestamp_ms,
+                    timestamp_ms=timestamp_ms,
                     language_code=self._language_code,
                 )
                 if is_final:
                     self._current_seq_start = None
+                    self._timeline.forget_through(seq_end)
+
+    def _result_span(self, result: Any) -> tuple[int, int, int]:
+        """`(seq_start, seq_end, timestamp_ms)` of the frames a result actually covers."""
+        start_time = getattr(result, "start_time", None)
+        end_time = getattr(result, "end_time", None)
+        if isinstance(start_time, (int, float)) and isinstance(end_time, (int, float)):
+            span = self._timeline.frames_between(float(start_time), float(end_time))
+            if span is not None:
+                first, last = span
+                return first.seq_id, last.seq_id, last.timestamp_ms
+        # No result times: fall back to the utterance start and the latest frame sent.
+        seq_start = (
+            self._current_seq_start if self._current_seq_start is not None else self._last_seq_id
+        )
+        return seq_start, self._last_seq_id, self._last_timestamp_ms
 
     async def close(self) -> None:
         if self._closed:
@@ -190,7 +259,9 @@ class AwsTranscribeClient(TranscribeClient):
             room_id,
             bcp47_lang,
         )
-        return AwsTranscribeStreamSession(stream=stream, language_code=bcp47_lang)
+        return AwsTranscribeStreamSession(
+            stream=stream, language_code=bcp47_lang, sample_rate_hz=sample_rate_hz
+        )
 
 
 class MockTranscribeStreamSession(TranscribeStreamSession):
