@@ -11,7 +11,7 @@ import logging
 import uuid
 from datetime import UTC, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
-from typing import Any
+from typing import Any, NamedTuple
 from urllib.parse import urlparse
 
 import redis.asyncio as aioredis
@@ -85,6 +85,14 @@ from app.utils.credits import (
 logger = logging.getLogger(__name__)
 
 SUBSCRIPTION_CYCLE_DAYS = 30
+
+
+class _PlanActivation(NamedTuple):
+    """Outcome of `_activate_or_renew_subscription` the caller still has to act on."""
+
+    replaced_sub_id: str | None
+    # New plan bucket minus the old one, to replay on the live Redis wallet.
+    plan_delta: Decimal
 
 
 def _validate_redirect_url(raw_url: str | None, default_url: str) -> str:
@@ -461,9 +469,7 @@ class PaymentService:
         tx.status = "SUCCEEDED"
         tx.completed_at = datetime.now(UTC)
         await self.wallet_repo.session.commit()
-        await self.wallet_service.credit_redis_wallet_delta_if_active(
-            tx.host_id, "TOPUP", credits
-        )
+        await self.wallet_service.credit_redis_wallet_delta_if_active(wallet, "TOPUP", credits)
         pack_code = str(metadata.get("pack_code") or tx.metadata_json.get("packCode") or "")
         pack = await self.plan_repo.get_credit_pack_by_code(pack_code) if pack_code else None
         await self._notify_host(
@@ -503,7 +509,7 @@ class PaymentService:
         now = datetime.now(UTC)
         period_end = now + timedelta(days=SUBSCRIPTION_CYCLE_DAYS)
         external_sub_id = session_obj.get("subscription")
-        replaced_sub_id = await self._activate_or_renew_subscription(
+        activation = await self._activate_or_renew_subscription(
             host_id=host_id,
             plan_id=plan.id,
             plan_code=plan.code,
@@ -516,6 +522,7 @@ class PaymentService:
         tx.status = "SUCCEEDED"
         tx.completed_at = now
         await self.wallet_repo.session.commit()
+        replaced_sub_id = activation.replaced_sub_id
         if replaced_sub_id:
             # Cancel the superseded Stripe subscription to prevent parallel double-billing.
             try:
@@ -529,7 +536,9 @@ class PaymentService:
                 )
         await self.entitlement_guard.invalidate(host_id)
         wallet = await self.wallet_service.get_wallet(host_id)
-        await self.wallet_service.sync_wallet_to_redis_if_active(host_id, wallet)
+        await self.wallet_service.apply_bucket_deltas_to_redis(
+            wallet, plan=activation.plan_delta
+        )
         await self._notify_host(
             host_id=host_id,
             event=NotificationEvent.PAYMENT_SUCCEEDED,
@@ -578,7 +587,7 @@ class PaymentService:
         plan = subscription.plan
 
         try:
-            await self._activate_or_renew_subscription(
+            activation = await self._activate_or_renew_subscription(
                 host_id=subscription.host_id,
                 plan_id=plan.id,
                 plan_code=plan.code,
@@ -619,7 +628,9 @@ class PaymentService:
             return False
         await self.entitlement_guard.invalidate(subscription.host_id)
         wallet = await self.wallet_service.get_wallet(subscription.host_id)
-        await self.wallet_service.sync_wallet_to_redis_if_active(subscription.host_id, wallet)
+        await self.wallet_service.apply_bucket_deltas_to_redis(
+            wallet, plan=activation.plan_delta
+        )
         return True
 
     async def _handle_invoice_payment_failed(self, invoice_obj: dict[str, Any]) -> bool:
@@ -712,7 +723,9 @@ class PaymentService:
         await self.wallet_repo.session.commit()
         await self.entitlement_guard.invalidate(subscription.host_id)
         if wallet is not None:
-            await self.wallet_service.sync_wallet_to_redis_if_active(subscription.host_id, wallet)
+            await self.wallet_service.apply_bucket_deltas_to_redis(
+                wallet, plan=-expired_plan_credits
+            )
         return True
 
     async def _is_deleted_host(self, host_id: str, *, for_update: bool = False) -> bool:
@@ -820,8 +833,8 @@ class PaymentService:
         now: datetime,
         period_end: datetime,
         reference_id: str,
-    ) -> str | None:
-        """Activate or renew host subscription; returns superseded Stripe sub ID if replaced."""
+    ) -> _PlanActivation:
+        """Activate or renew host subscription and reset its plan bucket to a new cycle."""
         replaced_sub_id: str | None = None
         subscription = await self.plan_repo.get_subscription_by_host_id(
             host_id, include_plan=True, for_update=True
@@ -896,7 +909,7 @@ class PaymentService:
                 balance_after=wallet.total_credits,
             )
         )
-        return replaced_sub_id
+        return _PlanActivation(replaced_sub_id, wallet.plan_credits - old_plan_credits)
 
     async def _notify_host(
         self,
@@ -989,9 +1002,7 @@ class PaymentService:
         tx.completed_at = datetime.now(UTC)
         tx.metadata_json = {**tx.metadata_json, "stripePaymentIntentId": payment_intent_id}
         await self.wallet_repo.session.commit()
-        await self.wallet_service.credit_redis_wallet_delta_if_active(
-            tx.host_id, "TOPUP", credits
-        )
+        await self.wallet_service.credit_redis_wallet_delta_if_active(wallet, "TOPUP", credits)
         await self._notify_host(
             host_id=tx.host_id,
             event=NotificationEvent.PAYMENT_SUCCEEDED,

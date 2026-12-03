@@ -39,7 +39,7 @@ from app.services.payment_service import (
     _checkout_redirect_urls,
     payment_email_context,
 )
-from app.services.wallet_service import WalletService
+from app.services.wallet_service import WalletService, wallet_redis_key
 
 
 async def _create_host(
@@ -1043,4 +1043,128 @@ async def test_payment_intent_succeeded_for_deleted_host_flags_refund_instead_of
     assert wallet is not None
     assert wallet.topup_credits == Decimal("0.00")
     assert ses.sent_emails == []
+    await redis.aclose()
+
+
+async def _seed_live_wallet(
+    redis: fakeredis.aioredis.FakeRedis, host_id: str, *, promo: str, plan: str, topup: str
+) -> str:
+    """Seed the live Redis wallet a running room keeps ahead of PostgreSQL."""
+    key = wallet_redis_key(host_id)
+    total = Decimal(promo) + Decimal(plan) + Decimal(topup)
+    await redis.hset(
+        key, mapping={"promo": promo, "plan": plan, "topup": topup, "total": f"{total:.2f}"}
+    )
+    await redis.expire(key, 3600)
+    return key
+
+
+async def _set_pg_buckets(
+    db_session: AsyncSession, host_id: str, *, plan: str, topup: str = "0.00"
+) -> None:
+    wallet = await WalletRepository(session=db_session).get_by_host_id(host_id, for_update=True)
+    assert wallet is not None
+    wallet.plan_credits = Decimal(plan)
+    wallet.topup_credits = Decimal(topup)
+    await db_session.commit()
+
+
+async def test_invoice_paid_renewal_keeps_unflushed_live_usage_in_redis(
+    db_session: AsyncSession,
+) -> None:
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    svc = _make_service(db_session, MockStripeClient(), redis)
+    await _create_host(db_session, host_id="live_renew", plan_code="PRO", external_sub_id="sub_lr")
+    await _set_pg_buckets(db_session, "live_renew", plan="400.00")
+    pro = await PlanRepository(session=db_session).get_plan_by_code("PRO")
+    assert pro is not None
+    # PG promo=200, plan=400; a live room has spent 250.00 Cr not flushed yet.
+    key = await _seed_live_wallet(redis, "live_renew", promo="0.00", plan="350.00", topup="0.00")
+
+    result = await svc.handle_stripe_webhook(_renewal_invoice("sub_lr"), None)
+
+    assert result.processed is True
+    monthly = Decimal(pro.monthly_credits)
+    # The plan bucket is reset to the new cycle; the 50.00 spent from the old plan bucket
+    # stays spent because the next flush deducts it from the new allocation.
+    expected_plan = monthly - Decimal("50.00")
+    assert await redis.hgetall(key) == {
+        "promo": "0.00",
+        "plan": f"{expected_plan:.2f}",
+        "topup": "0.00",
+        "total": f"{expected_plan:.2f}",
+    }
+    assert await redis.ttl(key) > 0
+    await redis.aclose()
+
+
+async def test_plan_checkout_keeps_unflushed_live_usage_in_redis(
+    db_session: AsyncSession,
+) -> None:
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    stripe = MockStripeClient()
+    svc = _make_service(db_session, stripe, redis)
+    host = await _create_host(
+        db_session, host_id="live_upgrade", plan_code="PRO", stripe_customer_id="cus_lu"
+    )
+    await _set_pg_buckets(db_session, "live_upgrade", plan="400.00", topup="100.00")
+    business = await PlanRepository(session=db_session).get_plan_by_code("BUSINESS")
+    assert business is not None
+    checkout = await svc.create_subscription_checkout(
+        host, SubscriptionCheckoutRequest(planCode="BUSINESS")
+    )
+    # PG promo=200, plan=400, topup=100; 230.00 Cr spent live (200 promo + 30 plan).
+    key = await _seed_live_wallet(
+        redis, "live_upgrade", promo="0.00", plan="370.00", topup="100.00"
+    )
+
+    result = await svc.handle_stripe_webhook(
+        _event(
+            "checkout.session.completed",
+            {
+                "id": checkout.session_id,
+                "payment_status": "paid",
+                "subscription": "sub_live_biz",
+                "metadata": {
+                    "item_type": "plan",
+                    "host_id": host.id,
+                    "plan_code": "BUSINESS",
+                    "transaction_id": checkout.transaction_id,
+                },
+            },
+        ),
+        None,
+    )
+
+    assert result.processed is True
+    expected_plan = Decimal(business.monthly_credits) - Decimal("30.00")
+    live = await redis.hgetall(key)
+    assert live["plan"] == f"{expected_plan:.2f}"
+    assert live["topup"] == "100.00"
+    assert live["total"] == f"{expected_plan + Decimal('100.00'):.2f}"
+    await redis.aclose()
+
+
+async def test_subscription_deleted_keeps_unflushed_live_usage_in_redis(
+    db_session: AsyncSession,
+) -> None:
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    svc = _make_service(db_session, MockStripeClient(), redis)
+    await _create_host(db_session, host_id="live_cancel", plan_code="PRO", external_sub_id="sub_lc")
+    await _set_pg_buckets(db_session, "live_cancel", plan="400.00", topup="100.00")
+    # PG promo=200, plan=400, topup=100; 250.00 Cr spent live (200 promo + 50 plan).
+    key = await _seed_live_wallet(redis, "live_cancel", promo="0.00", plan="350.00", topup="100.00")
+
+    result = await svc.handle_stripe_webhook(
+        _event("customer.subscription.deleted", {"id": "sub_lc"}), None
+    )
+
+    assert result.processed is True
+    # Plan credits expire; the next flush takes the 50.00 still owed from topup.
+    assert await redis.hgetall(key) == {
+        "promo": "0.00",
+        "plan": "0.00",
+        "topup": "50.00",
+        "total": "50.00",
+    }
     await redis.aclose()

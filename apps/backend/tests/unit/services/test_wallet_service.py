@@ -3,7 +3,9 @@
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
+import fakeredis.aioredis
 import pytest
+from redis.exceptions import ResponseError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -163,6 +165,16 @@ async def test_wallet_service_promo_duplicate_user_and_expiry_guards(
         await service.redeem_promo(host_id=host_id, code="OLD5")
 
 
+def _pg_wallet(host_id: str, *, promo: str = "0", plan: str = "0", topup: str = "0") -> Wallet:
+    """PostgreSQL balances right after the committed change being mirrored to Redis."""
+    return Wallet(
+        host_id=host_id,
+        promo_credits=Decimal(promo),
+        plan_credits=Decimal(plan),
+        topup_credits=Decimal(topup),
+    )
+
+
 async def test_credit_redis_wallet_delta_avoids_zombie_keys_when_inactive(
     db_session: AsyncSession,
 ) -> None:
@@ -172,7 +184,9 @@ async def test_credit_redis_wallet_delta_avoids_zombie_keys_when_inactive(
     service = WalletService(wallet_repo=WalletRepository(session=db_session), redis_client=redis)
 
     # Inactive host -> must NOT create a partial zombie hash key in Redis
-    await service.credit_redis_wallet_delta_if_active("host-inactive", "TOPUP", Decimal("25.00"))
+    await service.credit_redis_wallet_delta_if_active(
+        _pg_wallet("host-inactive", topup="25.00"), "TOPUP", Decimal("25.00")
+    )
     assert await redis.exists("wallet:host-inactive:credits") == 0
 
     # Active host -> increments both target bucket and total cleanly with %.2f formatting
@@ -180,7 +194,11 @@ async def test_credit_redis_wallet_delta_avoids_zombie_keys_when_inactive(
         "wallet:host-active:credits",
         mapping={"promo": "1.00", "plan": "2.00", "topup": "3.00", "total": "6.00"},
     )
-    await service.credit_redis_wallet_delta_if_active("host-active", "TOPUP", Decimal("10.30"))
+    await service.credit_redis_wallet_delta_if_active(
+        _pg_wallet("host-active", promo="1.00", plan="2.00", topup="13.30"),
+        "TOPUP",
+        Decimal("10.30"),
+    )
     live = await redis.hgetall("wallet:host-active:credits")
     assert live["topup"] == "13.30"
     assert live["total"] == "16.30"
@@ -229,3 +247,121 @@ async def test_grant_bucket_credits_credits_bucket_and_writes_matching_ledger_ro
     assert ledger.credits_delta == Decimal("12.50")
     assert ledger.bucket_breakdown == expected_breakdown
     assert ledger.balance_after == Decimal("112.50")
+
+
+async def _live_wallet_redis(
+    monkeypatch: pytest.MonkeyPatch, *, lua: bool
+) -> fakeredis.aioredis.FakeRedis:
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    if not lua:
+        # Exercise the WATCH/MULTI fallback used when EVAL is unavailable.
+        async def no_eval(*_args: object, **_kwargs: object) -> None:
+            raise ResponseError("unknown command 'EVAL'")
+
+        monkeypatch.setattr(redis, "eval", no_eval)
+    return redis
+
+
+@pytest.mark.parametrize("lua", [True, False], ids=["lua", "watch-fallback"])
+async def test_apply_bucket_deltas_keeps_unflushed_deductions(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch, lua: bool
+) -> None:
+    redis = await _live_wallet_redis(monkeypatch, lua=lua)
+    service = WalletService(wallet_repo=WalletRepository(session=db_session), redis_client=redis)
+    key = "wallet:host-renew:credits"
+    # PG plan=400.00 but a live room already spent 100.00 Cr that is not flushed yet.
+    await redis.hset(
+        key, mapping={"promo": "0.00", "plan": "300.00", "topup": "50.00", "total": "350.00"}
+    )
+    await redis.expire(key, 3600)
+
+    # Plan renewal moves PG plan 400.00 -> 6000.00.
+    await service.apply_bucket_deltas_to_redis(
+        _pg_wallet("host-renew", plan="6000.00", topup="50.00"), plan=Decimal("5600.00")
+    )
+
+    live = await redis.hgetall(key)
+    assert live == {"promo": "0.00", "plan": "5900.00", "topup": "50.00", "total": "5950.00"}
+    assert await redis.ttl(key) > 0
+    await redis.aclose()
+
+
+@pytest.mark.parametrize("lua", [True, False], ids=["lua", "watch-fallback"])
+async def test_apply_bucket_deltas_carries_a_negative_bucket_into_the_next_one(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch, lua: bool
+) -> None:
+    redis = await _live_wallet_redis(monkeypatch, lua=lua)
+    service = WalletService(wallet_repo=WalletRepository(session=db_session), redis_client=redis)
+    key = "wallet:host-expire:credits"
+    # PG promo=50.00, 20.00 of it already spent live; plan=100.00, topup=5.00.
+    await redis.hset(
+        key, mapping={"promo": "30.00", "plan": "100.00", "topup": "5.00", "total": "135.00"}
+    )
+
+    # Promo expiry zeroes PG promo. The 20.00 unflushed spend will be flushed against plan
+    # (promo is empty in PG by then), so Redis must take it from plan too.
+    await service.apply_bucket_deltas_to_redis(
+        _pg_wallet("host-expire", plan="100.00", topup="5.00"), promo=Decimal("-50.00")
+    )
+    assert await redis.hgetall(key) == {
+        "promo": "0.00",
+        "plan": "80.00",
+        "topup": "5.00",
+        "total": "85.00",
+    }
+
+    # Plan downgrade zeroes PG plan 100.00 -> 0: the 20.00 spend now lands on topup.
+    await service.apply_bucket_deltas_to_redis(
+        _pg_wallet("host-expire", topup="5.00"), plan=Decimal("-100.00")
+    )
+    assert await redis.hgetall(key) == {
+        "promo": "0.00",
+        "plan": "0.00",
+        "topup": "0.00",
+        "total": "0.00",
+    }
+    await redis.aclose()
+
+
+@pytest.mark.parametrize("lua", [True, False], ids=["lua", "watch-fallback"])
+async def test_apply_bucket_deltas_never_creates_a_missing_wallet_key(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch, lua: bool
+) -> None:
+    redis = await _live_wallet_redis(monkeypatch, lua=lua)
+    service = WalletService(wallet_repo=WalletRepository(session=db_session), redis_client=redis)
+
+    # No active room: the next room seeds the hash from PostgreSQL with its TTL.
+    await service.apply_bucket_deltas_to_redis(
+        _pg_wallet("host-idle", plan="6000.00"), plan=Decimal("6000.00")
+    )
+
+    assert await redis.exists("wallet:host-idle:credits") == 0
+    await redis.aclose()
+
+
+@pytest.mark.parametrize("lua", [True, False], ids=["lua", "watch-fallback"])
+async def test_apply_bucket_deltas_splits_unflushed_usage_like_the_next_flush(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch, lua: bool
+) -> None:
+    redis = await _live_wallet_redis(monkeypatch, lua=lua)
+    service = WalletService(wallet_repo=WalletRepository(session=db_session), redis_client=redis)
+    key = "wallet:host-split:credits"
+    # PG promo=10, plan=0, topup=100; a live room spent 30.00 Cr (10 promo + 20 topup).
+    await redis.hset(
+        key, mapping={"promo": "0.00", "plan": "0.00", "topup": "80.00", "total": "80.00"}
+    )
+
+    # A plan grant lands: the next flush will take the 30.00 from promo then plan, leaving
+    # topup untouched, so the live buckets must already show that split.
+    await service.apply_bucket_deltas_to_redis(
+        _pg_wallet("host-split", promo="10.00", plan="6000.00", topup="100.00"),
+        plan=Decimal("6000.00"),
+    )
+
+    assert await redis.hgetall(key) == {
+        "promo": "0.00",
+        "plan": "5980.00",
+        "topup": "100.00",
+        "total": "6080.00",
+    }
+    await redis.aclose()
