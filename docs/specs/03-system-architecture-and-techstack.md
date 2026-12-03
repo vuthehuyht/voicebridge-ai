@@ -239,7 +239,7 @@ Khi `ECS Task #1` đang xử lý câu nói dở dang của Speaker mà bị cras
    - Hiển thị âm thanh đã giữ / giới hạn (`1:24 / 3:00`) và cảnh báo khi sắp đầy.
    - Nút **"Thử lại ngay"** và **"Tạm dừng phòng"** (`POST /rooms/{id}/state` `PAUSE`; nếu chính request này lỗi mạng thì báo lỗi, không đổi trạng thái giao diện).
    - **Vẫn tự thử ở nền** mỗi `15 giây` và ngay khi có `online`/`visible`; kết nối được thì popup tự đóng và hiện toast *"Đã kết nối lại, đang bổ sung 1:24 âm thanh vào biên bản"*.
-4. **Mã đóng**: `4401` → làm mới token rồi nối lại ngay, **không** tính vào 5 lần. `4403`/`4404` → dừng, báo lỗi. `4409` (phòng không ở `ACTIVE`) → dừng; phòng `ENDED` thì bỏ âm thanh tồn đọng và báo Host. `4408` (tự tạm dừng do im lặng) giữ hành vi hiện tại. Mọi mã khác (`1001`, `1006`, `4503`…) → thử lại theo chính sách trên.
+4. **Mã đóng**: `4401` → làm mới token rồi nối lại ngay, **không** tính vào 5 lần. `4403`/`4404` → dừng, báo lỗi. `4409` (phòng không ở `ACTIVE`) → dừng; phòng `ENDED` thì bỏ âm thanh tồn đọng và báo Host. `4408` (tự tạm dừng do im lặng) giữ hành vi hiện tại. `4410` (kết nối ingest mới hơn của cùng phòng đã giành lock) → dừng, không thử lại. Mọi mã khác (`1001`, `1006`, `4503`…) → thử lại theo chính sách trên.
 5. Có âm thanh tồn đọng mà Host F5/đóng tab → cảnh báo `beforeunload` (âm thanh chỉ nằm trong RAM, đóng tab là mất).
 
 #### 2.6.3. Bộ đệm âm thanh tồn đọng phía Client (`audio-ring-buffer.ts`)

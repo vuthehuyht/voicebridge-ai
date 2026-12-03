@@ -15,6 +15,7 @@ from app.ws.audio_ingest import (
     WS_CLOSE_ROOM_NOT_ACTIVE,
     WS_CLOSE_SERVICE_UNAVAILABLE,
     WS_CLOSE_SILENCE_TIMEOUT,
+    WS_CLOSE_SUPERSEDED,
     AudioIngestService,
     AudioIngestSession,
     IngestStateSnapshot,
@@ -163,22 +164,68 @@ async def test_read_uncommitted_frames_is_empty_when_nothing_pending_or_redis_fa
     await bin_redis.aclose()
 
 
-async def test_owner_lock_enforces_single_active_speaker_and_releases_cleanly() -> None:
+async def test_owner_lock_newest_connection_takes_over_and_releases_cleanly() -> None:
     text_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
     bin_redis = fakeredis.aioredis.FakeRedis(decode_responses=False)
     service = AudioIngestService(redis_client=text_redis, binary_redis_client=bin_redis)
 
-    assert await service.acquire_owner_lock("rm_lock", "owner-1") is True
-    assert await service.acquire_owner_lock("rm_lock", "owner-2") is False
+    assert await service.claim_owner_lock("rm_lock", "owner-1") is None
     assert await service.refresh_owner_lock("rm_lock", "owner-1") is True
-    assert await service.refresh_owner_lock("rm_lock", "owner-2") is False
+    # A reconnecting Host takes over instead of waiting for the dead socket to time out.
+    assert await service.claim_owner_lock("rm_lock", "owner-2") == "owner-1"
+    assert await service.refresh_owner_lock("rm_lock", "owner-1") is False
+    assert await service.refresh_owner_lock("rm_lock", "owner-2") is True
 
-    # Wrong owner cannot release lock
-    await service.release_owner_lock("rm_lock", "owner-2")
-    assert await service.acquire_owner_lock("rm_lock", "owner-2") is False
-
+    # The superseded owner cannot release the new owner's lock.
     await service.release_owner_lock("rm_lock", "owner-1")
-    assert await service.acquire_owner_lock("rm_lock", "owner-2") is True
+    assert await text_redis.get("room:rm_lock:ingest_owner") == "owner-2"
+    await service.release_owner_lock("rm_lock", "owner-2")
+    assert await text_redis.get("room:rm_lock:ingest_owner") is None
+
+    await text_redis.aclose()
+    await bin_redis.aclose()
+
+
+async def test_refresh_owner_lock_retakes_expired_lock_and_survives_redis_errors() -> None:
+    text_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    bin_redis = fakeredis.aioredis.FakeRedis(decode_responses=False)
+    service = AudioIngestService(redis_client=text_redis, binary_redis_client=bin_redis)
+
+    # Lock expired while this session was stalled and nobody else took it.
+    assert await service.refresh_owner_lock("rm_exp", "owner-1") is True
+    assert await text_redis.get("room:rm_exp:ingest_owner") == "owner-1"
+
+    async def fail_get(*_args: Any, **_kwargs: Any) -> Any:
+        raise RedisConnectionError("ElastiCache timeout")
+
+    text_redis.get = fail_get  # type: ignore[method-assign]
+    assert await service.refresh_owner_lock("rm_exp", "owner-1") is True
+
+    await bin_redis.aclose()
+
+
+async def test_session_closes_with_4410_when_a_newer_connection_takes_over() -> None:
+    text_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    bin_redis = fakeredis.aioredis.FakeRedis(decode_responses=False)
+    service = AudioIngestService(redis_client=text_redis, binary_redis_client=bin_redis)
+    await service.claim_owner_lock("rm_takeover", "old-conn")
+
+    ws = _StubWebSocket([])
+    session = AudioIngestSession(
+        room_id="rm_takeover",
+        ingest_service=service,
+        owner_id="old-conn",
+        ack_interval_seconds=0.05,
+        silence_timeout_seconds=60.0,
+    )
+    run_task = asyncio.create_task(session.run(ws))  # type: ignore[arg-type]
+    await asyncio.sleep(0.08)
+    await service.claim_owner_lock("rm_takeover", "new-conn")
+    await asyncio.wait_for(run_task, timeout=2.0)
+
+    assert ws.closed_code == WS_CLOSE_SUPERSEDED
+    # Shutting down the superseded session must leave the new owner's lock in place.
+    assert await text_redis.get("room:rm_takeover:ingest_owner") == "new-conn"
 
     await text_redis.aclose()
     await bin_redis.aclose()

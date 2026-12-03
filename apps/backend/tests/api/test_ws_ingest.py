@@ -20,7 +20,7 @@ from app.models.user import User
 from app.models.wallet import Wallet
 from app.repositories.plan_repository import PlanRepository
 from app.schemas.ws_protocol import CODEC_PCM_16KHZ, FLAG_VAD_SPEECH, BinaryAudioFrame
-from app.ws.audio_ingest import audio_buffer_stream_key
+from app.ws.audio_ingest import WS_CLOSE_SUPERSEDED, audio_buffer_stream_key
 from app.ws.handshake import (
     WS_CLOSE_CONFLICT,
     WS_CLOSE_FORBIDDEN,
@@ -133,9 +133,11 @@ async def test_ws_ingest_accepts_active_host_sends_handshake_ack_and_streams_bin
     assert len(entries[0][1][b"data"]) == 3200
 
 
-async def test_ws_ingest_rejects_duplicate_concurrent_speaker_connection_with_4409(
+async def test_ws_ingest_newer_connection_takes_over_and_old_one_closes_with_4410(
     ws_test_env: WsTestEnv,
 ) -> None:
+    # A Host reconnecting after a network drop must not be locked out while the server
+    # still holds the dead socket: the newest connection wins, the old one is closed.
     client, _, _ = ws_test_env
     token = await _seed_host_and_room(
         host_id="host_dup",
@@ -146,10 +148,13 @@ async def test_ws_ingest_rejects_duplicate_concurrent_speaker_connection_with_44
 
     with client.websocket_connect(f"/ws/v1/rooms/rm_dup/ingest?token={token}") as ws1:
         ws1.receive_json()  # initial STREAM_ACK
-        with pytest.raises(WebSocketDisconnect) as exc_dup:
-            with client.websocket_connect(f"/ws/v1/rooms/rm_dup/ingest?token={token}") as ws2:
-                ws2.receive_json()
-        assert exc_dup.value.code == WS_CLOSE_CONFLICT
+        with client.websocket_connect(f"/ws/v1/rooms/rm_dup/ingest?token={token}") as ws2:
+            assert ws2.receive_json()["event"] == "STREAM_ACK"
+            with pytest.raises(WebSocketDisconnect) as exc_old:
+                for _ in range(50):  # periodic ACKs until the lock refresh notices
+                    ws1.receive_json()
+            assert exc_old.value.code == WS_CLOSE_SUPERSEDED
+            assert ws2.receive_json()["event"] == "STREAM_ACK"
 
 
 async def test_ws_ingest_rejects_idle_room_with_4409(

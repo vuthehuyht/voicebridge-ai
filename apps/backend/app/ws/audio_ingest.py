@@ -50,6 +50,9 @@ WS_CLOSE_INVALID_PROTOCOL = 4400
 WS_CLOSE_QUOTA_EXHAUSTED = 4402
 WS_CLOSE_SILENCE_TIMEOUT = 4408
 WS_CLOSE_ROOM_NOT_ACTIVE = 4409
+# A newer ingest connection for the same room took over the speaker lock. Non-retryable
+# on the client, otherwise two tabs would keep stealing the lock from each other.
+WS_CLOSE_SUPERSEDED = 4410
 WS_CLOSE_SERVICE_UNAVAILABLE = 4503
 
 SILENCE_AUTO_PAUSE_MESSAGE = (
@@ -140,27 +143,42 @@ class AudioIngestService:
         self._state_ttl_seconds = state_ttl_seconds
         self._owner_lock_ttl_seconds = owner_lock_ttl_seconds
 
-    async def acquire_owner_lock(self, room_id: str, owner_id: str) -> bool:
-        """Acquire exclusive active-speaker ingest lock for a room."""
-        acquired = await self._redis.set(
+    async def claim_owner_lock(self, room_id: str, owner_id: str) -> str | None:
+        """Take the room's active-speaker ingest lock, returning the previous owner if any.
+
+        The newest connection always wins: only the authenticated room Host reaches this,
+        and a Host reconnecting after a network drop must not wait for the server to notice
+        the old socket is dead. The superseded session sees the change on its next refresh
+        and closes itself.
+        """
+        previous = await self._redis.set(
             ingest_owner_lock_key(room_id),
             owner_id,
             ex=self._owner_lock_ttl_seconds,
-            nx=True,
+            get=True,
         )
-        return bool(acquired)
+        return str(previous) if previous else None
 
     async def refresh_owner_lock(self, room_id: str, owner_id: str) -> bool:
-        """Extend the room ingest lock TTL if still owned by this connection."""
+        """Extend the lock TTL; return False only when another connection owns the lock.
+
+        An expired lock (e.g. after a long event-loop stall) is re-taken if still free. A
+        Redis error is treated as still owning, so a Redis blip never drops a live speaker.
+        """
         key = ingest_owner_lock_key(room_id)
         try:
             current = await self._redis.get(key)
+            if current is None:
+                retaken = await self._redis.set(
+                    key, owner_id, ex=self._owner_lock_ttl_seconds, nx=True
+                )
+                return bool(retaken) or await self._redis.get(key) == owner_id
             if current != owner_id:
                 return False
             await self._redis.expire(key, self._owner_lock_ttl_seconds)
             return True
         except RedisError:
-            return False
+            return True
 
     async def release_owner_lock(self, room_id: str, owner_id: str) -> None:
         """Release the room ingest lock only if still held by this connection."""
@@ -745,8 +763,16 @@ class AudioIngestSession:
     async def _ack_loop(self, websocket: WebSocket) -> None:
         while True:
             await asyncio.sleep(self._ack_interval_seconds)
-            if self._owner_id is not None:
-                await self._ingest_service.refresh_owner_lock(self._room_id, self._owner_id)
+            if self._owner_id is not None and not await self._ingest_service.refresh_owner_lock(
+                self._room_id, self._owner_id
+            ):
+                logger.info("Ingest for room %s taken over by a newer connection", self._room_id)
+                with contextlib.suppress(Exception):
+                    await websocket.close(
+                        code=WS_CLOSE_SUPERSEDED,
+                        reason="Audio ingest taken over by a newer connection",
+                    )
+                return
             await self._send_ack(websocket)
 
     async def _silence_watchdog_loop(self, websocket: WebSocket) -> None:
