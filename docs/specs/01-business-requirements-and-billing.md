@@ -190,7 +190,7 @@ $$\text{Credits} = \left(\frac{S_{\text{audio}}}{60} \times R_{\text{stt}}\right
    - **Nội địa (VietQR / VNPay / SePay)**: Sinh mã QR cố định theo giá gói Subscription (chu kỳ 30 ngày) hoặc Top-up Pack, khớp lệnh tự động qua Webhook `< 5 giây`.
 2. **Nạp nhanh trong phòng & Auto Top-up**:
    - Cộng trực tiếp vào `topup_credits` (PostgreSQL + Redis) không làm gián đoạn luồng thu âm.
-   - Auto Top-up (`BUSINESS+`): Khi `total_credits < auto_topup_threshold_credits`, tự động charge thẻ mua gói `auto_topup_pack_id` (kèm Redis lock chống trùng).
+   - Auto Top-up (`BUSINESS+`): Khi `total_credits < auto_topup_threshold_credits`, tự động charge thẻ mua gói `auto_topup_pack_id` (kèm Redis lock chống trùng). Mỗi lần charge ghi trước một giao dịch `AUTO_TOP_UP` `PENDING` mà `transaction_id` chính là Stripe idempotency key; chỉ cộng Credit khi Stripe xác nhận `succeeded` (ngay trong response hoặc qua webhook `payment_intent.succeeded`), nên không bao giờ charge thẻ mà không cộng Credit.
 3. **Minh bạch với 2 Sổ Lịch sử tách biệt**:
    - **Lịch sử Nạp tiền & Mua gói (`payment_transactions`)**: Theo dõi mọi giao dịch Subscription, Top-up Pack (+ bonus), Promo Credit, Refund và tải hóa đơn PDF VAT.
    - **Lịch sử Sử dụng Credit (`credit_ledger` + Drill-down `usage_ledger`)**: Hiển thị gọn từng phiên phòng, AI Summary, Credit hết hạn (kèm chi tiết trừ từ ngăn `Promo / Plan / Top-up`) và cho phép bấm xem chi tiết bóc tách theo từng giây + xuất CSV.

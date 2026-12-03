@@ -360,3 +360,143 @@ def test_basestripeclient_is_abstract_and_implemented_by_every_client() -> None:
     for impl in (StripeClient, MockStripeClient, UnconfiguredStripeClient):
         assert issubclass(impl, BaseStripeClient)
         assert not inspect.isabstract(impl)
+
+
+async def _mock_off_session_charge(client: MockStripeClient, key: str) -> str:
+    intent = await client.create_off_session_payment_intent(
+        customer_id="cus_idem",
+        payment_method_id="pm_idem",
+        amount_cents=1000,
+        currency="usd",
+        metadata={"transaction_id": key},
+        idempotency_key=key,
+    )
+    return intent.status
+
+
+async def test_mock_off_session_charge_replays_same_idempotency_key_without_recharging() -> None:
+    client = MockStripeClient()
+
+    first = await client.create_off_session_payment_intent(
+        customer_id="cus_idem",
+        payment_method_id="pm_idem",
+        amount_cents=1000,
+        currency="usd",
+        metadata={},
+        idempotency_key="autotopup_same",
+    )
+    replay = await client.create_off_session_payment_intent(
+        customer_id="cus_idem",
+        payment_method_id="pm_idem",
+        amount_cents=1000,
+        currency="usd",
+        metadata={},
+        idempotency_key="autotopup_same",
+    )
+
+    assert replay == first
+    assert list(client.off_session_intents) == ["autotopup_same"]
+
+
+async def test_mock_off_session_timeout_after_charge_is_settled_by_replay() -> None:
+    client = MockStripeClient()
+    client.set_timeout_after_next_off_session_charge()
+
+    # Stripe charged the card but the response never reached us.
+    with pytest.raises(ServiceUnavailableException):
+        await _mock_off_session_charge(client, "autotopup_lost")
+    assert client.off_session_intents["autotopup_lost"].status == "succeeded"
+
+    assert await _mock_off_session_charge(client, "autotopup_lost") == "succeeded"
+    assert len(client.off_session_intents) == 1
+
+
+async def test_mock_off_session_next_status_and_declines_replay_like_stripe() -> None:
+    client = MockStripeClient()
+    client.set_next_off_session_status("processing")
+    assert await _mock_off_session_charge(client, "autotopup_slow") == "processing"
+    assert await _mock_off_session_charge(client, "autotopup_next") == "succeeded"
+
+    client.set_fail_next_off_session(True)
+    with pytest.raises(BadRequestException, match="declined"):
+        await _mock_off_session_charge(client, "autotopup_declined")
+    # Stripe replays the stored error for a reused key instead of charging again.
+    with pytest.raises(BadRequestException, match="declined"):
+        await _mock_off_session_charge(client, "autotopup_declined")
+    assert "autotopup_declined" not in client.off_session_intents
+
+    client.reset()
+    assert client.off_session_intents == {}
+
+
+@pytest.mark.parametrize(
+    ("status_code", "error"),
+    [
+        (429, {"type": "invalid_request_error", "code": "rate_limit", "message": "Too many"}),
+        (409, {"type": "idempotency_error", "message": "Request in progress"}),
+        (400, {"type": "idempotency_error", "message": "Keys must use the same parameters"}),
+    ],
+)
+async def test_live_stripe_charge_with_unknown_outcome_is_retryable_not_a_decline(
+    status_code: int, error: dict[str, str]
+) -> None:
+    # The original request under this key may already have charged the card, so these
+    # must never look like a card decline (which settles the top-up as FAILED).
+    client = StripeClient(
+        secret_key="sk_test_dummy",
+        transport=httpx.MockTransport(
+            lambda _req: httpx.Response(status_code, json={"error": error})
+        ),
+    )
+    try:
+        with pytest.raises(ServiceUnavailableException):
+            await client.create_off_session_payment_intent(
+                customer_id="cus_live",
+                payment_method_id="pm_live",
+                amount_cents=1000,
+                currency="usd",
+                metadata={},
+                idempotency_key="autotopup_live",
+            )
+    finally:
+        await client.aclose()
+
+
+async def test_live_stripe_card_decline_stays_a_bad_request() -> None:
+    error = {"type": "card_error", "code": "card_declined", "message": "Your card was declined."}
+    client = StripeClient(
+        secret_key="sk_test_dummy",
+        transport=httpx.MockTransport(lambda _req: httpx.Response(402, json={"error": error})),
+    )
+    try:
+        with pytest.raises(BadRequestException, match="declined") as raised:
+            await client.create_off_session_payment_intent(
+                customer_id="cus_live",
+                payment_method_id="pm_live",
+                amount_cents=1000,
+                currency="usd",
+                metadata={},
+                idempotency_key="autotopup_decline",
+            )
+        assert not isinstance(raised.value, ServiceUnavailableException)
+    finally:
+        await client.aclose()
+
+
+async def test_live_stripe_payment_intent_without_status_is_not_treated_as_succeeded() -> None:
+    client = StripeClient(
+        secret_key="sk_test_dummy",
+        transport=httpx.MockTransport(lambda _req: httpx.Response(200, json={"id": "pi_live"})),
+    )
+    try:
+        intent = await client.create_off_session_payment_intent(
+            customer_id="cus_live",
+            payment_method_id="pm_live",
+            amount_cents=1000,
+            currency="usd",
+            metadata={},
+            idempotency_key="autotopup_nostatus",
+        )
+        assert intent.status == "unknown"
+    finally:
+        await client.aclose()
