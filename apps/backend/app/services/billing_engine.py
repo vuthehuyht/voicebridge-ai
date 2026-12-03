@@ -393,6 +393,29 @@ class RoomUsageAccumulator:
         self._unflushed_deducted_credits = ZERO_CREDITS
         return snapshot, credits_to_flush, final_carry
 
+    def restore_flush_snapshot(
+        self,
+        snapshot: UsageSnapshot,
+        deducted_credits: Decimal,
+        *,
+        carry: Decimal = ZERO_CREDITS,
+    ) -> None:
+        """Merge a popped window back after its flush failed, so the next flush bills it.
+
+        `deducted_credits` is what Redis already deducted (owed to PostgreSQL); `carry` is the
+        final sub-cent carry that Redis has NOT deducted yet. Usage metered since the pop stays,
+        and the window restarts at the failed window's start so the retry covers both.
+        """
+        self._window_started_at = snapshot.start_time
+        self._window_started_mono -= float(snapshot.duration_seconds)
+        self._win_audio_seconds += snapshot.audio_seconds
+        self._win_mt_chars += snapshot.mt_chars
+        self._win_tts_chars += snapshot.tts_chars
+        self._win_listener_seconds += snapshot.listener_seconds
+        self._win_fanout_events += snapshot.fanout_events
+        self._unflushed_deducted_credits += deducted_credits
+        self._carry_credits += carry
+
 
 def _deduct_in_flush_order(wallet: Wallet, amount: Decimal) -> tuple[Decimal, Decimal, Decimal]:
     """Wallet buckets after deducting `amount` promo -> plan -> topup, as a flush would."""
@@ -941,75 +964,122 @@ class RoomBillingSession:
         cap_to_balance: bool = False,
         final: bool = False,
     ) -> UsageLedger | None:
-        """Atomically flush accumulated usage to PostgreSQL wallets, usage_ledger, and rooms."""
+        """Atomically flush accumulated usage to PostgreSQL wallets, usage_ledger, and rooms.
+
+        A flush that fails or is cancelled before its commit puts its window back into the
+        accumulator before re-raising, so a later flush bills it instead of the usage already
+        deducted in Redis never reaching PostgreSQL.
+        """
         async with self._flush_lock:
             popped = self._accumulator.pop_flush_snapshot(final=final)
             if popped is None:
                 return None
             snapshot, credits_to_flush, final_carry = popped
-            if final_carry > ZERO_CREDITS:
-                await self._ledger.deduct_atomic(self.host_id, final_carry)
-
-            cost = compute_usage_cost(snapshot, self._pricing)
-            async with self._session_factory() as db:
-                wallet_repo = WalletRepository(session=db)
-                room_repo = RoomRepository(session=db)
-                if credits_to_flush > ZERO_CREDITS:
-                    _, breakdown = await wallet_repo.deduct_credits_atomic(
-                        self.host_id,
-                        credits_to_flush,
-                        cap_to_balance=cap_to_balance,
-                    )
-                else:
-                    breakdown = {
-                        "promo": ZERO_CREDITS,
-                        "plan": ZERO_CREDITS,
-                        "topup": ZERO_CREDITS,
-                    }
-                actual_deducted = (
-                    breakdown["promo"] + breakdown["plan"] + breakdown["topup"]
-                ).quantize(TWO_DP, rounding=ROUND_HALF_UP)
-
-                interval_index = await wallet_repo.get_next_usage_interval_index(self.room_id)
-                ledger = UsageLedger(
-                    room_id=self.room_id,
-                    interval_index=interval_index,
-                    start_time=snapshot.start_time,
-                    end_time=snapshot.end_time,
-                    duration_seconds=snapshot.duration_seconds,
-                    listener_seconds=snapshot.listener_seconds,
-                    audio_seconds=snapshot.audio_seconds,
-                    stt_cost=cost.stt_cost_usd,
-                    mt_character_count=snapshot.mt_chars,
-                    mt_cost=cost.mt_cost_usd,
-                    tts_character_count=snapshot.tts_chars,
-                    tts_cost=cost.tts_cost_usd,
-                    fanout_event_count=snapshot.fanout_events,
-                    fanout_cost=cost.fanout_cost_usd,
-                    total_cost=cost.total_cost_usd,
-                    credits_deducted=actual_deducted,
-                    deducted_breakdown={
-                        "promo": f"{breakdown['promo']:.2f}",
-                        "plan": f"{breakdown['plan']:.2f}",
-                        "topup": f"{breakdown['topup']:.2f}",
-                    },
+            try:
+                if final_carry > ZERO_CREDITS:
+                    # A cancel landing after Redis ran the deduction re-deducts at most 0.01 Cr
+                    # on retry; accepted rather than tracking the Lua outcome separately.
+                    await self._ledger.deduct_atomic(self.host_id, final_carry)
+            except BaseException:
+                self._accumulator.restore_flush_snapshot(
+                    snapshot, credits_to_flush - final_carry, carry=final_carry
                 )
-                saved_ledger = await room_repo.record_usage_ledger(ledger)
-
-                room = await room_repo.get_by_id(self.room_id)
-                if room is not None:
-                    room.total_credits_used = (
-                        Decimal(room.total_credits_used or ZERO_CREDITS) + actual_deducted
-                    ).quantize(TWO_DP, rounding=ROUND_HALF_UP)
-
-                await db.commit()
+                raise
+            committed = False
+            try:
+                async with self._session_factory() as db:
+                    saved_ledger = await self._write_flush(
+                        db, snapshot, credits_to_flush, cap_to_balance=cap_to_balance
+                    )
+                    await db.commit()
+                    committed = True
                 return saved_ledger
+            except BaseException:
+                # Before the commit the transaction rolls back, so nothing was billed. After it
+                # (e.g. a cancel re-raised while the session closes) the window is in PostgreSQL
+                # and restoring it would bill it twice.
+                if not committed:
+                    self._accumulator.restore_flush_snapshot(snapshot, credits_to_flush)
+                raise
+
+    async def _write_flush(
+        self,
+        db: AsyncSession,
+        snapshot: UsageSnapshot,
+        credits_to_flush: Decimal,
+        *,
+        cap_to_balance: bool,
+    ) -> UsageLedger:
+        """Stage one flush window (wallet, usage_ledger, room total) in the caller's transaction."""
+        cost = compute_usage_cost(snapshot, self._pricing)
+        wallet_repo = WalletRepository(session=db)
+        room_repo = RoomRepository(session=db)
+        if credits_to_flush > ZERO_CREDITS:
+            _, breakdown = await wallet_repo.deduct_credits_atomic(
+                self.host_id,
+                credits_to_flush,
+                cap_to_balance=cap_to_balance,
+            )
+        else:
+            breakdown = {
+                "promo": ZERO_CREDITS,
+                "plan": ZERO_CREDITS,
+                "topup": ZERO_CREDITS,
+            }
+        actual_deducted = (
+            breakdown["promo"] + breakdown["plan"] + breakdown["topup"]
+        ).quantize(TWO_DP, rounding=ROUND_HALF_UP)
+
+        interval_index = await wallet_repo.get_next_usage_interval_index(self.room_id)
+        ledger = UsageLedger(
+            room_id=self.room_id,
+            interval_index=interval_index,
+            start_time=snapshot.start_time,
+            end_time=snapshot.end_time,
+            duration_seconds=snapshot.duration_seconds,
+            listener_seconds=snapshot.listener_seconds,
+            audio_seconds=snapshot.audio_seconds,
+            stt_cost=cost.stt_cost_usd,
+            mt_character_count=snapshot.mt_chars,
+            mt_cost=cost.mt_cost_usd,
+            tts_character_count=snapshot.tts_chars,
+            tts_cost=cost.tts_cost_usd,
+            fanout_event_count=snapshot.fanout_events,
+            fanout_cost=cost.fanout_cost_usd,
+            total_cost=cost.total_cost_usd,
+            credits_deducted=actual_deducted,
+            deducted_breakdown={
+                "promo": f"{breakdown['promo']:.2f}",
+                "plan": f"{breakdown['plan']:.2f}",
+                "topup": f"{breakdown['topup']:.2f}",
+            },
+        )
+        saved_ledger = await room_repo.record_usage_ledger(ledger)
+
+        room = await room_repo.get_by_id(self.room_id)
+        if room is not None:
+            room.total_credits_used = (
+                Decimal(room.total_credits_used or ZERO_CREDITS) + actual_deducted
+            ).quantize(TWO_DP, rounding=ROUND_HALF_UP)
+
+        return saved_ledger
 
     async def release(self) -> None:
         """Flush remaining usage, await any inflight auto top-up, and release room if ended."""
         if self._auto_topup_task is not None and not self._auto_topup_task.done():
             await self._auto_topup_task
-        await self.flush_to_db(cap_to_balance=True, final=True)
+        try:
+            await self.flush_to_db(cap_to_balance=True, final=True)
+        except Exception:
+            # Nothing flushes after release, so leave a trail for manual reconciliation.
+            logger.error(
+                "Final billing flush failed for room %s (host %s): %s Cr deducted in Redis "
+                "never reached PostgreSQL",
+                self.room_id,
+                self.host_id,
+                self._accumulator.unflushed_deducted_credits,
+            )
+            raise
 
         cached_status: str | None = None
         try:

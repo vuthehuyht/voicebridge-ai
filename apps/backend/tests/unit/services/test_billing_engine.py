@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 from decimal import Decimal
@@ -10,6 +11,7 @@ import fakeredis.aioredis
 import pytest
 from redis.exceptions import ResponseError
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 from tests.conftest import TestSessionFactory
 
 from app.core.config import BillingConfig
@@ -100,6 +102,60 @@ def test_accumulator_per_second_formula_and_subcent_carry_over() -> None:
     cost = compute_usage_cost(snap, pricing)
     assert cost.credits_rounded == Decimal("0.28")
     assert cost.total_cost_usd > Decimal("0")
+
+
+def test_accumulator_restore_merges_failed_window_into_next_flush() -> None:
+    pricing = BillingConfig()
+    acc = RoomUsageAccumulator(
+        pricing=pricing,
+        baseline_burn_rate_per_min=Decimal("6.90"),
+        monotonic_now=100.0,
+    )
+    acc.record_audio_seconds(Decimal("6.0"))
+    acc.record_mt_chars(100)
+    acc.consume_tick_delta(active_listeners=2, fanout_events=3, monotonic_now=101.0)
+    popped = acc.pop_flush_snapshot(monotonic_now=115.0)
+    assert popped is not None
+    failed_snap, failed_credits, _ = popped
+
+    # Usage keeps arriving while the failed PostgreSQL write is in flight.
+    acc.record_tts_chars(50)
+    acc.consume_tick_delta(active_listeners=1, monotonic_now=116.0)
+    acc.restore_flush_snapshot(failed_snap, failed_credits)
+
+    retried = acc.pop_flush_snapshot(monotonic_now=130.0)
+    assert retried is not None
+    snap, credits_to_flush, _ = retried
+    assert snap.start_time == failed_snap.start_time
+    assert snap.duration_seconds == Decimal("30.00")
+    assert snap.audio_seconds == Decimal("6.00")
+    assert snap.mt_chars == 100
+    assert snap.tts_chars == 50
+    assert snap.listener_seconds == 3
+    assert snap.fanout_events == 3
+    assert credits_to_flush > failed_credits
+    assert acc.pop_flush_snapshot(monotonic_now=131.0) is None
+
+
+def test_accumulator_restore_returns_undeducted_final_carry() -> None:
+    acc = RoomUsageAccumulator(
+        pricing=BillingConfig(),
+        baseline_burn_rate_per_min=Decimal("6.90"),
+        monotonic_now=100.0,
+    )
+    # 0.1s of speech = 0.009166 Cr: nothing deducted per second, all of it is carry.
+    acc.record_audio_seconds(Decimal("0.1"))
+    acc.consume_tick_delta(active_listeners=0, monotonic_now=101.0)
+    popped = acc.pop_flush_snapshot(final=True, monotonic_now=102.0)
+    assert popped is not None
+    snap, credits_to_flush, final_carry = popped
+    assert (credits_to_flush, final_carry) == (Decimal("0.01"), Decimal("0.01"))
+
+    acc.restore_flush_snapshot(snap, credits_to_flush - final_carry, carry=final_carry)
+
+    retried = acc.pop_flush_snapshot(final=True, monotonic_now=103.0)
+    assert retried is not None
+    assert retried[1:] == (Decimal("0.01"), Decimal("0.01"))
 
 
 def test_accumulator_burn_rate_falls_back_during_warmup_and_silence() -> None:
@@ -369,6 +425,149 @@ async def test_multi_window_flush_has_zero_rounding_drift_and_credit_ledger_upse
         assert entry.credits_delta == Decimal("-0.16")
 
     await redis_client.aclose()
+
+
+async def _start_flush_failure_session(
+    host_id: str, room_id: str
+) -> tuple[RoomBillingSession, fakeredis.aioredis.FakeRedis]:
+    await _seed_host_and_room(
+        host_id=host_id,
+        room_id=room_id,
+        promo=Decimal("0.00"),
+        plan=Decimal("20.00"),
+        topup=Decimal("0.00"),
+    )
+    redis_client = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    session = RoomBillingSession(
+        room_id=room_id,
+        host_id=host_id,
+        redis_client=redis_client,
+        session_factory=TestSessionFactory,
+        baseline_burn_rate_per_min=Decimal("6.90"),
+    )
+    await session.initialize(
+        promo_credits=Decimal("0.00"),
+        plan_credits=Decimal("20.00"),
+        topup_credits=Decimal("0.00"),
+        version=0,
+    )
+    return session, redis_client
+
+
+async def _usage_rows(room_id: str) -> list[UsageLedger]:
+    async with TestSessionFactory() as db:
+        rows = await db.execute(select(UsageLedger).where(UsageLedger.room_id == room_id))
+        return list(rows.scalars())
+
+
+@pytest.mark.asyncio
+async def test_failed_pg_flush_keeps_the_window_for_the_next_flush(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session, _ = await _start_flush_failure_session("host-b2-pg", "rm-b2-pg")
+    session.record_audio_seconds(Decimal("6.0"))  # 0.55 Cr
+    await session.tick_once()
+
+    async def _commit_fails(*_args: object, **_kwargs: object) -> None:
+        raise RuntimeError("database unavailable")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(
+            "app.services.billing_engine.RoomRepository.record_usage_ledger", _commit_fails
+        )
+        with pytest.raises(RuntimeError, match="database unavailable"):
+            await session.flush_to_db(cap_to_balance=True)
+    assert await _usage_rows("rm-b2-pg") == []
+
+    session.record_mt_chars(100)  # 0.35 Cr, metered after the failed flush
+    await session.tick_once()
+    ledger_row = await session.flush_to_db(cap_to_balance=True)
+
+    assert ledger_row is not None
+    assert ledger_row.credits_deducted == Decimal("0.90")
+    assert ledger_row.audio_seconds == Decimal("6.00")
+    assert ledger_row.mt_character_count == 100
+    async with TestSessionFactory() as db:
+        wallet = await WalletRepository(session=db).get_by_host_id("host-b2-pg")
+        assert wallet is not None
+        assert wallet.plan_credits == Decimal("19.10")
+
+
+@pytest.mark.asyncio
+async def test_cancel_after_the_pg_commit_does_not_bill_the_window_twice(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session, _ = await _start_flush_failure_session("host-b2-cancel", "rm-b2-cancel")
+    session.record_audio_seconds(Decimal("6.0"))  # 0.55 Cr
+    await session.tick_once()
+    real_close = AsyncSession.close
+
+    async def _cancelled_while_closing(self: AsyncSession) -> None:
+        # SQLAlchemy shields close() and re-raises a pending cancel once it finishes.
+        await real_close(self)
+        raise asyncio.CancelledError
+
+    with monkeypatch.context() as patched:
+        patched.setattr(AsyncSession, "close", _cancelled_while_closing)
+        with pytest.raises(asyncio.CancelledError):
+            await session.flush_to_db(cap_to_balance=True)
+
+    assert await session.flush_to_db(cap_to_balance=True, final=True) is None
+    rows = await _usage_rows("rm-b2-cancel")
+    assert [row.credits_deducted for row in rows] == [Decimal("0.55")]
+    async with TestSessionFactory() as db:
+        wallet = await WalletRepository(session=db).get_by_host_id("host-b2-cancel")
+        assert wallet is not None
+        assert wallet.plan_credits == Decimal("19.45")
+
+
+@pytest.mark.asyncio
+async def test_failed_final_flush_logs_the_credits_postgres_never_received(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    session, _ = await _start_flush_failure_session("host-b2-final", "rm-b2-final")
+    session.record_audio_seconds(Decimal("6.0"))  # 0.55 Cr
+    await session.tick_once()
+
+    async def _commit_fails(*_args: object, **_kwargs: object) -> None:
+        raise RuntimeError("database unavailable")
+
+    monkeypatch.setattr(
+        "app.services.billing_engine.RoomRepository.record_usage_ledger", _commit_fails
+    )
+    with caplog.at_level(logging.ERROR), pytest.raises(RuntimeError):
+        await session.release()
+
+    assert any(
+        "rm-b2-final" in record.getMessage() and "0.55" in record.getMessage()
+        for record in caplog.records
+        if record.levelno == logging.ERROR
+    )
+
+
+@pytest.mark.asyncio
+async def test_failed_final_carry_deduction_is_retried_once_by_the_next_final_flush(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session, redis_client = await _start_flush_failure_session("host-b2-carry", "rm-b2-carry")
+    session.record_audio_seconds(Decimal("0.1"))  # 0.009166 Cr: all of it is sub-cent carry
+    await session.tick_once()
+
+    async def _redis_fails(*_args: object, **_kwargs: object) -> None:
+        raise ConnectionError("redis unavailable")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(RedisWalletLedger, "deduct_atomic", _redis_fails)
+        with pytest.raises(ConnectionError):
+            await session.flush_to_db(cap_to_balance=True, final=True)
+
+    ledger_row = await session.flush_to_db(cap_to_balance=True, final=True)
+
+    assert ledger_row is not None
+    assert ledger_row.credits_deducted == Decimal("0.01")
+    live = await RedisWalletLedger(redis_client).read_state("host-b2-carry")
+    assert live is not None
+    assert live.plan == Decimal("19.99")
 
 
 def test_compute_warning_level_with_zero_burn_rate_never_warns_when_positive() -> None:
