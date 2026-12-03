@@ -37,6 +37,7 @@ from app.services.billing_engine import RoomBillingSession
 from app.services.live_transcript_store import LiveTranscriptRecord, LiveTranscriptStore
 from app.services.translation_pipeline import RealtimeTranslationPipeline
 from app.services.tts_pipeline import RealtimeTtsPipeline
+from app.ws.ingest_replay import REPLAY_FRAME_INTERVAL_SECONDS, UncommittedAudioReplay
 from app.ws.session_clock import SessionClock
 from app.ws.subtitle_hub import RoomSubtitleHub
 
@@ -67,6 +68,8 @@ STT_MAX_STREAM_AGE_SECONDS = 3 * 3600 + 50 * 60
 STT_ROTATION_GRACE_SECONDS = 8 * 60
 # Minimum gap between stream open attempts after a failure, so an outage is not hit per frame.
 STT_REOPEN_COOLDOWN_SECONDS = 2.0
+# Buffered speech older than this is not replayed on reconnect (e.g. after a long pause).
+REPLAY_MAX_AGE_SECONDS = 60.0
 
 
 def audio_buffer_stream_key(room_id: str) -> str:
@@ -95,6 +98,28 @@ class IngestStateSnapshot:
 
     last_received_seq: int
     last_committed_seq: int
+
+
+@dataclass(frozen=True, slots=True)
+class BufferedAudioFrame:
+    """A frame read back from the Redis ring buffer, with the server time it arrived."""
+
+    frame: BinaryAudioFrame
+    received_at_ms: int | None
+
+
+def _decode_buffered_frame(fields: dict[Any, Any]) -> BufferedAudioFrame:
+    raw_rx = fields.get(b"rx")
+    return BufferedAudioFrame(
+        frame=BinaryAudioFrame(
+            seq_id=int(fields[b"seq"]),
+            timestamp_ms=int(fields[b"ts"]),
+            codec=int(fields[b"codec"]),
+            flags=int(fields[b"flags"]),
+            audio_payload=bytes(fields[b"data"]),
+        ),
+        received_at_ms=int(raw_rx) if raw_rx is not None else None,
+    )
 
 
 class AudioIngestService:
@@ -214,6 +239,8 @@ class AudioIngestService:
                 b"codec": str(frame.codec).encode("ascii"),
                 b"flags": str(frame.flags).encode("ascii"),
                 b"vad": b"1" if frame.is_speech else b"0",
+                # Server receive time lets a replay keep the Host clock-skew estimate honest.
+                b"rx": str(now_ms).encode("ascii"),
                 b"data": frame.audio_payload,
             },
             maxlen=self._stream_maxlen,
@@ -227,6 +254,35 @@ class AudioIngestService:
 
         await asyncio.gather(binary_pipe.execute(), text_pipe.execute())
         return frame.seq_id, True
+
+    async def read_uncommitted_frames(
+        self, room_id: str, *, after_seq: int, through_seq: int
+    ) -> list[BufferedAudioFrame]:
+        """Return buffered frames with `after_seq < seq <= through_seq`, oldest first.
+
+        These were received by an earlier connection but never reached a Final, and the
+        client cannot resend them (seq <= last_received_seq is deduplicated). Best-effort:
+        an unreachable or malformed buffer yields what could be read, never an error.
+        """
+        if through_seq <= after_seq:
+            return []
+        try:
+            entries = await self._binary_redis.xrange(audio_buffer_stream_key(room_id))
+        except RedisError as exc:
+            logger.warning("Cannot read audio buffer for replay in room %s: %s", room_id, exc)
+            return []
+        frames: list[BufferedAudioFrame] = []
+        for _entry_id, fields in entries or []:
+            if not fields:
+                continue
+            try:
+                buffered = _decode_buffered_frame(fields)
+            except (KeyError, ValueError):
+                continue
+            if after_seq < buffered.frame.seq_id <= through_seq:
+                frames.append(buffered)
+        frames.sort(key=lambda item: item.frame.seq_id)
+        return frames
 
     async def read_last_committed_seq(self, room_id: str, fallback: int) -> int:
         """Fetch latest last_committed_seq (updated asynchronously by AI pipeline in EPIC-06)."""
@@ -336,6 +392,8 @@ class AudioIngestSession:
         stt_max_stream_age_seconds: float = STT_MAX_STREAM_AGE_SECONDS,
         stt_reopen_cooldown_seconds: float = STT_REOPEN_COOLDOWN_SECONDS,
         stt_rotation_grace_seconds: float = STT_ROTATION_GRACE_SECONDS,
+        replay_max_age_seconds: float = REPLAY_MAX_AGE_SECONDS,
+        replay_frame_interval_seconds: float = REPLAY_FRAME_INTERVAL_SECONDS,
     ) -> None:
         self._room_id = room_id
         self._ingest_service = ingest_service
@@ -380,6 +438,9 @@ class AudioIngestSession:
         self._stt_last_failure_monotonic: float | None = None
         self._stt_tasks: set[asyncio.Task[None]] = set()
         self._clock = SessionClock(session_started_at)
+        self._replay_max_age_seconds = max(0.0, replay_max_age_seconds)
+        self._replay_frame_interval_seconds = max(0.0, replay_frame_interval_seconds)
+        self._replay_task: asyncio.Task[None] | None = None
 
         self.last_received_seq = initial_last_received_seq
         self.last_committed_seq = initial_last_committed_seq
@@ -483,6 +544,57 @@ class AudioIngestSession:
             return True
         await websocket.close(code=WS_CLOSE_INVALID_PROTOCOL, reason="Too many invalid frames")
         return False
+
+    async def _start_uncommitted_replay(self, websocket: WebSocket) -> None:
+        """Replay speech an earlier connection buffered but never finalized (spec 03 §2.1).
+
+        Runs in the background on its own STT stream so live audio starts right away.
+        """
+        if self._transcribe_client is None:
+            return
+        frames = await self._read_replayable_speech()
+        if not frames:
+            return
+        logger.info(
+            "Replaying %d uncommitted speech frames (seq %d..%d) for room %s",
+            len(frames),
+            frames[0].seq_id,
+            frames[-1].seq_id,
+            self._room_id,
+        )
+        replay = UncommittedAudioReplay(
+            room_id=self._room_id,
+            language_code=self._source_lang,
+            transcribe_client=self._transcribe_client,
+            on_segment=lambda seg: self._process_segment(websocket, seg),
+            frame_interval_seconds=self._replay_frame_interval_seconds,
+        )
+        self._replay_task = asyncio.create_task(
+            replay.run(frames), name=f"ws-ingest-replay-{self._room_id}"
+        )
+
+    async def _read_replayable_speech(self) -> list[BinaryAudioFrame]:
+        """Buffered speech frames past the commit mark, minus ones too old to still matter."""
+        buffered = await self._ingest_service.read_uncommitted_frames(
+            self._room_id,
+            after_seq=self.last_committed_seq,
+            through_seq=self.last_received_seq,
+        )
+        # A sentence from before a long pause would surface out of context after resume.
+        oldest_ms = int(time.time() * 1000) - int(self._replay_max_age_seconds * 1000)
+        frames: list[BinaryAudioFrame] = []
+        for item in buffered:
+            if not item.frame.is_speech:
+                continue
+            if item.received_at_ms is not None and item.received_at_ms < oldest_ms:
+                continue
+            self._clock.observe_frame(
+                seq_id=item.frame.seq_id,
+                host_ts_ms=item.frame.timestamp_ms,
+                server_received_ms=item.received_at_ms,
+            )
+            frames.append(item.frame)
+        return frames
 
     async def _forward_speech(self, websocket: WebSocket, frame: BinaryAudioFrame) -> None:
         """Send a speech frame to STT (reopening the stream if needed) and meter it."""
@@ -896,13 +1008,14 @@ class AudioIngestSession:
     async def run(self, websocket: WebSocket) -> None:
         """Send initial watermark ACK and run receive, ACK, STT, and watchdog coroutines."""
         self._last_speech_monotonic = time.monotonic()
-        # Immediately synchronize sequence watermarks so reconnecting/resuming clients
-        # continue monotonically above the server's persisted last_received_seq.
-        await self._send_ack(websocket)
-        await self._open_stt_session(websocket)
-
-        tasks = self._start_background_tasks(websocket)
+        tasks: set[asyncio.Task[None]] = set()
         try:
+            # Immediately synchronize sequence watermarks so reconnecting/resuming clients
+            # continue monotonically above the server's persisted last_received_seq.
+            await self._send_ack(websocket)
+            await self._open_stt_session(websocket)
+            await self._start_uncommitted_replay(websocket)
+            tasks = self._start_background_tasks(websocket)
             done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
             for task in pending:
                 task.cancel()
@@ -937,6 +1050,8 @@ class AudioIngestSession:
         """Stop STT first so no new work starts, then the loops, TTS, and finally billing."""
         self._accepting_audio = False
         await self._retire_stt_session("ingest session ended")
+        if self._replay_task is not None:
+            await _cancel_and_wait([self._replay_task])
         await _cancel_and_wait(self._stt_tasks)
         await _cancel_and_wait(tasks)
         await _cancel_and_wait(self._tts_tasks)
