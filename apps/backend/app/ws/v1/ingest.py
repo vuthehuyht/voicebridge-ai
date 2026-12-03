@@ -166,15 +166,11 @@ async def _claim_ingest_owner_or_reject(
     owner_id: str,
     last_committed_seq: int,
 ) -> IngestStateSnapshot | None:
-    """Take the single-speaker lock and read resume state, or close the socket."""
+    """Take the single-speaker lock (superseding any older connection) and read resume state."""
     try:
-        if not await ingest_service.acquire_owner_lock(room_id, owner_id):
-            await reject_with_close_code(
-                websocket,
-                WS_CLOSE_CONFLICT,
-                "Another active speaker connection is already streaming for this room",
-            )
-            return None
+        previous_owner = await ingest_service.claim_owner_lock(room_id, owner_id)
+        if previous_owner is not None and previous_owner != owner_id:
+            logger.info("Ingest for room %s taken over from an older connection", room_id)
         return await ingest_service.read_state(
             room_id,
             client_last_committed_seq=last_committed_seq,

@@ -174,6 +174,33 @@ describe("AudioIngestClient", () => {
     client.disconnect();
   });
 
+  it("stops without reconnecting when a newer connection takes over the room (4410)", () => {
+    vi.useFakeTimers();
+    const sockets: FakeWebSocket[] = [];
+    const onError = vi.fn();
+    const client = new AudioIngestClient({
+      roomId: "rm_two_tabs",
+      token: "jwt_host_token",
+      wsBaseUrl: "ws://localhost:8000",
+      reconnectBaseDelayMs: 100,
+      webSocketFactory: (url) => {
+        const ws = new FakeWebSocket(url);
+        sockets.push(ws);
+        return ws as unknown as WebSocket;
+      },
+      callbacks: { onError },
+    });
+
+    client.connect();
+    sockets[0].emitOpen();
+    sockets[0].emitClose(4410, "Audio ingest taken over by a newer connection");
+    vi.advanceTimersByTime(10_000);
+
+    expect(sockets).toHaveLength(1);
+    expect(client.connectionState).toBe("ERROR");
+    expect(onError).toHaveBeenCalledWith(expect.stringContaining("kết nối khác"));
+  });
+
   it("stops reconnecting and notifies UI when ROOM_AUTO_PAUSED is received", () => {
     const sockets: FakeWebSocket[] = [];
     const onAutoPaused = vi.fn();

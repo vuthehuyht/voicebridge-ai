@@ -109,7 +109,21 @@ interface UnsyncedFrame {
   endOfSpeechAfter: boolean;
 }
 
-const NON_RETRYABLE_CLOSE_CODES = new Set([4400, 4401, 4402, 4403, 4404, 4408, 4409]);
+// 4410: a newer ingest connection for this room took over. Retrying would steal the lock
+// back and the two connections would keep kicking each other out.
+const WS_CLOSE_SUPERSEDED = 4410;
+const NON_RETRYABLE_CLOSE_CODES = new Set([
+  4400,
+  4401,
+  4402,
+  4403,
+  4404,
+  4408,
+  4409,
+  WS_CLOSE_SUPERSEDED,
+]);
+const SUPERSEDED_MESSAGE =
+  "Micro của phòng đã được mở ở một kết nối khác (tab hoặc thiết bị khác). Kết nối này đã dừng.";
 const WS_READY_STATE_CONNECTING = 0;
 const WS_READY_STATE_OPEN = 1;
 
@@ -261,7 +275,11 @@ export class AudioIngestClient {
       }
       if (NON_RETRYABLE_CLOSE_CODES.has(event.code)) {
         this.setState("ERROR");
-        this.callbacks.onError?.(event.reason || `Kết nối âm thanh bị đóng (${event.code}).`);
+        this.callbacks.onError?.(
+          event.code === WS_CLOSE_SUPERSEDED
+            ? SUPERSEDED_MESSAGE
+            : event.reason || `Kết nối âm thanh bị đóng (${event.code}).`
+        );
         return;
       }
       this.scheduleReconnect();
