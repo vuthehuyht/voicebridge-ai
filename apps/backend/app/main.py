@@ -25,6 +25,7 @@ from app.api.v1.webhooks import router as webhooks_router
 from app.core.config import get_settings
 from app.core.db import close_db_connections, get_session_factory
 from app.core.exceptions import register_exception_handlers
+from app.integrations.appsync import close_appsync_client
 from app.integrations.stripe import close_stripe_client
 from app.workers.credit_sweep_worker import CreditSweepWorker
 from app.ws.v1.ingest import router as ws_ingest_router
@@ -56,6 +57,7 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
             with contextlib.suppress(asyncio.CancelledError):
                 await sweep_task
         logger.info("Shutting down %s, disposing database and Redis pools...", settings.app_name)
+        await close_appsync_client()
         await close_stripe_client()
         await close_redis_connection()
         await close_db_connections()
