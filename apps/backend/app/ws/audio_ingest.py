@@ -459,6 +459,7 @@ class AudioIngestSession:
         self._invalid_frames = 0
         self._has_pending_speech = False
         self._final_utterance_event = asyncio.Event()
+        self._final_flush_attempted = False
         self._tts_tasks: set[asyncio.Task[None]] = set()
         self._translation_pipeline = (
             RealtimeTranslationPipeline(
@@ -805,6 +806,7 @@ class AudioIngestSession:
 
             cached_status = await self._ingest_service.read_cached_room_status(self._room_id)
             if cached_status is not None and cached_status != "ACTIVE":
+                await self._flush_and_wait_final_utterance()
                 with contextlib.suppress(Exception):
                     await websocket.close(
                         code=WS_CLOSE_ROOM_NOT_ACTIVE,
@@ -925,7 +927,8 @@ class AudioIngestSession:
         self, websocket: WebSocket, target_lang: str, payload: dict[str, object]
     ) -> Awaitable[bool] | None:
         """Send to the Host and in-process subscribers; return the pending AppSync publish."""
-        await self._send_json(websocket, payload)
+        with contextlib.suppress(WebSocketDisconnect, RuntimeError):
+            await self._send_json(websocket, payload)
         if self._subtitle_hub is not None:
             await self._subtitle_hub.publish(self._room_id, target_lang, payload)
         if self._appsync_client is None:
@@ -970,10 +973,16 @@ class AudioIngestSession:
                 await self._send_error(
                     websocket, "STT_STREAM_ERROR", "Streaming speech-to-text stream interrupted"
                 )
+            if self._stt_session in (stt_session, None):
+                self._has_pending_speech = False
+                self._final_utterance_event.set()
         else:
             # The provider ended the stream cleanly; let the next speech frame open a new one.
             if self._stt_session is stt_session:
                 self._stt_session = None
+            if self._stt_session in (stt_session, None):
+                self._has_pending_speech = False
+                self._final_utterance_event.set()
 
     async def _process_segment(self, websocket: WebSocket, seg: TranscriptSegmentEvent) -> None:
         """Commit, echo, translate, fan out and persist one STT segment."""
@@ -989,20 +998,21 @@ class AudioIngestSession:
                 self._room_id,
                 seg.seq_end,
             )
-        await self._send_json(
-            websocket,
-            {
-                "event": "SOURCE_TRANSCRIPT",
-                "segmentId": seg.segment_id,
-                "seqStart": seg.seq_start,
-                "seqEnd": seg.seq_end,
-                "isFinal": seg.is_final,
-                "sourceLang": self._source_lang,
-                "text": seg.text,
-                **timing,
-                "ts": seg.timestamp_ms,
-            },
-        )
+        with contextlib.suppress(WebSocketDisconnect, RuntimeError):
+            await self._send_json(
+                websocket,
+                {
+                    "event": "SOURCE_TRANSCRIPT",
+                    "segmentId": seg.segment_id,
+                    "seqStart": seg.seq_start,
+                    "seqEnd": seg.seq_end,
+                    "isFinal": seg.is_final,
+                    "sourceLang": self._source_lang,
+                    "text": seg.text,
+                    **timing,
+                    "ts": seg.timestamp_ms,
+                },
+            )
         translations: dict[str, str] = {}
         if self._translation_pipeline is not None and self._target_langs:
             translations = await self._translate(self._translation_pipeline, seg)
@@ -1096,8 +1106,8 @@ class AudioIngestSession:
         }
 
     async def _shutdown(self, tasks: set[asyncio.Task[None]]) -> None:
-        """Stop STT first so no new work starts, then the loops, TTS, and finally billing."""
-        self._accepting_audio = False
+        """Flush pending speech before retiring STT, then stop loops, TTS, and billing."""
+        await self._flush_and_wait_final_utterance()
         await self._retire_stt_session("ingest session ended")
         if self._replay_task is not None:
             await _cancel_and_wait([self._replay_task])
@@ -1145,7 +1155,10 @@ class AudioIngestSession:
             await asyncio.sleep(self._billing_tick_interval_seconds)
             cached_status = await self._ingest_service.read_cached_room_status(self._room_id)
             if cached_status is not None and cached_status != "ACTIVE":
-                return
+                # Stop billing ticks, but stay alive until watchdog finishes flushing the final
+                # utterance and closes the socket — returning here would trigger FIRST_COMPLETED
+                # in run() and cancel watchdog mid-flush.
+                await asyncio.Event().wait()
             tick_payload = await self._billing_session.tick_once()
             await self._send_json(websocket, tick_payload)
 
@@ -1176,9 +1189,11 @@ class AudioIngestSession:
                 await self._billing_session.flush_to_db(cap_to_balance=True)
                 last_flush = now_mono
 
-    async def _handle_quota_exhausted(self, websocket: WebSocket) -> None:
-        if self._billing_session is None:
+    async def _flush_and_wait_final_utterance(self) -> None:
+        """Stop accepting new audio, flush pending speech to STT, and wait for the Final."""
+        if self._final_flush_attempted:
             return
+        self._final_flush_attempted = True
         self._accepting_audio = False
         if self._stt_session is not None and self._has_pending_speech:
             with contextlib.suppress(Exception):
@@ -1188,6 +1203,11 @@ class AudioIngestSession:
                     self._final_utterance_event.wait(),
                     timeout=self._quota_grace_timeout_seconds,
                 )
+
+    async def _handle_quota_exhausted(self, websocket: WebSocket) -> None:
+        if self._billing_session is None:
+            return
+        await self._flush_and_wait_final_utterance()
         await self._billing_session.flush_to_db(cap_to_balance=True, final=True)
         reason = self._billing_session.exhausted_reason or "ZERO_CREDITS"
         if self._on_quota_exhausted is not None:

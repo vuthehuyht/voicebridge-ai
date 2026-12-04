@@ -3,6 +3,7 @@
 import asyncio
 import json
 from typing import Any
+from unittest.mock import AsyncMock
 
 import fakeredis.aioredis
 import pytest
@@ -1623,3 +1624,172 @@ def test_subtitle_payload_carries_segment_translation_and_timing() -> None:
         "endTimeMs": 900,
         "ts": 1_700_000_000_000,
     }
+
+
+async def test_watchdog_flushes_and_waits_for_final_before_closing_on_external_end() -> None:
+    text_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    bin_redis = fakeredis.aioredis.FakeRedis(decode_responses=False)
+    await text_redis.hset(room_config_hash_key("rm_wd_flush"), "status", "PAUSED")
+    service = AudioIngestService(redis_client=text_redis, binary_redis_client=bin_redis)
+    ws = _StubWebSocket([])
+
+    session = AudioIngestSession(
+        room_id="rm_wd_flush",
+        ingest_service=service,
+        silence_timeout_seconds=0.2,
+        quota_grace_timeout_seconds=1.0,
+    )
+    flushed = asyncio.Event()
+    stt_session: Any = AsyncMock()
+    stt_session.flush_utterance = AsyncMock(side_effect=lambda: flushed.set())
+    session._stt_session = stt_session
+    session._has_pending_speech = True
+
+    watchdog_task = asyncio.create_task(session._silence_watchdog_loop(ws))  # type: ignore[arg-type]
+    await asyncio.wait_for(flushed.wait(), timeout=1.0)
+
+    assert session._accepting_audio is False
+    stt_session.flush_utterance.assert_awaited_once()
+    assert ws.closed_code is None
+
+    session._final_utterance_event.set()
+    await asyncio.wait_for(watchdog_task, timeout=1.0)
+    assert ws.closed_code == WS_CLOSE_ROOM_NOT_ACTIVE
+    await text_redis.aclose()
+    await bin_redis.aclose()
+
+
+async def test_watchdog_closes_after_grace_timeout_when_final_never_arrives() -> None:
+    text_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    bin_redis = fakeredis.aioredis.FakeRedis(decode_responses=False)
+    await text_redis.hset(room_config_hash_key("rm_wd_timeout"), "status", "ENDED")
+    service = AudioIngestService(redis_client=text_redis, binary_redis_client=bin_redis)
+    ws = _StubWebSocket([])
+
+    session = AudioIngestSession(
+        room_id="rm_wd_timeout",
+        ingest_service=service,
+        silence_timeout_seconds=0.05,
+        quota_grace_timeout_seconds=0.05,
+    )
+    stt_session: Any = AsyncMock()
+    stt_session.flush_utterance = AsyncMock()
+    session._stt_session = stt_session
+    session._has_pending_speech = True
+
+    await asyncio.wait_for(session._silence_watchdog_loop(ws), timeout=1.0)  # type: ignore[arg-type]
+
+    stt_session.flush_utterance.assert_awaited_once()
+    assert ws.closed_code == WS_CLOSE_ROOM_NOT_ACTIVE
+    await text_redis.aclose()
+    await bin_redis.aclose()
+
+
+async def test_billing_loop_waits_instead_of_cancelling_watchdog_during_external_end() -> None:
+    text_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    bin_redis = fakeredis.aioredis.FakeRedis(decode_responses=False)
+    await text_redis.hset(room_config_hash_key("rm_wd_race"), "status", "ENDED")
+    service = AudioIngestService(redis_client=text_redis, binary_redis_client=bin_redis)
+    ws = _StubWebSocket([])
+    billing_session: Any = AsyncMock()
+    billing_session.tick_once = AsyncMock()
+
+    session = AudioIngestSession(
+        room_id="rm_wd_race",
+        ingest_service=service,
+        silence_timeout_seconds=0.2,
+        billing_session=billing_session,
+        billing_tick_interval_seconds=0.01,
+        quota_grace_timeout_seconds=1.0,
+    )
+    flushed = asyncio.Event()
+    stt_session: Any = AsyncMock()
+    stt_session.flush_utterance = AsyncMock(side_effect=lambda: flushed.set())
+    session._stt_session = stt_session
+    session._has_pending_speech = True
+
+    watchdog_task = asyncio.create_task(session._silence_watchdog_loop(ws))  # type: ignore[arg-type]
+    billing_task = asyncio.create_task(session._billing_loop(ws))  # type: ignore[arg-type]
+
+    await asyncio.wait_for(flushed.wait(), timeout=1.0)
+    assert not billing_task.done()
+    assert not watchdog_task.done()
+    billing_session.tick_once.assert_not_awaited()
+
+    session._final_utterance_event.set()
+    done, pending = await asyncio.wait(
+        {watchdog_task, billing_task},
+        timeout=1.0,
+        return_when=asyncio.FIRST_COMPLETED,
+    )
+    assert done == {watchdog_task}
+    assert pending == {billing_task}
+    assert ws.closed_code == WS_CLOSE_ROOM_NOT_ACTIVE
+
+    billing_task.cancel()
+    await asyncio.gather(billing_task, return_exceptions=True)
+    await text_redis.aclose()
+    await bin_redis.aclose()
+
+
+async def test_client_disconnect_flushes_and_persists_final_even_after_host_socket_closes() -> (
+    None
+):
+    from app.integrations.transcribe import MockTranscribeClient
+    from app.integrations.translate import MockTranslateClient
+    from app.services.live_transcript_store import LiveTranscriptStore
+    from app.ws.subtitle_hub import RoomSubtitleHub
+
+    text_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    bin_redis = fakeredis.aioredis.FakeRedis(decode_responses=False)
+    service = AudioIngestService(redis_client=text_redis, binary_redis_client=bin_redis)
+    store = LiveTranscriptStore(redis_client=text_redis)
+    hub = RoomSubtitleHub()
+    listener_sub = hub.subscribe("rm_fast_dc", "en-US")
+
+    class _ClosedAfterDisconnectWs(_StubWebSocket):
+        def __init__(self, incoming: list[dict[str, Any]]) -> None:
+            super().__init__(incoming)
+            self._disconnected = False
+
+        async def receive(self) -> dict[str, Any]:
+            item = await super().receive()
+            if item.get("type") == "websocket.disconnect":
+                self._disconnected = True
+            return item
+
+        async def send_json(self, data: dict[str, Any]) -> None:
+            if self._disconnected:
+                raise WebSocketDisconnect(code=1000)
+            await super().send_json(data)
+
+    ws = _ClosedAfterDisconnectWs(
+        [
+            {"type": "websocket.receive", "bytes": _make_pcm_frame(1, is_speech=True).to_bytes()},
+            {"type": "websocket.disconnect"},
+        ]
+    )
+    session = AudioIngestSession(
+        room_id="rm_fast_dc",
+        ingest_service=service,
+        ack_interval_seconds=5.0,
+        silence_timeout_seconds=60.0,
+        source_lang="vi-VN",
+        target_langs=["en-US"],
+        transcribe_client=MockTranscribeClient(),
+        translate_client=MockTranslateClient(),
+        live_transcript_store=store,
+        subtitle_hub=hub,
+    )
+    await session.run(ws)  # type: ignore[arg-type]
+
+    stored = await store.list_segments("rm_fast_dc", lang="en-US")
+    assert len(stored) == 1
+    assert stored[0]["isFinal"] is True
+    hub_items = []
+    while not listener_sub.queue.empty():
+        hub_items.append(listener_sub.queue.get_nowait())
+    assert any(item["isFinal"] is True for item in hub_items)
+
+    await text_redis.aclose()
+    await bin_redis.aclose()
