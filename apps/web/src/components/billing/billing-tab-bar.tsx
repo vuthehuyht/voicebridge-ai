@@ -2,15 +2,17 @@
 
 import React from "react";
 import { Coins, Crown, History, ReceiptText, type LucideIcon } from "lucide-react";
+import { billingMessages, type BillingMessageKey } from "@/lib/i18n/messages/billing";
+import { useDomainTranslator } from "@/lib/i18n/provider";
 import { cn } from "@/lib/utils";
 
 export type BillingTab = "plans" | "packs" | "topup-history" | "usage-history";
 
-const BILLING_TABS: { id: BillingTab; label: string; icon: LucideIcon }[] = [
-  { id: "plans", label: "Gói dịch vụ", icon: Crown },
-  { id: "packs", label: "Mua thêm Credit", icon: Coins },
-  { id: "topup-history", label: "Lịch sử nạp tiền", icon: ReceiptText },
-  { id: "usage-history", label: "Lịch sử sử dụng", icon: History },
+const BILLING_TABS: { id: BillingTab; labelKey: BillingMessageKey; icon: LucideIcon }[] = [
+  { id: "plans", labelKey: "tabs.plans", icon: Crown },
+  { id: "packs", labelKey: "tabs.packs", icon: Coins },
+  { id: "topup-history", labelKey: "tabs.topupHistory", icon: ReceiptText },
+  { id: "usage-history", labelKey: "tabs.usageHistory", icon: History },
 ];
 
 interface BillingTabBarProps {
@@ -19,13 +21,14 @@ interface BillingTabBarProps {
 }
 
 export function BillingTabBar({ activeTab, onChange }: BillingTabBarProps) {
+  const t = useDomainTranslator(billingMessages);
   return (
     <div
       role="tablist"
-      aria-label="Mục thanh toán và ví Credit"
+      aria-label={t("tabs.ariaLabel")}
       className="inline-flex flex-wrap rounded-xl border border-border bg-card p-1 shadow-sm"
     >
-      {BILLING_TABS.map(({ id, label, icon: Icon }) => (
+      {BILLING_TABS.map(({ id, labelKey, icon: Icon }) => (
         <button
           key={id}
           type="button"
@@ -40,7 +43,7 @@ export function BillingTabBar({ activeTab, onChange }: BillingTabBarProps) {
           )}
         >
           <Icon className="h-3.5 w-3.5" />
-          <span>{label}</span>
+          <span>{t(labelKey)}</span>
         </button>
       ))}
     </div>

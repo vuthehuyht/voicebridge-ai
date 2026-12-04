@@ -1,4 +1,7 @@
 import { apiErrorMessage } from "./api-base";
+import { billingMessages } from "./i18n/messages/billing";
+import { translateFromDictionary } from "./i18n/translate";
+import { DEFAULT_LOCALE, type Locale } from "./i18n/types";
 import {
   AI_SUMMARY_LEVEL,
   ANALYTICS_LEVEL,
@@ -49,93 +52,129 @@ export function sortCreditPacksByOrder(packs: CreditPackItem[]): CreditPackItem[
   return [...packs].sort((a, b) => a.sortOrder - b.sortOrder);
 }
 
-/** Builds Vietnamese feature bullet points directly from a plan's DB entitlements. */
-export function summarizePlanFeatures(plan: PlanItem): string[] {
+/** Builds localized feature bullet points directly from a plan's DB entitlements. */
+export function summarizePlanFeatures(
+  plan: PlanItem,
+  locale: Locale = DEFAULT_LOCALE
+): string[] {
+  const t = (key: keyof typeof billingMessages.vi, params?: Record<string, string | number>) =>
+    translateFromDictionary(billingMessages, locale, key, params);
   const ent = plan.entitlements;
   const modes = ent.allowedRoomModes.includes(ROOM_MODE.BROADCAST)
-    ? "1-on-1 & Broadcast"
-    : "Chỉ 1-on-1";
+    ? t("planDisplay.modeBoth")
+    : t("planDisplay.modeOneOnOneOnly");
+  const maxMinSuffix = ent.maxRoomDurationMinutes
+    ? t("planDisplay.summaryMaxMin", { minutes: ent.maxRoomDurationMinutes })
+    : "";
+  const formatsSuffix =
+    ent.exportFormats.length > 0
+      ? ` (${ent.exportFormats.map((f) => `.${f}`).join(", ")})`
+      : "";
 
   const features: string[] = [
-    `${modes} · ${ent.maxTargetLangs} ngôn ngữ · ${ent.maxListeners.toLocaleString("vi-VN")} người nghe`,
-    `${ent.maxConcurrentRooms} phòng song song${ent.maxRoomDurationMinutes ? ` (tối đa ${ent.maxRoomDurationMinutes}p)` : ""}`,
-    ent.allowTts ? "Giọng đọc Neural TTS (Polly + Azure vi-VN)" : "Phụ đề realtime (Text-only)",
-    `Lưu biên bản ${ent.transcriptRetentionDays} ngày${ent.exportFormats.length > 0 ? ` (${ent.exportFormats.map((f) => `.${f}`).join(", ")})` : ""}`,
+    t("planDisplay.summaryLine1", {
+      modes,
+      langs: ent.maxTargetLangs,
+      listeners: ent.maxListeners.toLocaleString(locale === "en" ? "en-US" : "vi-VN"),
+    }),
+    t("planDisplay.summaryLine2", { rooms: ent.maxConcurrentRooms, maxMinSuffix }),
+    ent.allowTts ? t("planDisplay.ttsSupported") : t("planDisplay.ttsTextOnly"),
+    t("planDisplay.retentionLine", {
+      days: ent.transcriptRetentionDays,
+      formatsSuffix,
+    }),
   ];
 
   if (ent.aiSummaryLevel !== AI_SUMMARY_LEVEL.NONE) {
     features.push(
       ent.aiSummaryLevel === AI_SUMMARY_LEVEL.MULTILINGUAL
-        ? "AI Summary đa ngôn ngữ (25 Cr)"
-        : "AI Summary ngôn ngữ gốc (15 Cr)"
+        ? t("planDisplay.aiMultilingual")
+        : t("planDisplay.aiSourceOnly")
     );
   }
   if (ent.allowAutoTopup) {
-    features.push("Tự động nạp Credit (Auto Top-up)");
+    features.push(t("planDisplay.autoTopupFeature"));
   }
   if (ent.allowVatInvoice) {
-    features.push("Xuất hóa đơn VAT PDF");
+    features.push(t("planDisplay.vatInvoiceFeature"));
   }
 
   return features;
 }
 
-function formatBrandingLevel(level: PlanItem["entitlements"]["brandingLevel"]): ComparisonCellValue {
+function formatBrandingLevel(
+  level: PlanItem["entitlements"]["brandingLevel"],
+  locale: Locale
+): ComparisonCellValue {
   if (level === BRANDING_LEVEL.WHITE_LABEL) {
     return "Full White-label";
   }
   if (level === BRANDING_LEVEL.CUSTOM_LOGO) {
-    return "Custom Logo/Màu";
+    return translateFromDictionary(billingMessages, locale, "planDisplay.brandingCustomLogo");
   }
   return false;
 }
 
-function formatVocabEntitlement(maxVocabs: number, maxTerms: number): string {
+function formatVocabEntitlement(maxVocabs: number, maxTerms: number, locale: Locale): string {
   if (maxVocabs <= 0) {
     return "0";
   }
   if (maxVocabs >= 100) {
-    return "Không giới hạn + CSV";
+    return translateFromDictionary(billingMessages, locale, "planDisplay.vocabUnlimited");
   }
-  return `${maxVocabs} bộ (${maxTerms} từ)`;
+  return translateFromDictionary(billingMessages, locale, "planDisplay.vocabLimited", {
+    maxVocabs,
+    maxTerms,
+  });
 }
 
-function formatExportFormats(formats: string[]): string {
+function formatExportFormats(formats: string[], locale: Locale): string {
   if (formats.length === 0) {
-    return "Chỉ xem online";
+    return translateFromDictionary(billingMessages, locale, "planDisplay.exportOnlineOnly");
   }
   return formats.map((fmt) => `.${fmt}`).join(", ");
 }
 
-function formatAiSummaryLevel(level: PlanItem["entitlements"]["aiSummaryLevel"]): ComparisonCellValue {
+function formatAiSummaryLevel(
+  level: PlanItem["entitlements"]["aiSummaryLevel"],
+  locale: Locale
+): ComparisonCellValue {
   if (level === AI_SUMMARY_LEVEL.MULTILINGUAL) {
-    return "Đa ngôn ngữ (25 Cr)";
+    return translateFromDictionary(billingMessages, locale, "planDisplay.aiCellMultilingual");
   }
   if (level === AI_SUMMARY_LEVEL.SOURCE_ONLY) {
-    return "Ngôn ngữ gốc (15 Cr)";
+    return translateFromDictionary(billingMessages, locale, "planDisplay.aiCellSourceOnly");
   }
   return false;
 }
 
-function formatAnalyticsLevel(level: PlanItem["entitlements"]["analyticsLevel"]): string {
+function formatAnalyticsLevel(
+  level: PlanItem["entitlements"]["analyticsLevel"],
+  locale: Locale
+): string {
   if (level === ANALYTICS_LEVEL.DETAILED_PDF) {
-    return "Chi tiết + PDF";
+    return translateFromDictionary(billingMessages, locale, "planDisplay.analyticsDetailedPdf");
   }
   if (level === ANALYTICS_LEVEL.DETAILED_CSV) {
-    return "Chi tiết + CSV";
+    return translateFromDictionary(billingMessages, locale, "planDisplay.analyticsDetailedCsv");
   }
-  return "Cơ bản";
+  return translateFromDictionary(billingMessages, locale, "planDisplay.analyticsBasic");
 }
 
 /** Builds the public pricing comparison matrix dynamically from API plans. */
-export function buildComparisonGroupsFromPlans(plans: PlanItem[]): PlanComparisonGroup[] {
+export function buildComparisonGroupsFromPlans(
+  plans: PlanItem[],
+  locale: Locale = DEFAULT_LOCALE
+): PlanComparisonGroup[] {
+  const t = (key: keyof typeof billingMessages.vi, params?: Record<string, string | number>) =>
+    translateFromDictionary(billingMessages, locale, key, params);
   const ordered = sortPlansByOrder(plans);
   return [
     {
-      group: "Phòng & điều khiển",
+      group: t("planDisplay.groupRooms"),
       rows: [
         {
-          label: "Chế độ phòng",
+          label: t("planDisplay.rowModes"),
           values: ordered.map((p) =>
             p.entitlements.allowedRoomModes.includes(ROOM_MODE.BROADCAST)
               ? "1-on-1 & Broadcast"
@@ -143,101 +182,109 @@ export function buildComparisonGroupsFromPlans(plans: PlanItem[]): PlanCompariso
           ),
         },
         {
-          label: "Ngôn ngữ đích đồng thời",
+          label: t("planDisplay.rowTargetLangs"),
           values: ordered.map((p) => String(p.entitlements.maxTargetLangs)),
         },
         {
-          label: "Sĩ số người nghe tối đa",
-          values: ordered.map((p) => p.entitlements.maxListeners.toLocaleString("vi-VN")),
+          label: t("planDisplay.rowMaxListeners"),
+          values: ordered.map((p) =>
+            p.entitlements.maxListeners.toLocaleString(locale === "en" ? "en-US" : "vi-VN")
+          ),
         },
         {
-          label: "Số phòng chạy song song",
+          label: t("planDisplay.rowConcurrentRooms"),
           values: ordered.map((p) =>
             p.entitlements.maxRoomDurationMinutes
-              ? `${p.entitlements.maxConcurrentRooms} (tối đa ${p.entitlements.maxRoomDurationMinutes}p)`
+              ? t("planDisplay.rowConcurrentMaxMin", {
+                  rooms: p.entitlements.maxConcurrentRooms,
+                  minutes: p.entitlements.maxRoomDurationMinutes,
+                })
               : String(p.entitlements.maxConcurrentRooms)
           ),
         },
         {
-          label: "Mật khẩu phòng & lên lịch trước",
+          label: t("planDisplay.rowPasscodeSchedule"),
           values: ordered.map(
             (p) => p.entitlements.allowRoomPasscode && p.entitlements.allowScheduledRooms
           ),
         },
         {
-          label: "Nhiều diễn giả luân phiên (Co-Host)",
+          label: t("planDisplay.rowMaxSpeakers"),
           values: ordered.map((p) => String(p.entitlements.maxSpeakersPerRoom)),
         },
         {
-          label: "Tùy biến thương hiệu phòng nghe",
-          values: ordered.map((p) => formatBrandingLevel(p.entitlements.brandingLevel)),
+          label: t("planDisplay.rowBranding"),
+          values: ordered.map((p) => formatBrandingLevel(p.entitlements.brandingLevel, locale)),
         },
       ],
     },
     {
-      group: "AI & giọng đọc",
+      group: t("planDisplay.groupAi"),
       rows: [
         {
-          label: "Giọng đọc Neural TTS (Polly + Azure vi-VN)",
+          label: t("planDisplay.rowTts"),
           values: ordered.map((p) => p.entitlements.allowTts),
         },
         {
-          label: "Chọn giọng đọc Nam / Nữ theo ngôn ngữ",
+          label: t("planDisplay.rowVoiceSelection"),
           values: ordered.map((p) => p.entitlements.allowTtsVoiceSelection),
         },
         {
-          label: "Lọc từ nhạy cảm (Profanity Masking)",
+          label: t("planDisplay.rowProfanity"),
           values: ordered.map((p) => p.entitlements.allowProfanityFilter),
         },
         {
-          label: "Bộ từ điển chuyên ngành",
+          label: t("planDisplay.rowVocab"),
           values: ordered.map((p) =>
             formatVocabEntitlement(
               p.entitlements.maxCustomVocabs,
-              p.entitlements.maxTermsPerVocab
+              p.entitlements.maxTermsPerVocab,
+              locale
             )
           ),
         },
       ],
     },
     {
-      group: "Biên bản & hậu kỳ",
+      group: t("planDisplay.groupTranscripts"),
       rows: [
         {
-          label: "Thời gian lưu trữ biên bản trên S3",
-          values: ordered.map((p) => `${p.entitlements.transcriptRetentionDays} ngày`),
+          label: t("planDisplay.rowRetention"),
+          values: ordered.map((p) =>
+            t("planDisplay.retentionDays", { days: p.entitlements.transcriptRetentionDays })
+          ),
         },
         {
-          label: "Định dạng xuất file biên bản",
-          values: ordered.map((p) => formatExportFormats(p.entitlements.exportFormats)),
+          label: t("planDisplay.rowExportFormats"),
+          values: ordered.map((p) => formatExportFormats(p.entitlements.exportFormats, locale)),
         },
         {
-          label: "Cho phép người nghe tải biên bản",
+          label: t("planDisplay.rowListenerDownload"),
           values: ordered.map((p) => p.entitlements.allowListenerDownload),
         },
         {
-          label: "AI tóm tắt cuộc họp (Bedrock)",
-          values: ordered.map((p) => formatAiSummaryLevel(p.entitlements.aiSummaryLevel)),
+          label: t("planDisplay.rowAiSummary"),
+          values: ordered.map((p) => formatAiSummaryLevel(p.entitlements.aiSummaryLevel, locale)),
         },
         {
-          label: "Thống kê phân tích phiên (Analytics)",
-          values: ordered.map((p) => formatAnalyticsLevel(p.entitlements.analyticsLevel)),
+          label: t("planDisplay.rowAnalytics"),
+          values: ordered.map((p) => formatAnalyticsLevel(p.entitlements.analyticsLevel, locale)),
         },
       ],
     },
     {
-      group: "Thanh toán & hỗ trợ",
+      group: t("planDisplay.groupBilling"),
       rows: [
         {
-          label: "Hạ cấp mềm tắt TTS khi còn < 1 phút",
+          label: t("planDisplay.rowAutoDegrade"),
           values: ordered.map((p) => p.entitlements.allowAutoDegradeTts),
         },
         {
-          label: "Tự động nạp gói Credit (Auto Top-up)",
+          label: t("planDisplay.rowAutoTopup"),
           values: ordered.map((p) => p.entitlements.allowAutoTopup),
         },
         {
-          label: "Xuất hóa đơn VAT doanh nghiệp (PDF)",
+          label: t("planDisplay.rowVatInvoice"),
           values: ordered.map((p) => p.entitlements.allowVatInvoice),
         },
       ],
@@ -258,7 +305,7 @@ export function getStatusBadgeClass(status: string): string {
   return "bg-emerald-50 text-emerald-700";
 }
 
-/** Vietnamese message for a failed plan change; delegates to the centralized error registry. */
+/** Localized message for a failed plan change; delegates to the centralized error registry. */
 export function planChangeErrorMessage(error: unknown, fallback: string): string {
   return apiErrorMessage(error, fallback);
 }

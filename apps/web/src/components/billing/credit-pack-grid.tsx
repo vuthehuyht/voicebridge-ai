@@ -3,6 +3,8 @@
 import React, { useState } from "react";
 import { Loader2, Sparkles } from "lucide-react";
 import { apiErrorMessage } from "@/lib/api-base";
+import { billingMessages } from "@/lib/i18n/messages/billing";
+import { useDomainTranslator } from "@/lib/i18n/provider";
 import type { CreditPackListResponse } from "@/lib/plan-api";
 import { redirectToStripeCheckout } from "@/lib/stripe-checkout";
 import { formatCredits, parseDecimalNumber } from "@/lib/utils";
@@ -16,6 +18,7 @@ interface CreditPackGridProps {
 
 /** The fixed Stripe Checkout credit packs, priced with the Host's plan top-up bonus. */
 export function CreditPackGrid({ creditPacks, feedback }: CreditPackGridProps) {
+  const t = useDomainTranslator(billingMessages);
   const [checkoutTarget, setCheckoutTarget] = useState<string | null>(null);
 
   const handlePackCheckout = async (packCode: string, packName: string) => {
@@ -24,13 +27,14 @@ export function CreditPackGrid({ creditPacks, feedback }: CreditPackGridProps) {
     try {
       const session = await createWalletTopupCheckout(packCode);
       feedback.showStatus(
-        `Đã khởi tạo phiên thanh toán Stripe cho ${packName} (+${formatCredits(parseDecimalNumber(session.creditsGranted))}).`
+        t("packGrid.checkoutCreated", {
+          packName,
+          credits: formatCredits(parseDecimalNumber(session.creditsGranted)),
+        })
       );
       redirectToStripeCheckout(session.checkoutUrl);
     } catch (error) {
-      feedback.showError(
-        apiErrorMessage(error, "Không thể tạo lệnh nạp Credit qua Stripe. Vui lòng thử lại.")
-      );
+      feedback.showError(apiErrorMessage(error, t("packGrid.checkoutError")));
     } finally {
       setCheckoutTarget(null);
     }
@@ -41,8 +45,10 @@ export function CreditPackGrid({ creditPacks, feedback }: CreditPackGridProps) {
       <div className="flex items-center gap-2">
         <Sparkles className="h-4 w-4 text-indigo-600" />
         <h2 className="text-base font-bold text-foreground">
-          Gói nạp lẻ cố định qua Stripe (Ưu đãi gói {creditPacks.planCode}: +
-          {creditPacks.topupBonusPct}% Bonus)
+          {t("packGrid.title", {
+            planCode: creditPacks.planCode,
+            bonusPct: creditPacks.topupBonusPct,
+          })}
         </h2>
       </div>
 
@@ -65,7 +71,7 @@ export function CreditPackGrid({ creditPacks, feedback }: CreditPackGridProps) {
                   {formatCredits(parseDecimalNumber(pack.totalCredits))}
                 </p>
                 <p className="mt-1 text-xs text-muted-foreground">
-                  Gốc: {formatCredits(parseDecimalNumber(pack.baseCredits))}
+                  {t("packGrid.basePrefix")} {formatCredits(parseDecimalNumber(pack.baseCredits))}
                   {bonusNum > 0 && (
                     <span className="ml-1 font-semibold text-emerald-700">
                       + {formatCredits(bonusNum)} bonus (+{pack.bonusPct}%)
@@ -81,7 +87,7 @@ export function CreditPackGrid({ creditPacks, feedback }: CreditPackGridProps) {
                 className="mt-5 inline-flex h-10 w-full items-center justify-center gap-1.5 rounded-lg bg-indigo-600 text-xs font-semibold text-white transition-colors hover:bg-indigo-700 disabled:opacity-60"
               >
                 {checkoutTarget === pack.code && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                <span>Mua {pack.name}</span>
+                <span>{t("packGrid.buyBtn", { packName: pack.name })}</span>
               </button>
             </div>
           );

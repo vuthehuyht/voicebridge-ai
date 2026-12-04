@@ -2,22 +2,29 @@
 
 import React, { useState } from "react";
 import { ChevronDown } from "lucide-react";
+import { useDomainTranslator, useI18n } from "@/lib/i18n/provider";
+import { marketingMessages } from "@/lib/i18n/messages/marketing";
 import { cn } from "@/lib/utils";
-import { FAQ_CATEGORIES } from "./help-faq-data";
+import { getFaqCategories } from "./help-faq-data";
 
 export function HelpFaq() {
+  const { locale } = useI18n();
+  const t = useDomainTranslator(marketingMessages);
   const [query, setQuery] = useState("");
   const [openKey, setOpenKey] = useState<string | null>(null);
 
+  const categories = getFaqCategories(locale);
   const normalizedQuery = query.trim().toLowerCase();
-  const filteredCategories = FAQ_CATEGORIES.map((category) => ({
-    ...category,
-    items: category.items.filter(
-      (item) =>
-        item.question.toLowerCase().includes(normalizedQuery) ||
-        item.answer.toLowerCase().includes(normalizedQuery)
-    ),
-  })).filter((category) => category.items.length > 0);
+  const filteredCategories = categories
+    .map((category) => ({
+      ...category,
+      items: category.items.filter(
+        (item) =>
+          item.question.toLowerCase().includes(normalizedQuery) ||
+          item.answer.toLowerCase().includes(normalizedQuery)
+      ),
+    }))
+    .filter((category) => category.items.length > 0);
 
   return (
     <div className="space-y-6">
@@ -25,13 +32,13 @@ export function HelpFaq() {
         type="text"
         value={query}
         onChange={(event) => setQuery(event.target.value)}
-        placeholder="Tìm câu hỏi..."
+        placeholder={t("help.faq.searchPlaceholder")}
         className="w-full rounded-xl border border-border bg-background px-4 py-2.5 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-indigo-500/30"
       />
 
       {filteredCategories.length === 0 ? (
         <p className="rounded-xl border border-border bg-muted/40 p-4 text-sm text-muted-foreground">
-          Không tìm thấy câu hỏi phù hợp. Hãy thử từ khóa khác hoặc liên hệ hỗ trợ bên dưới.
+          {t("help.faq.empty")}
         </p>
       ) : (
         <div className="space-y-6">
@@ -43,7 +50,7 @@ export function HelpFaq() {
               <h2 className="text-base font-bold text-foreground">{category.title}</h2>
               <div className="mt-4 divide-y divide-border/70">
                 {category.items.map((item) => {
-                  const key = `${category.id}:${item.question}`;
+                  const key = item.id;
                   const isOpen = openKey === key;
                   return (
                     <div key={key} className="py-3.5 first:pt-1 last:pb-0">

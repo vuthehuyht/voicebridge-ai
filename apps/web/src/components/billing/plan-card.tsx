@@ -2,6 +2,8 @@
 
 import React from "react";
 import { Check, Loader2 } from "lucide-react";
+import { billingMessages, type BillingMessageKey } from "@/lib/i18n/messages/billing";
+import { useDomainTranslator, useI18n } from "@/lib/i18n/provider";
 import { PLAN_CODE, type PlanItem } from "@/lib/plan-api";
 import { summarizePlanFeatures } from "@/lib/plan-display";
 import { cn, formatCredits, parseDecimalNumber } from "@/lib/utils";
@@ -26,16 +28,20 @@ const CTA_CLASS: Record<PlanCardRelation, string> = {
   upgrade: "bg-indigo-600 text-white hover:bg-indigo-700",
 };
 
-function ctaLabel(relation: PlanCardRelation, planName: string): string {
+function ctaLabel(
+  relation: PlanCardRelation,
+  planName: string,
+  t: (key: BillingMessageKey, params?: Record<string, string | number>) => string
+): string {
   switch (relation) {
     case "current":
-      return "Gói hiện tại";
+      return t("planCard.ctaCurrent");
     case "free":
-      return "Mặc định";
+      return t("planCard.ctaFree");
     case "downgrade":
-      return `Hạ xuống ${planName}`;
+      return t("planCard.ctaDowngrade", { planName });
     case "upgrade":
-      return `Nâng lên ${planName}`;
+      return t("planCard.ctaUpgrade", { planName });
   }
 }
 
@@ -68,6 +74,8 @@ export function PlanCard({
   onCheckout,
   lockedLabel,
 }: PlanCardProps) {
+  const { locale } = useI18n();
+  const t = useDomainTranslator(billingMessages);
   const isCurrent = relation === "current";
   const priceNum = parseDecimalNumber(plan.priceUsd);
   const monthlyCreditsNum = parseDecimalNumber(plan.monthlyCredits);
@@ -84,24 +92,30 @@ export function PlanCard({
           <h2 className="text-sm font-bold text-foreground">{plan.name}</h2>
           {isCurrent && (
             <span className="rounded-full bg-indigo-600 px-2 py-0.5 text-[10px] font-bold text-white">
-              Đang dùng
+              {t("planCard.currentBadge")}
             </span>
           )}
         </div>
 
         <p className="mt-2 text-2xl font-bold text-foreground">
           ${priceNum}
-          {priceNum > 0 && <span className="text-xs font-medium text-muted-foreground">/tháng</span>}
+          {priceNum > 0 && (
+            <span className="text-xs font-medium text-muted-foreground">
+              {t("planCard.perMonth")}
+            </span>
+          )}
         </p>
         <p className="mt-1 text-xs font-semibold text-indigo-600">
           {monthlyCreditsNum > 0
-            ? `${formatCredits(monthlyCreditsNum)} / tháng`
-            : "200 Cr dùng thử (1 lần)"}
+            ? `${formatCredits(monthlyCreditsNum)} ${t("planCard.monthlyCreditsSuffix")}`
+            : t("planCard.freeTrialCredits")}
         </p>
-        <p className="text-[11px] text-muted-foreground">Bonus nạp lẻ: +{plan.topupBonusPct}%</p>
+        <p className="text-[11px] text-muted-foreground">
+          {t("planCard.topupBonus", { bonusPct: plan.topupBonusPct })}
+        </p>
 
         <ul className="mt-4 space-y-2 text-xs text-muted-foreground">
-          {summarizePlanFeatures(plan).map((feat) => (
+          {summarizePlanFeatures(plan, locale).map((feat) => (
             <li key={feat} className="flex items-start gap-2">
               <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-600" />
               <span>{feat}</span>
@@ -120,7 +134,7 @@ export function PlanCard({
         )}
       >
         {isBusy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-        <span>{lockedLabel ?? ctaLabel(relation, plan.name)}</span>
+        <span>{lockedLabel ?? ctaLabel(relation, plan.name, t)}</span>
       </button>
     </section>
   );

@@ -1,9 +1,14 @@
 import React from "react";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { fireEvent, render, screen } from "@testing-library/react";
+import { resetLocaleStoreForTests, setCurrentLocale } from "@/lib/i18n/locale-store";
+import { I18nProvider } from "@/lib/i18n/provider";
 import RealtimeTranslationProductPage from "./page";
 
 describe("RealtimeTranslationProductPage (/products/realtime-translation)", () => {
+  afterEach(() => {
+    resetLocaleStoreForTests();
+  });
   it("renders the title and the Broadcast sample segments translated into Vietnamese by default", () => {
     render(<RealtimeTranslationProductPage />);
 
@@ -52,5 +57,21 @@ describe("RealtimeTranslationProductPage (/products/realtime-translation)", () =
     fireEvent.click(screen.getByRole("button", { name: /Loa TTS: BẬT/i }));
 
     expect(screen.getByText("Chỉ phụ đề (0 Cr TTS)")).toBeInTheDocument();
+  });
+
+  it("renders English heading and TTS toggle label when locale is set to en", () => {
+    setCurrentLocale("en");
+    render(
+      <I18nProvider>
+        <RealtimeTranslationProductPage />
+      </I18nProvider>
+    );
+
+    expect(
+      screen.getByRole("heading", {
+        name: "1-on-1 conversations & multilingual conference translation",
+      })
+    ).toBeInTheDocument();
+    expect(screen.getByText("TTS Audio: ON")).toBeInTheDocument();
   });
 });

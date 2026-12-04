@@ -1,9 +1,14 @@
 import React from "react";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { render, screen } from "@testing-library/react";
+import { resetLocaleStoreForTests, setCurrentLocale } from "@/lib/i18n/locale-store";
+import { I18nProvider } from "@/lib/i18n/provider";
 import { ProductPageShell } from "./product-page-shell";
 
 describe("ProductPageShell", () => {
+  afterEach(() => {
+    resetLocaleStoreForTests();
+  });
   it("renders the badge, title, subtitle, children, and nav/CTA links", () => {
     render(
       <ProductPageShell
@@ -37,5 +42,25 @@ describe("ProductPageShell", () => {
       "href",
       "/"
     );
+  });
+
+  it("renders English CTA and language switcher when locale is set to en", () => {
+    setCurrentLocale("en");
+    render(
+      <I18nProvider>
+        <ProductPageShell
+          badge="Live translation"
+          title="1-on-1 & global events"
+          subtitle="Parallel translation."
+        >
+          <div>Body</div>
+        </ProductPageShell>
+      </I18nProvider>
+    );
+
+    expect(screen.getByText("Start now with 200 free Credits")).toBeInTheDocument();
+    expect(
+      screen.getByRole("link", { name: /Start free trial/i })
+    ).toHaveAttribute("href", "/register");
   });
 });

@@ -4,6 +4,8 @@ import React, { useEffect, useState } from "react";
 import { Download, Loader2, X } from "lucide-react";
 import { apiErrorMessage } from "@/lib/api-base";
 import { saveBlobAs } from "@/lib/download";
+import { billingMessages } from "@/lib/i18n/messages/billing";
+import { useDomainTranslator } from "@/lib/i18n/provider";
 import { formatCredits, parseDecimalNumber } from "@/lib/utils";
 import { type SessionBreakdownResponse, downloadSessionBreakdownCsv } from "@/lib/wallet-api";
 
@@ -13,6 +15,7 @@ interface SessionBreakdownModalProps {
 }
 
 export function SessionBreakdownModal({ breakdown, onClose }: SessionBreakdownModalProps) {
+  const t = useDomainTranslator(billingMessages);
   const [isDownloadingCsv, setIsDownloadingCsv] = useState(false);
   const [csvError, setCsvError] = useState<string | null>(null);
 
@@ -33,7 +36,7 @@ export function SessionBreakdownModal({ breakdown, onClose }: SessionBreakdownMo
       const blob = await downloadSessionBreakdownCsv(breakdown.roomId);
       saveBlobAs(blob, `session-breakdown-${breakdown.roomId}.csv`);
     } catch (error) {
-      setCsvError(apiErrorMessage(error, "Không thể tải file CSV đối soát phiên."));
+      setCsvError(apiErrorMessage(error, t("breakdown.csvError")));
     } finally {
       setIsDownloadingCsv(false);
     }
@@ -41,16 +44,16 @@ export function SessionBreakdownModal({ breakdown, onClose }: SessionBreakdownMo
 
   const costCells: { label: string; credits: string }[] = [
     { label: "STT", credits: breakdown.sttCredits },
-    { label: "MT Dịch", credits: breakdown.mtCredits },
-    { label: "TTS Giọng nói", credits: breakdown.ttsCredits },
-    { label: "Người nghe", credits: breakdown.listenerCredits },
+    { label: t("breakdown.cellMt"), credits: breakdown.mtCredits },
+    { label: t("breakdown.cellTts"), credits: breakdown.ttsCredits },
+    { label: t("breakdown.cellListeners"), credits: breakdown.listenerCredits },
   ];
 
   return (
     <div
       role="dialog"
       aria-modal="true"
-      aria-label="Bảng kê đối soát phiên dịch"
+      aria-label={t("breakdown.dialogAria")}
       onClick={(e) => {
         if (e.target === e.currentTarget) {
           onClose();
@@ -62,16 +65,16 @@ export function SessionBreakdownModal({ breakdown, onClose }: SessionBreakdownMo
         <div className="flex items-center justify-between">
           <div>
             <h3 className="text-base font-bold text-foreground">
-              Đối soát phiên: {breakdown.roomTitle}
+              {t("breakdown.title", { roomTitle: breakdown.roomTitle })}
             </h3>
             <p className="text-xs text-muted-foreground">
-              Mã phòng: {breakdown.roomId} · Tổng trừ:{" "}
+              {t("breakdown.subtitlePrefix")} {breakdown.roomId} · {t("breakdown.totalDeducted")}{" "}
               {formatCredits(parseDecimalNumber(breakdown.totalCredits))}
             </p>
           </div>
           <button
             type="button"
-            aria-label="Đóng bảng kê"
+            aria-label={t("breakdown.closeAria")}
             onClick={onClose}
             className="rounded-lg p-1 text-muted-foreground hover:bg-muted"
           >
@@ -93,10 +96,10 @@ export function SessionBreakdownModal({ breakdown, onClose }: SessionBreakdownMo
               <thead className="sticky top-0 bg-muted text-muted-foreground">
                 <tr>
                   <th className="px-3 py-2">#</th>
-                  <th className="px-3 py-2">Thời lượng (s)</th>
-                  <th className="px-3 py-2">Người-giây</th>
-                  <th className="px-3 py-2">Ký tự MT/TTS</th>
-                  <th className="px-3 py-2 text-right">Trừ (Cr)</th>
+                  <th className="px-3 py-2">{t("breakdown.colDuration")}</th>
+                  <th className="px-3 py-2">{t("breakdown.colListenerSec")}</th>
+                  <th className="px-3 py-2">{t("breakdown.colChars")}</th>
+                  <th className="px-3 py-2 text-right">{t("breakdown.colDeducted")}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-border/60">
@@ -139,7 +142,7 @@ export function SessionBreakdownModal({ breakdown, onClose }: SessionBreakdownMo
             ) : (
               <Download className="h-3.5 w-3.5" />
             )}
-            <span>Xuất CSV</span>
+            <span>{t("breakdown.exportCsvBtn")}</span>
           </button>
         </div>
       </div>

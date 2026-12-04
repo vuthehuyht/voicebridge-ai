@@ -1,5 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { ApiError } from "./api-base";
+import { resetLocaleStoreForTests, setCurrentLocale } from "./i18n/locale-store";
 import { DEFAULT_FREE_ENTITLEMENTS, type CreditPackItem, type PlanItem } from "./plan-api";
 import {
   buildComparisonGroupsFromPlans,
@@ -143,6 +144,10 @@ describe("getStatusBadgeClass", () => {
 });
 
 describe("planChangeErrorMessage", () => {
+  afterEach(() => {
+    resetLocaleStoreForTests();
+  });
+
   it("translates known plan change codes and falls back to caller fallback for unknown codes", () => {
     expect(
       planChangeErrorMessage(
@@ -154,5 +159,23 @@ describe("planChangeErrorMessage", () => {
       planChangeErrorMessage(new ApiError(503, "STRIPE_UNAVAILABLE", "Stripe down"), "fallback")
     ).toBe("fallback");
     expect(planChangeErrorMessage(new Error("network"), "fallback")).toBe("fallback");
+  });
+
+  it("supports English localization for features, comparison matrix, and error messages", () => {
+    const enFeatures = summarizePlanFeatures(BUSINESS_PLAN, "en");
+    expect(enFeatures).toContain("1-on-1 & Broadcast · 6 languages · 300 listeners");
+    expect(enFeatures).toContain("Auto Top-up Credits");
+
+    const enGroups = buildComparisonGroupsFromPlans([BUSINESS_PLAN, FREE_PLAN], "en");
+    const modeRow = enGroups[0].rows.find((row) => row.label === "Room modes");
+    expect(modeRow?.values).toEqual(["1-on-1", "1-on-1 & Broadcast"]);
+
+    setCurrentLocale("en");
+    expect(
+      planChangeErrorMessage(
+        new ApiError(400, "PLAN_DOWNGRADE_NOT_AVAILABLE", "Only an active subscription..."),
+        "fallback"
+      )
+    ).not.toBe("Không thể thay đổi lịch hạ gói với trạng thái gói hiện tại.");
   });
 });

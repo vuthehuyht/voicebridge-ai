@@ -1,6 +1,8 @@
 import React from "react";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { render, screen } from "@testing-library/react";
+import { resetLocaleStoreForTests, setCurrentLocale } from "@/lib/i18n/locale-store";
+import { I18nProvider } from "@/lib/i18n/provider";
 import type { WalletDetail } from "@/lib/wallet-api";
 import { WalletBucketsSummary } from "./wallet-buckets-summary";
 
@@ -19,6 +21,10 @@ const WALLET: WalletDetail = {
 };
 
 describe("WalletBucketsSummary", () => {
+  afterEach(() => {
+    resetLocaleStoreForTests();
+  });
+
   it("shows the total and each bucket with its expiry wording", () => {
     render(<WalletBucketsSummary wallet={WALLET} />);
 
@@ -43,5 +49,17 @@ describe("WalletBucketsSummary", () => {
     render(<WalletBucketsSummary wallet={null} />);
 
     expect(screen.getByText(/Không thể hiển thị số dư ví Credit 3 ngăn/)).toBeInTheDocument();
+  });
+
+  it("renders English bucket labels when locale is set to en", () => {
+    setCurrentLocale("en");
+    render(
+      <I18nProvider>
+        <WalletBucketsSummary wallet={WALLET} />
+      </I18nProvider>
+    );
+
+    expect(screen.getByText("Per paid billing cycle")).toBeInTheDocument();
+    expect(screen.getByText("100% preserved, never expires")).toBeInTheDocument();
   });
 });

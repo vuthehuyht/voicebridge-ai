@@ -1,10 +1,15 @@
 import React from "react";
-import { describe, expect, it } from "vitest";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it } from "vitest";
+import { act, fireEvent, render, screen } from "@testing-library/react";
+import { resetLocaleStoreForTests, setCurrentLocale } from "@/lib/i18n/locale-store";
+import { I18nProvider } from "@/lib/i18n/provider";
 import { HelpFaq } from "./help-faq";
-import { FAQ_CATEGORIES } from "./help-faq-data";
+import { FAQ_CATEGORIES, getFaqCategories } from "./help-faq-data";
 
 describe("HelpFaq", () => {
+  afterEach(() => {
+    resetLocaleStoreForTests();
+  });
   it("renders every category title and lists its questions collapsed by default", () => {
     render(<HelpFaq />);
     for (const category of FAQ_CATEGORIES) {
@@ -55,5 +60,24 @@ describe("HelpFaq", () => {
       target: { value: "stripe" },
     });
     expect(screen.queryByText(stripeItem.answer)).not.toBeInTheDocument();
+  });
+
+  it("keeps the expanded FAQ item open when switching locale from vi to en", () => {
+    render(
+      <I18nProvider>
+        <HelpFaq />
+      </I18nProvider>
+    );
+
+    const firstVi = FAQ_CATEGORIES[0].items[0];
+    fireEvent.click(screen.getByRole("button", { name: firstVi.question }));
+    expect(screen.getByText(firstVi.answer)).toBeInTheDocument();
+
+    act(() => {
+      setCurrentLocale("en");
+    });
+
+    const firstEn = getFaqCategories("en")[0].items[0];
+    expect(screen.getByText(firstEn.answer)).toBeInTheDocument();
   });
 });

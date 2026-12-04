@@ -1,6 +1,8 @@
 import React from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { render, screen, waitFor } from "@testing-library/react";
+import { resetLocaleStoreForTests, setCurrentLocale } from "@/lib/i18n/locale-store";
+import { I18nProvider } from "@/lib/i18n/provider";
 import PricingCreditsProductPage from "./page";
 import { DEFAULT_FREE_ENTITLEMENTS } from "@/lib/plan-api";
 
@@ -11,6 +13,7 @@ vi.mock("next/navigation", () => ({
 describe("PricingCreditsProductPage (/pricing)", () => {
   afterEach(() => {
     vi.restoreAllMocks();
+    resetLocaleStoreForTests();
   });
 
   it("hydrates plan cards, burn-rate label, and comparison matrix from GET /api/v1/plans", async () => {
@@ -72,5 +75,23 @@ describe("PricingCreditsProductPage (/pricing)", () => {
     expect(await screen.findByText("$19/tháng")).toBeInTheDocument();
     expect(screen.getByText("1.800 Cr / tháng")).toBeInTheDocument();
     expect(screen.getByText(/Thời lượng với gói PRO \(1\.800 Cr\)/i)).toBeInTheDocument();
+  });
+
+  it("renders English pricing heading and simulator when locale is set to en", async () => {
+    setCurrentLocale("en");
+    vi.spyOn(globalThis, "fetch").mockRejectedValueOnce(new Error("Offline"));
+
+    render(
+      <I18nProvider>
+        <PricingCreditsProductPage />
+      </I18nProvider>
+    );
+
+    expect(
+      await screen.findByRole("heading", {
+        name: "Transparent pricing, billed accurately per second",
+      })
+    ).toBeInTheDocument();
+    expect(screen.getByText("Credit Burn Rate Simulator")).toBeInTheDocument();
   });
 });

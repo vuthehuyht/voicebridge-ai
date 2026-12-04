@@ -3,6 +3,8 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Loader2 } from "lucide-react";
 import { apiErrorMessage } from "@/lib/api-base";
+import { billingMessages } from "@/lib/i18n/messages/billing";
+import { useDomainTranslator } from "@/lib/i18n/provider";
 import { type SubscriptionDetail, cancelMySubscription } from "@/lib/plan-api";
 
 interface CancelSubscriptionModalProps {
@@ -22,6 +24,7 @@ export function CancelSubscriptionModal({
   onCancelled,
   onBeforeCancel,
 }: CancelSubscriptionModalProps) {
+  const t = useDomainTranslator(billingMessages);
   const [isCancelling, setIsCancelling] = useState(false);
   const [cancelError, setCancelError] = useState<string | null>(null);
   const keepPlanButtonRef = useRef<HTMLButtonElement | null>(null);
@@ -47,7 +50,7 @@ export function CancelSubscriptionModal({
     try {
       onCancelled(await cancelMySubscription());
     } catch (error) {
-      setCancelError(apiErrorMessage(error, "Không thể hủy gia hạn lúc này. Vui lòng thử lại."));
+      setCancelError(apiErrorMessage(error, t("cancelModal.error")));
       setIsCancelling(false);
     }
   };
@@ -56,7 +59,7 @@ export function CancelSubscriptionModal({
     <div
       role="dialog"
       aria-modal="true"
-      aria-label="Xác nhận hủy gia hạn gói dịch vụ"
+      aria-label={t("cancelModal.ariaLabel")}
       onClick={(e) => {
         if (e.target === e.currentTarget && !isCancelling) {
           onClose();
@@ -65,20 +68,19 @@ export function CancelSubscriptionModal({
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-sm"
     >
       <div className="w-full max-w-md rounded-2xl border border-border bg-card p-6 shadow-2xl">
-        <h3 className="text-base font-bold text-foreground">Xác nhận hủy gia hạn cuối chu kỳ?</h3>
+        <h3 className="text-base font-bold text-foreground">{t("cancelModal.title")}</h3>
         <p className="mt-2 text-xs leading-relaxed text-muted-foreground">
-          Gói <span className="font-semibold text-foreground">{planName}</span> vẫn giữ nguyên
-          quyền lợi{" "}
+          {t("cancelModal.descPrefix")}{" "}
+          <span className="font-semibold text-foreground">{planName}</span>{" "}
           {periodEndFormatted ? (
             <>
-              đến hết ngày{" "}
+              {t("cancelModal.descWithDatePrefix")}{" "}
               <span className="font-semibold text-foreground">{periodEndFormatted}</span>
             </>
           ) : (
-            "đến hết chu kỳ hiện tại"
+            t("cancelModal.descNoDate")
           )}
-          . Sau đó tài khoản sẽ chuyển về gói Free, Credit gói tháng chưa dùng sẽ reset về 0, và
-          100% Top-up Credits được bảo toàn.
+          {t("cancelModal.descSuffix")}
         </p>
         {cancelError && (
           <div
@@ -96,7 +98,7 @@ export function CancelSubscriptionModal({
             onClick={onClose}
             className="h-9 rounded-lg border border-border px-4 text-xs font-semibold text-foreground hover:bg-muted disabled:opacity-60"
           >
-            Giữ lại gói
+            {t("cancelModal.keepBtn")}
           </button>
           <button
             type="button"
@@ -105,7 +107,7 @@ export function CancelSubscriptionModal({
             className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-destructive px-4 text-xs font-semibold text-white hover:opacity-90 disabled:opacity-60"
           >
             {isCancelling && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-            <span>Xác nhận hủy gia hạn</span>
+            <span>{t("cancelModal.confirmBtn")}</span>
           </button>
         </div>
       </div>

@@ -1,11 +1,14 @@
 import React from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { render, screen } from "@testing-library/react";
+import { resetLocaleStoreForTests, setCurrentLocale } from "@/lib/i18n/locale-store";
+import { I18nProvider } from "@/lib/i18n/provider";
 import PrivacyPage from "./page";
 
 describe("PrivacyPage", () => {
   afterEach(() => {
     vi.unstubAllEnvs();
+    resetLocaleStoreForTests();
   });
 
   it("renders the title and a mailto link using the configured support email", () => {
@@ -25,5 +28,17 @@ describe("PrivacyPage", () => {
     expect(container.textContent).toContain(
       "liên hệ support@dev.voicesbridgeai.shop"
     );
+  });
+
+  it("renders English privacy heading when locale is set to en", () => {
+    setCurrentLocale("en");
+    render(
+      <I18nProvider>
+        <PrivacyPage />
+      </I18nProvider>
+    );
+    expect(
+      screen.getByRole("heading", { name: "Privacy Policy" })
+    ).toBeInTheDocument();
   });
 });

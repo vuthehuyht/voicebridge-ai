@@ -1,6 +1,8 @@
 import React from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { resetLocaleStoreForTests, setCurrentLocale } from "@/lib/i18n/locale-store";
+import { I18nProvider } from "@/lib/i18n/provider";
 import BillingPage from "./page";
 import { saveAuthSession } from "@/lib/auth-storage";
 import { DEFAULT_FREE_ENTITLEMENTS } from "@/lib/plan-api";
@@ -433,6 +435,7 @@ describe("Billing Page (/dashboard/billing)", () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+    resetLocaleStoreForTests();
   });
 
   it("loads plans, allows cancelling paid subscription at period end, and displays 3-bucket packs tab", async () => {
@@ -611,5 +614,21 @@ describe("Billing Page (/dashboard/billing)", () => {
     fireEvent.click(within(cardDialog).getByRole("button", { name: "Xác nhận thẻ Stripe Test" }));
 
     expect(await screen.findByRole("status")).toHaveTextContent(/VISA •••• 4242/i);
+  });
+
+  it("renders English billing header and tabs when locale is set to en", async () => {
+    setCurrentLocale("en");
+    mockBillingFetches({ planCode: "PRO" });
+
+    render(
+      <I18nProvider>
+        <BillingPage />
+      </I18nProvider>
+    );
+
+    expect(
+      await screen.findByRole("heading", { name: "Plans & Credit Wallet" })
+    ).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "Buy Credits" })).toBeInTheDocument();
   });
 });

@@ -4,6 +4,10 @@ import React, { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { AlertTriangle, ArrowLeft, Loader2, RefreshCw } from "lucide-react";
 import { ApiError, apiErrorMessage } from "@/lib/api-base";
+import { getCurrentLocale } from "@/lib/i18n/locale-store";
+import { billingMessages, type BillingMessageKey } from "@/lib/i18n/messages/billing";
+import { useDomainTranslator, useI18n } from "@/lib/i18n/provider";
+import { translateFromDictionary } from "@/lib/i18n/translate";
 import type { BillingFeedback } from "@/components/billing/billing-feedback";
 import { BillingTabBar, type BillingTab } from "@/components/billing/billing-tab-bar";
 import { CreditPacksTab } from "@/components/billing/credit-packs-tab";
@@ -21,13 +25,12 @@ import {
 } from "@/lib/plan-api";
 import { sortCreditPacksByOrder, sortPlansByOrder } from "@/lib/plan-display";
 import { type UserMe, getMe } from "@/lib/user-api";
-import { formatDateVi } from "@/lib/utils";
+import { formatDate } from "@/lib/utils";
 import { type WalletDetail, getMyWallet } from "@/lib/wallet-api";
 
-const CHECKOUT_RETURN_MESSAGES: Record<string, string> = {
-  success:
-    "Thanh toán Stripe đã được ghi nhận. Số dư ví và quyền lợi gói của bạn đang được đồng bộ.",
-  cancel: "Bạn đã hủy phiên thanh toán Stripe. Không có khoản phí nào bị trừ.",
+const CHECKOUT_RETURN_KEYS: Record<string, BillingMessageKey> = {
+  success: "page.checkoutSuccess",
+  cancel: "page.checkoutCancel",
 };
 
 /** Localized error message for the first failed initial-load request. */
@@ -39,7 +42,7 @@ function loadErrorMessage(results: PromiseSettledResult<unknown>[]): string | nu
   const firstApiError = reasons.find((err): err is ApiError => err instanceof ApiError);
   return apiErrorMessage(
     firstApiError ?? reasons[0],
-    "Không thể tải đầy đủ thông tin gói dịch vụ và ví Credit. Vui lòng thử lại."
+    translateFromDictionary(billingMessages, getCurrentLocale(), "page.loadError")
   );
 }
 
@@ -48,6 +51,8 @@ function settledValue<T>(res: PromiseSettledResult<T>): T | null {
 }
 
 export default function BillingPage() {
+  const { locale } = useI18n();
+  const t = useDomainTranslator(billingMessages);
   const [activeTab, setActiveTab] = useState<BillingTab>("plans");
   const [plans, setPlans] = useState<PlanItem[]>([]);
   const [subscription, setSubscription] = useState<SubscriptionDetail | null>(null);
@@ -82,9 +87,9 @@ export default function BillingPage() {
       return;
     }
     const checkoutState = new URLSearchParams(window.location.search).get("checkout");
-    const message = checkoutState ? CHECKOUT_RETURN_MESSAGES[checkoutState] : undefined;
-    if (message) {
-      setStatusMessage(message);
+    const messageKey = checkoutState ? CHECKOUT_RETURN_KEYS[checkoutState] : undefined;
+    if (messageKey) {
+      setStatusMessage(translateFromDictionary(billingMessages, getCurrentLocale(), messageKey));
     }
   }, []);
 
@@ -128,13 +133,13 @@ export default function BillingPage() {
       <div className="flex min-h-[320px] items-center justify-center">
         <div className="inline-flex items-center gap-2 text-sm text-muted-foreground">
           <Loader2 className="h-4 w-4 animate-spin text-primary" />
-          <span>Đang tải thông tin gói dịch vụ &amp; ví Credit...</span>
+          <span>{t("page.loading")}</span>
         </div>
       </div>
     );
   }
 
-  const pastDueSinceFormatted = formatDateVi(subscription?.pastDueSince);
+  const pastDueSinceFormatted = formatDate(subscription?.pastDueSince, locale);
 
   return (
     <div className="space-y-6">
@@ -145,14 +150,12 @@ export default function BillingPage() {
             className="inline-flex items-center gap-1.5 text-xs font-semibold text-muted-foreground hover:text-foreground"
           >
             <ArrowLeft className="h-3.5 w-3.5" />
-            <span>Quay lại Dashboard</span>
+            <span>{t("page.backToDashboard")}</span>
           </Link>
           <h1 className="mt-2 text-2xl font-bold tracking-tight text-foreground">
-            Gói dịch vụ &amp; Ví Credit
+            {t("page.title")}
           </h1>
-          <p className="mt-1 text-sm text-muted-foreground">
-            Quản lý gói Subscription, nạp thêm Credit qua Stripe, mã khuyến mãi và lịch sử đối soát.
-          </p>
+          <p className="mt-1 text-sm text-muted-foreground">{t("page.subtitle")}</p>
         </div>
 
         <BillingTabBar activeTab={activeTab} onChange={setActiveTab} />
@@ -170,7 +173,7 @@ export default function BillingPage() {
             className="inline-flex items-center gap-1.5 rounded-lg border border-destructive/30 bg-background px-3 py-1.5 text-xs font-semibold text-destructive hover:bg-destructive/5"
           >
             <RefreshCw className="h-3.5 w-3.5" />
-            <span>Thử lại</span>
+            <span>{t("page.retryBtn")}</span>
           </button>
         </div>
       )}
@@ -191,16 +194,13 @@ export default function BillingPage() {
         >
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
           <div>
-            <p className="font-bold">
-              Gia hạn thẻ thất bại — Đang trong 3 ngày ân hạn (Grace Period)
-            </p>
+            <p className="font-bold">{t("page.pastDueTitle")}</p>
             <p className="mt-0.5 text-amber-800">
-              Quyền lợi gói {subscription.planName} vẫn đang hoạt động. Vui lòng cập nhật phương
-              thức thanh toán{" "}
+              {t("page.pastDuePrefix", { planName: subscription.planName })}{" "}
               {pastDueSinceFormatted
-                ? `trong vòng 3 ngày kể từ ${pastDueSinceFormatted}`
-                : "trong vòng 3 ngày kể từ khi gia hạn thất bại"}{" "}
-              để tránh chuyển về gói Free.
+                ? t("page.pastDueWithDate", { date: pastDueSinceFormatted })
+                : t("page.pastDueNoDate")}{" "}
+              {t("page.pastDueSuffix")}
             </p>
           </div>
         </div>

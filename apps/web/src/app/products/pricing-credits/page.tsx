@@ -3,6 +3,8 @@
 import React, { useEffect, useState } from "react";
 import { Check, ChevronDown, Coins, HelpCircle, Minus, Sparkles } from "lucide-react";
 import { ProductPageShell } from "@/components/products/product-page-shell";
+import { useDomainTranslator, useI18n } from "@/lib/i18n/provider";
+import { marketingMessages } from "@/lib/i18n/messages/marketing";
 import {
   CREDIT_PACK_CODE,
   PLAN_CODE,
@@ -18,148 +20,15 @@ import {
 } from "@/lib/plan-display";
 import { cn, formatCredits, parseDecimalNumber } from "@/lib/utils";
 
-const PLANS = [
-  {
-    code: PLAN_CODE.FREE,
-    name: "Free",
-    priceNum: 0,
-    price: "$0",
-    credits: "200 Cr dùng thử (1 lần)",
-    bonus: "+0% Top-up",
-    highlight: false,
-    features: [
-      "Chế độ 1-on-1 (1 ngôn ngữ, 2 người)",
-      "Phụ đề realtime (Text-only)",
-      "Lưu biên bản online 7 ngày",
-      "Giới hạn 15 phút/phòng",
-    ],
-  },
-  {
-    code: PLAN_CODE.PRO,
-    name: "Pro",
-    priceNum: 19,
-    price: "$19/tháng",
-    credits: "1.800 Cr / tháng",
-    bonus: "+5% Top-up",
-    highlight: true,
-    features: [
-      "1-on-1 & Broadcast (3 ngôn ngữ, 100 người)",
-      "Giọng đọc Neural TTS + lọc từ nhạy cảm",
-      "Passcode + lên lịch phòng trước",
-      "Export .txt/.md (30 ngày) + AI Summary gốc",
-    ],
-  },
-  {
-    code: PLAN_CODE.BUSINESS,
-    name: "Business",
-    priceNum: 59,
-    price: "$59/tháng",
-    credits: "6.000 Cr / tháng",
-    bonus: "+10% Top-up",
-    highlight: false,
-    features: [
-      "Broadcast 6 ngôn ngữ, 300 người, 3 phòng song song",
-      "Chọn giọng Nam/Nữ + 3 Co-Host + Custom Logo",
-      "Export full .txt/.srt/.vtt/.csv (90 ngày)",
-      "AI Summary đa ngôn ngữ + Auto Top-up + VAT",
-    ],
-  },
-  {
-    code: PLAN_CODE.ENTERPRISE,
-    name: "Enterprise",
-    priceNum: 199,
-    price: "$199/tháng",
-    credits: "21.000 Cr / tháng",
-    bonus: "+15% Top-up",
-    highlight: false,
-    features: [
-      "Broadcast 10 ngôn ngữ, 1.000 người, 10 phòng song song",
-      "Full White-label + 10 Co-Host Speakers",
-      "Từ điển không giới hạn + Import CSV",
-      "Lưu biên bản 365 ngày + Analytics PDF",
-    ],
-  },
-];
-
 const TOPUP_PACKS = [
   { code: CREDIT_PACK_CODE.PACK_S, name: "Starter Pack", price: "$10", credits: "1.000 Cr" },
   { code: CREDIT_PACK_CODE.PACK_M, name: "Growth Pack", price: "$30", credits: "3.000 Cr" },
   { code: CREDIT_PACK_CODE.PACK_L, name: "Scale Pack", price: "$100", credits: "10.000 Cr" },
 ];
 
-const STATIC_COMPARISON_GROUPS: PlanComparisonGroup[] = [
-  {
-    group: "Phòng & điều khiển",
-    rows: [
-      { label: "Chế độ phòng", values: ["1-on-1", "1-on-1 & Broadcast", "1-on-1 & Broadcast", "1-on-1 & Broadcast"] },
-      { label: "Ngôn ngữ đích đồng thời", values: ["1", "3", "6", "10"] },
-      { label: "Sĩ số người nghe tối đa", values: ["2", "100", "300", "1.000"] },
-      { label: "Số phòng chạy song song", values: ["1 (tối đa 15p)", "1", "3", "10"] },
-      { label: "Mật khẩu phòng & lên lịch trước", values: [false, true, true, true] },
-      { label: "Nhiều diễn giả luân phiên (Co-Host)", values: ["1", "1", "3", "10"] },
-      { label: "Tùy biến thương hiệu phòng nghe", values: [false, false, "Custom Logo/Màu", "Full White-label"] },
-    ],
-  },
-  {
-    group: "AI & giọng đọc",
-    rows: [
-      { label: "Giọng đọc Neural TTS (Polly + Azure vi-VN)", values: [false, true, true, true] },
-      { label: "Chọn giọng đọc Nam / Nữ theo ngôn ngữ", values: [false, false, true, true] },
-      { label: "Lọc từ nhạy cảm (Profanity Masking)", values: [false, true, true, true] },
-      { label: "Bộ từ điển chuyên ngành", values: ["0", "2 bộ (50 từ)", "10 bộ (256 từ)", "Không giới hạn + CSV"] },
-    ],
-  },
-  {
-    group: "Biên bản & hậu kỳ",
-    rows: [
-      { label: "Thời gian lưu trữ biên bản trên S3", values: ["7 ngày", "30 ngày", "90 ngày", "365 ngày"] },
-      { label: "Định dạng xuất file biên bản", values: ["Chỉ xem online", ".txt, .md", ".txt, .md, .srt, .vtt, .csv", "Full định dạng"] },
-      { label: "Cho phép người nghe tải biên bản", values: [false, false, true, true] },
-      { label: "AI tóm tắt cuộc họp (Bedrock)", values: [false, "Ngôn ngữ gốc (15 Cr)", "Đa ngôn ngữ (25 Cr)", "Đa ngôn ngữ (25 Cr)"] },
-      { label: "Thống kê phân tích phiên (Analytics)", values: ["Cơ bản", "Cơ bản", "Chi tiết + CSV", "Chi tiết + PDF"] },
-    ],
-  },
-  {
-    group: "Thanh toán & hỗ trợ",
-    rows: [
-      { label: "Hạ cấp mềm tắt TTS khi còn < 1 phút", values: [false, true, true, true] },
-      { label: "Tự động nạp gói Credit (Auto Top-up)", values: [false, false, true, true] },
-      { label: "Xuất hóa đơn VAT doanh nghiệp (PDF)", values: [false, false, true, true] },
-    ],
-  },
-];
-
-const FAQS = [
-  {
-    q: "Thứ tự trừ 3 ngăn Credit và hạn sử dụng hoạt động thế nào?",
-    a: "Hệ thống luôn ưu tiên trừ ngăn sắp hết hạn trước theo đúng thứ tự: Promo Credits (hạn dùng 30 ngày) -> Plan Credits (tặng hàng tháng, reset cuối chu kỳ) -> Top-up Credits (mua lẻ, không bao giờ hết hạn).",
-  },
-  {
-    q: "Nếu hủy gia hạn hoặc hạ về gói FREE, tôi có bị mất Top-up Credits hay biên bản cũ không?",
-    a: "Không. Toàn bộ Top-up Credits được bảo toàn 100% để bạn tiếp tục sử dụng. Biên bản các phòng đã kết thúc vẫn giữ nguyên hạn lưu trữ tại thời điểm tạo phòng và có thêm 14 ngày ân hạn để tải về.",
-  },
-  {
-    q: "Chế độ 1-on-1 song công 2 chiều tính Credit như thế nào?",
-    a: "Do cả hai người tham gia đều có thể nói đồng thời (2 luồng nhận diện giọng nói & dịch máy chạy song song), tổng thời lượng tiếng nói của cả 2 đầu micro được tính chính xác theo từng giây vào ví của Host.",
-  },
-  {
-    q: "Nếu dịch vụ AI gặp sự cố (lỗi 5xx), tôi có bị trừ Credit không?",
-    a: "Tuyệt đối không. Mọi khung âm thanh hoặc ký tự dịch/giọng đọc bị lỗi 5xx từ phía nhà cung cấp AI đều được loại trừ hoàn toàn khỏi bộ đếm trừ Credit (0 Cr).",
-  },
-];
-
-function renderMatrixCell(val: ComparisonCellValue) {
-  if (typeof val === "boolean") {
-    return val ? (
-      <Check className="mx-auto h-4 w-4 text-emerald-600" aria-label="Có hỗ trợ" />
-    ) : (
-      <Minus className="mx-auto h-4 w-4 text-slate-300" aria-label="Không hỗ trợ" />
-    );
-  }
-  return <span className="text-xs font-medium text-foreground">{val}</span>;
-}
-
 export default function PricingCreditsProductPage() {
+  const { locale } = useI18n();
+  const t = useDomainTranslator(marketingMessages);
   const [targetLangs, setTargetLangs] = useState(3);
   const [listeners, setListeners] = useState(50);
   const [withTts, setWithTts] = useState(true);
@@ -182,6 +51,189 @@ export default function PricingCreditsProductPage() {
     };
   }, []);
 
+  const staticPlans = [
+    {
+      code: PLAN_CODE.FREE,
+      name: "Free",
+      priceNum: 0,
+      price: "$0",
+      credits: t("pricing.creditsTrial"),
+      bonus: "+0% Top-up",
+      highlight: false,
+      features: [
+        t("pricing.plan.free.feat1"),
+        t("pricing.plan.free.feat2"),
+        t("pricing.plan.free.feat3"),
+        t("pricing.plan.free.feat4"),
+      ],
+    },
+    {
+      code: PLAN_CODE.PRO,
+      name: "Pro",
+      priceNum: 19,
+      price: t("pricing.priceMonthly", { price: 19 }),
+      credits: t("pricing.creditsMonthly", { credits: formatCredits(1800) }),
+      bonus: "+5% Top-up",
+      highlight: true,
+      features: [
+        t("pricing.plan.pro.feat1"),
+        t("pricing.plan.pro.feat2"),
+        t("pricing.plan.pro.feat3"),
+        t("pricing.plan.pro.feat4"),
+      ],
+    },
+    {
+      code: PLAN_CODE.BUSINESS,
+      name: "Business",
+      priceNum: 59,
+      price: t("pricing.priceMonthly", { price: 59 }),
+      credits: t("pricing.creditsMonthly", { credits: formatCredits(6000) }),
+      bonus: "+10% Top-up",
+      highlight: false,
+      features: [
+        t("pricing.plan.business.feat1"),
+        t("pricing.plan.business.feat2"),
+        t("pricing.plan.business.feat3"),
+        t("pricing.plan.business.feat4"),
+      ],
+    },
+    {
+      code: PLAN_CODE.ENTERPRISE,
+      name: "Enterprise",
+      priceNum: 199,
+      price: t("pricing.priceMonthly", { price: 199 }),
+      credits: t("pricing.creditsMonthly", { credits: formatCredits(21000) }),
+      bonus: "+15% Top-up",
+      highlight: false,
+      features: [
+        t("pricing.plan.enterprise.feat1"),
+        t("pricing.plan.enterprise.feat2"),
+        t("pricing.plan.enterprise.feat3"),
+        t("pricing.plan.enterprise.feat4"),
+      ],
+    },
+  ];
+
+  const staticComparisonGroups: PlanComparisonGroup[] = [
+    {
+      group: t("pricing.matrix.group.rooms"),
+      rows: [
+        {
+          label: t("pricing.matrix.row.roomMode"),
+          values: [
+            "1-on-1",
+            t("pricing.matrix.val.modeBroadcast"),
+            t("pricing.matrix.val.modeBroadcast"),
+            t("pricing.matrix.val.modeBroadcast"),
+          ],
+        },
+        { label: t("pricing.matrix.row.targetLangs"), values: ["1", "3", "6", "10"] },
+        { label: t("pricing.matrix.row.maxListeners"), values: ["2", "100", "300", "1.000"] },
+        {
+          label: t("pricing.matrix.row.concurrentRooms"),
+          values: [t("pricing.matrix.val.freeConcurrent"), "1", "3", "10"],
+        },
+        { label: t("pricing.matrix.row.passcodeSchedule"), values: [false, true, true, true] },
+        { label: t("pricing.matrix.row.coHosts"), values: ["1", "1", "3", "10"] },
+        {
+          label: t("pricing.matrix.row.branding"),
+          values: [false, false, t("pricing.matrix.val.customBranding"), "Full White-label"],
+        },
+      ],
+    },
+    {
+      group: t("pricing.matrix.group.ai"),
+      rows: [
+        { label: t("pricing.matrix.row.neuralTts"), values: [false, true, true, true] },
+        { label: t("pricing.matrix.row.voiceGender"), values: [false, false, true, true] },
+        { label: t("pricing.matrix.row.profanity"), values: [false, true, true, true] },
+        {
+          label: t("pricing.matrix.row.vocabularies"),
+          values: [
+            "0",
+            t("pricing.matrix.val.vocabPro"),
+            t("pricing.matrix.val.vocabBusiness"),
+            t("pricing.matrix.val.vocabEnterprise"),
+          ],
+        },
+      ],
+    },
+    {
+      group: t("pricing.matrix.group.transcripts"),
+      rows: [
+        {
+          label: t("pricing.matrix.row.retention"),
+          values: [
+            t("pricing.matrix.val.days", { count: 7 }),
+            t("pricing.matrix.val.days", { count: 30 }),
+            t("pricing.matrix.val.days", { count: 90 }),
+            t("pricing.matrix.val.days", { count: 365 }),
+          ],
+        },
+        {
+          label: t("pricing.matrix.row.exportFormats"),
+          values: [
+            t("pricing.matrix.val.onlineOnly"),
+            ".txt, .md",
+            ".txt, .md, .srt, .vtt, .csv",
+            t("pricing.matrix.val.fullFormats"),
+          ],
+        },
+        { label: t("pricing.matrix.row.listenerDownload"), values: [false, false, true, true] },
+        {
+          label: t("pricing.matrix.row.aiSummary"),
+          values: [
+            false,
+            t("pricing.matrix.val.summarySource"),
+            t("pricing.matrix.val.summaryMulti"),
+            t("pricing.matrix.val.summaryMulti"),
+          ],
+        },
+        {
+          label: t("pricing.matrix.row.analytics"),
+          values: [
+            t("pricing.matrix.val.analyticsBasic"),
+            t("pricing.matrix.val.analyticsBasic"),
+            t("pricing.matrix.val.analyticsCsv"),
+            t("pricing.matrix.val.analyticsPdf"),
+          ],
+        },
+      ],
+    },
+    {
+      group: t("pricing.matrix.group.billing"),
+      rows: [
+        { label: t("pricing.matrix.row.softDegrade"), values: [false, true, true, true] },
+        { label: t("pricing.matrix.row.autoTopup"), values: [false, false, true, true] },
+        { label: t("pricing.matrix.row.vatInvoice"), values: [false, false, true, true] },
+      ],
+    },
+  ];
+
+  const faqs = [
+    { q: t("pricing.faq.q1"), a: t("pricing.faq.a1") },
+    { q: t("pricing.faq.q2"), a: t("pricing.faq.a2") },
+    { q: t("pricing.faq.q3"), a: t("pricing.faq.a3") },
+    { q: t("pricing.faq.q4"), a: t("pricing.faq.a4") },
+  ];
+
+  const renderMatrixCell = (val: ComparisonCellValue) => {
+    if (typeof val === "boolean") {
+      return val ? (
+        <Check
+          className="mx-auto h-4 w-4 text-emerald-600"
+          aria-label={t("pricing.matrix.supportedAria")}
+        />
+      ) : (
+        <Minus
+          className="mx-auto h-4 w-4 text-slate-300"
+          aria-label={t("pricing.matrix.unsupportedAria")}
+        />
+      );
+    }
+    return <span className="text-xs font-medium text-foreground">{val}</span>;
+  };
+
   const displayedPlans = apiPlans
     ? apiPlans.map((plan) => {
         const priceNum = parseDecimalNumber(plan.priceUsd);
@@ -190,21 +242,24 @@ export default function PricingCreditsProductPage() {
           code: plan.code,
           name: plan.name,
           priceNum,
-          price: priceNum > 0 ? `$${priceNum}/tháng` : "$0",
+          price:
+            priceNum > 0 ? t("pricing.priceMonthly", { price: priceNum }) : "$0",
           credits:
             monthlyCreditsNum > 0
-              ? `${formatCredits(monthlyCreditsNum)} / tháng`
-              : "200 Cr dùng thử (1 lần)",
+              ? t("pricing.creditsMonthly", {
+                  credits: formatCredits(monthlyCreditsNum),
+                })
+              : t("pricing.creditsTrial"),
           bonus: `+${plan.topupBonusPct}% Top-up`,
           highlight: plan.code === PLAN_CODE.PRO,
-          features: summarizePlanFeatures(plan),
+          features: summarizePlanFeatures(plan, locale),
         };
       })
-    : PLANS;
+    : staticPlans;
 
   const comparisonGroups = apiPlans
-    ? buildComparisonGroupsFromPlans(apiPlans)
-    : STATIC_COMPARISON_GROUPS;
+    ? buildComparisonGroupsFromPlans(apiPlans, locale)
+    : staticComparisonGroups;
 
   // Per-minute estimate based on retail rates (STT 5.5 + MT ~2.8/lang + TTS ~3.2/lang + Listeners 0.5/100)
   const sttPerMin = 5.5;
@@ -218,9 +273,9 @@ export default function PricingCreditsProductPage() {
 
   return (
     <ProductPageShell
-      badge="Bảng giá & gói cước"
-      title="Bảng giá minh bạch, tính cước chính xác theo từng giây"
-      subtitle="Quy đổi đơn giản 1 USD = 100 Credits. Luôn ưu tiên trừ Credit sắp hết hạn trước (Khuyến mãi -> Gói tháng -> Nạp thêm không hết hạn) và chỉ tính đúng thời lượng sử dụng thực tế."
+      badge={t("pricing.badge")}
+      title={t("pricing.title")}
+      subtitle={t("pricing.subtitle")}
     >
       <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-4">
         {displayedPlans.map((plan) => (
@@ -238,13 +293,15 @@ export default function PricingCreditsProductPage() {
                 <span className="text-sm font-bold text-foreground">{plan.name}</span>
                 {plan.highlight && (
                   <span className="rounded-full bg-indigo-50 px-2 py-0.5 text-[10px] font-bold text-indigo-700">
-                    Phổ biến
+                    {t("pricing.popular")}
                   </span>
                 )}
               </div>
               <p className="mt-2 text-2xl font-bold text-foreground">{plan.price}</p>
               <p className="mt-1 text-xs font-semibold text-indigo-600">{plan.credits}</p>
-              <p className="text-[11px] text-muted-foreground">Bonus nạp lẻ: {plan.bonus}</p>
+              <p className="text-[11px] text-muted-foreground">
+                {t("pricing.bonusPrefix", { bonus: plan.bonus })}
+              </p>
               <ul className="mt-4 space-y-2 text-xs text-muted-foreground">
                 {plan.features.map((feat) => (
                   <li key={feat} className="flex items-start gap-2">
@@ -263,19 +320,20 @@ export default function PricingCreditsProductPage() {
           <div className="flex items-center gap-2">
             <Coins className="h-4 w-4 text-indigo-600" />
             <h2 className="text-base font-bold text-foreground">
-              Bộ mô phỏng tốc độ tiêu thụ Credit (Burn Rate)
+              {t("pricing.sim.title")}
             </h2>
           </div>
           <p className="mt-1 text-xs text-muted-foreground">
-            Điều chỉnh cấu hình phòng để ước tính số Credit tiêu thụ mỗi phút (tính
-            chính xác theo từng giây thực tế).
+            {t("pricing.sim.subtitle")}
           </p>
 
           <div className="mt-5 space-y-4">
             <div>
               <div className="flex justify-between text-xs font-medium">
-                <span>Số ngôn ngữ đích đồng thời</span>
-                <span className="font-bold text-indigo-600">{targetLangs} ngôn ngữ</span>
+                <span>{t("pricing.sim.targetLangsLabel")}</span>
+                <span className="font-bold text-indigo-600">
+                  {t("pricing.sim.targetLangsValue", { count: targetLangs })}
+                </span>
               </div>
               <input
                 type="range"
@@ -289,8 +347,10 @@ export default function PricingCreditsProductPage() {
 
             <div>
               <div className="flex justify-between text-xs font-medium">
-                <span>Số người nghe trực tuyến</span>
-                <span className="font-bold text-indigo-600">{listeners} người</span>
+                <span>{t("pricing.sim.listenersLabel")}</span>
+                <span className="font-bold text-indigo-600">
+                  {t("pricing.sim.listenersValue", { count: listeners })}
+                </span>
               </div>
               <input
                 type="range"
@@ -310,22 +370,29 @@ export default function PricingCreditsProductPage() {
                 onChange={(e) => setWithTts(e.target.checked)}
                 className="h-4 w-4 rounded border-border accent-indigo-600"
               />
-              <span>Bật giọng đọc Neural TTS (Polly + Azure vi-VN)</span>
+              <span>{t("pricing.sim.ttsLabel")}</span>
             </label>
           </div>
 
           <div className="mt-6 grid grid-cols-2 gap-3 rounded-xl bg-slate-50 p-4">
             <div>
-              <p className="text-[11px] text-muted-foreground">Ước tính Burn Rate</p>
+              <p className="text-[11px] text-muted-foreground">
+                {t("pricing.sim.burnRateLabel")}
+              </p>
               <p className="text-xl font-bold text-indigo-700">
-                {burnRatePerMin.toFixed(1)} Cr / phút
+                {t("pricing.sim.burnRateValue", { rate: burnRatePerMin.toFixed(1) })}
               </p>
             </div>
             <div>
               <p className="text-[11px] text-muted-foreground">
-                Thời lượng với gói {proApiPlan?.name ?? PLAN_CODE.PRO} ({formatCredits(proPlanMonthly)})
+                {t("pricing.sim.durationLabel", {
+                  name: proApiPlan?.name ?? PLAN_CODE.PRO,
+                  credits: formatCredits(proPlanMonthly),
+                })}
               </p>
-              <p className="text-xl font-bold text-emerald-700">~{proMinutes} phút</p>
+              <p className="text-xl font-bold text-emerald-700">
+                {t("pricing.sim.durationValue", { minutes: proMinutes })}
+              </p>
             </div>
           </div>
         </div>
@@ -334,12 +401,11 @@ export default function PricingCreditsProductPage() {
           <div className="flex items-center gap-2">
             <Sparkles className="h-4 w-4 text-indigo-600" />
             <h2 className="text-base font-bold text-foreground">
-              3 gói Top-up lẻ cố định (không hết hạn)
+              {t("pricing.topup.title")}
             </h2>
           </div>
           <p className="mt-1 text-xs text-muted-foreground">
-            Mua thêm bất cứ lúc nào qua Stripe hoặc VietQR, tự động cộng thêm % Bonus
-            theo gói Subscription hiện tại.
+            {t("pricing.topup.subtitle")}
           </p>
           <div className="mt-4 space-y-3">
             {TOPUP_PACKS.map((pack) => (
@@ -349,7 +415,9 @@ export default function PricingCreditsProductPage() {
               >
                 <div>
                   <p className="text-xs font-bold text-foreground">{pack.name}</p>
-                  <p className="text-[11px] text-muted-foreground">{pack.credits} gốc</p>
+                  <p className="text-[11px] text-muted-foreground">
+                    {t("pricing.topup.baseCredits", { credits: pack.credits })}
+                  </p>
                 </div>
                 <span className="rounded-lg bg-indigo-50 px-3 py-1 text-xs font-bold text-indigo-700">
                   {pack.price}
@@ -364,10 +432,10 @@ export default function PricingCreditsProductPage() {
       <div className="overflow-hidden rounded-2xl border border-border bg-card shadow-sm">
         <div className="border-b border-border px-6 py-5">
           <h2 className="text-base font-bold text-foreground">
-            So sánh chi tiết tính năng giữa {displayedPlans.length} gói
+            {t("pricing.matrix.title", { count: displayedPlans.length })}
           </h2>
           <p className="mt-1 text-xs text-muted-foreground">
-            Toàn bộ giới hạn và tính năng được mở khóa tự động ngay khi nâng gói.
+            {t("pricing.matrix.subtitle")}
           </p>
         </div>
 
@@ -375,7 +443,7 @@ export default function PricingCreditsProductPage() {
           <table className="w-full min-w-[680px] border-collapse text-left">
             <thead>
               <tr className="border-b border-border bg-slate-50/80 text-xs font-bold text-foreground">
-                <th className="px-6 py-3.5">Tính năng</th>
+                <th className="px-6 py-3.5">{t("pricing.matrix.featureHeader")}</th>
                 {displayedPlans.map((plan) => (
                   <th
                     key={plan.code}
@@ -433,12 +501,12 @@ export default function PricingCreditsProductPage() {
         <div className="flex items-center gap-2">
           <HelpCircle className="h-4 w-4 text-indigo-600" />
           <h2 className="text-base font-bold text-foreground">
-            Câu hỏi thường gặp về gói &amp; ví Credit
+            {t("pricing.faq.title")}
           </h2>
         </div>
 
         <div className="mt-4 divide-y divide-border/70">
-          {FAQS.map((item, index) => {
+          {faqs.map((item, index) => {
             const isOpen = openFaqIndex === index;
             return (
               <div key={item.q} className="py-3.5 first:pt-1 last:pb-0">

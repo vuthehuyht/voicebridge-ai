@@ -4,8 +4,12 @@ import React, { useEffect, useState } from "react";
 import { Download, Loader2 } from "lucide-react";
 import { apiErrorMessage } from "@/lib/api-base";
 import { saveBlobAs } from "@/lib/download";
+import { getCurrentLocale } from "@/lib/i18n/locale-store";
+import { billingMessages } from "@/lib/i18n/messages/billing";
+import { useDomainTranslator, useI18n } from "@/lib/i18n/provider";
+import { translateFromDictionary } from "@/lib/i18n/translate";
 import { getStatusBadgeClass } from "@/lib/plan-display";
-import { cn, formatCredits, formatDateTimeVi, parseDecimalNumber } from "@/lib/utils";
+import { cn, formatCredits, formatDateTime, parseDecimalNumber } from "@/lib/utils";
 import {
   type TopupTransactionItem,
   downloadTransactionReceipt,
@@ -22,6 +26,8 @@ interface TopupHistoryTabProps {
 }
 
 export function TopupHistoryTab({ allowVatInvoice, reloadNonce, feedback }: TopupHistoryTabProps) {
+  const { locale } = useI18n();
+  const t = useDomainTranslator(billingMessages);
   const [items, setItems] = useState<TopupTransactionItem[]>([]);
   const [filterType, setFilterType] = useState("");
   const [isLoading, setIsLoading] = useState(false);
@@ -39,7 +45,12 @@ export function TopupHistoryTab({ allowVatInvoice, reloadNonce, feedback }: Topu
         }
       } catch (err) {
         if (!cancelled) {
-          showError(apiErrorMessage(err, "Không thể tải lịch sử nạp tiền."));
+          showError(
+            apiErrorMessage(
+              err,
+              translateFromDictionary(billingMessages, getCurrentLocale(), "topupHistory.loadError")
+            )
+          );
         }
       } finally {
         if (!cancelled) {
@@ -60,7 +71,7 @@ export function TopupHistoryTab({ allowVatInvoice, reloadNonce, feedback }: Topu
       const blob = await downloadTransactionReceipt(tx.id, { vat: allowVatInvoice });
       saveBlobAs(blob, `receipt-${tx.transactionId}.pdf`);
     } catch (error) {
-      feedback.showError(apiErrorMessage(error, "Không thể tải biên lai PDF."));
+      feedback.showError(apiErrorMessage(error, t("topupHistory.receiptError")));
     } finally {
       setDownloadingReceiptId(null);
     }
@@ -70,19 +81,16 @@ export function TopupHistoryTab({ allowVatInvoice, reloadNonce, feedback }: Topu
     <section className="rounded-2xl border border-border bg-card p-6 shadow-sm">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <h2 className="text-base font-bold text-foreground">Lịch sử Nạp tiền &amp; Mua gói</h2>
-          <p className="text-xs text-muted-foreground">
-            Theo dõi các giao dịch Subscription, Top-up Pack, Auto Top-up, Promo và tải biên lai
-            PDF.
-          </p>
+          <h2 className="text-base font-bold text-foreground">{t("topupHistory.title")}</h2>
+          <p className="text-xs text-muted-foreground">{t("topupHistory.subtitle")}</p>
         </div>
         <select
-          aria-label="Lọc loại giao dịch"
+          aria-label={t("topupHistory.filterAria")}
           value={filterType}
           onChange={(e) => setFilterType(e.target.value)}
           className="h-9 rounded-lg border border-border bg-background px-3 text-xs text-foreground"
         >
-          <option value="">Tất cả loại giao dịch</option>
+          <option value="">{t("topupHistory.filterAll")}</option>
           <option value="SUBSCRIPTION">Subscription</option>
           <option value="TOP_UP">Top-up Pack</option>
           <option value="AUTO_TOP_UP">Auto Top-up</option>
@@ -93,31 +101,31 @@ export function TopupHistoryTab({ allowVatInvoice, reloadNonce, feedback }: Topu
       {isLoading ? (
         <div className="flex items-center justify-center py-12 text-xs text-muted-foreground">
           <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-          Đang tải lịch sử nạp tiền...
+          {t("topupHistory.loading")}
         </div>
       ) : items.length === 0 ? (
         <p className="py-10 text-center text-xs text-muted-foreground">
-          Chưa có giao dịch nạp tiền nào.
+          {t("topupHistory.empty")}
         </p>
       ) : (
         <div className="mt-4 overflow-x-auto">
           <table className="w-full text-left text-xs">
             <thead className="border-b border-border text-[11px] uppercase text-muted-foreground">
               <tr>
-                <th className="py-2.5 pr-4">Thời gian</th>
-                <th className="py-2.5 pr-4">Loại / Gói</th>
-                <th className="py-2.5 pr-4">Cổng</th>
-                <th className="py-2.5 pr-4 text-right">Số tiền</th>
-                <th className="py-2.5 pr-4 text-right">Credits (+Bonus)</th>
-                <th className="py-2.5 pr-4">Trạng thái</th>
-                <th className="py-2.5 text-right">Biên lai</th>
+                <th className="py-2.5 pr-4">{t("topupHistory.colTime")}</th>
+                <th className="py-2.5 pr-4">{t("topupHistory.colType")}</th>
+                <th className="py-2.5 pr-4">{t("topupHistory.colProvider")}</th>
+                <th className="py-2.5 pr-4 text-right">{t("topupHistory.colAmount")}</th>
+                <th className="py-2.5 pr-4 text-right">{t("topupHistory.colCredits")}</th>
+                <th className="py-2.5 pr-4">{t("topupHistory.colStatus")}</th>
+                <th className="py-2.5 text-right">{t("topupHistory.colReceipt")}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-border/60">
               {items.map((tx) => (
                 <tr key={tx.id}>
                   <td className="py-3 pr-4 text-muted-foreground">
-                    {formatDateTimeVi(tx.createdAt)}
+                    {formatDateTime(tx.createdAt, locale)}
                   </td>
                   <td className="py-3 pr-4 font-semibold text-foreground">
                     {tx.type}
@@ -135,7 +143,9 @@ export function TopupHistoryTab({ allowVatInvoice, reloadNonce, feedback }: Topu
                     +{formatCredits(parseDecimalNumber(tx.creditsGranted))}
                     {parseDecimalNumber(tx.bonusCredits) > 0 && (
                       <span className="block text-[10px] text-muted-foreground">
-                        (gồm +{formatCredits(parseDecimalNumber(tx.bonusCredits))} bonus)
+                        {t("topupHistory.bonusLine", {
+                          bonus: formatCredits(parseDecimalNumber(tx.bonusCredits)),
+                        })}
                       </span>
                     )}
                   </td>

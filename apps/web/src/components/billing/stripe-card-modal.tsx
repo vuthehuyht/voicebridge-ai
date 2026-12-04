@@ -5,6 +5,8 @@ import { CardElement, Elements, useElements, useStripe } from "@stripe/react-str
 import { type Stripe, loadStripe } from "@stripe/stripe-js";
 import { AlertTriangle, CreditCard, Loader2, ShieldCheck, X } from "lucide-react";
 import { apiErrorMessage } from "@/lib/api-base";
+import { billingMessages } from "@/lib/i18n/messages/billing";
+import { useDomainTranslator } from "@/lib/i18n/provider";
 
 const stripePromiseCache = new Map<string, Promise<Stripe | null>>();
 
@@ -37,6 +39,7 @@ interface CardSetupFormProps {
 }
 
 function CardSetupForm({ clientSecret, onClose, onConfirmed }: CardSetupFormProps) {
+  const t = useDomainTranslator(billingMessages);
   const stripe = useStripe();
   const elements = useElements();
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -50,7 +53,7 @@ function CardSetupForm({ clientSecret, onClose, onConfirmed }: CardSetupFormProp
 
     const cardElement = elements.getElement(CardElement);
     if (!cardElement) {
-      setErrorMessage("Khung nhập thẻ Stripe chưa sẵn sàng. Vui lòng thử lại.");
+      setErrorMessage(t("stripeModal.notReadyError"));
       return;
     }
 
@@ -64,24 +67,20 @@ function CardSetupForm({ clientSecret, onClose, onConfirmed }: CardSetupFormProp
       });
 
       if (result.error) {
-        setErrorMessage(
-          result.error.message || "Không thể xác thực thẻ với Stripe. Vui lòng kiểm tra lại thông tin thẻ."
-        );
+        setErrorMessage(result.error.message || t("stripeModal.verifyError"));
         return;
       }
 
       const rawPm = result.setupIntent?.payment_method;
       const paymentMethodId = typeof rawPm === "string" ? rawPm : rawPm?.id;
       if (!paymentMethodId) {
-        setErrorMessage("Stripe không trả về mã phương thức thanh toán hợp lệ.");
+        setErrorMessage(t("stripeModal.missingPmError"));
         return;
       }
 
       await onConfirmed(paymentMethodId);
     } catch (error) {
-      setErrorMessage(
-        apiErrorMessage(error, "Đã xảy ra lỗi khi lưu thẻ thanh toán.")
-      );
+      setErrorMessage(apiErrorMessage(error, t("stripeModal.saveError")));
     } finally {
       setIsSubmitting(false);
     }
@@ -91,7 +90,7 @@ function CardSetupForm({ clientSecret, onClose, onConfirmed }: CardSetupFormProp
     <form onSubmit={(e) => void handleSubmit(e)} className="mt-4 space-y-4">
       <div className="space-y-2">
         <label className="block text-xs font-semibold text-foreground">
-          Thông tin thẻ thanh toán (PCI-DSS qua Stripe)
+          {t("stripeModal.cardInputLabel")}
         </label>
         <div className="rounded-xl border border-border bg-background px-3.5 py-3 focus-within:border-indigo-500 focus-within:ring-2 focus-within:ring-indigo-500/15">
           <CardElement
@@ -114,7 +113,7 @@ function CardSetupForm({ clientSecret, onClose, onConfirmed }: CardSetupFormProp
         </div>
         <p className="inline-flex items-center gap-1.5 text-[11px] text-muted-foreground">
           <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
-          <span>Số thẻ và CVV được mã hóa trực tiếp tới Stripe, không đi qua máy chủ VoiceBridge.</span>
+          <span>{t("stripeModal.pciNote")}</span>
         </p>
       </div>
 
@@ -134,7 +133,7 @@ function CardSetupForm({ clientSecret, onClose, onConfirmed }: CardSetupFormProp
           disabled={isSubmitting}
           className="h-9 rounded-lg border border-border bg-background px-4 text-xs font-semibold text-foreground hover:bg-muted disabled:opacity-60"
         >
-          Hủy
+          {t("stripeModal.cancelBtn")}
         </button>
         <button
           type="submit"
@@ -142,7 +141,7 @@ function CardSetupForm({ clientSecret, onClose, onConfirmed }: CardSetupFormProp
           className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-indigo-600 px-4 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-60"
         >
           {isSubmitting && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-          <span>{isSubmitting ? "Đang xác thực thẻ..." : "Lưu thẻ mặc định"}</span>
+          <span>{isSubmitting ? t("stripeModal.verifyingBtn") : t("stripeModal.saveBtn")}</span>
         </button>
       </div>
     </form>
@@ -156,6 +155,7 @@ export function StripeCardModal({
   onClose,
   onConfirmed,
 }: StripeCardModalProps) {
+  const t = useDomainTranslator(billingMessages);
   const effectiveKey = (publishableKey ?? getStripePublishableKey()).trim();
 
   const stripePromise = useMemo(
@@ -200,16 +200,14 @@ export function StripeCardModal({
             </div>
             <div>
               <h3 id="stripe-card-modal-title" className="text-base font-bold text-foreground">
-                Liên kết thẻ thanh toán Stripe
+                {t("stripeModal.title")}
               </h3>
-              <p className="text-xs text-muted-foreground">
-                Dùng cho tính năng Auto Top-up khi số dư ví xuống dưới ngưỡng cài đặt.
-              </p>
+              <p className="text-xs text-muted-foreground">{t("stripeModal.subtitle")}</p>
             </div>
           </div>
           <button
             type="button"
-            aria-label="Đóng hộp thoại thêm thẻ"
+            aria-label={t("stripeModal.closeAria")}
             onClick={onClose}
             className="rounded-lg p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
           >
@@ -225,10 +223,9 @@ export function StripeCardModal({
             >
               <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
               <p>
-                Chưa cấu hình khóa công khai Stripe (
-                <code className="font-mono">NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY</code>). Vui lòng
-                thêm khóa Publishable Key của Stripe Sandbox/Live vào file môi trường frontend để
-                nhập thẻ.
+                {t("stripeModal.missingKeyPrefix")}
+                <code className="font-mono">NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY</code>
+                {t("stripeModal.missingKeySuffix")}
               </p>
             </div>
             <div className="flex justify-end">
@@ -237,7 +234,7 @@ export function StripeCardModal({
                 onClick={onClose}
                 className="h-9 rounded-lg border border-border bg-background px-4 text-xs font-semibold text-foreground hover:bg-muted"
               >
-                Đóng
+                {t("stripeModal.closeBtn")}
               </button>
             </div>
           </div>
