@@ -75,7 +75,7 @@ async def test_live_transcript_store_defaults_to_twelve_hour_ttl() -> None:
     )
 
     assert DEFAULT_LIVE_TRANSCRIPT_TTL_SECONDS == 12 * 3600
-    ttl = await redis.ttl("room:rm_ttl:live_transcripts")
+    ttl = await redis.ttl("room:{rm_ttl}:live_transcripts")
     assert DEFAULT_LIVE_TRANSCRIPT_TTL_SECONDS - 5 <= ttl <= DEFAULT_LIVE_TRANSCRIPT_TTL_SECONDS
     await redis.aclose()
 
@@ -84,15 +84,15 @@ async def test_live_transcript_store_defaults_to_twelve_hour_ttl() -> None:
 async def test_live_transcript_store_refresh_ttl_extends_existing_key_only() -> None:
     redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
     store = LiveTranscriptStore(redis_client=redis, ttl_seconds=7200)
-    await redis.rpush("room:rm_paused:live_transcripts", "{}")
-    await redis.expire("room:rm_paused:live_transcripts", 30)
+    await redis.rpush("room:{rm_paused}:live_transcripts", "{}")
+    await redis.expire("room:{rm_paused}:live_transcripts", 30)
 
     await store.refresh_ttl("rm_paused")
     await store.refresh_ttl("rm_missing")
 
-    assert await redis.ttl("room:rm_paused:live_transcripts") > 7000
+    assert await redis.ttl("room:{rm_paused}:live_transcripts") > 7000
     # EXPIRE on a missing key must not create an empty transcript.
-    assert await redis.exists("room:rm_missing:live_transcripts") == 0
+    assert await redis.exists("room:{rm_missing}:live_transcripts") == 0
     await redis.aclose()
 
 
@@ -127,7 +127,7 @@ async def test_live_transcript_store_round_trips_session_relative_timing() -> No
     )
     # A record written before timing existed must still be readable.
     await redis.rpush(
-        "room:rm_timing:live_transcripts",
+        "room:{rm_timing}:live_transcripts",
         '{"segmentId": "seg-2", "seqStart": 4, "seqEnd": 6, "sourceText": "Cũ", "ts": 2000}',
     )
 

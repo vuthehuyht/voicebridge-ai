@@ -145,12 +145,12 @@ class _WalletChange:
 
 def wallet_redis_key(host_id: str) -> str:
     """Return Redis Hash key storing live per-second 3-bucket credit balances."""
-    return f"wallet:{host_id}:credits"
+    return f"wallet:{{{host_id}}}:credits"
 
 
 def wallet_seed_floor_key(host_id: str) -> str:
     """Return Redis key holding the lowest wallet version a new live wallet may be seeded from."""
-    return f"wallet:{host_id}:seed_floor"
+    return f"wallet:{{{host_id}}}:seed_floor"
 
 
 # Must outlive the gap between a room reading its PG snapshot and seeding Redis from it.
@@ -159,7 +159,7 @@ WALLET_SEED_FLOOR_TTL_SECONDS = 300
 
 def wallet_active_rooms_key(host_id: str) -> str:
     """Return Redis Set key tracking active room IDs sharing the host's live wallet."""
-    return f"wallet:{host_id}:active_rooms"
+    return f"wallet:{{{host_id}}}:active_rooms"
 
 
 def build_wallet_detail_response(

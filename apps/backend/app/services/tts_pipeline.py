@@ -31,11 +31,11 @@ class RealtimeTtsPipeline:
 
     @staticmethod
     def _tts_count_key(room_id: str) -> str:
-        return f"room:{room_id}:tts_count"
+        return f"room:{{{room_id}}}:tts_count"
 
     @staticmethod
     def _room_state_key(room_id: str) -> str:
-        return f"room:{room_id}:state"
+        return f"room:{{{room_id}}}:state"
 
     async def synthesize_segment(
         self,

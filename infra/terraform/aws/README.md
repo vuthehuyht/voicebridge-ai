@@ -9,8 +9,8 @@ Infrastructure as Code (IaC) for **Realtime Speech-to-Speech & Speech-to-Text Tr
 | Environment | Directory | Purpose | Architecture | Cost Profile |
 | :--- | :--- | :--- | :--- | :--- |
 | **`local`** | `environments/local/` | Developer machine connection for backend/web (`localhost`) | **Default VPC**: 1x EC2 `t4g.micro` (PostgreSQL 16 + Redis 7 + 2GB swap + IP whitelist), S3, Cognito, AppSync, IAM Dev Access Key. Auto-renders `.env.dev` and `.env.local`. | **~$3/month** |
-| **`dev`** | `environments/dev/` | Staging / Development running 100% on AWS | **Custom Single-AZ VPC**: RDS PostgreSQL 16 (`db.t4g.micro`), ElastiCache Redis 7 (`cache.t4g.micro`), ECS Fargate (`backend` + `web`), ALB, S3, Cognito, AppSync. | **~$35-$45/month** |
-| **`prod`** | `environments/prod/` | High-Availability Production running 100% on AWS | **Production-grade VPC**: RDS PostgreSQL 16 (Multi-AZ, KMS encryption, 7-day backups), ElastiCache Redis, ECS Fargate with CPU Autoscaling, ALB with AWS WAFv2 DDoS protection, S3 KMS, CloudWatch Alarms. | Pay-as-you-go |
+| **`dev`** | `environments/dev/` | Staging / Development running 100% on AWS | **Custom Single-AZ VPC**: RDS PostgreSQL 16 (`db.t4g.micro`), ElastiCache Valkey 8 Serverless, ECS Fargate ARM64 (`FARGATE_SPOT`), ALB, S3 Gateway Endpoint, Cognito, AppSync. | **~$50-$65/month** |
+| **`prod`** | `environments/prod/` | High-Availability Production running 100% on AWS | **Production-grade VPC**: RDS PostgreSQL 16 (Multi-AZ, KMS encryption, 7-day backups), ElastiCache Valkey 8 Serverless (Multi-AZ HA), ECS Fargate ARM64 with CPU Autoscaling, ALB with AWS WAFv2 DDoS protection, S3 Gateway Endpoint, S3 KMS, CloudWatch Alarms. | Pay-as-you-go |
 
 ---
 
@@ -41,7 +41,7 @@ infra/terraform/aws/
 └── modules/
     ├── dev_box_ec2/               # [NEW] 1x EC2 t4g.micro running PostgreSQL 16 & Redis 7 (Local Dev)
     ├── rds/                       # [NEW] Amazon RDS PostgreSQL 16 (Dev & Prod)
-    ├── elasticache/               # ElastiCache Redis 7.1 Single-AZ node in ap-southeast-1a
+    ├── elasticache/               # ElastiCache for Valkey 8 Serverless (Multi-AZ HA)
     ├── waf/                       # [NEW] AWS WAFv2 WebACL Rate Limiting & OWASP Protection (Prod)
     ├── vpc/                       # Custom Single-AZ VPC in ap-southeast-1a
     ├── security/                  # Least-privilege Security Groups

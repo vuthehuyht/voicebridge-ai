@@ -4,13 +4,19 @@ resource "aws_ecs_cluster" "main" {
 
   setting {
     name  = "containerInsights"
-    value = "enabled"
+    value = var.environment == "prod" ? "enabled" : "disabled"
   }
 
   tags = {
     Name        = "${var.project_name}-${var.environment}-cluster"
     Environment = var.environment
   }
+}
+
+resource "aws_ecs_cluster_capacity_providers" "main" {
+  cluster_name = aws_ecs_cluster.main.name
+
+  capacity_providers = ["FARGATE", "FARGATE_SPOT"]
 }
 
 # CloudWatch Log Group for Backend Container Logs
@@ -49,6 +55,11 @@ resource "aws_ecs_task_definition" "backend" {
   memory                   = var.backend_memory
   execution_role_arn       = var.execution_role_arn
   task_role_arn            = var.backend_task_role_arn
+
+  runtime_platform {
+    operating_system_family = "LINUX"
+    cpu_architecture        = var.cpu_architecture
+  }
 
   container_definitions = jsonencode([
     {
@@ -107,7 +118,14 @@ resource "aws_ecs_service" "backend" {
   cluster         = aws_ecs_cluster.main.id
   task_definition = aws_ecs_task_definition.backend.arn
   desired_count   = var.backend_desired_count
-  launch_type     = "FARGATE"
+
+  capacity_provider_strategy {
+    capacity_provider = var.use_fargate_spot ? "FARGATE_SPOT" : "FARGATE"
+    weight            = 1
+    base              = 0
+  }
+
+  depends_on = [aws_ecs_cluster_capacity_providers.main]
 
   deployment_minimum_healthy_percent = 100
   deployment_maximum_percent         = 200

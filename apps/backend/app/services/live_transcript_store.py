@@ -20,7 +20,7 @@ DEFAULT_LIVE_TRANSCRIPT_TTL_SECONDS = 12 * 3600
 
 def live_transcripts_list_key(room_id: str) -> str:
     """Return the Redis List key holding Final live transcript records for a room."""
-    return f"room:{room_id}:live_transcripts"
+    return f"room:{{{room_id}}}:live_transcripts"
 
 
 def _optional_int(value: object) -> int | None:

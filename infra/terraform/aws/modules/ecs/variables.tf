@@ -136,3 +136,15 @@ variable "trusted_proxy_cidrs" {
   description = "Comma-separated CIDRs allowed to set X-Forwarded-* headers (the VPC CIDR where the ALB runs)"
   type        = string
 }
+
+variable "cpu_architecture" {
+  description = "Fargate CPU architecture (ARM64 or X86_64)"
+  type        = string
+  default     = "ARM64"
+}
+
+variable "use_fargate_spot" {
+  description = "Use FARGATE_SPOT capacity provider for cost optimization in non-prod"
+  type        = bool
+  default     = false
+}

@@ -10,23 +10,41 @@ variable "project_name" {
 }
 
 variable "subnet_ids" {
-  description = "List of private database subnet IDs for cache subnet group"
+  description = "List of private database subnet IDs for ElastiCache Serverless"
   type        = list(string)
 }
 
 variable "security_group_ids" {
-  description = "Security groups associated with the Redis node"
+  description = "Security groups associated with the Valkey Serverless endpoints"
   type        = list(string)
 }
 
-variable "primary_az" {
-  description = "Target Availability Zone for Single-AZ node"
+variable "major_engine_version" {
+  description = "Valkey Serverless major engine version"
   type        = string
-  default     = "ap-southeast-1a"
+  default     = "8"
 }
 
-variable "node_type" {
-  description = "ElastiCache instance node type"
+variable "max_data_storage_gb" {
+  description = "Maximum data storage limit in GB for Valkey Serverless"
+  type        = number
+  default     = 1
+}
+
+variable "max_ecpu_per_second" {
+  description = "Maximum ECPU per second rate limit for Valkey Serverless"
+  type        = number
+  default     = 5000
+}
+
+variable "snapshot_retention_limit" {
+  description = "Number of days to retain automatic daily snapshots (0 disables)"
+  type        = number
+  default     = 0
+}
+
+variable "kms_key_id" {
+  description = "Optional KMS Key ARN for at-rest encryption (empty uses AWS-managed key)"
   type        = string
-  default     = "cache.t4g.micro"
+  default     = ""
 }

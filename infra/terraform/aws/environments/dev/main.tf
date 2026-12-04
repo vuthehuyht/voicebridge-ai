@@ -81,16 +81,16 @@ module "rds" {
   backup_retention_period    = 1
 }
 
-# 5. ElastiCache for Redis 7 (Single-AZ cache.t4g.micro in ap-southeast-1a)
+# 5. ElastiCache for Valkey 8 Serverless (Multi-AZ HA, pay-per-use)
 module "elasticache" {
   source = "../../modules/elasticache"
 
-  project_name       = var.project_name
-  environment        = var.environment
-  subnet_ids         = module.vpc.private_db_subnet_ids
-  security_group_ids = [module.security.redis_sg_id]
-  primary_az         = "${var.aws_region}a"
-  node_type          = "cache.t4g.micro"
+  project_name        = var.project_name
+  environment         = var.environment
+  subnet_ids          = module.vpc.private_db_subnet_ids
+  security_group_ids  = [module.security.redis_sg_id]
+  max_data_storage_gb = 1
+  max_ecpu_per_second = 5000
 }
 
 locals {
@@ -312,7 +312,7 @@ module "ecs" {
   execution_role_arn       = module.iam.execution_role_arn
   backend_task_role_arn    = module.iam.backend_task_role_arn
   backend_image            = "${module.ecr.backend_repository_url}:${var.backend_image_tag}"
-  redis_url                = "${module.elasticache.redis_url}/0"
+  redis_url                = module.elasticache.redis_url
   s3_bucket_name           = module.s3_cloudfront.bucket_name
   appsync_graphql_url      = module.appsync.graphql_url
   cognito_user_pool_id     = module.cognito.user_pool_id
@@ -327,6 +327,7 @@ module "ecs" {
   backend_desired_count    = var.backend_desired_count
   backend_cpu              = "512"
   backend_memory           = "1024"
+  use_fargate_spot         = true
   ses_sender_email         = local.ses_sender_email
   trusted_proxy_cidrs      = module.vpc.vpc_cidr_block
 }

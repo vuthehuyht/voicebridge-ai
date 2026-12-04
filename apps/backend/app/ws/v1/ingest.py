@@ -68,7 +68,7 @@ async def _prior_duration_seconds(redis_client: aioredis.Redis, room: Room, now:
     prior = int(room.total_duration_sec or 0)
     seg_started_ts: float | None = None
     try:
-        raw_seg = await redis_client.hget(f"room:{room.id}:state", "segmentStartedAt")
+        raw_seg = await redis_client.hget(f"room:{{{room.id}}}:state", "segmentStartedAt")
         if raw_seg is not None:
             seg_started_ts = float(raw_seg)
     except (RedisError, ValueError, TypeError):

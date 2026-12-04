@@ -7,6 +7,8 @@ resource "aws_lb" "main" {
   subnets            = var.public_subnet_ids
 
   enable_deletion_protection = var.environment == "prod" ? true : false
+  # Keep WebSocket connections alive across 60s+ idle intervals
+  idle_timeout = 300
 
   tags = {
     Name        = "${var.project_name}-${var.environment}-alb"

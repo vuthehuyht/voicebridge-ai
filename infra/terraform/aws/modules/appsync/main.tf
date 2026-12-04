@@ -18,7 +18,7 @@ type Query {
   getRoomHealth(roomId: ID!): String
 }
 
-type SubtitleEvent {
+type SubtitleEvent @aws_api_key @aws_iam {
   roomId: ID!
   lang: String!
   seqId: Int!
@@ -35,12 +35,14 @@ type Mutation {
     isFinal: Boolean!
     text: String!
     timestampMs: Float!
-  ): SubtitleEvent
+  ): SubtitleEvent @aws_iam
 }
 
 type Subscription {
   onSubtitleEvent(roomId: ID!, lang: String!): SubtitleEvent
     @aws_subscribe(mutations: ["publishSubtitleEvent"])
+    @aws_api_key
+    @aws_iam
 }
 EOF
 

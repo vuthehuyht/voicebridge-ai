@@ -829,7 +829,7 @@ class RoomBillingSession:
         # Hydrate prior degradation state on reconnect/handover/resume so a Host who topped
         # up while disconnected still triggers tts_count rebuild and clears ttsDegraded.
         try:
-            raw = await self._redis.hget(f"room:{self.room_id}:state", "ttsDegraded")
+            raw = await self._redis.hget(f"room:{{{self.room_id}}}:state", "ttsDegraded")
             self._tts_degraded = raw in ("1", b"1")
         except RedisError as exc:
             logger.warning("Failed to read ttsDegraded flag for room %s: %s", self.room_id, exc)
@@ -971,7 +971,7 @@ class RoomBillingSession:
         }
 
     async def _sync_tts_degradation_state(self, warning_level: WarningLevel) -> None:
-        state_key = f"room:{self.room_id}:state"
+        state_key = f"room:{{{self.room_id}}}:state"
         try:
             if warning_level == "GRACEFUL_DEGRADATION" and not self._tts_degraded:
                 async with self._redis.pipeline(transaction=True) as pipe:
@@ -1178,7 +1178,7 @@ class RoomBillingSession:
 
     async def _read_cached_room_status(self) -> str | None:
         try:
-            raw_status = await self._redis.hget(f"room:{self.room_id}:state", "status")
+            raw_status = await self._redis.hget(f"room:{{{self.room_id}}}:state", "status")
         except RedisError:
             return None
         if isinstance(raw_status, bytes):

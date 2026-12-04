@@ -110,22 +110,22 @@ return cur
 
 def audio_buffer_stream_key(room_id: str) -> str:
     """Return the Redis Stream key holding the 10-second rolling audio ring buffer."""
-    return f"room:{room_id}:audio_buffer"
+    return f"room:{{{room_id}}}:audio_buffer"
 
 
 def ingest_state_hash_key(room_id: str) -> str:
     """Return the Redis Hash key tracking sequence watermarks and speech timestamps."""
-    return f"room:{room_id}:ingest_state"
+    return f"room:{{{room_id}}}:ingest_state"
 
 
 def ingest_owner_lock_key(room_id: str) -> str:
     """Return the Redis key guarding single active speaker ingest per room."""
-    return f"room:{room_id}:ingest_owner"
+    return f"room:{{{room_id}}}:ingest_owner"
 
 
 def room_config_hash_key(room_id: str) -> str:
     """Return the Redis Hash key synced by RoomService with live room status."""
-    return f"room:{room_id}:state"
+    return f"room:{{{room_id}}}:state"
 
 
 @dataclass(frozen=True, slots=True)

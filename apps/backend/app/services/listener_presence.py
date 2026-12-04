@@ -75,15 +75,15 @@ return #active
 
 
 def listeners_key(room_id: str) -> str:
-    return f"room:{room_id}:listeners"
+    return f"room:{{{room_id}}}:listeners"
 
 
 def listener_meta_key(room_id: str) -> str:
-    return f"room:{room_id}:listener_meta"
+    return f"room:{{{room_id}}}:listener_meta"
 
 
 def tts_count_key(room_id: str) -> str:
-    return f"room:{room_id}:tts_count"
+    return f"room:{{{room_id}}}:tts_count"
 
 
 def _extract_tts_lang(raw: str | bytes | None) -> str | None:

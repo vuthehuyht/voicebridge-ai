@@ -237,14 +237,14 @@ async def test_room_service_guest_join_presence_pruning_and_hot_config(
         payload=HeartbeatRequest(preferredLang="ja-JP", ttsEnabled=True),
     )
     assert hb.active_listeners == 1
-    assert await redis.hget(f"room:{room.room_id}:tts_count", "ja-JP") == "1"
+    assert await redis.hget(f"room:{{{room.room_id}}}:tts_count", "ja-JP") == "1"
 
     # Simulate stale listener (> 45s old) -> automatically pruned & tts_count decremented to 0
     stale_ts = time.time() - (LISTENER_PRESENCE_TTL_SECONDS + 10)
-    await redis.zadd(f"room:{room.room_id}:listeners", {joined.listener_id: stale_ts})
+    await redis.zadd(f"room:{{{room.room_id}}}:listeners", {joined.listener_id: stale_ts})
     refreshed_detail = await service.get_room_detail(room.room_id, host_id=pro_host.id)
     assert refreshed_detail.active_listeners == 0
-    assert await redis.hget(f"room:{room.room_id}:tts_count", "ja-JP") == "0"
+    assert await redis.hget(f"room:{{{room.room_id}}}:tts_count", "ja-JP") == "0"
 
     # Hot-update languages & permissions -> synced to Redis + AppSync CONFIG_UPDATED
     updated_langs = await service.update_languages(
@@ -253,7 +253,7 @@ async def test_room_service_guest_join_presence_pruning_and_hot_config(
         UpdateRoomLanguagesRequest(targetLangs=["en-US", "ja-JP", "ko-KR"]),
     )
     assert updated_langs.target_langs == ["en-US", "ja-JP", "ko-KR"]
-    assert json.loads(await redis.get(f"room:{room.room_id}:active_target_langs")) == [
+    assert json.loads(await redis.get(f"room:{{{room.room_id}}}:active_target_langs")) == [
         "en-US",
         "ja-JP",
         "ko-KR",
@@ -344,7 +344,7 @@ async def test_room_service_guest_join_presence_pruning_and_hot_config(
         default_lang="en-US",
         payload=HeartbeatRequest(preferredLang="en-US", ttsEnabled=True),
     )
-    assert await redis.hget(f"room:{free_room.room_id}:tts_count", "en-US") is None
+    assert await redis.hget(f"room:{{{free_room.room_id}}}:tts_count", "en-US") is None
 
     # Invalid preferredLang in heartbeat is rejected with 400
     with pytest.raises(BadRequestException):
@@ -414,7 +414,7 @@ async def test_room_state_transitions_keep_live_transcript_alive(db_session: Asy
             title="TTL Room", mode="1_ON_1", sourceLang="vi-VN", targetLangs=["en-US"]
         ),
     )
-    key = f"room:{room.room_id}:live_transcripts"
+    key = f"room:{{{room.room_id}}}:live_transcripts"
     await redis.rpush(key, json.dumps({"segmentId": "seg-1", "seqStart": 1}))
 
     for action in ("START", "PAUSE", "RESUME", "END_ROOM"):
@@ -422,11 +422,11 @@ async def test_room_state_transitions_keep_live_transcript_alive(db_session: Asy
         await service.transition_state(host, room.room_id, RoomStateActionRequest(action=action))
         assert await redis.ttl(key) > 43000, action
         if action in ("START", "RESUME"):
-            assert await redis.exists(f"wallet:{host.id}:credits") == 1
-            assert await redis.sismember(f"wallet:{host.id}:active_rooms", room.room_id) == 1
+            assert await redis.exists(f"wallet:{{{host.id}}}:credits") == 1
+            assert await redis.sismember(f"wallet:{{{host.id}}}:active_rooms", room.room_id) == 1
         elif action == "END_ROOM":
-            assert await redis.hget(f"room:{room.room_id}:state", "status") == "ENDED"
-            assert await redis.ttl(f"room:{room.room_id}:state") > 0
+            assert await redis.hget(f"room:{{{room.room_id}}}:state", "status") == "ENDED"
+            assert await redis.ttl(f"room:{{{room.room_id}}}:state") > 0
 
     assert await redis.llen(key) == 1
     await redis.aclose()
@@ -498,7 +498,7 @@ async def test_room_start_reseeds_live_wallet_when_its_snapshot_missed_a_grant(
 
     await service.transition_state(host, room.room_id, RoomStateActionRequest(action="START"))
 
-    live = await redis.hgetall(f"wallet:{host.id}:credits")
+    live = await redis.hgetall(f"wallet:{{{host.id}}}:credits")
     assert Decimal(live["topup"]) == Decimal(granted.topup_credits)
     assert Decimal(live["total"]) == Decimal(granted.total_credits)
     assert live["version"] == str(granted.version)
@@ -554,7 +554,7 @@ async def test_transition_state_acquires_row_lock_and_pops_segment_atomically(
     # Seed segmentStartedAt 120s in the past and verify PAUSE pops it atomically once.
     past = datetime.now(UTC) - timedelta(seconds=120)
     await redis.hset(
-        f"room:{created.room_id}:state",
+        f"room:{{{created.room_id}}}:state",
         "segmentStartedAt",
         str(past.timestamp()),
     )
@@ -563,7 +563,7 @@ async def test_transition_state_acquires_row_lock_and_pops_segment_atomically(
     )
     assert len(for_update_calls) == 2
     assert 119 <= paused.total_duration_sec <= 122
-    assert await redis.hget(f"room:{created.room_id}:state", "segmentStartedAt") is None
+    assert await redis.hget(f"room:{{{created.room_id}}}:state", "segmentStartedAt") is None
 
     # Second consume of the same segment must not double-count total_duration_sec.
     second_elapsed = await service._consume_active_segment_seconds(
@@ -603,7 +603,7 @@ async def test_transition_state_acquires_row_lock_and_pops_segment_atomically(
     mock_redis.eval.assert_awaited_once_with(
         _LUA_HGET_AND_HDEL,
         1,
-        "room:rm_lua_pop:state",
+        "room:{rm_lua_pop}:state",
         "segmentStartedAt",
     )
 
@@ -651,14 +651,14 @@ async def test_end_room_skips_redis_wallet_release_while_ws_owner_lock_is_held(
     await service.transition_state(
         host, room_with_ws.room_id, RoomStateActionRequest(action="START")
     )
-    await redis.set(f"room:{room_with_ws.room_id}:ingest_owner", "owner-1")
+    await redis.set(f"room:{{{room_with_ws.room_id}}}:ingest_owner", "owner-1")
 
     await service.transition_state(
         host, room_with_ws.room_id, RoomStateActionRequest(action="END_ROOM")
     )
     # WS owner lock present -> live wallet and active_rooms stay until RoomBillingSession.release()
-    assert await redis.exists(f"wallet:{host.id}:credits") == 1
-    assert await redis.sismember(f"wallet:{host.id}:active_rooms", room_with_ws.room_id) == 1
+    assert await redis.exists(f"wallet:{{{host.id}}}:credits") == 1
+    assert await redis.sismember(f"wallet:{{{host.id}}}:active_rooms", room_with_ws.room_id) == 1
 
     # Room without WS owner lock -> REST END_ROOM releases wallet immediately
     room_no_ws = await service.create_room(
@@ -673,9 +673,9 @@ async def test_end_room_skips_redis_wallet_release_while_ws_owner_lock_is_held(
     await service.transition_state(
         host, room_no_ws.room_id, RoomStateActionRequest(action="START")
     )
-    await redis.srem(f"wallet:{host.id}:active_rooms", room_with_ws.room_id)
+    await redis.srem(f"wallet:{{{host.id}}}:active_rooms", room_with_ws.room_id)
     await service.transition_state(
         host, room_no_ws.room_id, RoomStateActionRequest(action="END_ROOM")
     )
-    assert await redis.exists(f"wallet:{host.id}:credits") == 0
+    assert await redis.exists(f"wallet:{{{host.id}}}:credits") == 0
     await redis.aclose()

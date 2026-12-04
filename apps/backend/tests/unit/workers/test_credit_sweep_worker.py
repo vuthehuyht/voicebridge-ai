@@ -463,7 +463,7 @@ async def test_credit_sweep_keeps_unflushed_live_usage_in_redis_wallets() -> Non
     ):
         total = sum((Decimal(v) for v in buckets.values()), Decimal("0.00"))
         await fake_redis.hset(
-            f"wallet:{host_id}:credits", mapping={**buckets, "total": f"{total:.2f}"}
+            f"wallet:{{{host_id}}}:credits", mapping={**buckets, "total": f"{total:.2f}"}
         )
 
     worker = CreditSweepWorker(
@@ -478,14 +478,14 @@ async def test_credit_sweep_keeps_unflushed_live_usage_in_redis_wallets() -> Non
     assert summary.expired_promos == 1
     assert summary.expired_subscriptions == 1
     # Expired promo: the 40.00 spent stays owed and is flushed from plan next.
-    assert await _live_buckets(fake_redis, "wallet:sw-live-promo:credits") == {
+    assert await _live_buckets(fake_redis, "wallet:{sw-live-promo}:credits") == {
         "promo": "0.00",
         "plan": "60.00",
         "topup": "500.00",
         "total": "560.00",
     }
     # Downgrade to FREE: the 60.00 spent from plan is now owed by topup.
-    assert await _live_buckets(fake_redis, "wallet:sw-live-sub:credits") == {
+    assert await _live_buckets(fake_redis, "wallet:{sw-live-sub}:credits") == {
         "promo": "0.00",
         "plan": "0.00",
         "topup": "240.00",
