@@ -494,12 +494,17 @@ async def _seed_received_frames(
 class _RecordingBilling:
     def __init__(self) -> None:
         self.audio_seconds: list[float] = []
+        self.mt_chars: list[int] = []
+        self.mt_partial_chars: list[int] = []
 
     def record_audio_seconds(self, seconds: float) -> None:
         self.audio_seconds.append(seconds)
 
     def record_mt_chars(self, chars: int) -> None:
-        return None
+        self.mt_chars.append(chars)
+
+    def record_mt_partial_chars(self, chars: int) -> None:
+        self.mt_partial_chars.append(chars)
 
     async def release(self) -> None:
         return None
@@ -686,11 +691,61 @@ async def test_session_translates_source_transcript_into_subtitle_segments_and_d
     await session.run(ws)  # type: ignore[arg-type]
 
     subtitle_events = [item for item in ws.sent if item.get("event") == "SUBTITLE_SEGMENT"]
-    # Partial #1 (2 targets) + Partial #2 debounced (<300ms, <3 words) + Final (2 targets) = 4
+    # Partial #1 (2 targets) + Partial #2 debounced (<1s and <3 new words) + Final (2 targets) = 4
     assert len(subtitle_events) == 4
     final_subs = [item for item in subtitle_events if item["isFinal"] is True]
     assert {item["targetLang"] for item in final_subs} == {"en-US", "ja-JP"}
     assert all(item["ttsAudioUrl"] is None for item in final_subs)
+
+    await text_redis.aclose()
+    await bin_redis.aclose()
+
+
+async def test_session_bills_final_mt_chars_and_meters_partials_as_unbilled() -> None:
+    from app.integrations.transcribe import MockTranscribeClient
+    from app.integrations.translate import MockTranslateClient
+
+    text_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    bin_redis = fakeredis.aioredis.FakeRedis(decode_responses=False)
+    service = AudioIngestService(redis_client=text_redis, binary_redis_client=bin_redis)
+    # Keep the billing loop idle; this test only checks how MT characters are metered.
+    await text_redis.hset(room_config_hash_key("rm_mt_bill"), "status", "PAUSED")
+
+    class _DelayedDisconnectWs(_StubWebSocket):
+        async def receive(self) -> dict[str, Any]:
+            item = await super().receive()
+            if item.get("type") == "websocket.disconnect":
+                await asyncio.sleep(0.05)
+            return item
+
+    ws = _DelayedDisconnectWs(
+        [
+            {"type": "websocket.receive", "bytes": _make_pcm_frame(1, is_speech=True).to_bytes()},
+            {"type": "websocket.receive", "bytes": _make_pcm_frame(2, is_speech=True).to_bytes()},
+            {"type": "websocket.receive", "text": json.dumps({"type": "END_OF_SPEECH"})},
+            {"type": "websocket.disconnect"},
+        ]
+    )
+    billing = _RecordingBilling()
+    session = AudioIngestSession(
+        room_id="rm_mt_bill",
+        ingest_service=service,
+        ack_interval_seconds=5.0,
+        silence_timeout_seconds=60.0,
+        source_lang="vi-VN",
+        target_langs=["en-US", "ja-JP"],
+        transcribe_client=MockTranscribeClient(),
+        translate_client=MockTranslateClient(),
+        billing_session=billing,  # type: ignore[arg-type]
+    )
+    await session.run(ws)  # type: ignore[arg-type]
+
+    sources = [item for item in ws.sent if item.get("event") == "SOURCE_TRANSCRIPT"]
+    final_text = next(item["text"] for item in sources if item["isFinal"] is True)
+    first_partial = next(item["text"] for item in sources if item["isFinal"] is False)
+    # Only the Final is billed (once per target language); the partial is COGS only.
+    assert billing.mt_chars == [len(final_text) * 2]
+    assert billing.mt_partial_chars == [len(first_partial) * 2]
 
     await text_redis.aclose()
     await bin_redis.aclose()

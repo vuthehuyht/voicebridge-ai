@@ -144,6 +144,52 @@ def test_accumulator_restore_merges_failed_window_into_next_flush() -> None:
     assert acc.pop_flush_snapshot(monotonic_now=131.0) is None
 
 
+def test_partial_mt_chars_count_as_cogs_but_are_never_billed() -> None:
+    pricing = BillingConfig()
+    acc = RoomUsageAccumulator(
+        pricing=pricing,
+        baseline_burn_rate_per_min=Decimal("6.90"),
+        monotonic_now=100.0,
+    )
+    acc.record_mt_partial_chars(2000)
+    deductible, _ = acc.consume_tick_delta(active_listeners=0, monotonic_now=101.0)
+    assert deductible == ZERO
+
+    acc.record_mt_chars(1000)
+    acc.consume_tick_delta(active_listeners=0, monotonic_now=102.0)
+    popped = acc.pop_flush_snapshot(final=True, monotonic_now=103.0)
+    assert popped is not None
+    snap, credits_to_flush, _ = popped
+
+    assert snap.mt_chars == 1000
+    assert snap.mt_partial_chars == 2000
+    # Credits: only the 1,000 Final chars at 3.5 Cr / 1k.
+    assert credits_to_flush == Decimal("3.50")
+    cost = compute_usage_cost(snap, pricing)
+    assert cost.credits_rounded == Decimal("3.50")
+    # COGS: every character actually sent to Amazon Translate ($0.015 / 1k).
+    assert cost.mt_cost_usd == Decimal("0.045000")
+
+
+def test_partial_only_window_is_still_flushed_for_cogs_and_survives_restore() -> None:
+    acc = RoomUsageAccumulator(
+        pricing=BillingConfig(),
+        baseline_burn_rate_per_min=Decimal("6.90"),
+        monotonic_now=100.0,
+    )
+    acc.record_mt_partial_chars(500)
+    popped = acc.pop_flush_snapshot(monotonic_now=115.0)
+    assert popped is not None
+    snap, credits_to_flush, _ = popped
+    assert credits_to_flush == ZERO
+    assert snap.mt_partial_chars == 500
+
+    acc.restore_flush_snapshot(snap, credits_to_flush)
+    retried = acc.pop_flush_snapshot(monotonic_now=130.0)
+    assert retried is not None
+    assert retried[0].mt_partial_chars == 500
+
+
 def test_accumulator_restore_returns_undeducted_final_carry() -> None:
     acc = RoomUsageAccumulator(
         pricing=BillingConfig(),
