@@ -197,11 +197,11 @@ async def test_credit_redis_wallet_delta_avoids_zombie_keys_when_inactive(
     await service.credit_redis_wallet_delta_if_active(
         _pg_wallet("host-inactive", topup="25.00"), "TOPUP", Decimal("25.00")
     )
-    assert await redis.exists("wallet:host-inactive:credits") == 0
+    assert await redis.exists("wallet:{host-inactive}:credits") == 0
 
     # Active host -> increments both target bucket and total cleanly with %.2f formatting
     await redis.hset(
-        "wallet:host-active:credits",
+        "wallet:{host-active}:credits",
         mapping={"promo": "1.00", "plan": "2.00", "topup": "3.00", "total": "6.00"},
     )
     await service.credit_redis_wallet_delta_if_active(
@@ -209,7 +209,7 @@ async def test_credit_redis_wallet_delta_avoids_zombie_keys_when_inactive(
         "TOPUP",
         Decimal("10.30"),
     )
-    live = await redis.hgetall("wallet:host-active:credits")
+    live = await redis.hgetall("wallet:{host-active}:credits")
     assert live["topup"] == "13.30"
     assert live["total"] == "16.30"
     await redis.aclose()
@@ -278,7 +278,7 @@ async def test_apply_bucket_deltas_keeps_unflushed_deductions(
 ) -> None:
     redis = await _live_wallet_redis(monkeypatch, lua=lua)
     service = WalletService(wallet_repo=WalletRepository(session=db_session), redis_client=redis)
-    key = "wallet:host-renew:credits"
+    key = "wallet:{host-renew}:credits"
     # PG plan=400.00 but a live room already spent 100.00 Cr that is not flushed yet.
     await redis.hset(
         key, mapping={"promo": "0.00", "plan": "300.00", "topup": "50.00", "total": "350.00"}
@@ -302,7 +302,7 @@ async def test_apply_bucket_deltas_carries_a_negative_bucket_into_the_next_one(
 ) -> None:
     redis = await _live_wallet_redis(monkeypatch, lua=lua)
     service = WalletService(wallet_repo=WalletRepository(session=db_session), redis_client=redis)
-    key = "wallet:host-expire:credits"
+    key = "wallet:{host-expire}:credits"
     # PG promo=50.00, 20.00 of it already spent live; plan=100.00, topup=5.00.
     await redis.hset(
         key, mapping={"promo": "30.00", "plan": "100.00", "topup": "5.00", "total": "135.00"}
@@ -345,7 +345,7 @@ async def test_apply_bucket_deltas_never_creates_a_missing_wallet_key(
         _pg_wallet("host-idle", plan="6000.00"), plan=Decimal("6000.00")
     )
 
-    assert await redis.exists("wallet:host-idle:credits") == 0
+    assert await redis.exists("wallet:{host-idle}:credits") == 0
     await redis.aclose()
 
 
@@ -355,7 +355,7 @@ async def test_apply_bucket_deltas_splits_unflushed_usage_like_the_next_flush(
 ) -> None:
     redis = await _live_wallet_redis(monkeypatch, lua=lua)
     service = WalletService(wallet_repo=WalletRepository(session=db_session), redis_client=redis)
-    key = "wallet:host-split:credits"
+    key = "wallet:{host-split}:credits"
     # PG promo=10, plan=0, topup=100; a live room spent 30.00 Cr (10 promo + 20 topup).
     await redis.hset(
         key, mapping={"promo": "0.00", "plan": "0.00", "topup": "80.00", "total": "80.00"}
@@ -383,7 +383,7 @@ async def test_apply_bucket_deltas_skips_a_change_the_seed_already_contains(
 ) -> None:
     redis = await _live_wallet_redis(monkeypatch, lua=lua)
     service = WalletService(wallet_repo=WalletRepository(session=db_session), redis_client=redis)
-    key = "wallet:host-seeded:credits"
+    key = "wallet:{host-seeded}:credits"
     # Seeded from wallet version 7, which already holds the 50.00 Cr top-up.
     seeded = {"promo": "0.00", "plan": "0.00", "topup": "70.00", "total": "70.00"}
     await redis.hset(key, mapping={**seeded, "version": "7"})
@@ -426,7 +426,7 @@ async def test_apply_bucket_deltas_leaves_a_seed_floor_when_no_room_is_live(
 
     assert await redis.get(floor_key) == "5"
     assert 0 < await redis.ttl(floor_key) <= 300
-    assert await redis.exists("wallet:host-floor:credits") == 0
+    assert await redis.exists("wallet:{host-floor}:credits") == 0
     await redis.aclose()
 
 
@@ -446,7 +446,7 @@ async def _seed_promo_host(redis: fakeredis.aioredis.FakeRedis, host_id: str, co
             ]
         )
         await setup.commit()
-    key = f"wallet:{host_id}:credits"
+    key = f"wallet:{{{host_id}}}:credits"
     live = {"promo": "0.00", "plan": "0.00", "topup": "20.00", "total": "20.00"}
     await redis.hset(key, mapping={**live, "version": "0"})
     return key

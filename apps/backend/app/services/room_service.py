@@ -260,11 +260,11 @@ class RoomService:
 
     @staticmethod
     def _active_langs_key(room_id: str) -> str:
-        return f"room:{room_id}:active_target_langs"
+        return f"room:{{{room_id}}}:active_target_langs"
 
     @staticmethod
     def _room_state_key(room_id: str) -> str:
-        return f"room:{room_id}:state"
+        return f"room:{{{room_id}}}:state"
 
     @staticmethod
     def _create_lock_key(host_id: str) -> str:
@@ -272,7 +272,7 @@ class RoomService:
 
     @staticmethod
     def _passcode_fail_key(room_code: str, client_ip: str) -> str:
-        return f"room:{room_code}:passcode_fail:{client_ip}"
+        return f"room:{{{room_code}}}:passcode_fail:{client_ip}"
 
     @staticmethod
     def _build_join_url(room_code: str) -> str:

@@ -23,7 +23,7 @@ def _room(
 
 async def test_prior_duration_adds_live_segment_from_redis_marker() -> None:
     redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
-    await redis.hset("room:room-1:state", "segmentStartedAt", "1000.0")
+    await redis.hset("room:{room-1}:state", "segmentStartedAt", "1000.0")
 
     result = await _prior_duration_seconds(redis, _room(total_duration_sec=60), now=1030.9)
 
@@ -45,7 +45,7 @@ async def test_prior_duration_falls_back_to_room_started_at_without_marker() -> 
 
 async def test_prior_duration_ignores_unparseable_marker_and_never_goes_negative() -> None:
     redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
-    await redis.hset("room:room-1:state", "segmentStartedAt", "not-a-number")
+    await redis.hset("room:{room-1}:state", "segmentStartedAt", "not-a-number")
     started = datetime(2026, 1, 1, tzinfo=UTC)
 
     result = await _prior_duration_seconds(

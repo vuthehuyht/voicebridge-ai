@@ -34,12 +34,6 @@ variable "secondary_az" {
   default     = "ap-southeast-1b"
 }
 
-variable "redis_node_type" {
-  description = "Instance type for ElastiCache Redis"
-  type        = string
-  default     = "cache.t4g.micro"
-}
-
 variable "backend_image" {
   description = "ECR image URI for Backend container"
   type        = string

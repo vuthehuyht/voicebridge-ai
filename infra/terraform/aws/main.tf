@@ -61,7 +61,7 @@ module "dynamodb" {
   environment  = var.environment
 }
 
-# 5. ElastiCache for Redis (Single-AZ Node in ap-southeast-1a)
+# 5. ElastiCache for Valkey 8 Serverless
 module "elasticache" {
   source = "./modules/elasticache"
 
@@ -69,8 +69,6 @@ module "elasticache" {
   environment        = var.environment
   subnet_ids         = module.vpc.private_db_subnet_ids
   security_group_ids = [module.security.redis_sg_id]
-  primary_az         = var.primary_az
-  node_type          = var.redis_node_type
 }
 
 # 6. Media S3 Bucket & CloudFront CDN
@@ -158,7 +156,7 @@ module "ecs" {
 
   backend_desired_count = var.backend_desired_count
 
-  redis_url            = "${module.elasticache.redis_url}/0"
+  redis_url            = module.elasticache.redis_url
   s3_bucket_name       = module.s3_cloudfront.bucket_name
   appsync_graphql_url  = module.appsync.graphql_url
   cognito_user_pool_id = module.cognito.user_pool_id

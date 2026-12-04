@@ -137,6 +137,21 @@ resource "aws_route_table" "private" {
   }
 }
 
+data "aws_region" "current" {}
+
+# S3 Gateway VPC Endpoint ($0/mo; routes private-subnet S3 traffic directly without NAT data fees)
+resource "aws_vpc_endpoint" "s3" {
+  vpc_id            = aws_vpc.main.id
+  service_name      = "com.amazonaws.${data.aws_region.current.name}.s3"
+  vpc_endpoint_type = "Gateway"
+  route_table_ids   = [aws_route_table.private.id]
+
+  tags = {
+    Name        = "${var.project_name}-${var.environment}-s3-endpoint"
+    Environment = var.environment
+  }
+}
+
 # Route Table Associations
 resource "aws_route_table_association" "public_a" {
   subnet_id      = aws_subnet.public_a.id

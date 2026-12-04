@@ -80,6 +80,18 @@ resource "aws_s3_bucket_lifecycle_configuration" "media" {
       days = 90
     }
   }
+
+  # Abort incomplete multipart uploads after 7 days to avoid orphan storage charges
+  rule {
+    id     = "abort-incomplete-multipart-uploads"
+    status = "Enabled"
+
+    filter {}
+
+    abort_incomplete_multipart_upload {
+      days_after_initiation = 7
+    }
+  }
 }
 
 # CORS Configuration for Web Audio Playback & Direct Presigned Avatar Uploads
@@ -109,7 +121,7 @@ resource "aws_cloudfront_distribution" "media" {
   enabled             = true
   is_ipv6_enabled     = true
   comment             = "CDN for ${var.project_name} TTS audio chunks"
-  price_class         = "PriceClass_100"
+  price_class         = "PriceClass_200"
   default_root_object = ""
   aliases             = var.custom_domain != "" ? [var.custom_domain] : []
 

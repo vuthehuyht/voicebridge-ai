@@ -312,7 +312,7 @@ async def test_ws_subscribe_streams_live_subtitles_and_supports_switch_lang(
             ws.receive_json()
     assert exc_wrong.value.code == WS_CLOSE_FORBIDDEN
 
-    await text_redis.zadd("room:rm_sub_1:listeners", {"lst_sub_1": time.time()})
+    await text_redis.zadd("room:{rm_sub_1}:listeners", {"lst_sub_1": time.time()})
 
     with (
         client.websocket_connect(
@@ -378,7 +378,7 @@ async def test_ws_subscribe_ignores_non_object_text_frames(ws_test_env: WsTestEn
         display_name="Lan",
         preferred_lang="en-US",
     )
-    await text_redis.zadd("room:rm_sub_junk:listeners", {"lst_sub_junk": time.time()})
+    await text_redis.zadd("room:{rm_sub_junk}:listeners", {"lst_sub_junk": time.time()})
 
     with client.websocket_connect(
         f"/ws/v1/rooms/rm_sub_junk/subscribe?token={listener_token}"
@@ -463,7 +463,7 @@ async def test_ws_subscribe_requires_active_listener_and_limits_connections_per_
     assert exc_inactive.value.code == WS_CLOSE_FORBIDDEN
 
     # 2) Expired listener (>45s) -> rejected with 4403
-    await text_redis.zadd("room:rm_sub_cap:listeners", {"lst_cap": time.time() - 60})
+    await text_redis.zadd("room:{rm_sub_cap}:listeners", {"lst_cap": time.time() - 60})
     with pytest.raises(WebSocketDisconnect) as exc_expired:
         with client.websocket_connect(
             f"/ws/v1/rooms/rm_sub_cap/subscribe?token={listener_token}"
@@ -472,7 +472,7 @@ async def test_ws_subscribe_requires_active_listener_and_limits_connections_per_
     assert exc_expired.value.code == WS_CLOSE_FORBIDDEN
 
     # 3) Active listener allows 2 concurrent sockets, rejects 3rd with 4409, and releases on close
-    await text_redis.zadd("room:rm_sub_cap:listeners", {"lst_cap": time.time()})
+    await text_redis.zadd("room:{rm_sub_cap}:listeners", {"lst_cap": time.time()})
     with client.websocket_connect(
         f"/ws/v1/rooms/rm_sub_cap/subscribe?token={listener_token}"
     ) as ws1:
@@ -529,14 +529,14 @@ async def test_ws_subscribe_closes_connection_when_listener_expires_mid_session(
         display_name="Exp",
         preferred_lang="en-US",
     )
-    await text_redis.zadd("room:rm_sub_expire:listeners", {"lst_exp": time.time()})
+    await text_redis.zadd("room:{rm_sub_expire}:listeners", {"lst_exp": time.time()})
     monkeypatch.setattr(subscribe_mod, "LISTENER_PRESENCE_RECHECK_INTERVAL_SECONDS", 0.05)
 
     with client.websocket_connect(
         f"/ws/v1/rooms/rm_sub_expire/subscribe?token={listener_token}"
     ) as ws:
         assert ws.receive_json()["event"] == "SUBSCRIBED"
-        await text_redis.zrem("room:rm_sub_expire:listeners", "lst_exp")
+        await text_redis.zrem("room:{rm_sub_expire}:listeners", "lst_exp")
         with pytest.raises(WebSocketDisconnect) as exc_closed:
             ws.receive_json()
         assert exc_closed.value.code == WS_CLOSE_FORBIDDEN
@@ -561,7 +561,7 @@ async def test_ws_subscribe_tolerates_transient_redis_error_during_recheck(
         display_name="Flaky",
         preferred_lang="en-US",
     )
-    await text_redis.zadd("room:rm_sub_flaky:listeners", {"lst_flaky": time.time()})
+    await text_redis.zadd("room:{rm_sub_flaky}:listeners", {"lst_flaky": time.time()})
     monkeypatch.setattr(subscribe_mod, "LISTENER_PRESENCE_RECHECK_INTERVAL_SECONDS", 0.05)
 
     with client.websocket_connect(
@@ -635,7 +635,7 @@ async def test_ws_ingest_gates_tts_pipeline_on_host_plan_allow_tts_entitlement(
         ).to_bytes()
 
     # FREE host: no TTS pipeline is attached regardless of tts_count -> ttsAudioUrl stays null.
-    await text_redis.hset("room:rm_tts_free:tts_count", mapping={"en-US": 1})
+    await text_redis.hset("room:{rm_tts_free}:tts_count", mapping={"en-US": 1})
     received: list[dict[str, object]] = []
     with client.websocket_connect(f"/ws/v1/rooms/rm_tts_free/ingest?token={free_token}") as ws:
         ws.receive_json()  # initial STREAM_ACK
@@ -652,7 +652,7 @@ async def test_ws_ingest_gates_tts_pipeline_on_host_plan_allow_tts_entitlement(
 
     # PRO host with the same tts_count > 0: the TTS pipeline is attached, so a follow-up
     # SUBTITLE_SEGMENT with a real ttsAudioUrl eventually arrives for this segment.
-    await text_redis.hset("room:rm_tts_pro:tts_count", mapping={"en-US": 1})
+    await text_redis.hset("room:{rm_tts_pro}:tts_count", mapping={"en-US": 1})
     received_pro: list[dict[str, object]] = []
     with client.websocket_connect(f"/ws/v1/rooms/rm_tts_pro/ingest?token={pro_token}") as ws:
         ws.receive_json()  # initial STREAM_ACK
@@ -766,7 +766,7 @@ async def test_ingest_handshake_accept_failure_releases_owner_lock_and_billing_s
         pass
 
     fake_billing.release.assert_awaited_once()
-    assert await text_redis.get("room:rm_hs_fail:ingest_owner") is None
+    assert await text_redis.get("room:{rm_hs_fail}:ingest_owner") is None
 
 
 async def test_subscribe_send_timeout_unregisters_stalled_subscriber(

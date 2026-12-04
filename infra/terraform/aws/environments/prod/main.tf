@@ -99,16 +99,17 @@ module "rds" {
   kms_key_id                 = aws_kms_key.prod.arn
 }
 
-# 6. Production ElastiCache Redis 7
+# 6. Production ElastiCache for Valkey 8 Serverless (Multi-AZ HA)
 module "elasticache" {
   source = "../../modules/elasticache"
 
-  project_name       = var.project_name
-  environment        = var.environment
-  subnet_ids         = module.vpc.private_db_subnet_ids
-  security_group_ids = [module.security.redis_sg_id]
-  primary_az         = "${var.aws_region}a"
-  node_type          = "cache.t4g.small"
+  project_name        = var.project_name
+  environment         = var.environment
+  subnet_ids          = module.vpc.private_db_subnet_ids
+  security_group_ids  = [module.security.redis_sg_id]
+  max_data_storage_gb = 5
+  max_ecpu_per_second = 15000
+  kms_key_id          = aws_kms_key.prod.arn
 }
 
 locals {
@@ -343,7 +344,7 @@ module "ecs" {
   execution_role_arn       = module.iam.execution_role_arn
   backend_task_role_arn    = module.iam.backend_task_role_arn
   backend_image            = "${module.ecr.backend_repository_url}:${var.backend_image_tag}"
-  redis_url                = "${module.elasticache.redis_url}/0"
+  redis_url                = module.elasticache.redis_url
   s3_bucket_name           = module.s3_cloudfront.bucket_name
   appsync_graphql_url      = module.appsync.graphql_url
   cognito_user_pool_id     = module.cognito.user_pool_id

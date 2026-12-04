@@ -293,7 +293,7 @@ async def test_billing_session_ticks_flushes_acid_and_writes_matching_credit_led
     # Seed 1 live listener (within 45s) and 1 stale listener (>45s ago)
     now_ts = time.time()
     await redis_client.zadd(
-        "room:rm-acid:listeners",
+        "room:{rm-acid}:listeners",
         {"lst-live": now_ts - 5, "lst-stale": now_ts - 120},
     )
 
@@ -422,7 +422,7 @@ async def test_multi_window_flush_has_zero_rounding_drift_and_credit_ledger_upse
     now_ts = time.time()
     # 60 live listeners: each 1s tick costs 60 / 6000 * 0.50 = 0.005 Cr; 15s = 0.075 Cr
     await redis_client.zadd(
-        "room:rm-c2:listeners",
+        "room:{rm-c2}:listeners",
         {f"l-{i}": now_ts - 5 for i in range(60)},
     )
 
@@ -461,7 +461,7 @@ async def test_multi_window_flush_has_zero_rounding_drift_and_credit_ledger_upse
 
     # Window 3 (1s -> 0.005 Cr, final=True rounds carry 0.005 -> 0.01 Cr)
     await session.tick_once()
-    await redis_client.hset("room:rm-c2:state", mapping={"status": "ENDED"})
+    await redis_client.hset("room:{rm-c2}:state", mapping={"status": "ENDED"})
     await session.release()
 
     async with TestSessionFactory() as db:
@@ -839,7 +839,7 @@ async def test_billing_session_sets_and_clears_tts_degraded_and_enforces_duratio
         topup=Decimal("0.00"),
     )
     redis_client = fakeredis.aioredis.FakeRedis(decode_responses=True)
-    await redis_client.hset("room:rm-deg:tts_count", mapping={"en-US": 1})
+    await redis_client.hset("room:{rm-deg}:tts_count", mapping={"en-US": 1})
 
     session = RoomBillingSession(
         room_id="rm-deg",
@@ -863,8 +863,8 @@ async def test_billing_session_sets_and_clears_tts_degraded_and_enforces_duratio
     tick1 = await session.tick_once()
     assert tick1["warningLevel"] == "GRACEFUL_DEGRADATION"
     assert session.is_tts_degraded is True
-    assert await redis_client.hget("room:rm-deg:state", "ttsDegraded") == "1"
-    assert await redis_client.exists("room:rm-deg:tts_count") == 0
+    assert await redis_client.hget("room:{rm-deg}:state", "ttsDegraded") == "1"
+    assert await redis_client.exists("room:{rm-deg}:tts_count") == 0
 
     # Simulating Host top-up clears ttsDegraded=0
     await redis_client.hset(
@@ -874,7 +874,7 @@ async def test_billing_session_sets_and_clears_tts_degraded_and_enforces_duratio
     tick2 = await session.tick_once()
     assert tick2["warningLevel"] == "NONE"
     assert session.is_tts_degraded is False
-    assert await redis_client.hget("room:rm-deg:state", "ttsDegraded") == "0"
+    assert await redis_client.hget("room:{rm-deg}:state", "ttsDegraded") == "0"
 
     # Duration cap reached -> QUOTA_EXHAUSTED with DURATION_LIMIT
     session._prior_duration_seconds = 900
@@ -1245,19 +1245,19 @@ async def test_billing_tick_prunes_stale_listeners_and_stops_tts_when_all_leave(
     await _seed_room_from(session, await _load_wallet(host_id))
 
     stale_ts = time.time() - LISTENER_TTL_SECONDS - 5
-    await redis_client.zadd(f"room:{room_id}:listeners", {"lst-gone": stale_ts})
+    await redis_client.zadd(f"room:{{{room_id}}}:listeners", {"lst-gone": stale_ts})
     await redis_client.hset(
-        f"room:{room_id}:listener_meta",
+        f"room:{{{room_id}}}:listener_meta",
         "lst-gone",
         json.dumps({"displayName": "Guest", "preferredLang": "en-US", "ttsEnabled": True}),
     )
-    await redis_client.hset(f"room:{room_id}:tts_count", mapping={"en-US": "1"})
+    await redis_client.hset(f"room:{{{room_id}}}:tts_count", mapping={"en-US": "1"})
 
     await session.tick_once()
 
-    assert await redis_client.zcard(f"room:{room_id}:listeners") == 0
-    assert await redis_client.hlen(f"room:{room_id}:listener_meta") == 0
-    assert await redis_client.hget(f"room:{room_id}:tts_count", "en-US") == "0"
+    assert await redis_client.zcard(f"room:{{{room_id}}}:listeners") == 0
+    assert await redis_client.hlen(f"room:{{{room_id}}}:listener_meta") == 0
+    assert await redis_client.hget(f"room:{{{room_id}}}:tts_count", "en-US") == "0"
 
     tts_client = MockTTSClient()
     pipeline = RealtimeTtsPipeline(
@@ -1342,13 +1342,13 @@ async def test_tts_degradation_hysteresis_and_topup_recovery_rebuilds_tts_count(
     )
     redis_client = fakeredis.aioredis.FakeRedis(decode_responses=True)
     now_ts = time.time()
-    await redis_client.zadd(f"room:{room_id}:listeners", {"lst-1": now_ts})
+    await redis_client.zadd(f"room:{{{room_id}}}:listeners", {"lst-1": now_ts})
     await redis_client.hset(
-        f"room:{room_id}:listener_meta",
+        f"room:{{{room_id}}}:listener_meta",
         "lst-1",
         json.dumps({"displayName": "Guest", "preferredLang": "en-US", "ttsEnabled": True}),
     )
-    await redis_client.hset(f"room:{room_id}:tts_count", mapping={"en-US": "1"})
+    await redis_client.hset(f"room:{{{room_id}}}:tts_count", mapping={"en-US": "1"})
 
     session = RoomBillingSession(
         room_id=room_id,
@@ -1377,8 +1377,8 @@ async def test_tts_degradation_hysteresis_and_topup_recovery_rebuilds_tts_count(
     tick1 = await session.tick_once()
     assert tick1["warningLevel"] == "GRACEFUL_DEGRADATION"
     assert session.is_tts_degraded is True
-    assert await redis_client.hget(f"room:{room_id}:state", "ttsDegraded") == "1"
-    assert await redis_client.exists(f"room:{room_id}:tts_count") == 0
+    assert await redis_client.hget(f"room:{{{room_id}}}:state", "ttsDegraded") == "1"
+    assert await redis_client.exists(f"room:{{{room_id}}}:tts_count") == 0
     assert (
         await pipeline.synthesize_segment(
             room_id=room_id,
@@ -1397,8 +1397,8 @@ async def test_tts_degradation_hysteresis_and_topup_recovery_rebuilds_tts_count(
     tick2 = await session.tick_once()
     assert tick2["warningLevel"] == "GRACEFUL_DEGRADATION"
     assert session.is_tts_degraded is True
-    assert await redis_client.hget(f"room:{room_id}:state", "ttsDegraded") == "1"
-    assert await redis_client.exists(f"room:{room_id}:tts_count") == 0
+    assert await redis_client.hget(f"room:{{{room_id}}}:state", "ttsDegraded") == "1"
+    assert await redis_client.exists(f"room:{{{room_id}}}:tts_count") == 0
 
     # Top-up to 54.00 Cr (7.8 min >= 2.0) -> exits degradation and rebuilds tts_count
     await redis_client.hset(
@@ -1407,8 +1407,8 @@ async def test_tts_degradation_hysteresis_and_topup_recovery_rebuilds_tts_count(
     tick3 = await session.tick_once()
     assert tick3["warningLevel"] == "NONE"
     assert session.is_tts_degraded is False
-    assert await redis_client.hget(f"room:{room_id}:state", "ttsDegraded") == "0"
-    assert await redis_client.hget(f"room:{room_id}:tts_count", "en-US") == "1"
+    assert await redis_client.hget(f"room:{{{room_id}}}:state", "ttsDegraded") == "0"
+    assert await redis_client.hget(f"room:{{{room_id}}}:tts_count", "en-US") == "1"
 
     resumed_urls = await pipeline.synthesize_segment(
         room_id=room_id,
@@ -1435,9 +1435,9 @@ async def test_tts_degradation_recovery_retries_on_next_tick_when_rebuild_fails(
         topup=Decimal("0.00"),
     )
     redis_client = fakeredis.aioredis.FakeRedis(decode_responses=True)
-    await redis_client.zadd(f"room:{room_id}:listeners", {"lst-1": time.time()})
+    await redis_client.zadd(f"room:{{{room_id}}}:listeners", {"lst-1": time.time()})
     await redis_client.hset(
-        f"room:{room_id}:listener_meta",
+        f"room:{{{room_id}}}:listener_meta",
         "lst-1",
         json.dumps({"displayName": "Guest", "preferredLang": "en-US", "ttsEnabled": True}),
     )
@@ -1460,7 +1460,7 @@ async def test_tts_degradation_recovery_retries_on_next_tick_when_rebuild_fails(
 
     await session.tick_once()
     assert session.is_tts_degraded is True
-    assert await redis_client.hget(f"room:{room_id}:state", "ttsDegraded") == "1"
+    assert await redis_client.hget(f"room:{{{room_id}}}:state", "ttsDegraded") == "1"
 
     await redis_client.hset(
         wallet_redis_key(host_id), mapping={"topup": "50.00", "total": "54.00"}
@@ -1483,13 +1483,13 @@ async def test_tts_degradation_recovery_retries_on_next_tick_when_rebuild_fails(
     # First recovery attempt fails rebuild -> stays degraded so next tick retries
     await session.tick_once()
     assert session.is_tts_degraded is True
-    assert await redis_client.hget(f"room:{room_id}:state", "ttsDegraded") == "1"
+    assert await redis_client.hget(f"room:{{{room_id}}}:state", "ttsDegraded") == "1"
 
     # Next tick succeeds -> clears ttsDegraded and restores tts_count
     await session.tick_once()
     assert session.is_tts_degraded is False
-    assert await redis_client.hget(f"room:{room_id}:state", "ttsDegraded") == "0"
-    assert await redis_client.hget(f"room:{room_id}:tts_count", "en-US") == "1"
+    assert await redis_client.hget(f"room:{{{room_id}}}:state", "ttsDegraded") == "0"
+    assert await redis_client.hget(f"room:{{{room_id}}}:tts_count", "en-US") == "1"
     await redis_client.aclose()
 
 
@@ -1507,10 +1507,10 @@ async def test_billing_session_initialize_hydrates_tts_degraded_and_recovers_aft
         topup=Decimal("50.00"),
     )
     redis_client = fakeredis.aioredis.FakeRedis(decode_responses=True)
-    await redis_client.hset(f"room:{room_id}:state", mapping={"ttsDegraded": "1"})
-    await redis_client.zadd(f"room:{room_id}:listeners", {"lst-1": time.time()})
+    await redis_client.hset(f"room:{{{room_id}}}:state", mapping={"ttsDegraded": "1"})
+    await redis_client.zadd(f"room:{{{room_id}}}:listeners", {"lst-1": time.time()})
     await redis_client.hset(
-        f"room:{room_id}:listener_meta",
+        f"room:{{{room_id}}}:listener_meta",
         "lst-1",
         json.dumps({"displayName": "Guest", "preferredLang": "en-US", "ttsEnabled": True}),
     )
@@ -1535,8 +1535,8 @@ async def test_billing_session_initialize_hydrates_tts_degraded_and_recovers_aft
     tick = await reconnected.tick_once()
     assert tick["warningLevel"] == "NONE"
     assert reconnected.is_tts_degraded is False
-    assert await redis_client.hget(f"room:{room_id}:state", "ttsDegraded") == "0"
-    assert await redis_client.hget(f"room:{room_id}:tts_count", "en-US") == "1"
+    assert await redis_client.hget(f"room:{{{room_id}}}:state", "ttsDegraded") == "0"
+    assert await redis_client.hget(f"room:{{{room_id}}}:tts_count", "en-US") == "1"
     await redis_client.aclose()
 
 
@@ -1579,7 +1579,7 @@ async def test_release_reads_pg_room_status_when_redis_state_key_expired() -> No
         room.status = "ENDED"
         await db.commit()
 
-    await redis_client.delete(f"room:{room_id}:state")
+    await redis_client.delete(f"room:{{{room_id}}}:state")
     await session.release()
 
     async with TestSessionFactory() as db:

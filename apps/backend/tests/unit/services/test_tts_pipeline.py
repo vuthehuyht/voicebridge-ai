@@ -16,7 +16,7 @@ from app.services.tts_pipeline import RealtimeTtsPipeline, langs_with_tts_listen
 @pytest.mark.asyncio
 async def test_synthesizes_only_languages_with_active_tts_listeners() -> None:
     redis_client = fakeredis.aioredis.FakeRedis(decode_responses=True)
-    await redis_client.hset("room:rm_1:tts_count", mapping={"en-US": 2, "ja-JP": 0})
+    await redis_client.hset("room:{rm_1}:tts_count", mapping={"en-US": 2, "ja-JP": 0})
     tts = MockTTSClient()
     s3 = MockS3Client()
     pipeline = RealtimeTtsPipeline(tts_client=tts, s3_client=s3, redis_client=redis_client)
@@ -37,7 +37,7 @@ async def test_synthesizes_only_languages_with_active_tts_listeners() -> None:
 @pytest.mark.asyncio
 async def test_never_synthesizes_partial_segments() -> None:
     redis_client = fakeredis.aioredis.FakeRedis(decode_responses=True)
-    await redis_client.hset("room:rm_2:tts_count", mapping={"en-US": 5})
+    await redis_client.hset("room:{rm_2}:tts_count", mapping={"en-US": 5})
     tts = MockTTSClient()
     pipeline = RealtimeTtsPipeline(
         tts_client=tts, s3_client=MockS3Client(), redis_client=redis_client
@@ -77,7 +77,7 @@ async def test_missing_tts_count_key_treated_as_zero() -> None:
 @pytest.mark.asyncio
 async def test_one_language_failure_does_not_block_another() -> None:
     redis_client = fakeredis.aioredis.FakeRedis(decode_responses=True)
-    await redis_client.hset("room:rm_3:tts_count", mapping={"en-US": 1, "ja-JP": 1})
+    await redis_client.hset("room:{rm_3}:tts_count", mapping={"en-US": 1, "ja-JP": 1})
     tts = MockTTSClient(raise_for_langs={"ja-JP"})
     pipeline = RealtimeTtsPipeline(
         tts_client=tts, s3_client=MockS3Client(), redis_client=redis_client
@@ -97,7 +97,7 @@ async def test_one_language_failure_does_not_block_another() -> None:
 @pytest.mark.asyncio
 async def test_provider_returning_none_is_treated_as_no_audio() -> None:
     redis_client = fakeredis.aioredis.FakeRedis(decode_responses=True)
-    await redis_client.hset("room:rm_4:tts_count", mapping={"en-US": 1})
+    await redis_client.hset("room:{rm_4}:tts_count", mapping={"en-US": 1})
 
     class _NoneTTS(MockTTSClient):
         async def synthesize(self, *, text: str, lang: str) -> bytes | None:
@@ -145,8 +145,8 @@ async def test_redis_error_during_tts_count_lookup_is_swallowed_not_raised() -> 
 @pytest.mark.asyncio
 async def test_tts_degraded_flag_skips_synthesis_even_with_active_count() -> None:
     redis_client = fakeredis.aioredis.FakeRedis(decode_responses=True)
-    await redis_client.hset("room:rm_deg:tts_count", mapping={"en-US": 2})
-    await redis_client.hset("room:rm_deg:state", mapping={"ttsDegraded": "1"})
+    await redis_client.hset("room:{rm_deg}:tts_count", mapping={"en-US": 2})
+    await redis_client.hset("room:{rm_deg}:state", mapping={"ttsDegraded": "1"})
     tts = MockTTSClient()
     pipeline = RealtimeTtsPipeline(
         tts_client=tts, s3_client=MockS3Client(), redis_client=redis_client
@@ -183,7 +183,7 @@ async def test_synthesize_and_upload_run_in_parallel_across_languages() -> None:
     import time
 
     redis_client = fakeredis.aioredis.FakeRedis(decode_responses=True)
-    await redis_client.hset("room:rm_par:tts_count", mapping={"en-US": 1, "ja-JP": 1})
+    await redis_client.hset("room:{rm_par}:tts_count", mapping={"en-US": 1, "ja-JP": 1})
 
     class _SlowUploadS3(MockS3Client):
         async def upload_bytes(

@@ -453,28 +453,33 @@ class UserService:
                 )
 
         if self.redis is not None:
-            redis_keys: list[str] = [
-                f"host:{user_id}:entitlements",
-                f"wallet:{user_id}:credits",
-                f"wallet:{user_id}:seed_floor",
-                f"wallet:{user_id}:active_rooms",
-            ]
-            for room_id in room_ids:
-                redis_keys.extend(
+            # Group multi-key DEL calls by hash-tag slot so Cluster Mode (Valkey Serverless)
+            # never raises CROSSSLOT across different rooms or user-level keys.
+            key_batches: list[tuple[str, ...]] = [
+                (f"host:{user_id}:entitlements",),
+                (
+                    f"wallet:{{{user_id}}}:credits",
+                    f"wallet:{{{user_id}}}:seed_floor",
+                    f"wallet:{{{user_id}}}:active_rooms",
+                ),
+                *(
                     (
-                        f"room:{room_id}:live_transcripts",
-                        f"room:{room_id}:state",
-                        f"room:{room_id}:active_target_langs",
-                        f"room:{room_id}:ingest_state",
-                        f"room:{room_id}:audio_buffer",
-                        f"room:{room_id}:listeners",
-                        f"room:{room_id}:listener_meta",
-                        f"room:{room_id}:tts_count",
-                        f"room:{room_id}:ingest_owner",
+                        f"room:{{{room_id}}}:live_transcripts",
+                        f"room:{{{room_id}}}:state",
+                        f"room:{{{room_id}}}:active_target_langs",
+                        f"room:{{{room_id}}}:ingest_state",
+                        f"room:{{{room_id}}}:audio_buffer",
+                        f"room:{{{room_id}}}:listeners",
+                        f"room:{{{room_id}}}:listener_meta",
+                        f"room:{{{room_id}}}:tts_count",
+                        f"room:{{{room_id}}}:ingest_owner",
                     )
-                )
+                    for room_id in room_ids
+                ),
+            ]
             try:
-                await self.redis.delete(*redis_keys)
+                for batch in key_batches:
+                    await self.redis.delete(*batch)
             except RedisError as exc:
                 logger.warning(
                     "Failed to delete Redis keys for deleted user %s: %s",

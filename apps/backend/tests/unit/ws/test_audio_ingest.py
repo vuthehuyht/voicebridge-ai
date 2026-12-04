@@ -179,9 +179,9 @@ async def test_owner_lock_newest_connection_takes_over_and_releases_cleanly() ->
 
     # The superseded owner cannot release the new owner's lock.
     await service.release_owner_lock("rm_lock", "owner-1")
-    assert await text_redis.get("room:rm_lock:ingest_owner") == "owner-2"
+    assert await text_redis.get("room:{rm_lock}:ingest_owner") == "owner-2"
     await service.release_owner_lock("rm_lock", "owner-2")
-    assert await text_redis.get("room:rm_lock:ingest_owner") is None
+    assert await text_redis.get("room:{rm_lock}:ingest_owner") is None
 
     await text_redis.aclose()
     await bin_redis.aclose()
@@ -194,7 +194,7 @@ async def test_refresh_owner_lock_retakes_expired_lock_and_survives_redis_errors
 
     # Lock expired while this session was stalled and nobody else took it.
     assert await service.refresh_owner_lock("rm_exp", "owner-1") is True
-    assert await text_redis.get("room:rm_exp:ingest_owner") == "owner-1"
+    assert await text_redis.get("room:{rm_exp}:ingest_owner") == "owner-1"
 
     async def fail_eval(*_args: Any, **_kwargs: Any) -> Any:
         raise RedisConnectionError("ElastiCache timeout")
@@ -227,7 +227,7 @@ async def test_owner_lock_refresh_and_release_compare_and_act_in_one_redis_step(
     await service.release_owner_lock("rm_atomic", "conn-1")
 
     assert split_calls == []
-    assert await text_redis.exists("room:rm_atomic:ingest_owner") == 0
+    assert await text_redis.exists("room:{rm_atomic}:ingest_owner") == 0
 
     await text_redis.aclose()
     await bin_redis.aclose()
@@ -254,7 +254,7 @@ async def test_session_closes_with_4410_when_a_newer_connection_takes_over() -> 
 
     assert ws.closed_code == WS_CLOSE_SUPERSEDED
     # Shutting down the superseded session must leave the new owner's lock in place.
-    assert await text_redis.get("room:rm_takeover:ingest_owner") == "new-conn"
+    assert await text_redis.get("room:{rm_takeover}:ingest_owner") == "new-conn"
 
     await text_redis.aclose()
     await bin_redis.aclose()
@@ -824,7 +824,7 @@ async def test_session_populates_tts_audio_url_only_when_listener_has_tts_on() -
 
     text_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
     bin_redis = fakeredis.aioredis.FakeRedis(decode_responses=False)
-    await text_redis.hset("room:rm_tts_live:tts_count", mapping={"en-US": 1, "ja-JP": 0})
+    await text_redis.hset("room:{rm_tts_live}:tts_count", mapping={"en-US": 1, "ja-JP": 0})
     service = AudioIngestService(redis_client=text_redis, binary_redis_client=bin_redis)
     tts_pipeline = RealtimeTtsPipeline(
         tts_client=MockTTSClient(),
@@ -899,7 +899,7 @@ async def test_session_sends_subtitle_text_before_waiting_for_slow_tts() -> None
 
     text_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
     bin_redis = fakeredis.aioredis.FakeRedis(decode_responses=False)
-    await text_redis.hset("room:rm_slow_tts:tts_count", mapping={"en-US": 1})
+    await text_redis.hset("room:{rm_slow_tts}:tts_count", mapping={"en-US": 1})
     service = AudioIngestService(redis_client=text_redis, binary_redis_client=bin_redis)
 
     class _DelayedDisconnectWs(_StubWebSocket):
@@ -1101,7 +1101,7 @@ async def test_session_emits_billing_tick_and_flushes_on_disconnect() -> None:
     from app.services.billing_engine import RoomBillingSession
     from app.ws.audio_ingest import room_config_hash_key
 
-    assert room_config_hash_key("rm_bill_ws") == "room:rm_bill_ws:state"
+    assert room_config_hash_key("rm_bill_ws") == "room:{rm_bill_ws}:state"
 
     async with TestSessionFactory() as db:
         db.add(
@@ -1218,7 +1218,7 @@ async def test_session_skips_duplicate_frames_for_billing_and_stops_billing_when
         topup_credits=Decimal("0.00"),
         version=0,
     )
-    await text_redis.hset("room:rm_dup_bill:state", mapping={"status": "PAUSED"})
+    await text_redis.hset("room:{rm_dup_bill}:state", mapping={"status": "PAUSED"})
 
     # Send seq=1 twice; duplicate must NOT be billed twice
     ws = _StubWebSocket(
@@ -2051,7 +2051,7 @@ async def test_shutdown_drains_inflight_tts_tasks_before_billing_release() -> No
 
     text_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
     bin_redis = fakeredis.aioredis.FakeRedis(decode_responses=False)
-    await text_redis.hset("room:rm_tts_drain:tts_count", mapping={"en-US": 1})
+    await text_redis.hset("room:{rm_tts_drain}:tts_count", mapping={"en-US": 1})
     service = AudioIngestService(redis_client=text_redis, binary_redis_client=bin_redis)
     billing_session: Any = AsyncMock()
     billing_session.record_tts_chars = MagicMock()
