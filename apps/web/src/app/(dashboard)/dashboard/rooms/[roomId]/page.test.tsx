@@ -117,6 +117,60 @@ describe("HostRoomControlPage (/dashboard/rooms/[roomId])", () => {
     expect(screen.getByRole("button", { name: /đang khóa tải/i })).toBeDisabled();
   });
 
+  it("opens the browser tab picker from the START click when Tab input is selected", async () => {
+    const originalMediaDevices = navigator.mediaDevices;
+    const originalAudioContext = globalThis.AudioContext;
+    let resolveStart: ((response: Response) => void) | null = null;
+    vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/rooms/rm_ctrl_1/state")) {
+        return new Promise<Response>((resolve) => {
+          resolveStart = resolve;
+        });
+      }
+      return Promise.resolve(
+        new Response(JSON.stringify(BASE_ROOM), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        })
+      );
+    });
+    const getDisplayMedia = vi.fn(() => new Promise<MediaStream>(() => undefined));
+    Object.defineProperty(navigator, "mediaDevices", {
+      configurable: true,
+      value: { getDisplayMedia },
+    });
+    globalThis.AudioContext = class {} as unknown as typeof AudioContext;
+
+    try {
+      render(<HostRoomControlPage />);
+      expect(await screen.findByText("Product Launch")).toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole("button", { name: /Tab trình duyệt/i }));
+      fireEvent.click(screen.getByRole("button", { name: /bắt đầu phiên/i }));
+
+      // Requested before the START API call resolves, i.e. still inside the click gesture.
+      expect(getDisplayMedia).toHaveBeenCalledTimes(1);
+      expect(resolveStart).not.toBeNull();
+
+      resolveStart!(
+        new Response(JSON.stringify({ ...BASE_ROOM, status: "ACTIVE" }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        })
+      );
+      await waitFor(() => {
+        expect(screen.getByTestId("room-status-badge")).toHaveTextContent("ACTIVE");
+      });
+    } finally {
+      Object.defineProperty(navigator, "mediaDevices", {
+        configurable: true,
+        value: originalMediaDevices,
+      });
+      globalThis.AudioContext = originalAudioContext;
+    }
+  });
+
   it("renders live SOURCE_TRANSCRIPT partial and final segments in Source pane", async () => {
     const originalMediaDevices = navigator.mediaDevices;
     const originalAudioContext = globalThis.AudioContext;
