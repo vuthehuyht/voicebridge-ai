@@ -73,10 +73,11 @@ async def _prior_duration_seconds(redis_client: aioredis.Redis, room: Room, now:
             seg_started_ts = float(raw_seg)
     except (RedisError, ValueError, TypeError):
         seg_started_ts = None
-    if seg_started_ts is None and room.started_at is not None:
-        seg_started_ts = ensure_utc(room.started_at).timestamp()
     if seg_started_ts is not None:
-        prior += max(0, int(now - seg_started_ts))
+        return prior + max(0, int(now - seg_started_ts))
+    if room.started_at is not None:
+        total_since_start = max(0, int(now - ensure_utc(room.started_at).timestamp()))
+        return max(prior, total_since_start)
     return prior
 
 
@@ -293,28 +294,36 @@ async def websocket_audio_ingest(
                 session_factory, redis_client, host_user, room_id, "END_ROOM"
             )
 
-    billing_session = await _start_billing_session(
-        ctx, host_user.id, redis_client, session_factory
-    )
-    await websocket.accept()
-    session = _build_ingest_session(
-        ctx,
-        ingest_service=ingest_service,
-        owner_id=owner_id,
-        initial_state=initial_state,
-        redis_client=redis_client,
-        billing_session=billing_session,
-        on_silence_timeout=pause_room_on_silence,
-        on_quota_exhausted=end_room_on_quota_exhausted,
-    )
-    logger.info("Audio ingest WS connected for room %s by host %s", room_id, host_user.id)
+    billing_session: RoomBillingSession | None = None
+    session: AudioIngestSession | None = None
+    session_ran = False
     try:
+        billing_session = await _start_billing_session(
+            ctx, host_user.id, redis_client, session_factory
+        )
+        await websocket.accept()
+        session = _build_ingest_session(
+            ctx,
+            ingest_service=ingest_service,
+            owner_id=owner_id,
+            initial_state=initial_state,
+            redis_client=redis_client,
+            billing_session=billing_session,
+            on_silence_timeout=pause_room_on_silence,
+            on_quota_exhausted=end_room_on_quota_exhausted,
+        )
+        logger.info("Audio ingest WS connected for room %s by host %s", room_id, host_user.id)
+        session_ran = True
         await session.run(websocket)
     finally:
+        if billing_session is not None and not session_ran:
+            with contextlib.suppress(Exception):
+                await billing_session.release()
         await ingest_service.release_owner_lock(room_id, owner_id)
-        logger.info(
-            "Audio ingest WS closed for room %s (frames=%d, lastSeq=%d)",
-            room_id,
-            session.frames_ingested,
-            session.last_received_seq,
-        )
+        if session is not None:
+            logger.info(
+                "Audio ingest WS closed for room %s (frames=%d, lastSeq=%d)",
+                room_id,
+                session.frames_ingested,
+                session.last_received_seq,
+            )

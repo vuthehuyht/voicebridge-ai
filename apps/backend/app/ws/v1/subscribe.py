@@ -32,6 +32,7 @@ router = APIRouter(tags=["WebSocket Subtitle Subscribe"])
 
 SendJson = Callable[[dict[str, object]], Awaitable[None]]
 LISTENER_PRESENCE_RECHECK_INTERVAL_SECONDS = 30.0
+SUBSCRIBE_SEND_TIMEOUT_SECONDS = 10.0
 
 
 def _resolve_subscribe_lang(
@@ -147,11 +148,15 @@ async def _await_first_task(tasks: set[asyncio.Task[None]]) -> None:
     done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
     for task in pending:
         task.cancel()
-        with contextlib.suppress(asyncio.CancelledError, WebSocketDisconnect, RuntimeError):
+        with contextlib.suppress(
+            asyncio.CancelledError, WebSocketDisconnect, RuntimeError, TimeoutError
+        ):
             await task
     for task in done:
         task_exc = task.exception()
-        if task_exc is not None and not isinstance(task_exc, (WebSocketDisconnect, RuntimeError)):
+        if task_exc is not None and not isinstance(
+            task_exc, (WebSocketDisconnect, RuntimeError, TimeoutError)
+        ):
             raise task_exc
 
 
@@ -171,7 +176,10 @@ async def _serve_subtitle_subscriber(
 
     async def send_json(payload: dict[str, object]) -> None:
         async with send_lock:
-            await websocket.send_json(payload)
+            await asyncio.wait_for(
+                websocket.send_json(payload),
+                timeout=SUBSCRIBE_SEND_TIMEOUT_SECONDS,
+            )
 
     async def send_loop() -> None:
         while True:
