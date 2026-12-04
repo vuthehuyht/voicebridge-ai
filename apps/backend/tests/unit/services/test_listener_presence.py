@@ -14,9 +14,11 @@ from redis.exceptions import RedisError, ResponseError
 from app.services.listener_presence import (
     LISTENER_PRESENCE_TTL_SECONDS,
     LUA_PRUNE_AND_COUNT,
+    LUA_REBUILD_TTS_COUNT,
     listener_meta_key,
     listeners_key,
     prune_and_count_listeners,
+    rebuild_tts_count_from_listeners,
     tts_count_key,
 )
 
@@ -241,3 +243,112 @@ async def test_prune_catches_redis_error_during_fallback(
 
     assert active == 0
     assert "rm-fallback-err" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_rebuild_tts_count_recomputes_from_active_listeners_and_drops_stale() -> None:
+    redis_client = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    room_id = "rm-rebuild-1"
+    now = 1_000.0
+    await redis_client.zadd(
+        listeners_key(room_id),
+        {
+            "lst-en-1": now - 5.0,
+            "lst-en-2": now - 10.0,
+            "lst-ja-1": now - 15.0,
+            "lst-silent": now - 5.0,
+            "lst-bad-meta": now - 5.0,
+            "lst-bad-json": now - 5.0,
+            "lst-null-lang": now - 5.0,
+            "lst-empty-lang": now - 5.0,
+            "lst-stale": now - 50.0,
+        },
+    )
+    await redis_client.hset(
+        listener_meta_key(room_id),
+        mapping={
+            "lst-en-1": json.dumps(
+                {"displayName": "E1", "preferredLang": "en-US", "ttsEnabled": True}
+            ),
+            "lst-en-2": json.dumps(
+                {"displayName": "E2", "preferredLang": "en-US", "ttsEnabled": True}
+            ),
+            "lst-ja-1": json.dumps(
+                {"displayName": "J1", "preferredLang": "ja-JP", "ttsEnabled": True}
+            ),
+            "lst-silent": json.dumps(
+                {"displayName": "S1", "preferredLang": "ko-KR", "ttsEnabled": False}
+            ),
+            "lst-bad-meta": "123",
+            "lst-bad-json": "{bad",
+            "lst-null-lang": json.dumps(
+                {"displayName": "Null", "preferredLang": None, "ttsEnabled": True}
+            ),
+            "lst-empty-lang": json.dumps(
+                {"displayName": "Blank", "preferredLang": "", "ttsEnabled": True}
+            ),
+            "lst-stale": json.dumps(
+                {"displayName": "Stale", "preferredLang": "en-US", "ttsEnabled": True}
+            ),
+        },
+    )
+    await redis_client.hset(tts_count_key(room_id), mapping={"fr-FR": "9"})
+
+    active = await rebuild_tts_count_from_listeners(redis_client, room_id, now=now)
+
+    assert active == 8
+    assert await redis_client.hgetall(tts_count_key(room_id)) == {"en-US": "2", "ja-JP": "1"}
+    assert await redis_client.zscore(listeners_key(room_id), "lst-stale") is None
+    await redis_client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_rebuild_tts_count_deletes_key_when_no_tts_listeners_remain() -> None:
+    redis_client = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    room_id = "rm-rebuild-empty"
+    now = 1_000.0
+    await redis_client.zadd(listeners_key(room_id), {"lst-silent": now - 5.0})
+    await redis_client.hset(
+        listener_meta_key(room_id),
+        "lst-silent",
+        json.dumps({"displayName": "Silent", "preferredLang": "en-US", "ttsEnabled": False}),
+    )
+    await redis_client.hset(tts_count_key(room_id), mapping={"en-US": "3"})
+
+    active = await rebuild_tts_count_from_listeners(redis_client, room_id, now=now)
+
+    assert active == 1
+    assert await redis_client.exists(tts_count_key(room_id)) == 0
+    await redis_client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_rebuild_tts_count_uses_lua_eval_and_handles_none_and_errors(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    assert await rebuild_tts_count_from_listeners(None, "rm-none") == 0
+
+    mock_redis: Any = AsyncMock()
+    mock_redis.eval = AsyncMock(return_value=3)
+    now = 1_000.0
+    assert await rebuild_tts_count_from_listeners(mock_redis, "rm-lua", now=now) == 3
+    mock_redis.eval.assert_awaited_once_with(
+        LUA_REBUILD_TTS_COUNT,
+        3,
+        listeners_key("rm-lua"),
+        listener_meta_key("rm-lua"),
+        tts_count_key("rm-lua"),
+        str(now - LISTENER_PRESENCE_TTL_SECONDS),
+    )
+
+    mock_redis.eval = AsyncMock(side_effect=ResponseError("NOSCRIPT error"))
+    with caplog.at_level(logging.WARNING):
+        assert await rebuild_tts_count_from_listeners(mock_redis, "rm-resp-err") is None
+    assert "rm-resp-err" in caplog.text
+
+    caplog.clear()
+    mock_redis.eval = AsyncMock(side_effect=ResponseError("ERR unknown command 'eval'"))
+    mock_redis.zrangebyscore = AsyncMock(side_effect=RedisError("fallback down"))
+    with caplog.at_level(logging.WARNING):
+        assert await rebuild_tts_count_from_listeners(mock_redis, "rm-fb-err") is None
+    assert "rm-fb-err" in caplog.text
