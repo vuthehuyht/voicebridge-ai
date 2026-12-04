@@ -4,16 +4,22 @@ Provides in-memory SQLite async database engine, isolated session management,
 mock service resets, and async HTTP test client.
 """
 
+import atexit
+import shutil
+import sqlite3
+import tempfile
 from collections.abc import AsyncGenerator, AsyncIterator
 
 import fakeredis.aioredis
 import pytest
 from httpx import ASGITransport, AsyncClient
+from sqlalchemy import event
 from sqlalchemy.ext.asyncio import (
     AsyncSession,
     async_sessionmaker,
     create_async_engine,
 )
+from sqlalchemy.pool import NullPool
 
 from app.api.deps import get_redis
 from app.core.db import get_db
@@ -29,14 +35,30 @@ from app.models.base import Base
 from app.repositories.plan_repository import PlanRepository
 from app.ws.subtitle_hub import reset_subtitle_hub
 
-# In-memory SQLite Async Engine for fast, 100% offline unit & integration testing
-TEST_DATABASE_URL = "sqlite+aiosqlite:///:memory:"
+# Per-process temp SQLite file in WAL mode + NullPool so each AsyncSession opens an
+# aiosqlite connection bound to its own running event loop without cross-loop deadlocks
+# or shared-cache table lock contention when TestClient's portal thread runs concurrently.
+_TEST_DB_DIR = tempfile.mkdtemp(prefix="voicebridge_test_")
+_TEST_DB_PATH = f"{_TEST_DB_DIR}/test.db"
+TEST_DATABASE_URL = f"sqlite+aiosqlite:///{_TEST_DB_PATH}"
+atexit.register(lambda: shutil.rmtree(_TEST_DB_DIR, ignore_errors=True))
 
 test_engine = create_async_engine(
     TEST_DATABASE_URL,
     echo=False,
     future=True,
+    poolclass=NullPool,
+    connect_args={"timeout": 30},
 )
+
+
+@event.listens_for(test_engine.sync_engine, "connect")
+def _set_sqlite_pragmas(dbapi_connection: sqlite3.Connection, _record: object) -> None:
+    cursor = dbapi_connection.cursor()
+    cursor.execute("PRAGMA journal_mode=WAL")
+    cursor.execute("PRAGMA synchronous=NORMAL")
+    cursor.execute("PRAGMA busy_timeout=30000")
+    cursor.close()
 
 TestSessionFactory = async_sessionmaker(
     bind=test_engine,
