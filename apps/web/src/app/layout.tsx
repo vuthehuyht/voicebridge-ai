@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { SiteFooter } from "@/components/layout/site-footer";
+import { I18nProvider } from "@/lib/i18n/provider";
 import "./globals.css";
 
 export const metadata: Metadata = {
@@ -18,8 +19,10 @@ export default function RootLayout({
         className="flex min-h-screen flex-col bg-background font-sans text-foreground antialiased"
         suppressHydrationWarning
       >
-        <div className="flex flex-1 flex-col">{children}</div>
-        <SiteFooter />
+        <I18nProvider>
+          <div className="flex flex-1 flex-col">{children}</div>
+          <SiteFooter />
+        </I18nProvider>
       </body>
     </html>
   );

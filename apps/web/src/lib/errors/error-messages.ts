@@ -1,3 +1,5 @@
+import { getCurrentLocale } from "../i18n/locale-store";
+import type { Locale } from "../i18n/types";
 import {
   ERROR_CODES,
   WS_CONTROL_EVENTS,
@@ -47,6 +49,21 @@ export function formatRetryAfterVi(seconds: number): string {
     return `${minutes} phút`;
   }
   return `${minutes} phút ${remainingSeconds} giây`;
+}
+
+export function formatRetryAfterEn(seconds: number): string {
+  const totalSeconds = Math.max(1, Math.ceil(seconds));
+  if (totalSeconds < 60) {
+    return `${totalSeconds} ${totalSeconds === 1 ? "second" : "seconds"}`;
+  }
+  const minutes = Math.floor(totalSeconds / 60);
+  const remainingSeconds = totalSeconds % 60;
+  const minLabel = `${minutes} ${minutes === 1 ? "minute" : "minutes"}`;
+  if (remainingSeconds === 0) {
+    return minLabel;
+  }
+  const secLabel = `${remainingSeconds} ${remainingSeconds === 1 ? "second" : "seconds"}`;
+  return `${minLabel} ${secLabel}`;
 }
 
 export const ERROR_MESSAGES_VI: Record<ErrorCode, ErrorMessageFormatter> = {
@@ -253,6 +270,210 @@ export const ERROR_MESSAGES_VI: Record<ErrorCode, ErrorMessageFormatter> = {
   [ERROR_CODES.UNSUPPORTED_LANGUAGE]: "Ngôn ngữ được chọn chưa được hỗ trợ.",
 };
 
+export const ERROR_MESSAGES_EN: Record<ErrorCode, ErrorMessageFormatter> = {
+  // Base / generic fallbacks
+  [ERROR_CODES.BAD_REQUEST]: "Invalid request. Please check your input.",
+  [ERROR_CODES.VALIDATION_ERROR]: "Please check the highlighted fields and try again.",
+  [ERROR_CODES.UNAUTHORIZED]: "Your session is invalid or has expired.",
+  [ERROR_CODES.FORBIDDEN]: "You do not have permission to perform this action.",
+  [ERROR_CODES.NOT_FOUND]: "The requested resource was not found.",
+  [ERROR_CODES.GONE]: "This resource is no longer available.",
+  [ERROR_CODES.RESOURCE_CONFLICT]: "A conflict occurred or the resource already exists.",
+  [ERROR_CODES.INSUFFICIENT_FUNDS]: "Insufficient credit balance for this operation.",
+  [ERROR_CODES.RATE_LIMIT_EXCEEDED]: (details) => {
+    const retryAfter = readPositiveNumber(details, "retryAfter");
+    return retryAfter
+      ? `Too many requests. Please try again in ${formatRetryAfterEn(retryAfter)}.`
+      : "Too many requests. Please try again in a few minutes.";
+  },
+  [ERROR_CODES.BAD_GATEWAY]: "A downstream service is temporarily unavailable. Please try again.",
+  [ERROR_CODES.SERVICE_UNAVAILABLE]: "Service is temporarily busy. Please try again shortly.",
+  [ERROR_CODES.INTERNAL_SERVER_ERROR]: "An unexpected server error occurred. Please try again later.",
+
+  // Auth
+  [ERROR_CODES.EMAIL_ALREADY_REGISTERED]:
+    "This email is already registered. Please sign in or use another email.",
+  [ERROR_CODES.USER_ALREADY_CONFIRMED]:
+    "This account is already verified. You can sign in now.",
+  [ERROR_CODES.PASSWORD_RESET_NOT_ELIGIBLE]:
+    "This account is not eligible for password reset right now.",
+  [ERROR_CODES.COGNITO_USER_NOT_FOUND]: "No account is registered with this email.",
+  [ERROR_CODES.INVALID_CONFIRMATION_CODE]: "The verification OTP code is invalid or expired.",
+  [ERROR_CODES.INVALID_RESET_CODE]: "The password reset OTP code is invalid or expired.",
+  [ERROR_CODES.ACCOUNT_RE_REGISTRATION_COOLDOWN]:
+    "Unable to register with this email address right now. Please try again later.",
+  [ERROR_CODES.ACCOUNT_SUSPENDED]:
+    "Your account has been suspended. Please contact support.",
+  [ERROR_CODES.ACCOUNT_NOT_ACTIVE]: "Your account is not active yet.",
+  [ERROR_CODES.ACCOUNT_NOT_ACTIVE_OR_SUSPENDED]:
+    "Your account is inactive or suspended.",
+  [ERROR_CODES.INVALID_CREDENTIALS]: "Incorrect email or password.",
+  [ERROR_CODES.USER_NOT_CONFIRMED]:
+    "Your account is not verified yet. Please enter your OTP code.",
+  [ERROR_CODES.PASSWORD_RESET_REQUIRED]:
+    "You must reset your password before signing in.",
+  [ERROR_CODES.INVALID_REFRESH_TOKEN]:
+    "Your session has expired or been revoked. Please sign in again.",
+  [ERROR_CODES.INVALID_ACCESS_TOKEN]:
+    "Your session is invalid or expired. Please sign in again.",
+  [ERROR_CODES.CHALLENGE_REQUIRED]:
+    "Additional authentication step is required and not supported.",
+  [ERROR_CODES.SESSION_INVALID]: "Your session is invalid. Please sign in again.",
+  [ERROR_CODES.MISSING_BEARER_TOKEN]: "Authentication required. Please sign in again.",
+  [ERROR_CODES.LISTENER_TOKEN_NOT_ALLOWED]:
+    "Listener tokens cannot access Host endpoints.",
+  [ERROR_CODES.TOKEN_MISSING_SUBJECT]: "Invalid authentication token.",
+  [ERROR_CODES.TOKEN_REVOKED]: "Your session was signed out. Please sign in again.",
+  [ERROR_CODES.USER_ACCOUNT_MISSING]: "Account does not exist or has been removed.",
+  [ERROR_CODES.INCORRECT_CURRENT_PASSWORD]: "Current password is incorrect.",
+  [ERROR_CODES.DISPOSABLE_EMAIL_BLOCKED]:
+    "Disposable email addresses are not supported. Please use a personal or work email.",
+
+  // Users
+  [ERROR_CODES.USER_PROFILE_NOT_FOUND]: "User profile not found.",
+  [ERROR_CODES.USER_NOT_FOUND]: "User account not found.",
+  [ERROR_CODES.AVATAR_KEY_NOT_OWNED]: "This avatar does not belong to your account.",
+  [ERROR_CODES.AVATAR_OBJECT_MISSING]:
+    "Uploaded avatar file was not found. Please try again.",
+  [ERROR_CODES.ACCOUNT_HAS_ACTIVE_ROOMS]:
+    "Cannot delete your account while you have active translation rooms. Please end them first.",
+  [ERROR_CODES.ACCOUNT_DELETION_SUBSCRIPTION_CANCEL_FAILED]:
+    "Could not cancel your paid subscription, so your account was not deleted. Please try again shortly.",
+  [ERROR_CODES.MOCK_STORAGE_ONLY_ENDPOINT]: "Local upload endpoint is unavailable.",
+  [ERROR_CODES.INVALID_MOCK_UPLOAD_KEY]: "Invalid upload key.",
+  [ERROR_CODES.AVATAR_FILE_SIZE_INVALID]: "Avatar image must be 2 MB or smaller.",
+  [ERROR_CODES.AVATAR_FILE_TYPE_INVALID]:
+    "Avatar image must be JPEG, PNG, or WebP.",
+
+  // Rooms
+  [ERROR_CODES.ROOM_CREATION_CONFLICT]:
+    "Could not allocate a unique room code. Please try again.",
+  [ERROR_CODES.ROOM_ACCESS_FORBIDDEN]: "You do not have access to this room.",
+  [ERROR_CODES.LISTENER_NOT_AUTHORIZED_FOR_ROOM]:
+    "Your join token is not valid for this room.",
+  [ERROR_CODES.ROOM_AUTHENTICATION_REQUIRED]:
+    "Please sign in or enter the room join code.",
+  [ERROR_CODES.UNSUPPORTED_QR_FORMAT]:
+    "Unsupported QR format (only svg or png are supported).",
+  [ERROR_CODES.ROOM_NOT_FOUND]: "Room not found or invalid room code.",
+  [ERROR_CODES.ROOM_ENDED]: "This translation room has already ended.",
+  [ERROR_CODES.PASSCODE_REQUIRED]: "This room requires a passcode.",
+  [ERROR_CODES.INVALID_PASSCODE]: "Incorrect room passcode.",
+  [ERROR_CODES.ROOM_CAPACITY_EXCEEDED]: (details) => {
+    const maxListeners = readPositiveNumber(details, "maxListeners");
+    return maxListeners
+      ? `This room has reached its maximum capacity of ${maxListeners} listeners.`
+      : "This room has reached its maximum listener capacity.";
+  },
+  [ERROR_CODES.PASSCODE_RATE_LIMITED]: (details) => {
+    const retryAfter = readPositiveNumber(details, "retryAfter");
+    return retryAfter
+      ? `Too many incorrect passcode attempts. Please try again in ${formatRetryAfterEn(retryAfter)}.`
+      : "Too many incorrect passcode attempts. Please try again in a few minutes.";
+  },
+  [ERROR_CODES.ROOM_CONFIG_LOCKED]:
+    "Room settings cannot be changed after the session has started.",
+  [ERROR_CODES.TARGET_LANGUAGE_INCLUDES_SOURCE]:
+    "Target languages cannot include the source language.",
+  [ERROR_CODES.ONE_ON_ONE_MODE_LANGUAGE_LIMIT]:
+    "1-on-1 mode supports exactly 1 target language.",
+  [ERROR_CODES.LISTENER_LANGUAGE_NOT_ENABLED]:
+    "The selected language is not enabled in this room.",
+  [ERROR_CODES.ROOM_ALREADY_ENDED_ACTION]: "This room has already ended.",
+  [ERROR_CODES.INVALID_ROOM_STATE_TRANSITION]:
+    "Cannot perform this room state transition right now.",
+  [ERROR_CODES.ROOM_DURATION_LIMIT_REACHED]:
+    "This session has reached your plan's maximum duration limit.",
+  [ERROR_CODES.ROOM_NOT_OWNED_BY_HOST]:
+    "Only the room Host can perform this action.",
+  [ERROR_CODES.WALLET_BALANCE_EXHAUSTED]:
+    "Your credit balance is exhausted. Please top up credits before starting.",
+  [ERROR_CODES.INSUFFICIENT_CREDITS_TO_RESUME]: (details) => {
+    const required = readNonEmptyString(details, "requiredCredits");
+    const available = readNonEmptyString(details, "availableCredits");
+    if (required && available) {
+      return `Insufficient credits to resume (minimum ${required} Cr required, ${available} Cr available).`;
+    }
+    return "Insufficient credits to resume this session. Please top up credits.";
+  },
+  [ERROR_CODES.INSUFFICIENT_CREDITS_TO_OPEN_ROOM]: (details) => {
+    const required = readNonEmptyString(details, "requiredCredits");
+    const available = readNonEmptyString(details, "availableCredits");
+    if (required && available) {
+      return `Insufficient credits to open a room (minimum ${required} Cr required, ${available} Cr available).`;
+    }
+    return "Insufficient credits to open a room. Please top up credits.";
+  },
+
+  // Billing & Subscriptions
+  [ERROR_CODES.UPGRADE_REQUIRED]: (details) => {
+    const requiredPlan = readNonEmptyString(details, "requiredPlan");
+    return requiredPlan
+      ? `This feature requires upgrading to the ${requiredPlan} plan or higher.`
+      : "This feature requires a plan upgrade.";
+  },
+  [ERROR_CODES.WALLET_NOT_FOUND]: "Account credit wallet not found.",
+  [ERROR_CODES.DUPLICATE_TRANSACTION]: "This payment transaction has already been processed.",
+  [ERROR_CODES.INVALID_TOPUP_AMOUNT]: "Top-up amount must be greater than 0.",
+  [ERROR_CODES.NEGATIVE_USAGE_COST]: "Invalid usage cost.",
+  [ERROR_CODES.INVALID_OR_EXPIRED_PROMO_CODE]: "Promo code is invalid or expired.",
+  [ERROR_CODES.PROMO_CODE_REDEMPTION_LIMIT_REACHED]:
+    "This promo code has reached its redemption limit.",
+  [ERROR_CODES.PROMO_CODE_ALREADY_REDEEMED]:
+    "You have already redeemed this promo code.",
+  [ERROR_CODES.PAYMENT_TRANSACTION_NOT_FOUND]: "Payment transaction not found.",
+  [ERROR_CODES.RECEIPT_NOT_AVAILABLE]:
+    "Receipts are only available for completed transactions.",
+  [ERROR_CODES.INVALID_REDIRECT_URL]: "Invalid payment redirect URL.",
+  [ERROR_CODES.REDIRECT_URL_ORIGIN_NOT_ALLOWED]:
+    "Payment redirect URL origin is not allowed.",
+  [ERROR_CODES.FREE_PLAN_CHECKOUT_NOT_ALLOWED]:
+    "Cannot create a checkout session for the FREE plan.",
+  [ERROR_CODES.PLAN_NOT_FOUND]: "Requested plan was not found.",
+  [ERROR_CODES.ALREADY_SUBSCRIBED_TO_PLAN]: "You are already subscribed to this plan.",
+  [ERROR_CODES.PLAN_DOWNGRADE_REQUIRES_SCHEDULE]:
+    "A lower plan takes effect at the next renewal period. Please use the Downgrade button to schedule it.",
+  [ERROR_CODES.PLAN_DOWNGRADE_NOT_AVAILABLE]:
+    "Cannot schedule a plan downgrade for the current subscription state.",
+  [ERROR_CODES.PLAN_STRIPE_PRICE_NOT_CONFIGURED]:
+    "This plan does not support scheduled downgrades right now. Please contact support.",
+  [ERROR_CODES.CREDIT_PACK_NOT_FOUND]: "Selected credit pack was not found.",
+  [ERROR_CODES.WEBHOOK_SIGNING_SECRET_NOT_CONFIGURED]:
+    "Payment configuration is incomplete. Please contact support.",
+  [ERROR_CODES.INVALID_WEBHOOK_PAYLOAD]: "Invalid payment webhook payload.",
+  [ERROR_CODES.MALFORMED_WEBHOOK_EVENT]: "Malformed payment event structure.",
+  [ERROR_CODES.STRIPE_CUSTOMER_PROFILE_MISSING]:
+    "No payment profile found. Please save a card first.",
+  [ERROR_CODES.PAYMENT_METHOD_NOT_OWNED]:
+    "This payment method does not belong to your account.",
+  [ERROR_CODES.PAYMENT_METHOD_NOT_FOUND]: "Payment method not found.",
+  [ERROR_CODES.AUTO_TOPUP_PAYMENT_METHOD_REQUIRED]:
+    "Please save a payment card before enabling Auto Top-up.",
+  [ERROR_CODES.AUTO_TOPUP_THRESHOLD_REQUIRED]:
+    "Please enter a credit threshold to trigger Auto Top-up.",
+  [ERROR_CODES.AUTO_TOPUP_PACK_CODE_REQUIRED]:
+    "Please select a credit pack for Auto Top-up.",
+  [ERROR_CODES.FREE_PLAN_CANCELLATION_NOT_ALLOWED]:
+    "The FREE plan has no subscription to cancel.",
+  [ERROR_CODES.SUBSCRIPTION_ALREADY_CANCELLED]: "This subscription is already cancelled.",
+  [ERROR_CODES.DEFAULT_PLAN_NOT_CONFIGURED]: "Default plan is not configured.",
+  [ERROR_CODES.INSUFFICIENT_WALLET_BALANCE]:
+    "Insufficient credit balance for this transaction.",
+  [ERROR_CODES.DELETED_HOST_SUBSCRIPTION_CANCEL_FAILED]:
+    "Could not cancel the subscription for a deleted account.",
+
+  // WebSocket ERROR codes
+  [ERROR_CODES.STT_STREAM_ERROR]:
+    "Speech recognition service was interrupted. Reconnecting automatically.",
+  [ERROR_CODES.AUDIO_BUFFER_UNAVAILABLE]:
+    "Audio buffer is temporarily unavailable.",
+  [ERROR_CODES.INVALID_AUDIO_FRAME]: "Invalid audio frame payload.",
+  [ERROR_CODES.INVALID_CONTROL_FRAME]: "Invalid session control frame.",
+  [ERROR_CODES.FRAME_TOO_LARGE]: "Audio frame exceeds maximum allowed size.",
+  [ERROR_CODES.UNKNOWN_CONTROL_TYPE]: "Unsupported control command.",
+  [ERROR_CODES.UNSUPPORTED_LANGUAGE]: "The selected language is not supported.",
+};
+
 /**
  * Translate a backend `error.code` (+ safe `details`) into a localized UI string.
  * Never returns raw English backend `error.message`; unknown codes fall back to `fallback`.
@@ -261,13 +482,13 @@ export function translateErrorCode(
   code: string | undefined,
   details: ErrorDetails,
   fallback: string,
-  locale: "vi" = "vi"
+  locale: Locale = getCurrentLocale()
 ): string {
-  void locale;
-  if (!code || !Object.hasOwn(ERROR_MESSAGES_VI, code)) {
+  const dictionary = locale === "en" ? ERROR_MESSAGES_EN : ERROR_MESSAGES_VI;
+  if (!code || !Object.hasOwn(dictionary, code)) {
     return fallback;
   }
-  const formatter = ERROR_MESSAGES_VI[code as ErrorCode];
+  const formatter = dictionary[code as ErrorCode];
   if (typeof formatter === "function") {
     return formatter(asDetailsRecord(details));
   }
@@ -282,22 +503,37 @@ export function translateWsControlEvent(
   event: string,
   reason?: string,
   code?: string,
-  fallback = "Đã xảy ra sự cố kết nối phiên dịch."
+  fallback?: string,
+  locale: Locale = getCurrentLocale()
 ): string {
+  const resolvedFallback =
+    fallback ??
+    (locale === "en"
+      ? "A translation connection error occurred."
+      : "Đã xảy ra sự cố kết nối phiên dịch.");
+
   if (event === WS_CONTROL_EVENTS.ROOM_AUTO_PAUSED) {
-    return "Phòng họp đã tự động tạm dừng do không phát hiện tiếng nói trong 15 phút để bảo vệ số dư ví.";
+    return locale === "en"
+      ? "Room auto-paused after 15 minutes of silence to protect your wallet balance."
+      : "Phòng họp đã tự động tạm dừng do không phát hiện tiếng nói trong 15 phút để bảo vệ số dư ví.";
   }
   if (event === WS_CONTROL_EVENTS.GRACEFUL_DEGRADATION) {
-    return "Số dư Credit dưới 1 phút. Hệ thống tự động tạm tắt giọng nói TTS và giữ phụ đề văn bản.";
+    return locale === "en"
+      ? "Credit balance is below 1 minute. TTS audio paused; text subtitles remain active."
+      : "Số dư Credit dưới 1 phút. Hệ thống tự động tạm tắt giọng nói TTS và giữ phụ đề văn bản.";
   }
   if (event === WS_CONTROL_EVENTS.QUOTA_EXHAUSTED) {
     if (reason === WS_CONTROL_REASONS.DURATION_LIMIT) {
-      return "Phiên dịch gói FREE đã đạt giới hạn 15 phút và được đóng an toàn.";
+      return locale === "en"
+        ? "FREE plan session reached the 15-minute limit and was closed safely."
+        : "Phiên dịch gói FREE đã đạt giới hạn 15 phút và được đóng an toàn.";
     }
-    return "Số dư Credit đã hết (0.00 Cr). Phòng họp đã được đóng an toàn.";
+    return locale === "en"
+      ? "Credit balance exhausted (0.00 Cr). Room closed safely."
+      : "Số dư Credit đã hết (0.00 Cr). Phòng họp đã được đóng an toàn.";
   }
   if (event === "ERROR") {
-    return translateErrorCode(code, undefined, fallback);
+    return translateErrorCode(code, undefined, resolvedFallback, locale);
   }
-  return fallback;
+  return resolvedFallback;
 }

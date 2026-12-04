@@ -1,6 +1,8 @@
 import React from "react";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen } from "@testing-library/react";
+import { resetLocaleStoreForTests } from "@/lib/i18n/locale-store";
+import { I18nProvider } from "@/lib/i18n/provider";
 import { DashboardHeader } from "./dashboard-header";
 
 vi.mock("next/navigation", () => ({
@@ -66,5 +68,26 @@ describe("DashboardHeader", () => {
     render(<DashboardHeader userName="New Host" userEmail="host@example.com" />);
     fireEvent.click(screen.getByRole("button", { name: /mở menu tài khoản/i }));
     expect(screen.getByText("Free")).toHaveClass("text-slate-700");
+  });
+
+  describe("i18n switching", () => {
+    afterEach(() => {
+      resetLocaleStoreForTests();
+    });
+
+    it("switches header menu labels to English when EN is selected", () => {
+      render(
+        <I18nProvider>
+          <DashboardHeader userName="Pro Host" userEmail="host@example.com" planCode="PRO" />
+        </I18nProvider>
+      );
+
+      fireEvent.click(screen.getByRole("button", { name: "English" }));
+      fireEvent.click(screen.getByRole("button", { name: /open account menu/i }));
+
+      expect(screen.getByRole("menuitem", { name: "Profile" })).toBeInTheDocument();
+      expect(screen.getByRole("menuitem", { name: "Settings" })).toBeInTheDocument();
+      expect(screen.getByRole("menuitem", { name: /Sign out$/i })).toBeInTheDocument();
+    });
   });
 });

@@ -1,7 +1,10 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
+import { resetLocaleStoreForTests, setCurrentLocale } from "../i18n/locale-store";
 import { ERROR_CODES, WS_CONTROL_EVENTS, WS_CONTROL_REASONS } from "./error-codes";
 import {
+  ERROR_MESSAGES_EN,
   ERROR_MESSAGES_VI,
+  formatRetryAfterEn,
   formatRetryAfterVi,
   readRetryAfterSeconds,
   translateErrorCode,
@@ -9,20 +12,33 @@ import {
 } from "./error-messages";
 
 describe("error-messages registry", () => {
-  it("covers every key in ERROR_CODES with a non-empty Vietnamese translation", () => {
+  afterEach(() => {
+    resetLocaleStoreForTests();
+  });
+
+  it("covers every key in ERROR_CODES with non-empty VI and EN translations", () => {
     for (const code of Object.values(ERROR_CODES)) {
-      const formatter = ERROR_MESSAGES_VI[code];
-      expect(formatter, `Missing translation for ${code}`).toBeDefined();
-      const rendered = typeof formatter === "function" ? formatter({}) : formatter;
-      expect(rendered.trim().length, `Empty translation for ${code}`).toBeGreaterThan(0);
+      const viFormatter = ERROR_MESSAGES_VI[code];
+      const enFormatter = ERROR_MESSAGES_EN[code];
+      expect(viFormatter, `Missing VI translation for ${code}`).toBeDefined();
+      expect(enFormatter, `Missing EN translation for ${code}`).toBeDefined();
+      const renderedVi = typeof viFormatter === "function" ? viFormatter({}) : viFormatter;
+      const renderedEn = typeof enFormatter === "function" ? enFormatter({}) : enFormatter;
+      expect(renderedVi.trim().length, `Empty VI translation for ${code}`).toBeGreaterThan(0);
+      expect(renderedEn.trim().length, `Empty EN translation for ${code}`).toBeGreaterThan(0);
     }
   });
 
-  it("formats retryAfter durations cleanly", () => {
+  it("formats retryAfter durations cleanly in vi and en", () => {
     expect(formatRetryAfterVi(45)).toBe("45 giây");
     expect(formatRetryAfterVi(60)).toBe("1 phút");
     expect(formatRetryAfterVi(90)).toBe("1 phút 30 giây");
     expect(formatRetryAfterVi(0.2)).toBe("1 giây");
+
+    expect(formatRetryAfterEn(1)).toBe("1 second");
+    expect(formatRetryAfterEn(45)).toBe("45 seconds");
+    expect(formatRetryAfterEn(60)).toBe("1 minute");
+    expect(formatRetryAfterEn(125)).toBe("2 minutes 5 seconds");
   });
 
   it("interpolates safe details for dynamic error codes and handles missing/array details", () => {
@@ -115,5 +131,72 @@ describe("error-messages registry", () => {
     expect(
       translateWsControlEvent("ERROR", undefined, "UNKNOWN_WS_ERR", "Fallback WS")
     ).toBe("Fallback WS");
+  });
+
+  it("switches REST and WS translations automatically when active locale changes to 'en'", () => {
+    setCurrentLocale("en");
+
+    expect(
+      translateErrorCode(ERROR_CODES.RATE_LIMIT_EXCEEDED, { retryAfter: 90 }, "Fallback")
+    ).toContain("1 minute 30 seconds");
+
+    expect(
+      translateErrorCode(
+        ERROR_CODES.INSUFFICIENT_CREDITS_TO_OPEN_ROOM,
+        { requiredCredits: "138.00", availableCredits: "50.00" },
+        "Fallback"
+      )
+    ).toContain("minimum 138.00 Cr required, 50.00 Cr available");
+
+    expect(
+      translateWsControlEvent(
+        WS_CONTROL_EVENTS.ROOM_AUTO_PAUSED,
+        WS_CONTROL_REASONS.SILENCE_TIMEOUT
+      )
+    ).toContain("15 minutes of silence");
+
+    expect(
+      translateWsControlEvent(
+        WS_CONTROL_EVENTS.GRACEFUL_DEGRADATION,
+        WS_CONTROL_REASONS.LOW_BALANCE
+      )
+    ).toContain("TTS audio paused");
+
+    expect(
+      translateWsControlEvent(
+        WS_CONTROL_EVENTS.QUOTA_EXHAUSTED,
+        WS_CONTROL_REASONS.DURATION_LIMIT
+      )
+    ).toContain("15-minute limit");
+
+    expect(
+      translateErrorCode("UNKNOWN_ERR", undefined, "Fallback")
+    ).toBe("Fallback");
+    expect(
+      translateWsControlEvent("ERROR", undefined, ERROR_CODES.UNSUPPORTED_LANGUAGE)
+    ).toBe("The selected language is not supported.");
+
+    expect(
+      translateErrorCode(ERROR_CODES.PASSCODE_RATE_LIMITED, { retryAfter: 30 }, "Fallback")
+    ).toContain("30 seconds");
+    expect(
+      translateErrorCode(ERROR_CODES.ROOM_CAPACITY_EXCEEDED, { maxListeners: 50 }, "Fallback")
+    ).toContain("50 listeners");
+    expect(
+      translateErrorCode(ERROR_CODES.UPGRADE_REQUIRED, { requiredPlan: "BUSINESS" }, "Fallback")
+    ).toContain("BUSINESS");
+    expect(
+      translateErrorCode(
+        ERROR_CODES.INSUFFICIENT_CREDITS_TO_RESUME,
+        { requiredCredits: "10.00", availableCredits: "2.50" },
+        "Fallback"
+      )
+    ).toContain("10.00 Cr required, 2.50 Cr available");
+    expect(
+      translateWsControlEvent(
+        WS_CONTROL_EVENTS.QUOTA_EXHAUSTED,
+        WS_CONTROL_REASONS.ZERO_CREDITS
+      )
+    ).toContain("0.00 Cr");
   });
 });

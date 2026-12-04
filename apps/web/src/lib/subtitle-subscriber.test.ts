@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { resetLocaleStoreForTests, setCurrentLocale } from "./i18n/locale-store";
 import { SubtitleSubscriber } from "./subtitle-subscriber";
 
 class FakeWebSocket {
@@ -219,5 +220,14 @@ describe("SubtitleSubscriber", () => {
       message: "Internal debug error",
     });
     expect(onError).toHaveBeenLastCalledWith("Lỗi kết nối phụ đề trực tiếp.");
+
+    setCurrentLocale("en");
+    sockets[0].emitJson({
+      event: "ERROR",
+      code: "UNKNOWN_SUB_ERROR",
+      message: "Internal debug error",
+    });
+    expect(onError).toHaveBeenLastCalledWith("Live subtitle connection error.");
+    resetLocaleStoreForTests();
   });
 });

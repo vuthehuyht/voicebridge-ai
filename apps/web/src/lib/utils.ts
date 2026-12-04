@@ -1,5 +1,6 @@
 import { clsx, type ClassValue } from "clsx";
 import { twMerge } from "tailwind-merge";
+import type { Locale } from "./i18n/types";
 
 /**
  * Merges class names safely with tailwind-merge and clsx
@@ -78,23 +79,31 @@ function parseIsoDate(iso?: string | null): Date | null {
   return Number.isNaN(date.getTime()) ? null : date;
 }
 
+function toIntlLocale(locale: Locale): string {
+  return locale === "en" ? "en-US" : "vi-VN";
+}
+
 /**
- * Formats an ISO timestamp as a vi-VN calendar date (dd/mm/yyyy); null when missing/invalid.
+ * Formats an ISO timestamp as a calendar date in the active locale; null when missing/invalid.
  */
-export function formatDateVi(iso?: string | null): string | null {
+export function formatDate(iso?: string | null, locale: Locale = "vi"): string | null {
   const date = parseIsoDate(iso);
   return date
-    ? date.toLocaleDateString("vi-VN", { day: "2-digit", month: "2-digit", year: "numeric" })
+    ? date.toLocaleDateString(toIntlLocale(locale), {
+        day: "2-digit",
+        month: "2-digit",
+        year: "numeric",
+      })
     : null;
 }
 
 /**
- * Formats an ISO timestamp as a vi-VN date and time; "—" when missing/invalid.
+ * Formats an ISO timestamp as a date and time in the active locale; "—" when missing/invalid.
  */
-export function formatDateTimeVi(iso?: string | null): string {
+export function formatDateTime(iso?: string | null, locale: Locale = "vi"): string {
   const date = parseIsoDate(iso);
   return date
-    ? date.toLocaleString("vi-VN", {
+    ? date.toLocaleString(toIntlLocale(locale), {
         day: "2-digit",
         month: "2-digit",
         year: "numeric",
@@ -102,4 +111,18 @@ export function formatDateTimeVi(iso?: string | null): string {
         minute: "2-digit",
       })
     : "—";
+}
+
+/**
+ * Formats an ISO timestamp as a vi-VN calendar date (dd/mm/yyyy); null when missing/invalid.
+ */
+export function formatDateVi(iso?: string | null): string | null {
+  return formatDate(iso, "vi");
+}
+
+/**
+ * Formats an ISO timestamp as a vi-VN date and time; "—" when missing/invalid.
+ */
+export function formatDateTimeVi(iso?: string | null): string {
+  return formatDateTime(iso, "vi");
 }

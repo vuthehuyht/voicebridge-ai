@@ -1,11 +1,14 @@
 import React from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
+import { resetLocaleStoreForTests } from "@/lib/i18n/locale-store";
+import { I18nProvider } from "@/lib/i18n/provider";
 import { SiteFooter } from "./site-footer";
 
 describe("SiteFooter", () => {
   afterEach(() => {
     vi.unstubAllEnvs();
+    resetLocaleStoreForTests();
   });
 
   it("renders brand info, product links, support contact, legal links, and copyright", () => {
@@ -53,5 +56,20 @@ describe("SiteFooter", () => {
     expect(
       screen.getByRole("link", { name: /support@dev\.voicesbridgeai\.shop/i })
     ).toHaveAttribute("href", "mailto:support@dev.voicesbridgeai.shop");
+  });
+
+  it("switches footer copy to English when the LanguageSwitcher EN button is clicked", () => {
+    render(
+      <I18nProvider>
+        <SiteFooter />
+      </I18nProvider>
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "English" }));
+
+    expect(screen.getByText("Product")).toBeInTheDocument();
+    expect(screen.getByText("Support")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Live Translation" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Privacy Policy" })).toBeInTheDocument();
   });
 });

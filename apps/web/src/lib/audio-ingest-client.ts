@@ -8,6 +8,7 @@ import { getWsBaseUrl } from "./api-base";
 import { AUDIO_CODEC_PCM_16KHZ, packAudioFrame } from "./audio-protocol";
 import { ClientAudioRingBuffer } from "./audio-ring-buffer";
 import { translateWsControlEvent } from "./errors/error-messages";
+import { getCurrentLocale } from "./i18n/locale-store";
 import { parseOptionalMs } from "./transcript-time";
 
 export type IngestConnectionState =
@@ -571,8 +572,12 @@ export class AudioIngestClient {
 
     if (eventType === "ERROR") {
       const code = typeof parsed.code === "string" ? parsed.code : undefined;
+      const fallback =
+        getCurrentLocale() === "en"
+          ? "Audio streaming protocol error."
+          : "Lỗi giao thức truyền âm thanh.";
       this.callbacks.onError?.(
-        translateWsControlEvent(eventType, undefined, code, "Lỗi giao thức truyền âm thanh.")
+        translateWsControlEvent(eventType, undefined, code, fallback)
       );
     }
   }
