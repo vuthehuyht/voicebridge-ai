@@ -503,3 +503,120 @@ async def test_room_start_reseeds_live_wallet_when_its_snapshot_missed_a_grant(
     assert Decimal(live["total"]) == Decimal(granted.total_credits)
     assert live["version"] == str(granted.version)
     await redis.aclose()
+
+
+@pytest.mark.asyncio
+async def test_transition_state_acquires_row_lock_and_pops_segment_atomically(
+    db_session: AsyncSession,
+) -> None:
+    from datetime import UTC, datetime, timedelta
+    from typing import Any
+    from unittest.mock import AsyncMock
+
+    from app.core.exceptions import RoomAlreadyEndedActionException
+    from app.services.room_service import _LUA_HGET_AND_HDEL
+
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    service = RoomService(
+        room_repo=RoomRepository(db_session),
+        wallet_repo=WalletRepository(db_session),
+        entitlement_guard=EntitlementGuard(
+            plan_repo=PlanRepository(db_session), redis_client=redis
+        ),
+        redis_client=redis,
+        appsync_client=MockAppSyncClient(),
+    )
+    host = await _seed_host(
+        db_session, host_id="host_row_lock", plan_code="PRO", credits=Decimal("500.00")
+    )
+    created = await service.create_room(
+        host,
+        CreateRoomRequest(
+            title="Row Lock Room",
+            mode="1_ON_1",
+            sourceLang="vi-VN",
+            targetLangs=["en-US"],
+        ),
+    )
+
+    for_update_calls: list[str] = []
+    real_get_for_update = service.room_repo.get_by_id_for_update
+
+    async def _spy_for_update(room_id: str) -> Room | None:
+        for_update_calls.append(room_id)
+        return await real_get_for_update(room_id)
+
+    service.room_repo.get_by_id_for_update = _spy_for_update  # type: ignore[method-assign]
+
+    await service.transition_state(host, created.room_id, RoomStateActionRequest(action="START"))
+    assert for_update_calls == [created.room_id]
+
+    # Seed segmentStartedAt 120s in the past and verify PAUSE pops it atomically once.
+    past = datetime.now(UTC) - timedelta(seconds=120)
+    await redis.hset(
+        f"room:{created.room_id}:state",
+        "segmentStartedAt",
+        str(past.timestamp()),
+    )
+    paused = await service.transition_state(
+        host, created.room_id, RoomStateActionRequest(action="PAUSE")
+    )
+    assert len(for_update_calls) == 2
+    assert 119 <= paused.total_duration_sec <= 122
+    assert await redis.hget(f"room:{created.room_id}:state", "segmentStartedAt") is None
+
+    # Second consume of the same segment must not double-count total_duration_sec.
+    second_elapsed = await service._consume_active_segment_seconds(
+        created.room_id,
+        datetime.now(UTC),
+        fallback_start=past,
+        already_accumulated_sec=paused.total_duration_sec,
+    )
+    assert second_elapsed <= 1
+
+    # Ending a PAUSED room preserves total_duration_sec; a second END_ROOM is rejected.
+    ended = await service.transition_state(
+        host, created.room_id, RoomStateActionRequest(action="END_ROOM")
+    )
+    assert len(for_update_calls) == 3
+    assert ended.status == "ENDED"
+    assert ended.total_duration_sec == paused.total_duration_sec
+    with pytest.raises(RoomAlreadyEndedActionException):
+        await service.transition_state(
+            host, created.room_id, RoomStateActionRequest(action="END_ROOM")
+        )
+    await redis.aclose()
+
+    # Verify Lua eval path (including bytes decode) and error handling
+    from redis.exceptions import RedisError, ResponseError
+
+    mock_redis: Any = AsyncMock()
+    mock_redis.eval = AsyncMock(return_value=b"1700000000.5")
+    lua_service = RoomService(
+        room_repo=service.room_repo,
+        wallet_repo=service.wallet_repo,
+        entitlement_guard=service.entitlement_guard,
+        redis_client=mock_redis,
+    )
+    popped = await lua_service._pop_room_state_field("rm_lua_pop", "segmentStartedAt")
+    assert popped == "1700000000.5"
+    mock_redis.eval.assert_awaited_once_with(
+        _LUA_HGET_AND_HDEL,
+        1,
+        "room:rm_lua_pop:state",
+        "segmentStartedAt",
+    )
+
+    mock_redis.eval = AsyncMock(side_effect=ResponseError("WRONGTYPE wrong kind"))
+    assert await lua_service._pop_room_state_field("rm_lua_pop", "segmentStartedAt") is None
+
+    mock_redis.eval = AsyncMock(side_effect=RedisError("redis down"))
+    assert await lua_service._pop_room_state_field("rm_lua_pop", "segmentStartedAt") is None
+
+    no_redis_service = RoomService(
+        room_repo=service.room_repo,
+        wallet_repo=service.wallet_repo,
+        entitlement_guard=service.entitlement_guard,
+        redis_client=None,
+    )
+    assert await no_redis_service._pop_room_state_field("rm_lua_pop", "segmentStartedAt") is None

@@ -148,6 +148,14 @@ return redis.call('ZCARD', KEYS[1])
 """
 )
 
+_LUA_HGET_AND_HDEL = """
+local val = redis.call('HGET', KEYS[1], ARGV[1])
+if val then
+  redis.call('HDEL', KEYS[1], ARGV[1])
+end
+return val
+"""
+
 _LUA_HEARTBEAT_ATOMIC = (
     LUA_PRUNE_HELPER
     + """
@@ -630,7 +638,7 @@ class RoomService:
         payload: UpdateRoomLanguagesRequest,
     ) -> RoomResponse:
         """Update target languages while the room is still in the IDLE lobby (FR-203)."""
-        room = await self._require_owned_room(host.id, room_id)
+        room = await self._require_owned_room(host.id, room_id, for_update=True)
         self._ensure_config_editable(room)
         if room.source_language in payload.target_langs:
             raise TargetLanguageIncludesSourceException()
@@ -669,7 +677,7 @@ class RoomService:
         payload: UpdateRoomPermissionsRequest,
     ) -> RoomResponse:
         """Update listener permissions such as transcript download while IDLE (TASK-ROOM-08)."""
-        room = await self._require_owned_room(host.id, room_id)
+        room = await self._require_owned_room(host.id, room_id, for_update=True)
         self._ensure_config_editable(room)
 
         if payload.allow_listener_download:
@@ -708,7 +716,7 @@ class RoomService:
         payload: RoomStateActionRequest,
     ) -> RoomResponse:
         """Execute strict room state transitions: START, PAUSE, RESUME, END_ROOM (FR-205)."""
-        room = await self._require_owned_room(host.id, room_id)
+        room = await self._require_owned_room(host.id, room_id, for_update=True)
         entitlements = (await self.entitlement_guard.get_entitlements(host.id)).entitlements
         max_duration_minutes = entitlements.max_room_duration_minutes
         now = datetime.now(UTC)
@@ -834,14 +842,20 @@ class RoomService:
     # ------------------------------------------------------------------
     # Internal helpers
     # ------------------------------------------------------------------
-    async def _require_room(self, room_id: str) -> Room:
-        room = await self.room_repo.get_by_id(room_id)
+    async def _require_room(self, room_id: str, *, for_update: bool = False) -> Room:
+        room = (
+            await self.room_repo.get_by_id_for_update(room_id)
+            if for_update
+            else await self.room_repo.get_by_id(room_id)
+        )
         if room is None:
             raise RoomNotFoundException(f"Room '{room_id}' not found")
         return room
 
-    async def _require_owned_room(self, host_id: str, room_id: str) -> Room:
-        room = await self._require_room(room_id)
+    async def _require_owned_room(
+        self, host_id: str, room_id: str, *, for_update: bool = False
+    ) -> Room:
+        room = await self._require_room(room_id, for_update=for_update)
         if room.host_id != host_id:
             raise RoomNotOwnedByHostException()
         return room
@@ -1159,6 +1173,30 @@ class RoomService:
         except RedisError as exc:
             logger.warning("Failed to store segmentStartedAt for %s: %s", room_id, exc)
 
+    async def _pop_room_state_field(self, room_id: str, field: str) -> str | None:
+        """Atomically read and delete one field from `room:{roomId}:state`."""
+        if self.redis is None:
+            return None
+        state_key = self._room_state_key(room_id)
+        try:
+            try:
+                raw = await cast(Any, self.redis.eval(_LUA_HGET_AND_HDEL, 1, state_key, field))
+            except ResponseError as exc:
+                if "unknown command" not in str(exc).lower():
+                    logger.warning("Failed to pop %s for room %s: %s", field, room_id, exc)
+                    return None
+                async with self.redis.pipeline(transaction=True) as pipe:
+                    pipe.hget(state_key, field)
+                    pipe.hdel(state_key, field)
+                    results = await pipe.execute()
+                raw = results[0] if results else None
+        except RedisError as exc:
+            logger.warning("Failed to pop %s for room %s: %s", field, room_id, exc)
+            return None
+        if isinstance(raw, bytes):
+            return raw.decode("utf-8")
+        return str(raw) if raw is not None else None
+
     async def _consume_active_segment_seconds(
         self,
         room_id: str,
@@ -1168,13 +1206,11 @@ class RoomService:
         already_accumulated_sec: int = 0,
     ) -> int:
         start_ts: float | None = None
-        if self.redis is not None:
+        raw = await self._pop_room_state_field(room_id, "segmentStartedAt")
+        if raw:
             try:
-                raw = await self.redis.hget(self._room_state_key(room_id), "segmentStartedAt")
-                if raw:
-                    start_ts = float(raw)
-                await self.redis.hdel(self._room_state_key(room_id), "segmentStartedAt")
-            except (RedisError, ValueError):
+                start_ts = float(raw)
+            except ValueError:
                 start_ts = None
         if start_ts is not None:
             return max(0, int(now.timestamp() - start_ts))
