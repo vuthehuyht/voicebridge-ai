@@ -85,7 +85,7 @@ variable "azure_speech_endpoint" {
 variable "github_repository_url" {
   description = "GitHub repository connected to AWS Amplify"
   type        = string
-  default     = "https://github.com/vuthehuyht/ws-translation-realtime"
+  default     = "https://github.com/vuthehuyht/voicebridge-ai"
 }
 
 variable "amplify_github_access_token" {
