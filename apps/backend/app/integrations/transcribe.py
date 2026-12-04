@@ -232,6 +232,28 @@ class AwsTranscribeStreamSession(TranscribeStreamSession):
             await self._stream.input_stream.end_stream()
 
 
+# Amazon Transcribe Streaming only supports partial-result stabilization for a subset
+# of locales (notably excluding vi-VN and th-TH).
+_PARTIAL_STABILIZATION_SUPPORTED_LANGS: frozenset[str] = frozenset(
+    {
+        "en-US",
+        "en-GB",
+        "en-AU",
+        "es-US",
+        "es-ES",
+        "fr-FR",
+        "fr-CA",
+        "de-DE",
+        "it-IT",
+        "pt-BR",
+        "ja-JP",
+        "ko-KR",
+        "zh-CN",
+        "hi-IN",
+    }
+)
+
+
 class AwsTranscribeClient(TranscribeClient):
     """Amazon Transcribe Streaming client using `amazon-transcribe` HTTP/2."""
 
@@ -247,13 +269,32 @@ class AwsTranscribeClient(TranscribeClient):
         sample_rate_hz: int = 16000,
     ) -> TranscribeStreamSession:
         bcp47_lang = normalize_transcribe_language_code(language_code)
-        stream = await self._client.start_stream_transcription(
-            language_code=bcp47_lang,
-            media_sample_rate_hz=sample_rate_hz,
-            media_encoding="pcm",
-            enable_partial_results_stabilization=True,
-            partial_results_stability="medium",
-        )
+        kwargs: dict[str, Any] = {
+            "language_code": bcp47_lang,
+            "media_sample_rate_hz": sample_rate_hz,
+            "media_encoding": "pcm",
+        }
+        if bcp47_lang in _PARTIAL_STABILIZATION_SUPPORTED_LANGS:
+            kwargs["enable_partial_results_stabilization"] = True
+            kwargs["partial_results_stability"] = "medium"
+        try:
+            stream = await self._client.start_stream_transcription(**kwargs)
+        except Exception as exc:
+            if (
+                "enable_partial_results_stabilization" not in kwargs
+                or exc.__class__.__name__ != "BadRequestException"
+            ):
+                raise
+            logger.warning(
+                "Amazon Transcribe rejected partial stabilization for room=%s lang=%s; "
+                "retrying without stabilization: %s",
+                room_id,
+                bcp47_lang,
+                exc,
+            )
+            kwargs.pop("enable_partial_results_stabilization", None)
+            kwargs.pop("partial_results_stability", None)
+            stream = await self._client.start_stream_transcription(**kwargs)
         logger.info(
             "Started Amazon Transcribe stream: room=%s lang=%s",
             room_id,

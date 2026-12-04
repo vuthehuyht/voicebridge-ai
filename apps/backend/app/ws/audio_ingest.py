@@ -460,6 +460,8 @@ class AudioIngestSession:
         self._has_pending_speech = False
         self._final_utterance_event = asyncio.Event()
         self._final_flush_attempted = False
+        self._superseded = False
+        self._closing_for_quota = False
         self._tts_tasks: set[asyncio.Task[None]] = set()
         self._translation_pipeline = (
             RealtimeTranslationPipeline(
@@ -791,6 +793,8 @@ class AudioIngestSession:
                 self._room_id, self._owner_id
             ):
                 logger.info("Ingest for room %s taken over by a newer connection", self._room_id)
+                self._superseded = True
+                self._accepting_audio = False
                 with contextlib.suppress(Exception):
                     await websocket.close(
                         code=WS_CLOSE_SUPERSEDED,
@@ -803,8 +807,12 @@ class AudioIngestSession:
         check_interval = min(1.0, max(0.05, self._silence_timeout_seconds / 4.0))
         while True:
             await asyncio.sleep(check_interval)
+            if self._closing_for_quota:
+                await asyncio.Event().wait()
 
             cached_status = await self._ingest_service.read_cached_room_status(self._room_id)
+            if self._closing_for_quota:
+                await asyncio.Event().wait()
             if cached_status is not None and cached_status != "ACTIVE":
                 await self._flush_and_wait_final_utterance()
                 with contextlib.suppress(Exception):
@@ -1107,7 +1115,9 @@ class AudioIngestSession:
 
     async def _shutdown(self, tasks: set[asyncio.Task[None]]) -> None:
         """Flush pending speech before retiring STT, then stop loops, TTS, and billing."""
-        await self._flush_and_wait_final_utterance()
+        self._accepting_audio = False
+        if not self._superseded:
+            await self._flush_and_wait_final_utterance()
         await self._retire_stt_session("ingest session ended")
         if self._replay_task is not None:
             await _cancel_and_wait([self._replay_task])
@@ -1207,6 +1217,7 @@ class AudioIngestSession:
     async def _handle_quota_exhausted(self, websocket: WebSocket) -> None:
         if self._billing_session is None:
             return
+        self._closing_for_quota = True
         await self._flush_and_wait_final_utterance()
         await self._billing_session.flush_to_db(cap_to_balance=True, final=True)
         reason = self._billing_session.exhausted_reason or "ZERO_CREDITS"

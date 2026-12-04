@@ -475,3 +475,60 @@ async def test_redeem_promo_reaches_the_live_wallet_only_after_commit() -> None:
         "total": "30.00",
     }
     await redis.aclose()
+
+
+async def test_session_breakdown_uses_retail_credit_rates_not_internal_cogs() -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from app.models.room import Room, UsageLedger
+    from app.models.user import User
+
+    async with TestSessionFactory() as db:
+        host = User(id="host-bd-retail", email="bd-retail@example.com")
+        room = Room(
+            id="rm-bd-retail",
+            host_id=host.id,
+            room_code="BD-RET",
+            title="Retail Breakdown",
+            mode="BROADCAST",
+            source_language="vi-VN",
+            target_languages=["en-US"],
+            host_token_hash="h-bd",
+            status="ENDED",
+        )
+        now = datetime.now(UTC)
+        # Quantities: 60s audio (5.50 Cr), 1000 mt (3.50 Cr), 1000 tts (4.00 Cr), 6000 lsec
+        # Internal COGS USD columns ($0.024 + $0.015 + $0.016 + $0.002) must NOT be exposed.
+        ledger = UsageLedger(
+            room_id=room.id,
+            interval_index=1,
+            start_time=now - timedelta(seconds=60),
+            end_time=now,
+            duration_seconds=Decimal("60.00"),
+            listener_seconds=6000,
+            audio_seconds=Decimal("60.00"),
+            stt_cost=Decimal("0.024000"),
+            mt_character_count=1000,
+            mt_cost=Decimal("0.015000"),
+            tts_character_count=1000,
+            tts_cost=Decimal("0.016000"),
+            fanout_event_count=10,
+            fanout_cost=Decimal("0.002000"),
+            total_cost=Decimal("0.057000"),
+            credits_deducted=Decimal("13.50"),
+            deducted_breakdown={"promo": "13.50", "plan": "0.00", "topup": "0.00"},
+        )
+        db.add_all([host, room, ledger])
+        await db.commit()
+
+        svc = WalletService(wallet_repo=WalletRepository(session=db), redis_client=None)
+        bd = await svc.get_session_breakdown(host.id, room.id)
+
+    assert bd.stt_credits == Decimal("5.50")
+    assert bd.mt_credits == Decimal("3.50")
+    assert bd.tts_credits == Decimal("4.00")
+    assert bd.listener_credits == Decimal("0.50")
+    assert bd.total_credits == Decimal("13.50")
+    assert (
+        bd.stt_credits + bd.mt_credits + bd.tts_credits + bd.listener_credits
+    ) == bd.total_credits

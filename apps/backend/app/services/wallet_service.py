@@ -22,6 +22,7 @@ import redis.asyncio as aioredis
 from redis.exceptions import RedisError, ResponseError, WatchError
 from sqlalchemy.exc import IntegrityError
 
+from app.core.config import get_settings
 from app.core.exceptions import (
     DuplicateTransactionException,
     InvalidOrExpiredPromoCodeException,
@@ -690,10 +691,6 @@ class WalletService:
         total_listener_sec = 0
         total_mt_chars = 0
         total_tts_chars = 0
-        stt_usd = Decimal("0")
-        mt_usd = Decimal("0")
-        tts_usd = Decimal("0")
-        fanout_usd = Decimal("0")
         total_credits = Decimal("0.00")
         bucket_totals = {
             "promo": Decimal("0.00"),
@@ -707,10 +704,6 @@ class WalletService:
             total_listener_sec += int(row.listener_seconds)
             total_mt_chars += int(row.mt_character_count)
             total_tts_chars += int(row.tts_character_count)
-            stt_usd += Decimal(row.stt_cost)
-            mt_usd += Decimal(row.mt_cost)
-            tts_usd += Decimal(row.tts_cost)
-            fanout_usd += Decimal(row.fanout_cost)
             total_credits += Decimal(row.credits_deducted)
 
             bd = row.deducted_breakdown or {}
@@ -733,6 +726,20 @@ class WalletService:
                 )
             )
 
+        pricing = get_settings().billing
+        stt_credits = ((total_audio_sec / Decimal("60")) * pricing.stt_credits_per_min).quantize(
+            TWO_DP, rounding=ROUND_HALF_UP
+        )
+        mt_credits = (
+            (Decimal(total_mt_chars) / Decimal("1000")) * pricing.mt_credits_per_1k_chars
+        ).quantize(TWO_DP, rounding=ROUND_HALF_UP)
+        tts_credits = (
+            (Decimal(total_tts_chars) / Decimal("1000")) * pricing.tts_credits_per_1k_chars
+        ).quantize(TWO_DP, rounding=ROUND_HALF_UP)
+        listener_credits = (
+            (Decimal(total_listener_sec) / Decimal("6000")) * pricing.listener_credits_per_100_min
+        ).quantize(TWO_DP, rounding=ROUND_HALF_UP)
+
         return SessionBreakdownResponse(
             room_id=room.id,
             room_title=room.title,
@@ -740,12 +747,10 @@ class WalletService:
             total_listener_seconds=total_listener_sec,
             total_translated_chars=total_mt_chars,
             total_tts_chars=total_tts_chars,
-            stt_credits=(stt_usd * CREDITS_PER_USD).quantize(TWO_DP, rounding=ROUND_HALF_UP),
-            mt_credits=(mt_usd * CREDITS_PER_USD).quantize(TWO_DP, rounding=ROUND_HALF_UP),
-            tts_credits=(tts_usd * CREDITS_PER_USD).quantize(TWO_DP, rounding=ROUND_HALF_UP),
-            listener_credits=(fanout_usd * CREDITS_PER_USD).quantize(
-                TWO_DP, rounding=ROUND_HALF_UP
-            ),
+            stt_credits=stt_credits,
+            mt_credits=mt_credits,
+            tts_credits=tts_credits,
+            listener_credits=listener_credits,
             total_credits=total_credits.quantize(TWO_DP, rounding=ROUND_HALF_UP),
             bucket_breakdown={k: f"{v:.2f}" for k, v in bucket_totals.items()},
             intervals=intervals,

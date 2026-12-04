@@ -884,14 +884,22 @@ class RoomService:
 
     async def _finalize_billing_on_end(self, room_id: str, host_id: str) -> None:
         from app.services.billing_engine import RedisWalletLedger, write_room_usage_credit_ledger
+        from app.ws.audio_ingest import ingest_owner_lock_key
 
         await write_room_usage_credit_ledger(
             self.room_repo.session,
             room_id=room_id,
             host_id=host_id,
         )
+        # Commit PostgreSQL BEFORE releasing Redis wallet state so a new room opened right
+        # after END_ROOM cannot seed from stale pre-end PG state.
+        await self.room_repo.session.commit()
         if self.redis is not None:
             try:
+                # If an active WS ingest session still owns this room, let its own
+                # RoomBillingSession.release() delete the Redis wallet after its final flush.
+                if await self.redis.exists(ingest_owner_lock_key(room_id)):
+                    return
                 await RedisWalletLedger(self.redis).release_room(host_id, room_id)
             except RedisError as exc:
                 logger.warning(
