@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import time
 from decimal import Decimal
@@ -15,6 +16,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from tests.conftest import TestSessionFactory
 
 from app.core.config import BillingConfig
+from app.integrations.s3 import MockS3Client
+from app.integrations.tts import MockTTSClient
 from app.models.plan import CreditLedger
 from app.models.room import Room, UsageLedger
 from app.models.user import User
@@ -22,12 +25,14 @@ from app.models.wallet import Wallet
 from app.repositories.room_repository import RoomRepository
 from app.repositories.wallet_repository import WalletRepository
 from app.services.billing_engine import (
+    LISTENER_TTL_SECONDS,
     RedisWalletLedger,
     RoomBillingSession,
     RoomUsageAccumulator,
     compute_usage_cost,
     write_room_usage_credit_ledger,
 )
+from app.services.tts_pipeline import RealtimeTtsPipeline
 from app.services.wallet_service import (
     WalletService,
     wallet_active_rooms_key,
@@ -1179,4 +1184,46 @@ async def test_tick_reseed_rereads_postgres_past_a_seed_floor() -> None:
     live = await redis_client.hgetall(wallet_redis_key("host-tick-floor"))
     assert Decimal(live["topup"]) == Decimal("70.00")
     assert live["version"] == str(committed.version)
+    await redis_client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_billing_tick_prunes_stale_listeners_and_stops_tts_when_all_leave() -> None:
+    """Regression R6: expired listeners are pruned on billing tick so tts_count drops to 0."""
+    host_id = "host-r6-prune"
+    room_id = f"rm-{host_id}"
+    await _seed_host_and_room(host_id=host_id, room_id=room_id)
+    redis_client = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    session = _billing_session(redis_client, host_id)
+    await _seed_room_from(session, await _load_wallet(host_id))
+
+    stale_ts = time.time() - LISTENER_TTL_SECONDS - 5
+    await redis_client.zadd(f"room:{room_id}:listeners", {"lst-gone": stale_ts})
+    await redis_client.hset(
+        f"room:{room_id}:listener_meta",
+        "lst-gone",
+        json.dumps({"displayName": "Guest", "preferredLang": "en-US", "ttsEnabled": True}),
+    )
+    await redis_client.hset(f"room:{room_id}:tts_count", mapping={"en-US": "1"})
+
+    await session.tick_once()
+
+    assert await redis_client.zcard(f"room:{room_id}:listeners") == 0
+    assert await redis_client.hlen(f"room:{room_id}:listener_meta") == 0
+    assert await redis_client.hget(f"room:{room_id}:tts_count", "en-US") == "0"
+
+    tts_client = MockTTSClient()
+    pipeline = RealtimeTtsPipeline(
+        tts_client=tts_client,
+        s3_client=MockS3Client(),
+        redis_client=redis_client,
+    )
+    urls = await pipeline.synthesize_segment(
+        room_id=room_id,
+        segment_id="seg-r6",
+        translations={"en-US": "Hello world"},
+        is_final=True,
+    )
+    assert urls == {}
+    assert tts_client.calls == []
     await redis_client.aclose()

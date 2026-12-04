@@ -85,6 +85,15 @@ from app.schemas.responses.room import (
     RoomResponse,
 )
 from app.services.entitlement_guard import EntitlementGuard
+from app.services.listener_presence import (
+    LISTENER_PRESENCE_TTL_SECONDS,
+    LUA_PRUNE_HELPER,
+    listener_meta_key,
+    listeners_key,
+    prune_and_count_listeners,
+    prune_and_count_listeners_fallback,
+    tts_count_key,
+)
 from app.services.live_transcript_store import LiveTranscriptStore
 from app.utils.credits import TWO_DP
 
@@ -97,7 +106,6 @@ TTS_CREDITS_PER_MIN_PER_LANG = Decimal("1.00")
 MIN_PREFLIGHT_MINUTES = Decimal("10")
 MIN_RESUME_MINUTES = Decimal("5")
 
-LISTENER_PRESENCE_TTL_SECONDS = 45
 ROOM_CODE_MAX_RETRIES = 5
 CREATE_ROOM_LOCK_TTL_SECONDS = 10
 PASSCODE_MAX_FAILURES = 5
@@ -125,38 +133,8 @@ TTS_SUPPORTED_LANGUAGES: frozenset[str] = frozenset(
     }
 )
 
-# Atomic Redis Lua scripts prevent TOCTOU races on maxListeners and tts_count drift.
-_LUA_PRUNE_HELPER = """
-local function prune_stale(listeners_key, meta_key, tts_key, cutoff)
-  local stale = redis.call('ZRANGEBYSCORE', listeners_key, '-inf', cutoff)
-  for _, lid in ipairs(stale) do
-    local raw = redis.call('HGET', meta_key, lid)
-    if raw then
-      local ok, meta = pcall(cjson.decode, raw)
-      if ok and meta and meta['ttsEnabled'] and meta['preferredLang'] then
-        local lang = tostring(meta['preferredLang'])
-        local nv = redis.call('HINCRBY', tts_key, lang, -1)
-        if nv < 0 then
-          redis.call('HSET', tts_key, lang, 0)
-        end
-      end
-    end
-    redis.call('ZREM', listeners_key, lid)
-    redis.call('HDEL', meta_key, lid)
-  end
-end
-"""
-
-_LUA_PRUNE_AND_COUNT = (
-    _LUA_PRUNE_HELPER
-    + """
-prune_stale(KEYS[1], KEYS[2], KEYS[3], tonumber(ARGV[1]))
-return redis.call('ZCARD', KEYS[1])
-"""
-)
-
 _LUA_JOIN_ATOMIC = (
-    _LUA_PRUNE_HELPER
+    LUA_PRUNE_HELPER
     + """
 prune_stale(KEYS[1], KEYS[2], KEYS[3], tonumber(ARGV[1]))
 local current = redis.call('ZCARD', KEYS[1])
@@ -171,7 +149,7 @@ return redis.call('ZCARD', KEYS[1])
 )
 
 _LUA_HEARTBEAT_ATOMIC = (
-    _LUA_PRUNE_HELPER
+    LUA_PRUNE_HELPER
     + """
 prune_stale(KEYS[1], KEYS[2], KEYS[3], tonumber(ARGV[1]))
 local lid = ARGV[4]
@@ -262,15 +240,15 @@ class RoomService:
     # ------------------------------------------------------------------
     @staticmethod
     def _listeners_key(room_id: str) -> str:
-        return f"room:{room_id}:listeners"
+        return listeners_key(room_id)
 
     @staticmethod
     def _listener_meta_key(room_id: str) -> str:
-        return f"room:{room_id}:listener_meta"
+        return listener_meta_key(room_id)
 
     @staticmethod
     def _tts_count_key(room_id: str) -> str:
-        return f"room:{room_id}:tts_count"
+        return tts_count_key(room_id)
 
     @staticmethod
     def _active_langs_key(room_id: str) -> str:
@@ -1010,56 +988,11 @@ class RoomService:
     async def _prune_and_count_listeners_fallback(self, room_id: str, cutoff: float) -> int:
         """Transactional fallback when running against fakeredis without Lua (lupa)."""
         assert self.redis is not None
-        listeners_key = self._listeners_key(room_id)
-        meta_key = self._listener_meta_key(room_id)
-        tts_key = self._tts_count_key(room_id)
-        stale_ids = await self.redis.zrangebyscore(listeners_key, "-inf", cutoff)
-        if stale_ids:
-            raw_metas = await self.redis.hmget(meta_key, *stale_ids)
-            for raw in raw_metas:
-                if not raw:
-                    continue
-                try:
-                    meta = json.loads(raw)
-                    if meta.get("ttsEnabled") and meta.get("preferredLang"):
-                        lang = str(meta["preferredLang"])
-                        nv = await self.redis.hincrby(tts_key, lang, -1)
-                        if nv < 0:
-                            await self.redis.hset(tts_key, lang, "0")
-                except ValueError:
-                    continue
-            async with self.redis.pipeline(transaction=True) as pipe:
-                pipe.zrem(listeners_key, *stale_ids)
-                pipe.hdel(meta_key, *stale_ids)
-                await pipe.execute()
-        return int(await self.redis.zcard(listeners_key))
+        return await prune_and_count_listeners_fallback(self.redis, room_id, cutoff)
 
     async def _prune_and_count_listeners(self, room_id: str) -> int:
         """Atomically evict stale listeners (>45s) and return active count."""
-        if self.redis is None:
-            return 0
-        cutoff = time.time() - LISTENER_PRESENCE_TTL_SECONDS
-        try:
-            res = await cast(
-                Any,
-                self.redis.eval(
-                    _LUA_PRUNE_AND_COUNT,
-                    3,
-                    self._listeners_key(room_id),
-                    self._listener_meta_key(room_id),
-                    self._tts_count_key(room_id),
-                    str(cutoff),
-                ),
-            )
-            return int(res)
-        except ResponseError as exc:
-            if "unknown command" in str(exc).lower():
-                return await self._prune_and_count_listeners_fallback(room_id, cutoff)
-            logger.warning("Failed to prune/count listeners in Redis for %s: %s", room_id, exc)
-            return 0
-        except RedisError as exc:
-            logger.warning("Failed to prune/count listeners in Redis for %s: %s", room_id, exc)
-            return 0
+        return await prune_and_count_listeners(self.redis, room_id)
 
     async def _join_listener_atomic(
         self,
