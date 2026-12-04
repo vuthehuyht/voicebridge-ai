@@ -1136,7 +1136,7 @@ class RoomBillingSession:
 
         return saved_ledger
 
-    async def release(self) -> None:
+    async def release(self, *, check_room_lifecycle: bool = True) -> None:
         """Flush remaining usage, await any inflight auto top-up, and release room if ended."""
         if self._auto_topup_task is not None and not self._auto_topup_task.done():
             await self._auto_topup_task
@@ -1153,24 +1153,34 @@ class RoomBillingSession:
             )
             raise
 
-        cached_status: str | None = None
-        try:
-            raw_status = await self._redis.hget(f"room:{self.room_id}:state", "status")
-            if isinstance(raw_status, bytes):
-                cached_status = raw_status.decode("utf-8", errors="ignore")
-            elif raw_status is not None:
-                cached_status = str(raw_status)
-        except RedisError:
-            cached_status = None
+        if not check_room_lifecycle:
+            return
 
-        if cached_status in ("ENDED", "CLOSED"):
-            async with self._session_factory() as db:
+        room_status: str | None = None
+        async with self._session_factory() as db:
+            room = await RoomRepository(session=db).get_by_id(self.room_id)
+            room_status = room.status if room is not None else None
+            if room_status not in ("ENDED", "CLOSED", "PAUSED"):
+                # Fall back to Redis state if PG still shows ACTIVE (e.g. in-flight or test mock).
+                redis_status = await self._read_cached_room_status()
+                if redis_status in ("ENDED", "CLOSED", "PAUSED"):
+                    room_status = redis_status
+            if room_status in ("ENDED", "CLOSED"):
                 await write_room_usage_credit_ledger(
                     db,
                     room_id=self.room_id,
                     host_id=self.host_id,
                 )
                 await db.commit()
+
+        if room_status in ("ENDED", "CLOSED", "PAUSED"):
             await self._ledger.release_room(self.host_id, self.room_id)
-        elif cached_status == "PAUSED":
-            await self._ledger.release_room(self.host_id, self.room_id)
+
+    async def _read_cached_room_status(self) -> str | None:
+        try:
+            raw_status = await self._redis.hget(f"room:{self.room_id}:state", "status")
+        except RedisError:
+            return None
+        if isinstance(raw_status, bytes):
+            return raw_status.decode("utf-8", errors="ignore")
+        return str(raw_status) if raw_status is not None else None

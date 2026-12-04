@@ -1919,3 +1919,62 @@ async def test_quota_exhausted_parks_watchdog_so_4402_and_broadcast_complete() -
     await asyncio.gather(watchdog_task, return_exceptions=True)
     await text_redis.aclose()
     await bin_redis.aclose()
+
+
+async def test_billing_loop_survives_transient_periodic_flush_error_and_escalates() -> None:
+    text_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    bin_redis = fakeredis.aioredis.FakeRedis(decode_responses=False)
+    service = AudioIngestService(redis_client=text_redis, binary_redis_client=bin_redis)
+    ws = _StubWebSocket([])
+    billing_session: Any = AsyncMock()
+    billing_session.is_tts_degraded = False
+    billing_session.tick_once = AsyncMock(return_value={"warningLevel": "NONE"})
+    flush_outcomes: list[Exception | None] = [
+        RuntimeError("transient-1"),
+        None,
+        RuntimeError("fail-1"),
+        RuntimeError("fail-2"),
+        RuntimeError("fail-3"),
+    ]
+
+    async def fake_flush(*, cap_to_balance: bool = True, final: bool = False) -> None:
+        outcome = flush_outcomes.pop(0)
+        if outcome is not None:
+            raise outcome
+
+    billing_session.flush_to_db = AsyncMock(side_effect=fake_flush)
+    session = AudioIngestSession(
+        room_id="rm_flush_retry",
+        ingest_service=service,
+        billing_session=billing_session,
+        billing_tick_interval_seconds=0.01,
+        billing_flush_interval_seconds=0.01,
+    )
+
+    with pytest.raises(RuntimeError, match="fail-3"):
+        await session._billing_loop(ws)  # type: ignore[arg-type]
+
+    assert billing_session.flush_to_db.await_count == 5
+    await text_redis.aclose()
+    await bin_redis.aclose()
+
+
+async def test_close_ws_acquires_send_lock_before_closing() -> None:
+    text_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    bin_redis = fakeredis.aioredis.FakeRedis(decode_responses=False)
+    service = AudioIngestService(redis_client=text_redis, binary_redis_client=bin_redis)
+    ws = _StubWebSocket([])
+    session = AudioIngestSession(room_id="rm_close_lock", ingest_service=service)
+
+    await session._send_lock.acquire()
+    close_task = asyncio.create_task(
+        session._close_ws(ws, code=4409, reason="Room ended")  # type: ignore[arg-type]
+    )
+    await asyncio.sleep(0.02)
+    assert ws.closed_code is None
+
+    session._send_lock.release()
+    await close_task
+    assert ws.closed_code == 4409
+    await text_redis.aclose()
+    await bin_redis.aclose()

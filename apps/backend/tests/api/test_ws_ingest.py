@@ -704,3 +704,107 @@ async def test_ws_ingest_stamps_source_transcript_with_time_since_room_start(
             message = ws.receive_json()
 
     assert 59_000 <= message["startTimeMs"] <= 62_000
+
+
+async def test_prior_duration_seconds_does_not_double_count_when_segment_started_at_missing() -> (
+    None
+):
+    import fakeredis.aioredis
+
+    from app.models.room import Room
+    from app.ws.v1.ingest import _prior_duration_seconds
+
+    redis_client = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    now = 1_700_000_600.0
+    room = Room(
+        id="rm_prior_cap",
+        host_id="host_prior",
+        room_code="PRI-001",
+        status="ACTIVE",
+        total_duration_sec=300,
+        started_at=datetime.fromtimestamp(now - 600, tz=UTC),
+    )
+
+    prior = await _prior_duration_seconds(redis_client, room, now)
+    assert prior == 600
+    await redis_client.aclose()
+
+
+async def test_ingest_handshake_accept_failure_releases_owner_lock_and_billing_session(
+    ws_test_env: WsTestEnv,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from typing import Any
+    from unittest.mock import AsyncMock
+
+    from starlette.websockets import WebSocket as StarletteWebSocket
+
+    from app.ws.v1 import ingest as ingest_mod
+
+    client, text_redis, _ = ws_test_env
+    token = await _seed_host_and_room(
+        host_id="host_hs_fail",
+        room_id="rm_hs_fail",
+        room_code="HSF-001",
+    )
+    fake_billing: Any = AsyncMock()
+    fake_billing.release = AsyncMock()
+
+    async def fake_start_billing(*_args: object, **_kwargs: object) -> Any:
+        return fake_billing
+
+    async def fail_accept(_self: StarletteWebSocket) -> None:
+        raise RuntimeError("client aborted mid-handshake")
+
+    monkeypatch.setattr(ingest_mod, "_start_billing_session", fake_start_billing)
+    monkeypatch.setattr(StarletteWebSocket, "accept", fail_accept)
+
+    with (
+        pytest.raises(RuntimeError, match="client aborted mid-handshake"),
+        client.websocket_connect(f"/ws/v1/rooms/rm_hs_fail/ingest?token={token}"),
+    ):
+        pass
+
+    fake_billing.release.assert_awaited_once()
+    assert await text_redis.get("room:rm_hs_fail:ingest_owner") is None
+
+
+async def test_subscribe_send_timeout_unregisters_stalled_subscriber(
+    ws_test_env: WsTestEnv,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.ws.subtitle_hub import RoomSubtitleHub
+    from app.ws.v1 import subscribe as subscribe_mod
+
+    _, text_redis, _ = ws_test_env
+    hub = RoomSubtitleHub()
+    subscriber = hub.subscribe("rm_sub_to", "en-US")
+    monkeypatch.setattr(subscribe_mod, "SUBSCRIBE_SEND_TIMEOUT_SECONDS", 0.05)
+
+    class _WedgedWs:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def send_json(self, _payload: dict[str, object]) -> None:
+            self.calls += 1
+            if self.calls >= 2:
+                await asyncio.sleep(1.0)
+
+        async def receive(self) -> dict[str, object]:
+            await asyncio.Event().wait()
+            return {}
+
+        async def close(self, **_kwargs: object) -> None:
+            return None
+
+    await subscriber.queue.put({"event": "SUBTITLE_SEGMENT", "text": "hello"})
+    await subscribe_mod._serve_subtitle_subscriber(
+        _WedgedWs(),  # type: ignore[arg-type]
+        hub,
+        subscriber,
+        "rm_sub_to",
+        "en-US",
+        {"en-US"},
+        redis_client=text_redis,
+        listener_id=None,
+    )
