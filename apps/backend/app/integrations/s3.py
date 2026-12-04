@@ -40,6 +40,9 @@ class S3Client(ABC):
     async def object_exists(self, s3_key: str) -> bool: ...
 
     @abstractmethod
+    async def head_object(self, s3_key: str) -> dict[str, Any] | None: ...
+
+    @abstractmethod
     async def upload_bytes(
         self,
         s3_key: str,
@@ -77,7 +80,11 @@ class MockS3Client(S3Client):
         return {
             "uploadUrl": f"/api/v1/users/me/avatar/mock-upload/{s3_key}",
             "s3Key": s3_key,
-            "fields": {"Content-Type": content_type, "bucket": settings.s3.bucket_name},
+            "fields": {
+                "key": s3_key,
+                "Content-Type": content_type,
+                "bucket": settings.s3.bucket_name,
+            },
             "expiresIn": expires_in,
             "maxSizeBytes": max_size_bytes,
         }
@@ -87,6 +94,14 @@ class MockS3Client(S3Client):
 
     async def object_exists(self, s3_key: str) -> bool:
         return s3_key in self.storage
+
+    async def head_object(self, s3_key: str) -> dict[str, Any] | None:
+        if s3_key not in self.storage:
+            return None
+        return {
+            "content_length": len(self.storage[s3_key]),
+            "content_type": self.content_types.get(s3_key, "application/octet-stream"),
+        }
 
     async def upload_bytes(
         self,
@@ -189,23 +204,24 @@ class AwsS3Client(S3Client):
     ) -> dict[str, Any]:
         client = await self._ensure_client()
         try:
-            upload_url = await client.generate_presigned_url(
-                "put_object",
-                Params={
-                    "Bucket": self.bucket_name,
-                    "Key": s3_key,
-                    "ContentType": content_type,
-                },
+            presigned = await client.generate_presigned_post(
+                Bucket=self.bucket_name,
+                Key=s3_key,
+                Fields={"Content-Type": content_type},
+                Conditions=[
+                    {"Content-Type": content_type},
+                    ["content-length-range", 1, max_size_bytes],
+                ],
                 ExpiresIn=expires_in,
             )
         except ClientError as e:
-            logger.error("S3 generate_presigned_url failed for %s: %s", s3_key, e)
+            logger.error("S3 generate_presigned_post failed for %s: %s", s3_key, e)
             raise BadGatewayException("Storage service error") from e
 
         return {
-            "uploadUrl": upload_url,
+            "uploadUrl": presigned["url"],
             "s3Key": s3_key,
-            "fields": {"Content-Type": content_type, "bucket": self.bucket_name},
+            "fields": presigned["fields"],
             "expiresIn": expires_in,
             "maxSizeBytes": max_size_bytes,
         }
@@ -224,14 +240,20 @@ class AwsS3Client(S3Client):
             raise BadGatewayException("Storage service error") from e
 
     async def object_exists(self, s3_key: str) -> bool:
+        return (await self.head_object(s3_key)) is not None
+
+    async def head_object(self, s3_key: str) -> dict[str, Any] | None:
         client = await self._ensure_client()
         try:
-            await client.head_object(Bucket=self.bucket_name, Key=s3_key)
-            return True
+            response = await client.head_object(Bucket=self.bucket_name, Key=s3_key)
+            return {
+                "content_length": int(response.get("ContentLength", 0)),
+                "content_type": str(response.get("ContentType") or ""),
+            }
         except ClientError as e:
             error_code = str(e.response.get("Error", {}).get("Code", ""))
             if error_code in ("404", "NoSuchKey", "NotFound"):
-                return False
+                return None
             logger.error("S3 head_object failed for %s: %s", s3_key, e)
             raise BadGatewayException("Storage service error") from e
 

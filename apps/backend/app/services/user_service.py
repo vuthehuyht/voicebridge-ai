@@ -11,6 +11,8 @@ from app.core.exceptions import (
     AccountDeletionSubscriptionCancelFailedException,
     AccountHasActiveRoomsException,
     AppException,
+    AvatarFileSizeInvalidException,
+    AvatarFileTypeInvalidException,
     AvatarKeyNotOwnedException,
     AvatarObjectMissingException,
     ServiceUnavailableException,
@@ -256,7 +258,7 @@ class UserService:
         user_id: str,
         payload: AvatarUploadUrlRequest,
     ) -> AvatarUploadUrlResponse:
-        """Generate a scoped S3 presigned PUT URL for direct avatar upload."""
+        """Generate a scoped S3 presigned POST policy for direct avatar upload."""
         ext = MIME_TO_EXTENSION[payload.file_type]
         s3_key = f"avatars/{user_id}/{uuid.uuid4()}.{ext}"
         presigned = await get_s3_client().generate_presigned_upload_url(
@@ -285,9 +287,15 @@ class UserService:
             raise AvatarKeyNotOwnedException()
 
         s3_client = get_s3_client()
-        exists = await s3_client.object_exists(s3_key)
-        if not exists:
+        meta = await s3_client.head_object(s3_key)
+        if meta is None:
             raise AvatarObjectMissingException()
+        content_length = int(meta.get("content_length", 0))
+        if content_length <= 0 or content_length > MAX_AVATAR_SIZE_BYTES:
+            raise AvatarFileSizeInvalidException()
+        content_type = str(meta.get("content_type") or "").split(";")[0].strip().lower()
+        if content_type not in MIME_TO_EXTENSION:
+            raise AvatarFileTypeInvalidException()
 
         cdn_url = s3_client.build_cdn_url(s3_key)
         updated = await self.user_repo.update_profile(user_id, avatar_url=cdn_url)

@@ -1,5 +1,7 @@
 """Authenticated User Profile, Preferences, Billing Info, Avatar & Security Endpoints."""
 
+from email.parser import BytesParser
+from email.policy import default as default_email_policy
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Request, Response, status
@@ -108,7 +110,7 @@ async def create_avatar_upload_url(
     current_user: Annotated[User, Depends(get_current_user)],
     user_service: Annotated[UserService, Depends(get_user_service)],
 ) -> AvatarUploadUrlResponse:
-    """Return a time-limited S3 PUT URL for direct client-side avatar upload."""
+    """Return a time-limited S3 presigned POST policy for direct client-side avatar upload."""
     return await user_service.create_avatar_upload_url(current_user.id, payload)
 
 
@@ -127,7 +129,39 @@ async def confirm_avatar(
     return await user_service.confirm_avatar(current_user.id, payload)
 
 
+def _parse_mock_multipart_upload(
+    raw_content_type: str, raw_body: bytes
+) -> tuple[bytes, str]:
+    """Extract file bytes and declared Content-Type from a multipart/form-data body."""
+    header = (
+        f"Content-Type: {raw_content_type}\r\nMIME-Version: 1.0\r\n\r\n".encode("latin-1")
+    )
+    msg = BytesParser(policy=default_email_policy).parsebytes(header + raw_body)
+    file_bytes = b""
+    file_ct = "application/octet-stream"
+    field_ct: str | None = None
+    for part in msg.iter_parts():
+        name = part.get_param("name", header="content-disposition")
+        if name == "Content-Type":
+            val = part.get_content()
+            if isinstance(val, str) and val.strip():
+                field_ct = val.strip()
+        elif name == "file":
+            payload = part.get_payload(decode=True)
+            if isinstance(payload, (bytes, bytearray)):
+                file_bytes = bytes(payload)
+            part_ct = part.get_content_type()
+            if part_ct:
+                file_ct = part_ct
+    return file_bytes, field_ct or file_ct
+
+
 @router.put(
+    "/me/avatar/mock-upload/{s3_key:path}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    include_in_schema=False,
+)
+@router.post(
     "/me/avatar/mock-upload/{s3_key:path}",
     status_code=status.HTTP_204_NO_CONTENT,
     include_in_schema=False,
@@ -136,7 +170,7 @@ async def mock_upload_avatar(
     s3_key: str,
     request: Request,
 ) -> Response:
-    """Accept direct PUT uploads during local/test offline mode using MockS3Client."""
+    """Accept direct PUT or multipart POST uploads during local/test offline mode."""
     s3_client = get_s3_client()
     if not isinstance(s3_client, MockS3Client):
         raise MockStorageOnlyEndpointException()
@@ -144,11 +178,16 @@ async def mock_upload_avatar(
     if not s3_key.startswith("avatars/") or ".." in s3_key or "\\" in s3_key:
         raise InvalidMockUploadKeyException()
 
-    body = await request.body()
+    raw_body = await request.body()
+    raw_ct = request.headers.get("content-type", "application/octet-stream")
+    if raw_ct.lower().startswith("multipart/form-data"):
+        body, content_type = _parse_mock_multipart_upload(raw_ct, raw_body)
+    else:
+        body, content_type = raw_body, raw_ct
+
     if not body or len(body) > MAX_AVATAR_SIZE_BYTES:
         raise AvatarFileSizeInvalidException()
 
-    content_type = request.headers.get("content-type", "application/octet-stream")
     await s3_client.upload_bytes(s3_key=s3_key, data=body, content_type=content_type)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 

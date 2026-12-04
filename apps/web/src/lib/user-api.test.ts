@@ -138,7 +138,7 @@ describe("user-api", () => {
     );
   });
 
-  it("handles avatar presigned URL, binary PUT, and confirm endpoints", async () => {
+  it("handles avatar presigned POST fields, multipart upload, and confirm endpoints", async () => {
     const fetchSpy = vi
       .spyOn(globalThis, "fetch")
       .mockResolvedValueOnce(
@@ -146,7 +146,10 @@ describe("user-api", () => {
           JSON.stringify({
             uploadUrl: "/api/v1/users/me/avatar/mock-upload/avatars/user-1/a.png",
             s3Key: "avatars/user-1/a.png",
-            fields: {},
+            fields: {
+              key: "avatars/user-1/a.png",
+              "Content-Type": "image/png",
+            },
             expiresIn: 900,
             maxSizeBytes: 2097152,
           }),
@@ -172,13 +175,18 @@ describe("user-api", () => {
       fileType: "image/png",
       fileSizeBytes: file.size,
     });
-    await uploadAvatarBinary(presigned.uploadUrl, file);
+    await uploadAvatarBinary(presigned.uploadUrl, file, presigned.fields);
     const confirmed = await confirmAvatarUpload(presigned.s3Key);
 
     expect(confirmed.avatarUrl).toBe(
       "https://cdn.example.com/avatars/user-1/a.png"
     );
     expect(fetchSpy).toHaveBeenCalledTimes(3);
+    const uploadInit = fetchSpy.mock.calls[1][1];
+    expect(uploadInit?.method).toBe("POST");
+    expect(uploadInit?.body).toBeInstanceOf(FormData);
+    const keys = Array.from((uploadInit?.body as FormData).keys());
+    expect(keys[keys.length - 1]).toBe("file");
   });
 
   it("calls DELETE /api/v1/users/me with confirmation payload", async () => {

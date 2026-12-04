@@ -152,3 +152,25 @@ def test_upgrade_required_and_custom_validation_error_code_responses() -> None:
     val_resp = build_app_error_response(val_exc)
     assert val_resp.status_code == 422
     assert b"DISPOSABLE_EMAIL_BLOCKED" in val_resp.body
+
+
+def test_sanitize_validation_errors_strips_input_and_ctx() -> None:
+    from app.core.exceptions.base import _sanitize_validation_errors
+
+    raw = [
+        {
+            "type": "value_error",
+            "loc": ("body", "password"),
+            "msg": "Password is too weak",
+            "input": "weakpassword1",
+            "ctx": {"error": ValueError("weakpassword1")},
+        }
+    ]
+    sanitized = _sanitize_validation_errors(raw)
+    assert sanitized == [
+        {
+            "type": "value_error",
+            "loc": ("body", "password"),
+            "msg": "Password is too weak",
+        }
+    ]

@@ -618,3 +618,88 @@ async def test_get_me_includes_three_bucket_wallet_subscription_and_entitlements
     assert body["subscription"]["status"] == "ACTIVE"
     assert body["entitlements"]["allowedRoomModes"] == ["1_ON_1"]
     assert body["entitlements"]["maxRoomDurationMinutes"] == 15
+
+
+async def test_confirm_avatar_enforces_server_side_size_and_mime_and_supports_multipart_post(
+    async_client: AsyncClient,
+) -> None:
+    from app.integrations.s3 import get_s3_client
+    from app.schemas.requests.avatar import MAX_AVATAR_SIZE_BYTES
+
+    auth = await _register_confirm_and_login(
+        async_client,
+        email="avatar.guard@example.com",
+    )
+    headers = {"Authorization": f"Bearer {auth['access_token']}"}
+    user_id = auth["user_id"]
+
+    # 1. Presigned POST via multipart mock-upload succeeds and confirms cleanly
+    presigned_resp = await async_client.post(
+        "/api/v1/users/me/avatar/upload-url",
+        headers=headers,
+        json={"fileName": "pic.png", "fileType": "image/png", "fileSizeBytes": 128},
+    )
+    assert presigned_resp.status_code == 200
+    presigned = presigned_resp.json()
+    assert presigned["fields"]["key"] == presigned["s3Key"]
+
+    upload_resp = await async_client.post(
+        presigned["uploadUrl"],
+        data={"key": presigned["s3Key"], "Content-Type": "image/png"},
+        files={"file": ("pic.png", b"\x89PNG\r\n\x1a\n" + b"\x00" * 32, "image/png")},
+    )
+    assert upload_resp.status_code == 204
+
+    confirm_ok = await async_client.post(
+        "/api/v1/users/me/avatar/confirm",
+        headers=headers,
+        json={"s3Key": presigned["s3Key"]},
+    )
+    assert confirm_ok.status_code == 200
+
+    # 2. Oversized object in S3 (> 2 MB) must be rejected at confirm time
+    s3 = get_s3_client()
+    oversized_key = f"avatars/{user_id}/too-big.png"
+    await s3.upload_bytes(
+        oversized_key, b"x" * (MAX_AVATAR_SIZE_BYTES + 1), content_type="image/png"
+    )
+    confirm_big = await async_client.post(
+        "/api/v1/users/me/avatar/confirm",
+        headers=headers,
+        json={"s3Key": oversized_key},
+    )
+    assert confirm_big.status_code == 400
+
+    # 3. Disallowed MIME type (e.g. text/html) in S3 must be rejected at confirm time
+    html_key = f"avatars/{user_id}/xss.png"
+    await s3.upload_bytes(html_key, b"<script>alert(1)</script>", content_type="text/html")
+    confirm_html = await async_client.post(
+        "/api/v1/users/me/avatar/confirm",
+        headers=headers,
+        json={"s3Key": html_key},
+    )
+    assert confirm_html.status_code == 400
+
+
+async def test_change_password_422_does_not_echo_plaintext_passwords(
+    async_client: AsyncClient,
+) -> None:
+    auth = await _register_confirm_and_login(
+        async_client,
+        email="pw.redact422@example.com",
+        password="OldPassword123!",
+    )
+    resp = await async_client.post(
+        "/api/v1/users/me/change-password",
+        headers={"Authorization": f"Bearer {auth['access_token']}"},
+        json={
+            "oldPassword": "OldPassword123!",
+            "newPassword": "OldPassword123!",
+        },
+    )
+    assert resp.status_code == 422
+    raw_text = resp.text
+    assert "OldPassword123!" not in raw_text
+    for item in resp.json()["error"]["details"]:
+        assert "input" not in item
+        assert "ctx" not in item

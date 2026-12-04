@@ -4,6 +4,7 @@ Defines standardized, RFC 7807 compliant error schemas and FastAPI
 middleware exception handlers for consistent API error responses.
 """
 
+from collections.abc import Sequence
 from typing import Any
 
 from fastapi import FastAPI, Request, status
@@ -194,6 +195,17 @@ def build_app_error_response(exc: AppException) -> JSONResponse:
     )
 
 
+def _sanitize_validation_errors(errors: Sequence[Any]) -> list[dict[str, Any]]:
+    """Strip raw user input and validator ctx so secrets (e.g. passwords) are never echoed."""
+    sanitized: list[dict[str, Any]] = []
+    for err in errors:
+        if isinstance(err, dict):
+            sanitized.append(
+                {k: v for k, v in err.items() if k not in ("input", "ctx")}
+            )
+    return sanitized
+
+
 def register_exception_handlers(app: FastAPI) -> None:
     """Register uniform RFC 7807 JSON error handlers on the FastAPI application."""
 
@@ -211,7 +223,7 @@ def register_exception_handlers(app: FastAPI) -> None:
                 "error": {
                     "code": "VALIDATION_ERROR",
                     "message": "Invalid request parameters or payload",
-                    "details": jsonable_encoder(exc.errors()),
+                    "details": jsonable_encoder(_sanitize_validation_errors(exc.errors())),
                 }
             },
         )

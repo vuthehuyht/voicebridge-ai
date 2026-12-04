@@ -25,12 +25,17 @@ async def test_s3_presigned_urls_and_upload() -> None:
 
     # 2. Object does not exist initially
     assert await s3.object_exists(s3_key) is False
+    assert await s3.head_object(s3_key) is None
 
     # 3. Upload bytes directly
     image_bytes = b"\x89PNG\r\n\x1a\n" + b"\x00" * 100
     cdn_url = await s3.upload_bytes(s3_key, image_bytes, content_type="image/png")
     assert s3_key in cdn_url
     assert await s3.object_exists(s3_key) is True
+    assert await s3.head_object(s3_key) == {
+        "content_length": len(image_bytes),
+        "content_type": "image/png",
+    }
 
     # 4. Generate presigned download URL
     download_url = await s3.generate_presigned_download_url(s3_key, expires_in=1800)
@@ -135,3 +140,52 @@ async def test_aws_s3_client_reuses_persistent_client_and_closes_on_aclose() -> 
     await s3.aclose()
     ctx.__aexit__.assert_awaited_once()
     assert s3._client is None
+
+
+async def test_aws_s3_presigned_post_enforces_size_and_content_type_and_head_object() -> None:
+    mock_boto = AsyncMock()
+    mock_boto.generate_presigned_post = AsyncMock(
+        return_value={
+            "url": "https://live-bucket.s3.ap-southeast-1.amazonaws.com",
+            "fields": {"key": "avatars/u1/a.png", "Content-Type": "image/png"},
+        }
+    )
+    mock_boto.head_object = AsyncMock(
+        side_effect=[
+            {"ContentLength": 1024, "ContentType": "image/png"},
+            ClientError({"Error": {"Code": "404", "Message": "Not Found"}}, "HeadObject"),
+            ClientError({"Error": {"Code": "AccessDenied", "Message": "Denied"}}, "HeadObject"),
+        ]
+    )
+
+    s3 = AwsS3Client(bucket_name="live-bucket", region="ap-southeast-1")
+    ctx = MagicMock()
+    ctx.__aenter__ = AsyncMock(return_value=mock_boto)
+    ctx.__aexit__ = AsyncMock(return_value=False)
+    s3.session = MagicMock()
+    s3.session.client.return_value = ctx
+
+    presigned = await s3.generate_presigned_upload_url(
+        s3_key="avatars/u1/a.png",
+        content_type="image/png",
+        max_size_bytes=2097152,
+        expires_in=900,
+    )
+    assert presigned["uploadUrl"] == "https://live-bucket.s3.ap-southeast-1.amazonaws.com"
+    assert presigned["fields"]["key"] == "avatars/u1/a.png"
+    mock_boto.generate_presigned_post.assert_awaited_once_with(
+        Bucket="live-bucket",
+        Key="avatars/u1/a.png",
+        Fields={"Content-Type": "image/png"},
+        Conditions=[
+            {"Content-Type": "image/png"},
+            ["content-length-range", 1, 2097152],
+        ],
+        ExpiresIn=900,
+    )
+
+    meta = await s3.head_object("avatars/u1/a.png")
+    assert meta == {"content_length": 1024, "content_type": "image/png"}
+    assert await s3.head_object("avatars/u1/missing.png") is None
+    with pytest.raises(BadGatewayException, match="Storage service error"):
+        await s3.head_object("avatars/u1/denied.png")
