@@ -142,7 +142,13 @@ export default function ProfilePage() {
           />
           <ProfileBasicForm user={user} onUpdated={handleUserUpdated} />
           <BillingInfoForm user={user} onUpdated={handleUserUpdated} />
-          <ChangePasswordForm />
+          <ChangePasswordForm
+            onPasswordChanged={() => {
+              cancelPendingRefreshes();
+              clearAuthSession();
+              router.replace("/login?passwordChanged=1");
+            }}
+          />
           <DeleteAccountSection
             email={user.email}
             walletBalance={formattedBalance}

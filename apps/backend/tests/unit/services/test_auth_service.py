@@ -616,8 +616,54 @@ async def test_auth_service_register_blocks_deleted_email_during_7_day_cooldown(
         )
 
     assert exc_info.value.error_code == "ACCOUNT_RE_REGISTRATION_COOLDOWN"
-    assert exc_info.value.details["reRegisterAllowedAt"] == allowed_at.isoformat()
-    assert exc_info.value.details["retryAfterSeconds"] > 0
+    assert exc_info.value.details == {}
+
+
+async def test_auth_service_register_consumes_ip_slot_before_cooldown_check(
+    db_session: AsyncSession,
+) -> None:
+    import fakeredis.aioredis
+
+    from app.core.exceptions import TooManyRequestsException
+
+    fake_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    user_repo = UserRepository(session=db_session)
+    wallet_repo = WalletRepository(session=db_session)
+    service = AuthService(
+        user_repo=user_repo,
+        wallet_repo=wallet_repo,
+        cognito_client=MockCognitoClient(),
+        redis_client=fake_redis,
+    )
+
+    now = datetime.now(UTC)
+    await user_repo.upsert_deleted_account_record(
+        email_hash=hash_email("probe@example.com"),
+        deleted_at=now - timedelta(days=1),
+        re_register_allowed_at=now + timedelta(days=6),
+    )
+
+    for _ in range(5):
+        with pytest.raises(ForbiddenException):
+            await service.register(
+                RegisterRequest(
+                    email="probe@example.com",
+                    password="SuperPassword123@",
+                    fullName="Probe Host",
+                ),
+                client_ip="198.51.100.42",
+            )
+
+    with pytest.raises(TooManyRequestsException):
+        await service.register(
+            RegisterRequest(
+                email="probe@example.com",
+                password="SuperPassword123@",
+                fullName="Probe Host",
+            ),
+            client_ip="198.51.100.42",
+        )
+    await fake_redis.aclose()
 
 
 async def test_auth_service_confirm_withholds_welcome_bonus_after_cooldown_expires(

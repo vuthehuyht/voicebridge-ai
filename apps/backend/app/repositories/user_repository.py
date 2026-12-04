@@ -8,7 +8,7 @@ import hmac
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -16,6 +16,7 @@ from sqlalchemy.orm import selectinload
 from app.core.config import get_settings
 from app.models.plan import Subscription
 from app.models.user import DeletedAccountRecord, User, UserProfile
+from app.models.vocabulary import CustomVocabulary
 from app.repositories.base import BaseRepository
 
 
@@ -187,3 +188,10 @@ class UserRepository(BaseRepository[User]):
 
         await self.session.flush()
         return True
+
+    async def delete_vocabularies_by_host(self, host_id: str) -> int:
+        """Delete all custom vocabularies owned by a host (GDPR / FR-107)."""
+        stmt = delete(CustomVocabulary).where(CustomVocabulary.host_id == host_id)
+        result = await self.session.execute(stmt)
+        await self.session.flush()
+        return int(getattr(result, "rowcount", 0) or 0)

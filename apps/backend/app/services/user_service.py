@@ -6,6 +6,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import redis.asyncio as aioredis
+from redis.exceptions import RedisError
 
 from app.core.exceptions import (
     AccountDeletionSubscriptionCancelFailedException,
@@ -307,15 +308,41 @@ class UserService:
 
     async def change_password(
         self,
+        *,
+        user_id: str,
         access_token: str,
+        expires_at: int | None,
         payload: ChangePasswordRequest,
     ) -> ChangePasswordResponse:
-        """Change the authenticated user's password via Amazon Cognito."""
+        """Change password in Cognito and revoke all active sessions for the user."""
         await get_cognito_client().change_password(
             access_token=access_token,
             previous_password=payload.old_password,
             proposed_password=payload.new_password,
         )
+
+        # Password is now updated in Cognito; revoke old sessions best-effort so a transient
+        # revocation failure never misleads the caller into thinking the change failed.
+        try:
+            await get_cognito_client().global_sign_out(access_token=access_token)
+        except AppException as exc:
+            logger.error(
+                "Post-change-password Cognito global sign-out failed for user %s: %s",
+                user_id,
+                exc,
+            )
+
+        if self.redis is not None:
+            try:
+                await token_blocklist.revoke_all_for_subject(self.redis, user_id)
+                await token_blocklist.revoke_access_token(self.redis, access_token, expires_at)
+            except (ServiceUnavailableException, RedisError) as exc:
+                logger.error(
+                    "Post-change-password Redis token revocation failed for user %s: %s",
+                    user_id,
+                    exc,
+                )
+
         return ChangePasswordResponse()
 
     async def delete_account(
@@ -356,6 +383,10 @@ class UserService:
         # Lock the subscription before anonymize touches the wallet: webhooks lock
         # subscription -> wallet, so the same order here rules out a deadlock.
         stripe_subscription_id = await self._stage_subscription_cancellation(user_id)
+        room_ids = await self.room_repo.list_all_room_ids_by_host(user_id)
+        await self.room_repo.scrub_and_close_rooms_by_host(user_id, now)
+        await self.room_repo.scrub_transcripts_by_room_ids(room_ids)
+        await self.user_repo.delete_vocabularies_by_host(user_id)
         # Anonymize before the upsert so an explicit write transaction is active for its savepoint.
         await self.user_repo.anonymize_user_account(user)
         await self.user_repo.upsert_deleted_account_record(
@@ -398,11 +429,58 @@ class UserService:
                     exc,
                 )
 
-        # Best-effort cleanup of uploaded avatar objects in S3.
-        try:
-            await get_s3_client().delete_prefix(f"avatars/{user_id}/")
-        except Exception as exc:
-            logger.warning("Failed to delete S3 avatars for deleted user %s: %s", user_id, exc)
+        # Best-effort cleanup of uploaded avatars, room transcripts/TTS in S3, and Redis room state.
+        await self._cleanup_deleted_user_artifacts(user_id, room_ids)
+
+    async def _cleanup_deleted_user_artifacts(
+        self, user_id: str, room_ids: list[str]
+    ) -> None:
+        """Best-effort removal of S3 media/transcripts and Redis room buffers after deletion."""
+        s3_client = get_s3_client()
+        prefixes = [f"avatars/{user_id}/"]
+        for room_id in room_ids:
+            prefixes.append(f"transcripts/{room_id}/")
+            prefixes.append(f"tts/{room_id}/")
+        for prefix in prefixes:
+            try:
+                await s3_client.delete_prefix(prefix)
+            except Exception as exc:
+                logger.warning(
+                    "Failed to delete S3 prefix %s for deleted user %s: %s",
+                    prefix,
+                    user_id,
+                    exc,
+                )
+
+        if self.redis is not None:
+            redis_keys: list[str] = [
+                f"host:{user_id}:entitlements",
+                f"wallet:{user_id}:credits",
+                f"wallet:{user_id}:seed_floor",
+                f"wallet:{user_id}:active_rooms",
+            ]
+            for room_id in room_ids:
+                redis_keys.extend(
+                    (
+                        f"room:{room_id}:live_transcripts",
+                        f"room:{room_id}:state",
+                        f"room:{room_id}:active_target_langs",
+                        f"room:{room_id}:ingest_state",
+                        f"room:{room_id}:audio_buffer",
+                        f"room:{room_id}:listeners",
+                        f"room:{room_id}:listener_meta",
+                        f"room:{room_id}:tts_count",
+                        f"room:{room_id}:ingest_owner",
+                    )
+                )
+            try:
+                await self.redis.delete(*redis_keys)
+            except RedisError as exc:
+                logger.warning(
+                    "Failed to delete Redis keys for deleted user %s: %s",
+                    user_id,
+                    exc,
+                )
 
     async def _stage_subscription_cancellation(self, user_id: str) -> str | None:
         """Mark the host's subscription CANCELLED; return the Stripe id that must be cancelled.

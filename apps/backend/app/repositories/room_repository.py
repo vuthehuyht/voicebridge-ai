@@ -141,3 +141,53 @@ class RoomRepository(BaseRepository[Room]):
         )
         result = await self.session.execute(stmt)
         return result.scalars().all()
+
+    async def list_all_room_ids_by_host(self, host_id: str) -> list[str]:
+        """Return all room IDs owned by a host (including IDLE, PAUSED, ENDED, CLOSED)."""
+        stmt = select(Room.id).where(Room.host_id == host_id)
+        result = await self.session.execute(stmt)
+        return [str(row[0]) for row in result.all()]
+
+    async def scrub_and_close_rooms_by_host(self, host_id: str, ended_at: datetime) -> None:
+        """Close any IDLE rooms and scrub PII-bearing room metadata for GDPR deletion."""
+        close_stmt = (
+            update(Room)
+            .where(Room.host_id == host_id, Room.status == "IDLE")
+            .values(status="CLOSED", ended_at=ended_at)
+        )
+        await self.session.execute(close_stmt)
+
+        scrub_stmt = (
+            update(Room)
+            .where(Room.host_id == host_id)
+            .values(
+                title="Deleted Room",
+                room_code=None,
+                listener_passcode=None,
+                host_token_hash="",
+                branding_config={},
+                speaker_ids=[],
+            )
+        )
+        await self.session.execute(scrub_stmt)
+        await self.session.flush()
+
+    async def scrub_transcripts_by_room_ids(self, room_ids: Sequence[str]) -> None:
+        """Clear S3 transcript/summary pointers and mark room_transcripts rows DELETED."""
+        if not room_ids:
+            return
+        stmt = (
+            update(RoomTranscript)
+            .where(RoomTranscript.room_id.in_(room_ids))
+            .values(
+                s3_key_master=None,
+                s3_key_txt=None,
+                s3_key_srt=None,
+                s3_key_vtt=None,
+                s3_key_csv=None,
+                summary_s3_key=None,
+                summary_status="DELETED",
+            )
+        )
+        await self.session.execute(stmt)
+        await self.session.flush()

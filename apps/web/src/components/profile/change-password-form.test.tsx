@@ -36,7 +36,8 @@ describe("ChangePasswordForm", () => {
   });
 
   it("renders the current/new/confirm password fields and the submit button", () => {
-    render(<ChangePasswordForm />);
+    const onPasswordChanged = vi.fn();
+    render(<ChangePasswordForm onPasswordChanged={onPasswordChanged} />);
 
     expect(screen.getByLabelText("Mật khẩu hiện tại")).toBeInTheDocument();
     expect(screen.getByLabelText("Mật khẩu mới")).toBeInTheDocument();
@@ -47,7 +48,8 @@ describe("ChangePasswordForm", () => {
   });
 
   it("shows a client-side validation error when the confirmation does not match", () => {
-    render(<ChangePasswordForm />);
+    const onPasswordChanged = vi.fn();
+    render(<ChangePasswordForm onPasswordChanged={onPasswordChanged} />);
 
     fireEvent.change(screen.getByLabelText("Mật khẩu hiện tại"), {
       target: { value: "OldPassword1!" },
@@ -76,7 +78,8 @@ describe("ChangePasswordForm", () => {
       )
     );
 
-    render(<ChangePasswordForm />);
+    const onPasswordChanged = vi.fn();
+    render(<ChangePasswordForm onPasswordChanged={onPasswordChanged} />);
 
     fireEvent.change(screen.getByLabelText("Mật khẩu hiện tại"), {
       target: { value: "OldPassword1!" },
@@ -96,6 +99,7 @@ describe("ChangePasswordForm", () => {
       "http://localhost:8000/api/v1/users/me/change-password",
       expect.objectContaining({ method: "POST" })
     );
+    expect(onPasswordChanged).toHaveBeenCalledTimes(1);
   });
 
   it("surfaces a specific error when the server rejects the current password (400)", async () => {
@@ -106,7 +110,8 @@ describe("ChangePasswordForm", () => {
       )
     );
 
-    render(<ChangePasswordForm />);
+    const onPasswordChanged = vi.fn();
+    render(<ChangePasswordForm onPasswordChanged={onPasswordChanged} />);
 
     fireEvent.change(screen.getByLabelText("Mật khẩu hiện tại"), {
       target: { value: "WrongPassword1!" },

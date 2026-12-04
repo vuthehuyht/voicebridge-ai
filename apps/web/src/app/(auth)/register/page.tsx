@@ -53,24 +53,8 @@ export default function RegisterPage() {
           return;
         }
         if (error.code === AUTH_ERROR_CODE.ACCOUNT_RE_REGISTRATION_COOLDOWN) {
-          const allowedAt =
-            typeof error.details === "object" &&
-            error.details !== null &&
-            !Array.isArray(error.details) &&
-            typeof error.details.reRegisterAllowedAt === "string"
-              ? new Date(error.details.reRegisterAllowedAt)
-              : null;
-          const formattedDateTime =
-            allowedAt && !Number.isNaN(allowedAt.getTime())
-              ? allowedAt.toLocaleString("vi-VN", {
-                  dateStyle: "short",
-                  timeStyle: "short",
-                })
-              : null;
           setServerError(
-            formattedDateTime
-              ? `Email này vừa được xóa tài khoản và cần chờ đủ 7 ngày mới có thể đăng ký lại (sau ${formattedDateTime}).`
-              : "Email này vừa được xóa tài khoản và cần chờ đủ 7 ngày mới có thể đăng ký lại."
+            "Không thể đăng ký với địa chỉ email này vào lúc này. Vui lòng thử lại sau."
           );
           return;
         }

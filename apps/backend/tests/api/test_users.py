@@ -297,7 +297,7 @@ async def test_change_password_success_and_wrong_old_password(async_client: Asyn
     )
     assert same_pw.status_code == 422
 
-    # Valid password change -> 200
+    # Valid password change -> 200, revokes old session & clears refresh cookie
     changed = await async_client.post(
         "/api/v1/users/me/change-password",
         headers=headers,
@@ -308,6 +308,12 @@ async def test_change_password_success_and_wrong_old_password(async_client: Asyn
     )
     assert changed.status_code == 200
     assert changed.json()["status"] == "PASSWORD_CHANGED"
+    assert changed.headers.get("cache-control") == "no-store"
+    assert any("ws_refresh_token=" in h for h in changed.headers.get_list("set-cookie"))
+
+    # Existing JWT must be immediately rejected after password change
+    old_session_me = await async_client.get("/api/v1/users/me", headers=headers)
+    assert old_session_me.status_code == 401
 
     # Old password no longer logs in; new password succeeds
     old_login = await async_client.post(
@@ -485,7 +491,7 @@ async def test_delete_me_gdpr_anonymization_cooldown_and_no_welcome_bonus_on_rer
     ).scalar_one()
     assert deleted_record.deletion_count == 1
 
-    # 5. Re-registration within 7 days is rejected with 403 ACCOUNT_RE_REGISTRATION_COOLDOWN
+    # 5. Re-registration within 7 days is rejected with generic 403 ACCOUNT_RE_REGISTRATION_COOLDOWN
     early_reg = await async_client.post(
         "/api/v1/auth/register",
         json={"email": email, "password": password, "fullName": "Returning Host"},
@@ -493,8 +499,9 @@ async def test_delete_me_gdpr_anonymization_cooldown_and_no_welcome_bonus_on_rer
     assert early_reg.status_code == 403
     early_err = early_reg.json()["error"]
     assert early_err["code"] == "ACCOUNT_RE_REGISTRATION_COOLDOWN"
-    assert "reRegisterAllowedAt" in early_err["details"]
-    assert early_err["details"]["retryAfterSeconds"] > 0
+    assert early_err["details"] == {}
+    assert "reRegisterAllowedAt" not in early_reg.text
+    assert "7 days" not in early_err["message"].lower()
 
     # 6. Simulate 7 days elapsed -> re-registration succeeds WITHOUT new-account welcome bonus
     deleted_record.re_register_allowed_at = datetime.now(UTC) - timedelta(seconds=10)

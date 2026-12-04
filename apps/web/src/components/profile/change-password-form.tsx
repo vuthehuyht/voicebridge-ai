@@ -6,7 +6,13 @@ import { PasswordMeter } from "@/components/auth/password-meter";
 import { ApiError } from "@/lib/api-client";
 import { changePassword } from "@/lib/user-api";
 
-export function ChangePasswordForm() {
+interface ChangePasswordFormProps {
+  onPasswordChanged?: () => void;
+}
+
+export function ChangePasswordForm({
+  onPasswordChanged,
+}: ChangePasswordFormProps = {}) {
   const [oldPassword, setOldPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
@@ -65,6 +71,7 @@ export function ChangePasswordForm() {
       setNewPassword("");
       setConfirmPassword("");
       setSuccess("Đã đổi mật khẩu thành công.");
+      onPasswordChanged?.();
     } catch (err) {
       if (err instanceof ApiError) {
         if (err.status === 400) {
