@@ -607,7 +607,10 @@ describe("Host Dashboard (SCR-02)", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: /tạo & mở phòng dịch ngay/i }));
 
-    expect((await screen.findAllByText("Hội nghị Đối tác Q4")).length).toBeGreaterThan(0);
+    // "Tạo & mở phòng" lands the Host in the new room's lobby.
+    await waitFor(() => {
+      expect(pushMock).toHaveBeenCalledWith("/dashboard/rooms/rm_created_1");
+    });
 
     // Open account dropdown menu and verify enabled /dashboard/billing href
     fireEvent.click(screen.getByRole("button", { name: /mở menu tài khoản/i }));

@@ -1,7 +1,8 @@
 import React from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import DashboardPage from "./page";
+import { ApiError } from "@/lib/api-base";
 import { DEFAULT_FREE_ENTITLEMENTS } from "@/lib/plan-api";
 
 const pushMock = vi.fn();
@@ -44,9 +45,10 @@ vi.mock("@/lib/plan-api", async () => {
   };
 });
 
+const createRoomMock = vi.fn();
 vi.mock("@/lib/room-api", () => ({
   listRooms: vi.fn().mockResolvedValue({ items: [] }),
-  createRoom: vi.fn(),
+  createRoom: (payload: unknown) => createRoomMock(payload),
 }));
 
 vi.mock("@/components/dashboard/wallet-card", () => ({
@@ -64,8 +66,31 @@ vi.mock("@/components/dashboard/wallet-card", () => ({
 }));
 
 vi.mock("@/components/dashboard/create-room-card", () => ({
-  CreateRoomCard: ({ planCode }: { planCode: string }) => (
-    <div data-testid="create-room-card">plan:{planCode}</div>
+  CreateRoomCard: ({
+    planCode,
+    onCreateRoom,
+  }: {
+    planCode: string;
+    onCreateRoom: (payload: Record<string, unknown>) => Promise<void>;
+  }) => (
+    <div data-testid="create-room-card">
+      plan:{planCode}
+      <button
+        type="button"
+        onClick={() =>
+          void onCreateRoom({
+            title: "Town hall",
+            mode: "BROADCAST",
+            sourceLang: "vi-VN",
+            targetLangs: ["en-US"],
+            passcode: null,
+            allowTranscriptDownload: false,
+          })
+        }
+      >
+        create-room
+      </button>
+    </div>
   ),
 }));
 
@@ -125,5 +150,31 @@ describe("DashboardPage (/dashboard)", () => {
     await waitFor(() => {
       expect(screen.getByTestId("wallet-card")).toHaveTextContent("plan:FREE");
     });
+  });
+
+  it("takes the Host straight into the new room after creating it", async () => {
+    getMeMock.mockRejectedValue(new Error("network down"));
+    createRoomMock.mockResolvedValue({ roomId: "rm_new/1", roomCode: "111-222" });
+
+    render(<DashboardPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "create-room" }));
+
+    await waitFor(() => {
+      expect(pushMock).toHaveBeenCalledWith("/dashboard/rooms/rm_new%2F1");
+    });
+    expect(createRoomMock).toHaveBeenCalledWith(
+      expect.objectContaining({ title: "Town hall", sourceLang: "vi-VN" })
+    );
+  });
+
+  it("stays on the dashboard with a notice when room creation is rejected", async () => {
+    getMeMock.mockRejectedValue(new Error("network down"));
+    createRoomMock.mockRejectedValue(new ApiError(402, "INSUFFICIENT_CREDITS", "low balance"));
+
+    render(<DashboardPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "create-room" }));
+
+    expect(await screen.findByText(/Số dư Credit chưa đủ/)).toBeInTheDocument();
+    expect(pushMock).not.toHaveBeenCalled();
   });
 });
