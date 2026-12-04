@@ -9,6 +9,8 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass, field
 
+DEFAULT_MAX_CONNECTIONS_PER_LISTENER = 2
+
 
 @dataclass(eq=False)
 class SubtitleSubscriber:
@@ -16,6 +18,7 @@ class SubtitleSubscriber:
 
     room_id: str
     lang: str
+    listener_id: str | None = None
     queue: asyncio.Queue[dict[str, object]] = field(
         default_factory=lambda: asyncio.Queue(maxsize=256)
     )
@@ -24,13 +27,49 @@ class SubtitleSubscriber:
 class RoomSubtitleHub:
     """In-memory pub/sub hub partitioned by `room_id` and `target_lang`."""
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        *,
+        max_connections_per_listener: int = DEFAULT_MAX_CONNECTIONS_PER_LISTENER,
+    ) -> None:
+        if max_connections_per_listener < 1:
+            raise ValueError("max_connections_per_listener must be >= 1")
         self._rooms: dict[str, set[SubtitleSubscriber]] = {}
+        self._max_connections_per_listener = max_connections_per_listener
 
-    def subscribe(self, room_id: str, lang: str) -> SubtitleSubscriber:
-        sub = SubtitleSubscriber(room_id=room_id, lang=lang)
+    def count_listener_connections(self, room_id: str, listener_id: str) -> int:
+        """Count active WebSocket subscriptions for `listener_id` in `room_id`."""
+        subs = self._rooms.get(room_id)
+        if not subs:
+            return 0
+        return sum(1 for sub in subs if sub.listener_id == listener_id)
+
+    def subscribe(
+        self,
+        room_id: str,
+        lang: str,
+        *,
+        listener_id: str | None = None,
+    ) -> SubtitleSubscriber:
+        sub = SubtitleSubscriber(room_id=room_id, lang=lang, listener_id=listener_id)
         self._rooms.setdefault(room_id, set()).add(sub)
         return sub
+
+    def try_subscribe(
+        self,
+        room_id: str,
+        lang: str,
+        *,
+        listener_id: str | None = None,
+    ) -> SubtitleSubscriber | None:
+        """Register a subscriber unless `listener_id` is already at the per-listener cap."""
+        if (
+            listener_id is not None
+            and self.count_listener_connections(room_id, listener_id)
+            >= self._max_connections_per_listener
+        ):
+            return None
+        return self.subscribe(room_id, lang, listener_id=listener_id)
 
     def switch_lang(self, subscriber: SubtitleSubscriber, next_lang: str) -> None:
         """Switch subscriber language in place without dropping the WebSocket."""

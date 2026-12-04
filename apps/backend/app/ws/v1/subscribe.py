@@ -14,9 +14,11 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.api.deps import get_redis
 from app.core.exceptions import UnauthorizedException
 from app.core.security import decode_ephemeral_listener_token
+from app.services.listener_presence import is_listener_active
 from app.ws.handshake import (
     WS_CLOSE_CONFLICT,
     WS_CLOSE_FORBIDDEN,
+    WS_CLOSE_SERVICE_UNAVAILABLE,
     WS_CLOSE_UNAUTHORIZED,
     authenticate_host_or_reject,
     extract_bearer_token,
@@ -29,6 +31,7 @@ from app.ws.subtitle_hub import RoomSubtitleHub, SubtitleSubscriber, get_subtitl
 router = APIRouter(tags=["WebSocket Subtitle Subscribe"])
 
 SendJson = Callable[[dict[str, object]], Awaitable[None]]
+LISTENER_PRESENCE_RECHECK_INTERVAL_SECONDS = 30.0
 
 
 def _resolve_subscribe_lang(
@@ -84,15 +87,86 @@ def _parse_json_object(raw_text: str | None) -> dict[str, Any] | None:
     return data if isinstance(data, dict) else None
 
 
+async def _admit_subscriber_or_reject(
+    *,
+    websocket: WebSocket,
+    redis_client: aioredis.Redis,
+    hub: RoomSubtitleHub,
+    room_id: str,
+    lang: str,
+    listener_id: str | None,
+) -> SubtitleSubscriber | None:
+    """Validate active presence and per-listener cap for Listener tokens before accept."""
+    if listener_id is None:
+        return hub.subscribe(room_id, lang)
+
+    active = await is_listener_active(redis_client, room_id, listener_id)
+    if active is None:
+        await reject_with_close_code(
+            websocket, WS_CLOSE_SERVICE_UNAVAILABLE, "Presence state unavailable"
+        )
+        return None
+    if not active:
+        await reject_with_close_code(
+            websocket, WS_CLOSE_FORBIDDEN, "Listener session is not active"
+        )
+        return None
+
+    subscriber = hub.try_subscribe(room_id, lang, listener_id=listener_id)
+    if subscriber is None:
+        await reject_with_close_code(
+            websocket, WS_CLOSE_CONFLICT, "Too many connections for listener"
+        )
+        return None
+    return subscriber
+
+
+async def _presence_recheck_loop(
+    websocket: WebSocket,
+    redis_client: aioredis.Redis,
+    room_id: str,
+    listener_id: str,
+    send_lock: asyncio.Lock,
+) -> None:
+    """Close the subscribe socket if the listener stops heartbeating past the TTL."""
+    while True:
+        await asyncio.sleep(LISTENER_PRESENCE_RECHECK_INTERVAL_SECONDS)
+        active = await is_listener_active(redis_client, room_id, listener_id)
+        if active is False:
+            async with send_lock:
+                with contextlib.suppress(RuntimeError, WebSocketDisconnect):
+                    await websocket.close(
+                        code=WS_CLOSE_FORBIDDEN,
+                        reason="Listener session expired",
+                    )
+            return
+
+
+async def _await_first_task(tasks: set[asyncio.Task[None]]) -> None:
+    """Wait until any subscriber loop ends, cancel siblings, and surface real errors."""
+    done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+    for task in pending:
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError, WebSocketDisconnect, RuntimeError):
+            await task
+    for task in done:
+        task_exc = task.exception()
+        if task_exc is not None and not isinstance(task_exc, (WebSocketDisconnect, RuntimeError)):
+            raise task_exc
+
+
 async def _serve_subtitle_subscriber(
     websocket: WebSocket,
+    hub: RoomSubtitleHub,
+    subscriber: SubtitleSubscriber,
     room_id: str,
     lang: str,
     allowed_langs: set[str],
+    *,
+    redis_client: aioredis.Redis,
+    listener_id: str | None,
 ) -> None:
     """Fan subtitles out to one accepted subscriber until either side disconnects."""
-    hub = get_subtitle_hub()
-    subscriber = hub.subscribe(room_id, lang)
     send_lock = asyncio.Lock()
 
     async def send_json(payload: dict[str, object]) -> None:
@@ -115,25 +189,20 @@ async def _serve_subtitle_subscriber(
                 )
 
     await send_json({"event": "SUBSCRIBED", "roomId": room_id, "lang": lang})
-    send_task = asyncio.create_task(send_loop(), name=f"ws-sub-send-{room_id}")
-    recv_task = asyncio.create_task(recv_loop(), name=f"ws-sub-recv-{room_id}")
-    try:
-        done, pending = await asyncio.wait(
-            {send_task, recv_task},
-            return_when=asyncio.FIRST_COMPLETED,
+    tasks: set[asyncio.Task[None]] = {
+        asyncio.create_task(send_loop(), name=f"ws-sub-send-{room_id}"),
+        asyncio.create_task(recv_loop(), name=f"ws-sub-recv-{room_id}"),
+    }
+    if listener_id is not None:
+        tasks.add(
+            asyncio.create_task(
+                _presence_recheck_loop(
+                    websocket, redis_client, room_id, listener_id, send_lock
+                ),
+                name=f"ws-sub-presence-{room_id}",
+            )
         )
-        for task in pending:
-            task.cancel()
-            with contextlib.suppress(asyncio.CancelledError, WebSocketDisconnect):
-                await task
-        for task in done:
-            task_exc = task.exception()
-            if task_exc is not None and not isinstance(
-                task_exc, (WebSocketDisconnect, RuntimeError)
-            ):
-                raise task_exc
-    finally:
-        hub.unsubscribe(room_id, subscriber)
+    await _await_first_task(tasks)
 
 
 @router.websocket("/ws/v1/rooms/{room_id}/subscribe")
@@ -186,5 +255,30 @@ async def websocket_subtitle_subscribe(
             lang,
         )
 
-    await websocket.accept()
-    await _serve_subtitle_subscriber(websocket, room_id, resolved_lang, allowed_langs)
+    listener_id = str(claims["sub"]) if claims is not None else None
+    hub = get_subtitle_hub()
+    subscriber = await _admit_subscriber_or_reject(
+        websocket=websocket,
+        redis_client=redis_client,
+        hub=hub,
+        room_id=room_id,
+        lang=resolved_lang,
+        listener_id=listener_id,
+    )
+    if subscriber is None:
+        return
+
+    try:
+        await websocket.accept()
+        await _serve_subtitle_subscriber(
+            websocket,
+            hub,
+            subscriber,
+            room_id,
+            resolved_lang,
+            allowed_langs,
+            redis_client=redis_client,
+            listener_id=listener_id,
+        )
+    finally:
+        hub.unsubscribe(room_id, subscriber)

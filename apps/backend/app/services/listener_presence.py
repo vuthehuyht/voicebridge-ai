@@ -226,3 +226,33 @@ async def rebuild_tts_count_from_listeners(
     except RedisError as exc:
         logger.warning("Failed to rebuild tts_count in Redis for %s: %s", room_id, exc)
         return None
+
+
+async def is_listener_active(
+    redis_client: aioredis.Redis | None,
+    room_id: str,
+    listener_id: str,
+    *,
+    ttl_seconds: int = LISTENER_PRESENCE_TTL_SECONDS,
+    now: float | None = None,
+) -> bool | None:
+    """Return True if listener_id has a fresh heartbeat (> now - ttl_seconds).
+
+    Returns False when `redis_client` is None, absent, or expired; returns None on RedisError.
+    """
+    if redis_client is None:
+        return False
+    cutoff = (time.time() if now is None else now) - ttl_seconds
+    try:
+        score = await redis_client.zscore(listeners_key(room_id), listener_id)
+    except RedisError as exc:
+        logger.warning(
+            "Failed to check listener presence in Redis for room=%s listener=%s: %s",
+            room_id,
+            listener_id,
+            exc,
+        )
+        return None
+    if score is None:
+        return False
+    return float(score) > cutoff
