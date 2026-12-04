@@ -9,7 +9,9 @@ import pytest
 from app.integrations.translate import (
     AwsTranslateClient,
     MockTranslateClient,
+    close_translate_client,
     get_translate_client,
+    init_translate_client,
     normalize_translate_language_code,
     set_translate_client,
 )
@@ -34,9 +36,12 @@ class _FakeAiobotoSession:
     def __init__(self, client: _FakeAiobotoTranslateClient) -> None:
         self._client = client
 
-    def client(self, service_name: str, region_name: str) -> _FakeAiobotoTranslateClient:
+    def client(
+        self, service_name: str, region_name: str, config: Any = None
+    ) -> _FakeAiobotoTranslateClient:
         assert service_name == "translate"
         assert region_name == "ap-southeast-1"
+        assert config is not None and config.max_pool_connections == 50
         return self._client
 
 
@@ -128,3 +133,102 @@ def test_translateclient_is_abstract_and_implemented_by_every_client() -> None:
     for impl in (MockTranslateClient, AwsTranslateClient):
         assert issubclass(impl, TranslateClient)
         assert not inspect.isabstract(impl)
+
+
+@pytest.mark.asyncio
+async def test_aws_translate_client_reuses_single_client_across_concurrent_calls() -> None:
+    import asyncio
+
+    entered = 0
+    exited = 0
+
+    class _CountingSession:
+        def client(self, service_name: str, region_name: str, config: Any = None) -> Any:
+            assert service_name == "translate"
+            assert region_name == "ap-southeast-1"
+            assert config is not None and config.max_pool_connections == 50
+
+            class _Ctx:
+                async def __aenter__(self_inner) -> _FakeAiobotoTranslateClient:
+                    nonlocal entered
+                    entered += 1
+                    await asyncio.sleep(0.01)
+                    return fake_boto
+
+                async def __aexit__(self_inner, *_args: object) -> None:
+                    nonlocal exited
+                    exited += 1
+
+            return _Ctx()
+
+    fake_boto = _FakeAiobotoTranslateClient()
+    aws_client = AwsTranslateClient(region="ap-southeast-1")
+    aws_client._session = _CountingSession()  # type: ignore[assignment]
+
+    results = await asyncio.gather(
+        aws_client.translate_text(text="Một", source_lang="vi-VN", target_lang="en-US"),
+        aws_client.translate_text(text="Hai", source_lang="vi-VN", target_lang="ja-JP"),
+        aws_client.translate_text(text="Ba", source_lang="vi-VN", target_lang="ko-KR"),
+    )
+    assert len(results) == 3
+    assert entered == 1
+    assert exited == 0
+
+    await aws_client.aclose()
+    assert exited == 1
+    # Second aclose() is idempotent
+    await aws_client.aclose()
+    assert exited == 1
+
+
+@pytest.mark.asyncio
+async def test_aws_translate_client_rolls_back_and_retries_after_startup_failure() -> None:
+    attempts = 0
+    fake_boto = _FakeAiobotoTranslateClient()
+
+    class _FlakySession:
+        def client(self, *_a: Any, **_k: Any) -> Any:
+            class _Ctx:
+                async def __aenter__(self_inner) -> _FakeAiobotoTranslateClient:
+                    nonlocal attempts
+                    attempts += 1
+                    if attempts == 1:
+                        raise RuntimeError("connect failed")
+                    return fake_boto
+
+                async def __aexit__(self_inner, *_args: object) -> None:
+                    return None
+
+            return _Ctx()
+
+    aws_client = AwsTranslateClient(region="ap-southeast-1")
+    aws_client._session = _FlakySession()  # type: ignore[assignment]
+
+    with pytest.raises(RuntimeError, match="connect failed"):
+        await aws_client.startup()
+    assert aws_client._client is None
+    assert aws_client._exit_stack is None
+
+    res = await aws_client.translate_text(text="Chao", source_lang="vi-VN", target_lang="en-US")
+    assert res == "tr(en): Chao"
+    assert attempts == 2
+    await aws_client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_init_and_close_translate_client_lifecycle() -> None:
+    from unittest.mock import AsyncMock
+
+    from app.integrations import translate as translate_mod
+    from app.integrations.translate import TranslateClient
+
+    fake_client = AsyncMock(spec=TranslateClient)
+    set_translate_client(fake_client)
+    try:
+        await init_translate_client()
+        fake_client.startup.assert_awaited_once()
+        await close_translate_client()
+        fake_client.aclose.assert_awaited_once()
+        assert translate_mod._translate_instance is None
+    finally:
+        set_translate_client(None)

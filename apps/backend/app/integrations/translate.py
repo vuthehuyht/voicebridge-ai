@@ -6,13 +6,18 @@ in deployed environments and an in-memory mock for local development and pytest 
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import logging
 from abc import ABC, abstractmethod
 from typing import Any
 
 import aioboto3
+from botocore.config import Config
 
 from app.core.config import get_settings
+
+_TRANSLATE_BOTO_CONFIG = Config(connect_timeout=3, read_timeout=5, max_pool_connections=50)
 
 logger = logging.getLogger(__name__)
 
@@ -70,6 +75,14 @@ class TranslateClient(ABC):
         terminology_names: list[str] | None = None,
     ) -> str: ...
 
+    async def startup(self) -> None:
+        """Warm up persistent HTTP/TLS client resources."""
+        return None
+
+    async def aclose(self) -> None:
+        """Release persistent HTTP/TLS client resources."""
+        return None
+
 
 class AwsTranslateClient(TranslateClient):
     """Amazon Translate client powered by `aioboto3`."""
@@ -87,6 +100,44 @@ class AwsTranslateClient(TranslateClient):
             session_kwargs["aws_access_key_id"] = aws_access_key_id
             session_kwargs["aws_secret_access_key"] = aws_secret_access_key
         self._session = aioboto3.Session(**session_kwargs)
+        self._client_lock = asyncio.Lock()
+        self._exit_stack: contextlib.AsyncExitStack | None = None
+        self._client: Any | None = None
+
+    async def _ensure_client(self) -> Any:
+        if self._client is not None:
+            return self._client
+        async with self._client_lock:
+            if self._client is not None:
+                return self._client
+            stack = contextlib.AsyncExitStack()
+            try:
+                client = await stack.enter_async_context(
+                    self._session.client(
+                        "translate",
+                        region_name=self._region,
+                        config=_TRANSLATE_BOTO_CONFIG,
+                    )
+                )
+            except BaseException:
+                await stack.aclose()
+                raise
+            self._exit_stack = stack
+            self._client = client
+            return client
+
+    async def startup(self) -> None:
+        """Open the long-lived Amazon Translate client and connection pool."""
+        await self._ensure_client()
+
+    async def aclose(self) -> None:
+        """Close the long-lived Amazon Translate client and connection pool."""
+        async with self._client_lock:
+            stack = self._exit_stack
+            self._exit_stack = None
+            self._client = None
+        if stack is not None:
+            await stack.aclose()
 
     async def translate_text(
         self,
@@ -109,8 +160,8 @@ class AwsTranslateClient(TranslateClient):
         if terminology_names:
             kwargs["TerminologyNames"] = terminology_names
 
-        async with self._session.client("translate", region_name=self._region) as client:
-            response = await client.translate_text(**kwargs)
+        client = await self._ensure_client()
+        response = await client.translate_text(**kwargs)
         return str(response.get("TranslatedText") or "")
 
 
@@ -163,7 +214,21 @@ def get_translate_client() -> TranslateClient:
     return _translate_instance
 
 
-def set_translate_client(client: TranslateClient) -> None:
-    """Explicitly override TranslateClient for test dependency injection."""
+def set_translate_client(client: TranslateClient | None) -> None:
+    """Explicitly override or reset TranslateClient for test dependency injection."""
     global _translate_instance
     _translate_instance = client
+
+
+async def init_translate_client() -> None:
+    """Warm up singleton TranslateClient during FastAPI startup."""
+    await get_translate_client().startup()
+
+
+async def close_translate_client() -> None:
+    """Close singleton TranslateClient during FastAPI shutdown."""
+    global _translate_instance
+    client = _translate_instance
+    _translate_instance = None
+    if client is not None:
+        await client.aclose()

@@ -27,6 +27,8 @@ from app.core.db import close_db_connections, get_session_factory
 from app.core.exceptions import register_exception_handlers
 from app.integrations.appsync import close_appsync_client
 from app.integrations.stripe import close_stripe_client
+from app.integrations.translate import close_translate_client, init_translate_client
+from app.integrations.tts import close_tts_client, init_tts_client
 from app.workers.credit_sweep_worker import CreditSweepWorker
 from app.ws.v1.ingest import router as ws_ingest_router
 from app.ws.v1.subscribe import router as ws_subscribe_router
@@ -41,15 +43,17 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
     logger.info("Starting up %s in '%s' environment", settings.app_name, settings.env)
 
     sweep_task: asyncio.Task[None] | None = None
-    if settings.env != "test" and settings.credit_sweep.enabled:
-        redis_client = await get_redis()
-        worker = CreditSweepWorker(
-            session_factory=get_session_factory(),
-            redis_client=redis_client,
-        )
-        sweep_task = asyncio.create_task(worker.run_forever(), name="credit-sweep-worker")
-
     try:
+        if settings.env != "test":
+            await init_translate_client()
+            await init_tts_client()
+        if settings.env != "test" and settings.credit_sweep.enabled:
+            redis_client = await get_redis()
+            worker = CreditSweepWorker(
+                session_factory=get_session_factory(),
+                redis_client=redis_client,
+            )
+            sweep_task = asyncio.create_task(worker.run_forever(), name="credit-sweep-worker")
         yield
     finally:
         if sweep_task is not None:
@@ -57,10 +61,18 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
             with contextlib.suppress(asyncio.CancelledError):
                 await sweep_task
         logger.info("Shutting down %s, disposing database and Redis pools...", settings.app_name)
-        await close_appsync_client()
-        await close_stripe_client()
-        await close_redis_connection()
-        await close_db_connections()
+        for teardown_name, teardown_fn in (
+            ("tts", close_tts_client),
+            ("translate", close_translate_client),
+            ("appsync", close_appsync_client),
+            ("stripe", close_stripe_client),
+            ("redis", close_redis_connection),
+            ("database", close_db_connections),
+        ):
+            try:
+                await teardown_fn()
+            except Exception:
+                logger.exception("Failed to dispose %s resources during shutdown", teardown_name)
 
 
 def create_app() -> FastAPI:
