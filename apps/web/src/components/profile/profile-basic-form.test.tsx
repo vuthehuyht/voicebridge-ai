@@ -117,6 +117,8 @@ describe("ProfileBasicForm", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /^Lưu thông tin$/i }));
 
-    expect(await screen.findByRole("alert")).toHaveTextContent("Tên không hợp lệ.");
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Dữ liệu nhập vào chưa hợp lệ. Vui lòng kiểm tra lại."
+    );
   });
 });

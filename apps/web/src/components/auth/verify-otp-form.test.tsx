@@ -48,7 +48,7 @@ describe("VerifyOtpForm", () => {
     vi.useFakeTimers();
     const confirmSpy = vi
       .spyOn(authApi, "confirmRegistration")
-      .mockRejectedValue(new ApiError(422, "VALIDATION_ERROR", "Invalid code"));
+      .mockRejectedValue(new ApiError(422, "INVALID_CONFIRMATION_CODE", "Invalid code"));
 
     render(<VerifyOtpForm email="host@example.com" />);
 
@@ -62,7 +62,7 @@ describe("VerifyOtpForm", () => {
     });
 
     expect(
-      screen.getByText(/Mã OTP không chính xác hoặc đã hết hạn/i)
+      screen.getByText(/Mã OTP xác thực không đúng hoặc đã hết hạn/i)
     ).toBeInTheDocument();
 
     // Advance countdown ticks to ensure re-renders do not re-trigger auto-submit

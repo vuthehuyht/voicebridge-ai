@@ -51,7 +51,7 @@ describe("PromoCodeForm", () => {
 
   it("reports a rejected code", async () => {
     vi.mocked(redeemPromoCode).mockRejectedValue(
-      new ApiError(409, "PROMO_ALREADY_REDEEMED", "Mã đã được sử dụng.")
+      new ApiError(409, "PROMO_CODE_ALREADY_REDEEMED", "Promo code has already been redeemed")
     );
     const feedback = makeFeedback();
     render(<PromoCodeForm onWalletChange={vi.fn()} feedback={feedback} />);
@@ -61,6 +61,8 @@ describe("PromoCodeForm", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: "Áp dụng" }));
 
-    await waitFor(() => expect(feedback.showError).toHaveBeenCalledWith("Mã đã được sử dụng."));
+    await waitFor(() =>
+      expect(feedback.showError).toHaveBeenCalledWith("Bạn đã sử dụng mã khuyến mãi này trước đó.")
+    );
   });
 });

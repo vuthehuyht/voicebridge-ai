@@ -184,7 +184,7 @@ describe("AvatarUploader", () => {
     fireEvent.change(fileInput, { target: { files: [file] } });
 
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      "File size mismatch."
+      "Yêu cầu không hợp lệ. Vui lòng kiểm tra lại thông tin."
     );
   });
 });

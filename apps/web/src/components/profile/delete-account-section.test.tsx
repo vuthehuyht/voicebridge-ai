@@ -88,7 +88,7 @@ describe("DeleteAccountSection", () => {
       new Response(
         JSON.stringify({
           error: {
-            code: "RESOURCE_CONFLICT",
+            code: "ACCOUNT_HAS_ACTIVE_ROOMS",
             message: "Cannot delete account while you have active rooms",
           },
         }),
@@ -112,7 +112,7 @@ describe("DeleteAccountSection", () => {
     );
 
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      /đang có phòng dịch hoạt động/i
+      /phòng dịch đang hoạt động/i
     );
     expect(onDeleted).not.toHaveBeenCalled();
   });

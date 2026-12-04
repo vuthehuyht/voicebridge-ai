@@ -77,7 +77,9 @@ describe("TopupHistoryTab", () => {
     const feedback = makeFeedback();
     render(<TopupHistoryTab allowVatInvoice={false} reloadNonce={0} feedback={feedback} />);
 
-    await waitFor(() => expect(feedback.showError).toHaveBeenCalledWith("Lỗi máy chủ."));
+    await waitFor(() =>
+      expect(feedback.showError).toHaveBeenCalledWith("Không thể tải lịch sử nạp tiền.")
+    );
     expect(screen.getByText("Chưa có giao dịch nạp tiền nào.")).toBeInTheDocument();
   });
 });

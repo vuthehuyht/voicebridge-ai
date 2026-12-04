@@ -8,23 +8,16 @@ import {
   ResetPasswordForm,
   type ResetPasswordFormData,
 } from "@/components/auth/reset-password-form";
-import { ApiError } from "@/lib/api-client";
+import { ApiError, apiErrorMessage } from "@/lib/api-base";
 import { forgotPassword, resetPassword } from "@/lib/auth-api";
+import { ERROR_CODES } from "@/lib/errors/error-codes";
+import { readRetryAfterSeconds } from "@/lib/errors/error-messages";
 
 function getResetErrorMessage(err: unknown): string {
-  if (err instanceof ApiError) {
-    if (err.status === 422) {
-      return "Mã OTP không đúng, đã hết hạn, hoặc mật khẩu mới chưa đạt chuẩn bảo mật.";
-    }
-    if (err.status === 429) {
-      return "Bạn đã thử quá số lần cho phép. Vui lòng chờ ít phút rồi thử lại.";
-    }
-    if (err.status >= 500) {
-      return "Hệ thống tạm thời bận. Vui lòng thử lại sau ít phút.";
-    }
-    return err.message;
+  if (err instanceof ApiError && err.code === ERROR_CODES.VALIDATION_ERROR) {
+    return "Mã OTP không đúng, đã hết hạn, hoặc mật khẩu mới chưa đạt chuẩn bảo mật.";
   }
-  return "Không thể kết nối tới máy chủ. Vui lòng thử lại.";
+  return apiErrorMessage(err, "Không thể kết nối tới máy chủ. Vui lòng thử lại.");
 }
 
 function ResetPasswordContent() {
@@ -71,13 +64,12 @@ function ResetPasswordContent() {
       return 60;
     } catch (err) {
       if (err instanceof ApiError && err.status === 429) {
-        const details = err.details as { retryAfter?: unknown } | undefined;
-        const retryAfter =
-          typeof details?.retryAfter === "number" && details.retryAfter > 0
-            ? Math.ceil(details.retryAfter)
-            : 60;
+        const retryAfter = readRetryAfterSeconds(err.details) ?? 60;
         setServerError(
-          `Bạn đã yêu cầu quá số lần cho phép. Vui lòng thử lại sau ${retryAfter} giây.`
+          apiErrorMessage(
+            err,
+            `Bạn đã yêu cầu quá số lần cho phép. Vui lòng thử lại sau ${retryAfter} giây.`
+          )
         );
         return retryAfter;
       }

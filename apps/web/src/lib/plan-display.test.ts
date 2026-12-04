@@ -143,7 +143,7 @@ describe("getStatusBadgeClass", () => {
 });
 
 describe("planChangeErrorMessage", () => {
-  it("translates known plan change codes and falls back to the API or caller message", () => {
+  it("translates known plan change codes and falls back to caller fallback for unknown codes", () => {
     expect(
       planChangeErrorMessage(
         new ApiError(400, "PLAN_DOWNGRADE_NOT_AVAILABLE", "Only an active subscription..."),
@@ -152,7 +152,7 @@ describe("planChangeErrorMessage", () => {
     ).toBe("Không thể thay đổi lịch hạ gói với trạng thái gói hiện tại.");
     expect(
       planChangeErrorMessage(new ApiError(503, "STRIPE_UNAVAILABLE", "Stripe down"), "fallback")
-    ).toBe("Stripe down");
+    ).toBe("fallback");
     expect(planChangeErrorMessage(new Error("network"), "fallback")).toBe("fallback");
   });
 });

@@ -4,6 +4,7 @@ import React, { useEffect, useMemo, useState } from "react";
 import { CardElement, Elements, useElements, useStripe } from "@stripe/react-stripe-js";
 import { type Stripe, loadStripe } from "@stripe/stripe-js";
 import { AlertTriangle, CreditCard, Loader2, ShieldCheck, X } from "lucide-react";
+import { apiErrorMessage } from "@/lib/api-base";
 
 const stripePromiseCache = new Map<string, Promise<Stripe | null>>();
 
@@ -79,7 +80,7 @@ function CardSetupForm({ clientSecret, onClose, onConfirmed }: CardSetupFormProp
       await onConfirmed(paymentMethodId);
     } catch (error) {
       setErrorMessage(
-        error instanceof Error ? error.message : "Đã xảy ra lỗi khi lưu thẻ thanh toán."
+        apiErrorMessage(error, "Đã xảy ra lỗi khi lưu thẻ thanh toán.")
       );
     } finally {
       setIsSubmitting(false);

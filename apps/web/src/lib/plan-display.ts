@@ -1,9 +1,8 @@
-import { ApiError, apiErrorMessage } from "./api-base";
+import { apiErrorMessage } from "./api-base";
 import {
   AI_SUMMARY_LEVEL,
   ANALYTICS_LEVEL,
   BRANDING_LEVEL,
-  PLAN_CHANGE_ERROR_CODE,
   ROOM_MODE,
   SUBSCRIPTION_STATUS,
   type CreditPackItem,
@@ -259,19 +258,7 @@ export function getStatusBadgeClass(status: string): string {
   return "bg-emerald-50 text-emerald-700";
 }
 
-const PLAN_CHANGE_ERROR_MESSAGE: Record<string, string> = {
-  [PLAN_CHANGE_ERROR_CODE.PLAN_DOWNGRADE_REQUIRES_SCHEDULE]:
-    "Gói thấp hơn chỉ áp dụng từ kỳ gia hạn tiếp theo. Vui lòng dùng nút Hạ gói để lên lịch.",
-  [PLAN_CHANGE_ERROR_CODE.PLAN_DOWNGRADE_NOT_AVAILABLE]:
-    "Không thể thay đổi lịch hạ gói với trạng thái gói hiện tại.",
-  [PLAN_CHANGE_ERROR_CODE.PLAN_STRIPE_PRICE_NOT_CONFIGURED]:
-    "Gói này tạm thời chưa hỗ trợ hạ gói. Vui lòng liên hệ hỗ trợ.",
-};
-
-/** Vietnamese message for a failed plan change; the plan routes answer in English. */
+/** Vietnamese message for a failed plan change; delegates to the centralized error registry. */
 export function planChangeErrorMessage(error: unknown, fallback: string): string {
-  if (error instanceof ApiError && error.code && PLAN_CHANGE_ERROR_MESSAGE[error.code]) {
-    return PLAN_CHANGE_ERROR_MESSAGE[error.code];
-  }
   return apiErrorMessage(error, fallback);
 }

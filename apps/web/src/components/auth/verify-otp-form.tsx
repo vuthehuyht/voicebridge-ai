@@ -4,7 +4,8 @@ import React, { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { ArrowLeft, CheckCircle2, Loader2, MailCheck, RefreshCw } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { ApiError } from "@/lib/api-client";
+import { ApiError, apiErrorMessage } from "@/lib/api-base";
+import { readRetryAfterSeconds } from "@/lib/errors/error-messages";
 import {
   confirmRegistration,
   resendOtp,
@@ -67,17 +68,9 @@ export function VerifyOtpForm({
       }
     } catch (error) {
       // Keep lastSubmittedOtpRef set so failed OTP is not auto-resubmitted on re-render
-      if (error instanceof ApiError) {
-        if (error.status === 422) {
-          setErrorMessage("Mã OTP không chính xác hoặc đã hết hạn. Vui lòng kiểm tra lại.");
-        } else if (error.status === 404) {
-          setErrorMessage("Không tìm thấy tài khoản với email này.");
-        } else {
-          setErrorMessage(error.message);
-        }
-      } else {
-        setErrorMessage("Không thể kết nối tới máy chủ. Vui lòng thử lại.");
-      }
+      setErrorMessage(
+        apiErrorMessage(error, "Không thể kết nối tới máy chủ. Vui lòng thử lại.")
+      );
     } finally {
       setIsVerifying(false);
     }
@@ -108,24 +101,20 @@ export function VerifyOtpForm({
       lastSubmittedOtpRef.current = null;
       setInfoMessage("Đã gửi lại mã OTP mới. Vui lòng kiểm tra hộp thư của bạn.");
     } catch (error) {
-      if (error instanceof ApiError) {
-        if (error.status === 429) {
-          const details = error.details as { retryAfter?: unknown } | undefined;
-          const retryAfter =
-            typeof details?.retryAfter === "number"
-              ? details.retryAfter
-              : INITIAL_COOLDOWN_SECONDS;
-          setCountdown(retryAfter);
-          setErrorMessage(`Vui lòng đợi ${retryAfter} giây trước khi gửi lại mã.`);
-        } else if (error.status === 409) {
-          setErrorMessage("Tài khoản này đã được kích hoạt trước đó. Bạn có thể đăng nhập ngay.");
-        } else if (error.status === 404) {
-          setErrorMessage("Email chưa được đăng ký trên hệ thống.");
-        } else {
-          setErrorMessage(error.message);
-        }
+      if (error instanceof ApiError && error.status === 429) {
+        const retryAfter =
+          readRetryAfterSeconds(error.details) ?? INITIAL_COOLDOWN_SECONDS;
+        setCountdown(retryAfter);
+        setErrorMessage(
+          apiErrorMessage(
+            error,
+            `Vui lòng đợi ${retryAfter} giây trước khi gửi lại mã.`
+          )
+        );
       } else {
-        setErrorMessage("Không thể kết nối tới máy chủ. Vui lòng thử lại.");
+        setErrorMessage(
+          apiErrorMessage(error, "Không thể kết nối tới máy chủ. Vui lòng thử lại.")
+        );
       }
     } finally {
       setIsResending(false);

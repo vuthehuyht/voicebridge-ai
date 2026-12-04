@@ -5,7 +5,8 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { AudioTechHero } from "@/components/auth/audio-tech-hero";
 import { LoginForm, type LoginFormData } from "@/components/auth/login-form";
-import { ApiError } from "@/lib/api-client";
+import { ApiError, apiErrorMessage } from "@/lib/api-base";
+import { ERROR_CODES } from "@/lib/errors/error-codes";
 import { loginHost } from "@/lib/auth-api";
 import { saveAuthSession } from "@/lib/auth-storage";
 
@@ -48,34 +49,14 @@ function LoginPageContent() {
 
       router.push("/dashboard");
     } catch (error) {
-      if (error instanceof ApiError) {
-        if (error.status === 401) {
-          if (/not confirmed/i.test(error.message)) {
-            setUnconfirmedEmail(data.email);
-            setServerError(
-              "Tài khoản chưa được xác thực OTP. Vui lòng nhập mã OTP để kích hoạt tài khoản."
-            );
-            return;
-          }
-          setServerError("Email hoặc mật khẩu không chính xác.");
-          return;
-        }
-        if (error.status === 403) {
-          setServerError(
-            "Tài khoản của bạn đã bị tạm khóa. Vui lòng liên hệ bộ phận hỗ trợ."
-          );
-          return;
-        }
-        if (error.status === 422) {
-          setServerError("Thông tin đăng nhập chưa hợp lệ. Vui lòng kiểm tra lại.");
-          return;
-        }
-        setServerError(error.message || "Đăng nhập thất bại. Vui lòng thử lại.");
-        return;
+      if (error instanceof ApiError && error.code === ERROR_CODES.USER_NOT_CONFIRMED) {
+        setUnconfirmedEmail(data.email);
       }
-
       setServerError(
-        "Không thể kết nối đến máy chủ. Vui lòng kiểm tra lại kết nối mạng."
+        apiErrorMessage(
+          error,
+          "Không thể kết nối đến máy chủ. Vui lòng kiểm tra lại kết nối mạng."
+        )
       );
     }
   };

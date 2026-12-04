@@ -68,6 +68,8 @@ describe("SessionBreakdownModal", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Xuất CSV" }));
 
-    expect(await screen.findByRole("alert")).toHaveTextContent("Không tìm thấy phiên.");
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Không tìm thấy tài nguyên được yêu cầu."
+    );
   });
 });

@@ -114,7 +114,7 @@ describe("LoginPage integration flow", () => {
       new Response(
         JSON.stringify({
           error: {
-            code: "UNAUTHORIZED",
+            code: "INVALID_CREDENTIALS",
             message: "Invalid email or password",
           },
         }),
@@ -147,7 +147,7 @@ describe("LoginPage integration flow", () => {
       new Response(
         JSON.stringify({
           error: {
-            code: "FORBIDDEN",
+            code: "ACCOUNT_SUSPENDED",
             message: "Account is suspended",
           },
         }),
@@ -226,7 +226,7 @@ describe("LoginPage integration flow", () => {
       new Response(
         JSON.stringify({
           error: {
-            code: "UNAUTHORIZED",
+            code: "USER_NOT_CONFIRMED",
             message: "User is not confirmed. Please enter OTP",
           },
         }),
@@ -283,7 +283,7 @@ describe("LoginPage integration flow", () => {
 
     await waitFor(() => {
       expect(
-        screen.getByText(/thông tin đăng nhập chưa hợp lệ/i)
+        screen.getByText(/dữ liệu nhập vào chưa hợp lệ/i)
       ).toBeInTheDocument();
     });
   });

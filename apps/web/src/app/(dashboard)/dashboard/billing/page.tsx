@@ -3,7 +3,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { AlertTriangle, ArrowLeft, Loader2, RefreshCw } from "lucide-react";
-import { ApiError } from "@/lib/api-base";
+import { ApiError, apiErrorMessage } from "@/lib/api-base";
 import type { BillingFeedback } from "@/components/billing/billing-feedback";
 import { BillingTabBar, type BillingTab } from "@/components/billing/billing-tab-bar";
 import { CreditPacksTab } from "@/components/billing/credit-packs-tab";
@@ -30,16 +30,17 @@ const CHECKOUT_RETURN_MESSAGES: Record<string, string> = {
   cancel: "Bạn đã hủy phiên thanh toán Stripe. Không có khoản phí nào bị trừ.",
 };
 
-/** First ApiError message among failed loads, so the Host sees the server's own reason. */
+/** Localized error message for the first failed initial-load request. */
 function loadErrorMessage(results: PromiseSettledResult<unknown>[]): string | null {
   const reasons = results.flatMap((res) => (res.status === "rejected" ? [res.reason] : []));
   if (reasons.length === 0) {
     return null;
   }
   const firstApiError = reasons.find((err): err is ApiError => err instanceof ApiError);
-  return firstApiError
-    ? firstApiError.message
-    : "Không thể tải đầy đủ thông tin gói dịch vụ và ví Credit. Vui lòng thử lại.";
+  return apiErrorMessage(
+    firstApiError ?? reasons[0],
+    "Không thể tải đầy đủ thông tin gói dịch vụ và ví Credit. Vui lòng thử lại."
+  );
 }
 
 function settledValue<T>(res: PromiseSettledResult<T>): T | null {

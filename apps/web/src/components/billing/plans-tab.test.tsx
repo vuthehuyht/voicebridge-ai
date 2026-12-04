@@ -125,11 +125,13 @@ describe("PlansTab", () => {
     expect(screen.getByRole("button", { name: "Mặc định" })).toBeDisabled();
 
     vi.mocked(createSubscriptionCheckout).mockRejectedValueOnce(
-      new ApiError(503, "STRIPE_UNAVAILABLE", "Stripe tạm thời không khả dụng.")
+      new ApiError(503, "SERVICE_UNAVAILABLE", "Stripe tạm thời không khả dụng.")
     );
     fireEvent.click(screen.getByRole("button", { name: "Nâng lên Business" }));
     await waitFor(() =>
-      expect(feedback.showError).toHaveBeenCalledWith("Stripe tạm thời không khả dụng.")
+      expect(feedback.showError).toHaveBeenCalledWith(
+        "Hệ thống tạm thời bận. Vui lòng thử lại sau ít phút."
+      )
     );
   });
 
