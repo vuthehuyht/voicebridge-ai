@@ -3,6 +3,8 @@
 import React, { useState } from "react";
 import { CheckCircle2, Globe2, Loader2, Save } from "lucide-react";
 import { apiErrorMessage } from "@/lib/api-base";
+import { profileMessages } from "@/lib/i18n/messages/profile";
+import { useDomainTranslator } from "@/lib/i18n/provider";
 import {
   SUPPORTED_LANGUAGE_OPTIONS,
   type UserMe,
@@ -20,6 +22,7 @@ export function TranslationPreferencesForm({
   user,
   onUpdated,
 }: TranslationPreferencesFormProps) {
+  const t = useDomainTranslator(profileMessages);
   const [defaultSourceLang, setDefaultSourceLang] = useState(
     user.defaultSourceLang
   );
@@ -43,7 +46,7 @@ export function TranslationPreferencesForm({
         return prev.filter((item) => item !== code);
       }
       if (prev.length >= 10) {
-        setError("Chỉ được chọn tối đa 10 ngôn ngữ đích mặc định.");
+        setError(t("prefs.errMaxTargets"));
         return prev;
       }
       return [...prev, code];
@@ -56,7 +59,7 @@ export function TranslationPreferencesForm({
     setSuccess(null);
 
     if (defaultTargetLangs.length === 0) {
-      setError("Vui lòng chọn ít nhất 1 ngôn ngữ đích mặc định.");
+      setError(t("prefs.errMinTargets"));
       return;
     }
 
@@ -71,9 +74,9 @@ export function TranslationPreferencesForm({
         },
       });
       onUpdated(updated);
-      setSuccess("Đã lưu cấu hình dịch thuật mặc định.");
+      setSuccess(t("prefs.saveSuccess"));
     } catch (err) {
-      setError(apiErrorMessage(err, "Không thể lưu cài đặt dịch thuật. Vui lòng thử lại."));
+      setError(apiErrorMessage(err, t("prefs.saveError")));
     } finally {
       setIsSaving(false);
     }
@@ -87,11 +90,9 @@ export function TranslationPreferencesForm({
         </div>
         <div>
           <h2 className="text-base font-semibold text-foreground">
-            Cài đặt dịch thuật mặc định
+            {t("prefs.title")}
           </h2>
-          <p className="text-xs text-muted-foreground">
-            Tự động điền sẵn khi tạo phòng mới (tối đa 10 ngôn ngữ đích).
-          </p>
+          <p className="text-xs text-muted-foreground">{t("prefs.subtitle")}</p>
         </div>
       </div>
 
@@ -102,7 +103,7 @@ export function TranslationPreferencesForm({
               htmlFor="pref-source-lang"
               className="block text-xs font-semibold text-foreground"
             >
-              Ngôn ngữ nguồn mặc định
+              {t("prefs.sourceLangLabel")}
             </label>
             <select
               id="pref-source-lang"
@@ -112,7 +113,7 @@ export function TranslationPreferencesForm({
             >
               {SUPPORTED_LANGUAGE_OPTIONS.map((lang) => (
                 <option key={lang.code} value={lang.code}>
-                  {lang.label}
+                  {lang.code === "vi-VN" ? t("prefs.langViLabel") : lang.label}
                 </option>
               ))}
             </select>
@@ -123,7 +124,7 @@ export function TranslationPreferencesForm({
               htmlFor="pref-vad"
               className="block text-xs font-semibold text-foreground"
             >
-              Độ nhạy nhận diện giọng nói (VAD)
+              {t("prefs.vadLabel")}
             </label>
             <select
               id="pref-vad"
@@ -137,9 +138,9 @@ export function TranslationPreferencesForm({
               }
               className="w-full rounded-xl border border-border bg-background px-3.5 py-2.5 text-sm text-foreground outline-none transition-colors focus:border-indigo-600 focus:ring-2 focus:ring-indigo-600/15"
             >
-              <option value="low">Thấp (lọc nhiễu mạnh)</option>
-              <option value="medium">Trung bình (khuyên dùng)</option>
-              <option value="high">Cao (bắt giọng nhỏ)</option>
+              <option value="low">{t("prefs.vadLow")}</option>
+              <option value="medium">{t("prefs.vadMedium")}</option>
+              <option value="high">{t("prefs.vadHigh")}</option>
             </select>
           </div>
 
@@ -148,7 +149,7 @@ export function TranslationPreferencesForm({
               htmlFor="pref-subtitle-mode"
               className="block text-xs font-semibold text-foreground"
             >
-              Hiển thị phụ đề
+              {t("prefs.subtitleModeLabel")}
             </label>
             <select
               id="pref-subtitle-mode"
@@ -162,8 +163,8 @@ export function TranslationPreferencesForm({
               }
               className="w-full rounded-xl border border-border bg-background px-3.5 py-2.5 text-sm text-foreground outline-none transition-colors focus:border-indigo-600 focus:ring-2 focus:ring-indigo-600/15"
             >
-              <option value="bilingual">Song ngữ (gốc + dịch)</option>
-              <option value="target_only">Đơn ngữ (chỉ bản dịch)</option>
+              <option value="bilingual">{t("prefs.modeBilingual")}</option>
+              <option value="target_only">{t("prefs.modeTargetOnly")}</option>
             </select>
           </div>
         </div>
@@ -171,10 +172,10 @@ export function TranslationPreferencesForm({
         <div className="space-y-2">
           <div className="flex items-center justify-between">
             <span className="text-xs font-semibold text-foreground">
-              Ngôn ngữ đích mặc định
+              {t("prefs.targetLangsLabel")}
             </span>
             <span className="text-xs text-muted-foreground">
-              Đã chọn {defaultTargetLangs.length}/10
+              {t("prefs.selectedCount", { count: defaultTargetLangs.length })}
             </span>
           </div>
           <div className="flex flex-wrap gap-2">
@@ -193,7 +194,7 @@ export function TranslationPreferencesForm({
                       : "border-border bg-background text-foreground hover:bg-muted"
                   )}
                 >
-                  {lang.label}
+                  {lang.code === "vi-VN" ? t("prefs.langViLabel") : lang.label}
                 </button>
               );
             })}
@@ -227,12 +228,12 @@ export function TranslationPreferencesForm({
             {isSaving ? (
               <>
                 <Loader2 className="h-4 w-4 animate-spin" />
-                <span>Đang lưu...</span>
+                <span>{t("prefs.savingBtn")}</span>
               </>
             ) : (
               <>
                 <Save className="h-4 w-4" />
-                <span>Lưu cài đặt dịch</span>
+                <span>{t("prefs.saveBtn")}</span>
               </>
             )}
           </button>

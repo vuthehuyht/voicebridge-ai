@@ -3,6 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import SettingsPage from "./page";
 import { getAuthSession, saveAuthSession } from "@/lib/auth-storage";
+import { resetLocaleStoreForTests, setCurrentLocale } from "@/lib/i18n/locale-store";
+import { I18nProvider } from "@/lib/i18n/provider";
 import type { UserMe } from "@/lib/user-api";
 
 const sampleUserMe: UserMe = {
@@ -60,6 +62,7 @@ describe("Settings Page (/dashboard/settings)", () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+    resetLocaleStoreForTests();
   });
 
   it("loads and saves default translation preferences", async () => {
@@ -97,5 +100,29 @@ describe("Settings Page (/dashboard/settings)", () => {
     });
     expect(getAuthSession()?.user.defaultSourceLang).toBe("en-US");
     expect(getAuthSession()?.user.defaultTargetLangs).toEqual(["en-US", "ja-JP"]);
+  });
+
+  it("renders English headings and preferences form when locale is en", async () => {
+    setCurrentLocale("en");
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(JSON.stringify(sampleUserMe), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      })
+    );
+
+    render(
+      <I18nProvider>
+        <SettingsPage />
+      </I18nProvider>
+    );
+
+    expect(screen.getByRole("heading", { name: "Settings" })).toBeInTheDocument();
+    expect(
+      await screen.findByText("Default translation preferences")
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Save preferences" })
+    ).toBeInTheDocument();
   });
 });

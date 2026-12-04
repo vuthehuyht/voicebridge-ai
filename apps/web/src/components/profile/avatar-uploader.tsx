@@ -3,6 +3,8 @@
 import React, { useRef, useState } from "react";
 import { Camera, CheckCircle2, Loader2, Upload } from "lucide-react";
 import { apiErrorMessage } from "@/lib/api-base";
+import { profileMessages } from "@/lib/i18n/messages/profile";
+import { useDomainTranslator } from "@/lib/i18n/provider";
 import {
   ALLOWED_AVATAR_TYPES,
   MAX_AVATAR_BYTES,
@@ -24,6 +26,7 @@ export function AvatarUploader({
   avatarUrl,
   onAvatarUpdated,
 }: AvatarUploaderProps) {
+  const t = useDomainTranslator(profileMessages);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [isUploading, setIsUploading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -46,12 +49,12 @@ export function AvatarUploader({
 
     const allowedTypes: readonly string[] = ALLOWED_AVATAR_TYPES;
     if (!allowedTypes.includes(file.type)) {
-      setError("Chỉ hỗ trợ ảnh định dạng JPG, PNG hoặc WebP.");
+      setError(t("avatar.errInvalidType"));
       return;
     }
 
     if (file.size <= 0 || file.size > MAX_AVATAR_BYTES) {
-      setError("Dung lượng ảnh đại diện không được vượt quá 2MB.");
+      setError(t("avatar.errMaxSize"));
       return;
     }
 
@@ -65,9 +68,9 @@ export function AvatarUploader({
       await uploadAvatarBinary(presigned.uploadUrl, file, presigned.fields);
       const confirmed = await confirmAvatarUpload(presigned.s3Key);
       onAvatarUpdated(confirmed.avatarUrl);
-      setSuccess("Đã cập nhật ảnh đại diện thành công.");
+      setSuccess(t("avatar.uploadSuccess"));
     } catch (err) {
-      setError(apiErrorMessage(err, "Không thể tải ảnh đại diện. Vui lòng thử lại."));
+      setError(apiErrorMessage(err, t("avatar.uploadError")));
     } finally {
       setIsUploading(false);
     }
@@ -94,7 +97,7 @@ export function AvatarUploader({
               type="button"
               disabled={isUploading}
               onClick={() => fileInputRef.current?.click()}
-              aria-label="Chọn ảnh đại diện mới"
+              aria-label={t("avatar.chooseNewAria")}
               className="absolute inset-0 flex items-center justify-center bg-slate-900/45 text-white opacity-0 transition-opacity hover:opacity-100 focus-visible:opacity-100 disabled:cursor-not-allowed"
             >
               <Camera className="h-5 w-5" />
@@ -103,10 +106,10 @@ export function AvatarUploader({
 
           <div>
             <h2 className="text-base font-semibold text-foreground">
-              Ảnh đại diện
+              {t("avatar.title")}
             </h2>
             <p className="mt-0.5 text-xs text-muted-foreground">
-              Hỗ trợ JPG, PNG, WebP. Dung lượng tối đa 2MB.
+              {t("avatar.subtitle")}
             </p>
             <p className="mt-1 text-xs font-medium text-muted-foreground">
               {email}
@@ -132,12 +135,12 @@ export function AvatarUploader({
             {isUploading ? (
               <>
                 <Loader2 className="h-4 w-4 animate-spin" />
-                <span>Đang tải lên...</span>
+                <span>{t("avatar.uploadingBtn")}</span>
               </>
             ) : (
               <>
                 <Upload className="h-4 w-4" />
-                <span>Tải ảnh mới</span>
+                <span>{t("avatar.uploadBtn")}</span>
               </>
             )}
           </button>

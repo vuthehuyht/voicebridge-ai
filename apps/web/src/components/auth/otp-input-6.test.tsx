@@ -1,8 +1,13 @@
 import { render, screen, fireEvent } from "@testing-library/react";
-import { describe, it, expect, vi } from "vitest";
+import { afterEach, describe, it, expect, vi } from "vitest";
+import { resetLocaleStoreForTests, setCurrentLocale } from "@/lib/i18n/locale-store";
+import { I18nProvider } from "@/lib/i18n/provider";
 import { OtpInput6 } from "./otp-input-6";
 
 describe("OtpInput6 component", () => {
+  afterEach(() => {
+    resetLocaleStoreForTests();
+  });
   it("renders exactly 6 input fields", () => {
     render(<OtpInput6 value="" onChange={vi.fn()} />);
     const inputs = screen.getAllByRole("textbox");
@@ -52,5 +57,16 @@ describe("OtpInput6 component", () => {
 
     fireEvent.keyDown(secondInput, { key: "Backspace" });
     expect(handleChange).toHaveBeenCalledWith("");
+  });
+
+  it("renders English aria-labels when locale is en", () => {
+    setCurrentLocale("en");
+    render(
+      <I18nProvider>
+        <OtpInput6 value="" onChange={vi.fn()} />
+      </I18nProvider>
+    );
+    expect(screen.getByLabelText("OTP digit 1")).toBeInTheDocument();
+    expect(screen.getByLabelText("OTP digit 6")).toBeInTheDocument();
   });
 });

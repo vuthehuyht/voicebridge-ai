@@ -2,6 +2,8 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "@/lib/api-client";
 import * as authApi from "@/lib/auth-api";
+import { resetLocaleStoreForTests, setCurrentLocale } from "@/lib/i18n/locale-store";
+import { I18nProvider } from "@/lib/i18n/provider";
 import { VerifyOtpForm } from "./verify-otp-form";
 
 describe("VerifyOtpForm", () => {
@@ -11,6 +13,7 @@ describe("VerifyOtpForm", () => {
 
   afterEach(() => {
     vi.useRealTimers();
+    resetLocaleStoreForTests();
   });
 
   it("auto-submits 6-digit OTP and shows confirmation success", async () => {
@@ -107,5 +110,18 @@ describe("VerifyOtpForm", () => {
     expect(
       screen.getByText(/Đã gửi lại mã OTP mới/i)
     ).toBeInTheDocument();
+  });
+
+  it("renders English labels and resend countdown when locale is en", () => {
+    setCurrentLocale("en");
+    render(
+      <I18nProvider>
+        <VerifyOtpForm email="host@example.com" />
+      </I18nProvider>
+    );
+
+    expect(screen.getByRole("heading", { name: "Verify your email" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Confirm OTP" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Resend in 60s/i })).toBeDisabled();
   });
 });

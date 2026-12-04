@@ -3,6 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { ProfileBasicForm } from "./profile-basic-form";
 import { saveAuthSession } from "@/lib/auth-storage";
+import { resetLocaleStoreForTests, setCurrentLocale } from "@/lib/i18n/locale-store";
+import { I18nProvider } from "@/lib/i18n/provider";
 import type { UserMe } from "@/lib/user-api";
 
 const sampleUserMe: UserMe = {
@@ -53,6 +55,7 @@ describe("ProfileBasicForm", () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+    resetLocaleStoreForTests();
   });
 
   it("renders with initial values from the user prop", () => {
@@ -120,5 +123,18 @@ describe("ProfileBasicForm", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "Dữ liệu nhập vào chưa hợp lệ. Vui lòng kiểm tra lại."
     );
+  });
+
+  it("renders English labels and save button when locale is en", () => {
+    setCurrentLocale("en");
+    render(
+      <I18nProvider>
+        <ProfileBasicForm user={sampleUserMe} onUpdated={vi.fn()} />
+      </I18nProvider>
+    );
+
+    expect(screen.getByText("Personal information")).toBeInTheDocument();
+    expect(screen.getByLabelText("Full name")).toHaveValue("Nguyen Van A");
+    expect(screen.getByRole("button", { name: "Save changes" })).toBeInTheDocument();
   });
 });

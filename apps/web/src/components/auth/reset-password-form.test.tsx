@@ -1,8 +1,13 @@
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
-import { describe, it, expect, vi } from "vitest";
+import { afterEach, describe, it, expect, vi } from "vitest";
+import { resetLocaleStoreForTests, setCurrentLocale } from "@/lib/i18n/locale-store";
+import { I18nProvider } from "@/lib/i18n/provider";
 import { ResetPasswordForm } from "./reset-password-form";
 
 describe("ResetPasswordForm component", () => {
+  afterEach(() => {
+    resetLocaleStoreForTests();
+  });
   it("renders OTP input, password fields and submit button", () => {
     render(<ResetPasswordForm />);
     expect(screen.getByText(/Mã xác thực OTP \(6 số\)/i)).toBeInTheDocument();
@@ -139,5 +144,19 @@ describe("ResetPasswordForm component", () => {
     expect(screen.getByRole("status")).toHaveTextContent(
       "Mã OTP mới đã được gửi."
     );
+  });
+
+  it("renders English labels and validation errors when locale is en", async () => {
+    setCurrentLocale("en");
+    render(
+      <I18nProvider>
+        <ResetPasswordForm />
+      </I18nProvider>
+    );
+
+    expect(screen.getByRole("heading", { name: "Set a new password" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Save password & sign in/i }));
+    expect(await screen.findByText("Please enter the full 6-digit OTP code")).toBeInTheDocument();
+    expect(screen.getByText("Please enter a new password")).toBeInTheDocument();
   });
 });

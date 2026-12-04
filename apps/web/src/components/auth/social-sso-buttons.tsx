@@ -1,4 +1,8 @@
+"use client";
+
 import React from "react";
+import { authMessages } from "@/lib/i18n/messages/auth";
+import { useDomainTranslator } from "@/lib/i18n/provider";
 import { cn } from "@/lib/utils";
 
 interface SocialSsoButtonsProps {
@@ -14,14 +18,15 @@ export function SocialSsoButtons({
   mode = "register",
   className,
 }: SocialSsoButtonsProps) {
-  const actionVerb = mode === "login" ? "Đăng nhập" : "Đăng ký";
+  const t = useDomainTranslator(authMessages);
+  const actionVerb = mode === "login" ? t("sso.loginVerb") : t("sso.registerVerb");
 
   return (
     <div className={cn("grid grid-cols-2 gap-3", className)}>
       <button
         type="button"
         onClick={onGoogleClick}
-        aria-label={`${actionVerb} với Google`}
+        aria-label={t("sso.providerAria", { verb: actionVerb, provider: "Google" })}
         className="flex h-11 items-center justify-center gap-2.5 rounded-lg border border-border bg-card px-3 text-sm font-semibold text-foreground transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/20"
       >
         <svg
@@ -52,7 +57,7 @@ export function SocialSsoButtons({
       <button
         type="button"
         onClick={onAppleClick}
-        aria-label={`${actionVerb} với Apple`}
+        aria-label={t("sso.providerAria", { verb: actionVerb, provider: "Apple" })}
         className="flex h-11 items-center justify-center gap-2.5 rounded-lg border border-border bg-card px-3 text-sm font-semibold text-foreground transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/20"
       >
         <svg

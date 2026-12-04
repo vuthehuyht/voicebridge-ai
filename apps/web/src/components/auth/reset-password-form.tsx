@@ -2,6 +2,8 @@
 
 import React, { useState, useEffect } from "react";
 import { Eye, EyeOff, Loader2, Check } from "lucide-react";
+import { authMessages } from "@/lib/i18n/messages/auth";
+import { useDomainTranslator } from "@/lib/i18n/provider";
 import { cn } from "@/lib/utils";
 import { OtpInput6 } from "./otp-input-6";
 import { PasswordMeter } from "./password-meter";
@@ -26,6 +28,7 @@ export function ResetPasswordForm({
   infoBanner,
   className,
 }: ResetPasswordFormProps) {
+  const t = useDomainTranslator(authMessages);
   const [otp, setOtp] = useState("");
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
@@ -67,32 +70,30 @@ export function ResetPasswordForm({
     const newErrors: typeof errors = {};
 
     if (!otp || otp.length < 6) {
-      newErrors.otp = "Vui lòng nhập đầy đủ mã OTP 6 số";
+      newErrors.otp = t("reset.errOtpIncomplete");
     }
 
     if (!password) {
-      newErrors.password = "Vui lòng nhập mật khẩu mới";
+      newErrors.password = t("reset.errPasswordRequired");
     } else if (password !== password.trim()) {
-      newErrors.password = "Mật khẩu không được chứa khoảng trắng ở đầu hoặc cuối";
+      newErrors.password = t("reset.errPasswordSpaces");
     } else if (!/^[\x20-\x7E]+$/.test(password)) {
-      newErrors.password =
-        "Mật khẩu chỉ được dùng ký tự không dấu (tắt bộ gõ tiếng Việt khi nhập)";
+      newErrors.password = t("reset.errPasswordAscii");
     } else if (password.length < 8) {
-      newErrors.password = "Mật khẩu phải có ít nhất 8 ký tự";
+      newErrors.password = t("reset.errPasswordMinLength");
     } else if (
       !/[A-Z]/.test(password) ||
       !/[a-z]/.test(password) ||
       !/[0-9]/.test(password) ||
       !/[!@#$%^&*(),.?":{}|<>\-_+=~`[\]\\;/']/.test(password)
     ) {
-      newErrors.password =
-        "Mật khẩu phải gồm chữ hoa, chữ thường, chữ số và ký tự đặc biệt";
+      newErrors.password = t("reset.errPasswordComplexity");
     }
 
     if (!confirmPassword) {
-      newErrors.confirmPassword = "Vui lòng nhập lại mật khẩu mới";
+      newErrors.confirmPassword = t("reset.errConfirmRequired");
     } else if (confirmPassword !== password) {
-      newErrors.confirmPassword = "Mật khẩu xác nhận không khớp";
+      newErrors.confirmPassword = t("reset.errConfirmMismatch");
     }
 
     setErrors(newErrors);
@@ -124,11 +125,9 @@ export function ResetPasswordForm({
     <div className={cn("w-full max-w-[440px] mx-auto space-y-6", className)}>
       <div className="space-y-1 text-left">
         <h2 className="text-2xl font-bold tracking-tight text-foreground">
-          Đặt lại mật khẩu mới
+          {t("reset.title")}
         </h2>
-        <p className="text-sm text-muted-foreground">
-          Nhập mã OTP 6 số và thiết lập mật khẩu bảo vệ mới
-        </p>
+        <p className="text-sm text-muted-foreground">{t("reset.subtitle")}</p>
       </div>
 
       {infoBanner && (
@@ -153,7 +152,7 @@ export function ResetPasswordForm({
         {/* OTP Input Field */}
         <div className="space-y-2 text-left">
           <label className="block text-xs font-semibold text-foreground">
-            Mã xác thực OTP (6 số)
+            {t("reset.otpLabel")}
           </label>
           <OtpInput6
             value={otp}
@@ -169,10 +168,10 @@ export function ResetPasswordForm({
 
           {/* Resend Countdown Link */}
           <div className="flex items-center justify-between pt-1 text-xs">
-            <span className="text-muted-foreground">Chưa nhận được mã?</span>
+            <span className="text-muted-foreground">{t("reset.notReceived")}</span>
             {countdown > 0 ? (
               <span className="font-semibold text-primary">
-                Gửi lại mã (sau {countdown}s)
+                {t("reset.resendCountdown", { seconds: countdown })}
               </span>
             ) : (
               <button
@@ -180,7 +179,7 @@ export function ResetPasswordForm({
                 onClick={handleResend}
                 className="font-semibold text-primary hover:underline underline-offset-2"
               >
-                Gửi lại mã ngay
+                {t("reset.resendNowBtn")}
               </button>
             )}
           </div>
@@ -192,7 +191,7 @@ export function ResetPasswordForm({
             htmlFor="new-password"
             className="block text-xs font-semibold text-foreground"
           >
-            Mật khẩu mới
+            {t("reset.newPasswordLabel")}
           </label>
           <div className="relative">
             <input
@@ -200,7 +199,7 @@ export function ResetPasswordForm({
               name="new-password"
               type={showPassword ? "text" : "password"}
               autoComplete="new-password"
-              placeholder="Tối thiểu 8 ký tự..."
+              placeholder={t("reset.newPasswordPlaceholder")}
               value={password}
               onChange={(e) => {
                 setPassword(e.target.value);
@@ -218,7 +217,9 @@ export function ResetPasswordForm({
               type="button"
               onClick={() => setShowPassword(!showPassword)}
               className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
-              aria-label={showPassword ? "Ẩn mật khẩu mới" : "Hiện mật khẩu mới"}
+              aria-label={
+                showPassword ? t("reset.hideNewPasswordAria") : t("reset.showNewPasswordAria")
+              }
             >
               {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
             </button>
@@ -235,7 +236,7 @@ export function ResetPasswordForm({
             htmlFor="confirm-password"
             className="block text-xs font-semibold text-foreground"
           >
-            Xác nhận lại mật khẩu mới
+            {t("reset.confirmPasswordLabel")}
           </label>
           <div className="relative">
             <input
@@ -243,7 +244,7 @@ export function ResetPasswordForm({
               name="confirm-password"
               type={showConfirmPassword ? "text" : "password"}
               autoComplete="new-password"
-              placeholder="Nhập lại mật khẩu..."
+              placeholder={t("reset.confirmPasswordPlaceholder")}
               value={confirmPassword}
               onChange={(e) => {
                 setConfirmPassword(e.target.value);
@@ -263,7 +264,11 @@ export function ResetPasswordForm({
               type="button"
               onClick={() => setShowConfirmPassword(!showConfirmPassword)}
               className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
-              aria-label={showConfirmPassword ? "Ẩn mật khẩu xác nhận" : "Hiện mật khẩu xác nhận"}
+              aria-label={
+                showConfirmPassword
+                  ? t("reset.hideConfirmPasswordAria")
+                  : t("reset.showConfirmPasswordAria")
+              }
             >
               {showConfirmPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
             </button>
@@ -284,7 +289,7 @@ export function ResetPasswordForm({
           ) : (
             <>
               <Check className="h-4 w-4" />
-              <span>Lưu mật khẩu &amp; đăng nhập ngay</span>
+              <span>{t("reset.submitBtn")}</span>
             </>
           )}
         </button>

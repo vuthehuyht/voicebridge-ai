@@ -4,6 +4,8 @@ import React, { useState } from "react";
 import { CheckCircle2, Eye, EyeOff, KeyRound, Loader2 } from "lucide-react";
 import { PasswordMeter } from "@/components/auth/password-meter";
 import { apiErrorMessage } from "@/lib/api-base";
+import { profileMessages } from "@/lib/i18n/messages/profile";
+import { useDomainTranslator } from "@/lib/i18n/provider";
 import { changePassword } from "@/lib/user-api";
 
 interface ChangePasswordFormProps {
@@ -13,6 +15,7 @@ interface ChangePasswordFormProps {
 export function ChangePasswordForm({
   onPasswordChanged,
 }: ChangePasswordFormProps = {}) {
+  const t = useDomainTranslator(profileMessages);
   const [oldPassword, setOldPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
@@ -27,21 +30,19 @@ export function ChangePasswordForm({
     setSuccess(null);
 
     if (!oldPassword) {
-      setError("Vui lòng nhập mật khẩu hiện tại.");
+      setError(t("password.errOldRequired"));
       return;
     }
     if (newPassword !== newPassword.trim()) {
-      setError("Mật khẩu mới không được chứa khoảng trắng ở đầu hoặc cuối.");
+      setError(t("password.errNewSpaces"));
       return;
     }
     if (!/^[\x20-\x7E]+$/.test(newPassword)) {
-      setError(
-        "Mật khẩu mới chỉ được dùng ký tự không dấu (tắt bộ gõ tiếng Việt khi nhập)."
-      );
+      setError(t("password.errNewAscii"));
       return;
     }
     if (newPassword.length < 8) {
-      setError("Mật khẩu mới phải có tối thiểu 8 ký tự.");
+      setError(t("password.errNewMinLength"));
       return;
     }
     if (
@@ -50,17 +51,15 @@ export function ChangePasswordForm({
       !/[0-9]/.test(newPassword) ||
       !/[!@#$%^&*(),.?":{}|<>\-_+=~`[\]\\;/']/.test(newPassword)
     ) {
-      setError(
-        "Mật khẩu mới cần có ít nhất 1 chữ hoa, 1 chữ thường, 1 chữ số và 1 ký tự đặc biệt."
-      );
+      setError(t("password.errNewComplexity"));
       return;
     }
     if (newPassword === oldPassword) {
-      setError("Mật khẩu mới phải khác mật khẩu hiện tại.");
+      setError(t("password.errNewSameAsOld"));
       return;
     }
     if (newPassword !== confirmPassword) {
-      setError("Xác nhận mật khẩu mới không khớp.");
+      setError(t("password.errConfirmMismatch"));
       return;
     }
 
@@ -70,10 +69,10 @@ export function ChangePasswordForm({
       setOldPassword("");
       setNewPassword("");
       setConfirmPassword("");
-      setSuccess("Đã đổi mật khẩu thành công.");
+      setSuccess(t("password.saveSuccess"));
       onPasswordChanged?.();
     } catch (err) {
-      setError(apiErrorMessage(err, "Không thể đổi mật khẩu lúc này. Vui lòng thử lại."));
+      setError(apiErrorMessage(err, t("password.saveError")));
     } finally {
       setIsSubmitting(false);
     }
@@ -90,11 +89,9 @@ export function ChangePasswordForm({
           </div>
           <div>
             <h2 className="text-base font-semibold text-foreground">
-              Đổi mật khẩu
+              {t("password.title")}
             </h2>
-            <p className="text-xs text-muted-foreground">
-              Sử dụng mật khẩu mạnh để bảo vệ tài khoản Host và số dư ví.
-            </p>
+            <p className="text-xs text-muted-foreground">{t("password.subtitle")}</p>
           </div>
         </div>
 
@@ -106,12 +103,12 @@ export function ChangePasswordForm({
           {showPasswords ? (
             <>
               <EyeOff className="h-3.5 w-3.5" />
-              <span>Ẩn mật khẩu</span>
+              <span>{t("password.hideBtn")}</span>
             </>
           ) : (
             <>
               <Eye className="h-3.5 w-3.5" />
-              <span>Hiện mật khẩu</span>
+              <span>{t("password.showBtn")}</span>
             </>
           )}
         </button>
@@ -123,7 +120,7 @@ export function ChangePasswordForm({
             htmlFor="pw-old"
             className="block text-xs font-semibold text-foreground"
           >
-            Mật khẩu hiện tại
+            {t("password.oldLabel")}
           </label>
           <input
             id="pw-old"
@@ -142,7 +139,7 @@ export function ChangePasswordForm({
               htmlFor="pw-new"
               className="block text-xs font-semibold text-foreground"
             >
-              Mật khẩu mới
+              {t("password.newLabel")}
             </label>
             <input
               id="pw-new"
@@ -161,7 +158,7 @@ export function ChangePasswordForm({
               htmlFor="pw-confirm"
               className="block text-xs font-semibold text-foreground"
             >
-              Xác nhận mật khẩu mới
+              {t("password.confirmLabel")}
             </label>
             <input
               id="pw-confirm"
@@ -205,12 +202,12 @@ export function ChangePasswordForm({
             {isSubmitting ? (
               <>
                 <Loader2 className="h-4 w-4 animate-spin" />
-                <span>Đang cập nhật...</span>
+                <span>{t("password.savingBtn")}</span>
               </>
             ) : (
               <>
                 <KeyRound className="h-4 w-4" />
-                <span>Đổi mật khẩu</span>
+                <span>{t("password.submitBtn")}</span>
               </>
             )}
           </button>

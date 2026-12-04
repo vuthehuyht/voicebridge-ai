@@ -4,6 +4,8 @@ import React, { Suspense, useEffect, useRef } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { AudioTechHero } from "@/components/auth/audio-tech-hero";
 import { VerifyOtpForm } from "@/components/auth/verify-otp-form";
+import { authMessages } from "@/lib/i18n/messages/auth";
+import { useDomainTranslator } from "@/lib/i18n/provider";
 
 function VerifyOtpContent() {
   const router = useRouter();
@@ -33,6 +35,7 @@ function VerifyOtpContent() {
 }
 
 export default function VerifyOtpPage() {
+  const t = useDomainTranslator(authMessages);
   return (
     <div className="grid grid-cols-1 lg:grid-cols-2 min-h-[580px]">
       <AudioTechHero
@@ -44,7 +47,7 @@ export default function VerifyOtpPage() {
       <div className="flex items-center justify-center p-6 sm:p-10 bg-card">
         <Suspense
           fallback={
-            <div className="text-sm text-muted-foreground">Đang tải biểu mẫu xác thực...</div>
+            <div className="text-sm text-muted-foreground">{t("verifyOtp.loadingFallback")}</div>
           }
         >
           <VerifyOtpContent />

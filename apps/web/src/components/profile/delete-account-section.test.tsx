@@ -3,6 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { DeleteAccountSection } from "./delete-account-section";
 import { saveAuthSession } from "@/lib/auth-storage";
+import { resetLocaleStoreForTests, setCurrentLocale } from "@/lib/i18n/locale-store";
+import { I18nProvider } from "@/lib/i18n/provider";
 
 describe("DeleteAccountSection", () => {
   beforeEach(() => {
@@ -33,6 +35,7 @@ describe("DeleteAccountSection", () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+    resetLocaleStoreForTests();
   });
 
   it("requires typing DELETE before enabling permanent deletion and invokes callback on 204", async () => {
@@ -155,5 +158,30 @@ describe("DeleteAccountSection", () => {
       /Không thể xóa tài khoản lúc này/i
     );
     expect(onDeleted).not.toHaveBeenCalled();
+  });
+
+  it("renders English Danger Zone copy and confirmation modal when locale is en", () => {
+    setCurrentLocale("en");
+    render(
+      <I18nProvider>
+        <DeleteAccountSection
+          email="host@example.com"
+          walletBalance="200 Cr"
+          onAccountDeleted={vi.fn()}
+        />
+      </I18nProvider>
+    );
+
+    expect(
+      screen.getByText("Danger Zone — Delete Account (GDPR/PDPA)")
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Delete account" }));
+    expect(
+      screen.getByText("Confirm permanent account deletion")
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Cancel" })).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Permanently delete account" })
+    ).toBeDisabled();
   });
 });

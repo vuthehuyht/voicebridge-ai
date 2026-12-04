@@ -3,6 +3,8 @@
 import React, { useState } from "react";
 import Link from "next/link";
 import { Eye, EyeOff, Loader2 } from "lucide-react";
+import { authMessages } from "@/lib/i18n/messages/auth";
+import { useDomainTranslator } from "@/lib/i18n/provider";
 import { cn } from "@/lib/utils";
 import { PasswordMeter } from "./password-meter";
 import { SocialSsoButtons } from "./social-sso-buttons";
@@ -24,6 +26,7 @@ export function RegisterForm({
   serverError,
   className,
 }: RegisterFormProps) {
+  const t = useDomainTranslator(authMessages);
   const [fullName, setFullName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -49,44 +52,42 @@ export function RegisterForm({
 
     const trimmedName = fullName.trim();
     if (!trimmedName) {
-      newErrors.fullName = "Vui lòng nhập họ và tên của bạn";
+      newErrors.fullName = t("register.errFullNameRequired");
     } else if (trimmedName.length < 2 || trimmedName.length > 100) {
-      newErrors.fullName = "Họ và tên phải từ 2 đến 100 ký tự";
+      newErrors.fullName = t("register.errFullNameLength");
     }
 
     if (!email.trim()) {
-      newErrors.email = "Vui lòng nhập địa chỉ email";
+      newErrors.email = t("register.errEmailRequired");
     } else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
-      newErrors.email = "Địa chỉ email không hợp lệ (ví dụ: name@example.com)";
+      newErrors.email = t("register.errEmailInvalid");
     }
 
     if (!password) {
-      newErrors.password = "Vui lòng nhập mật khẩu";
+      newErrors.password = t("register.errPasswordRequired");
     } else if (password !== password.trim()) {
-      newErrors.password = "Mật khẩu không được chứa khoảng trắng ở đầu hoặc cuối";
+      newErrors.password = t("register.errPasswordSpaces");
     } else if (!/^[\x20-\x7E]+$/.test(password)) {
-      newErrors.password =
-        "Mật khẩu chỉ được dùng ký tự không dấu (tắt bộ gõ tiếng Việt khi nhập)";
+      newErrors.password = t("register.errPasswordAscii");
     } else if (password.length < 8) {
-      newErrors.password = "Mật khẩu phải có ít nhất 8 ký tự";
+      newErrors.password = t("register.errPasswordMinLength");
     } else if (
       !/[A-Z]/.test(password) ||
       !/[a-z]/.test(password) ||
       !/[0-9]/.test(password) ||
       !/[!@#$%^&*(),.?":{}|<>\-_+=~`[\]\\;/']/.test(password)
     ) {
-      newErrors.password =
-        "Mật khẩu cần gồm chữ hoa, chữ thường, chữ số và ký tự đặc biệt";
+      newErrors.password = t("register.errPasswordComplexity");
     }
 
     if (!confirmPassword) {
-      newErrors.confirmPassword = "Vui lòng nhập lại mật khẩu";
+      newErrors.confirmPassword = t("register.errConfirmRequired");
     } else if (confirmPassword !== password) {
-      newErrors.confirmPassword = "Mật khẩu xác nhận không khớp";
+      newErrors.confirmPassword = t("register.errConfirmMismatch");
     }
 
     if (!agreeTerms) {
-      newErrors.agreeTerms = "Bạn cần đồng ý với Điều khoản dịch vụ để tiếp tục";
+      newErrors.agreeTerms = t("register.errAgreeTerms");
     }
 
     setErrors(newErrors);
@@ -119,20 +120,18 @@ export function RegisterForm({
     <div className={cn("w-full max-w-[440px] mx-auto space-y-6", className)}>
       <div className="space-y-1 text-left">
         <h2 className="text-2xl font-bold tracking-tight text-foreground">
-          Tạo tài khoản mới
+          {t("register.title")}
         </h2>
-        <p className="text-sm text-muted-foreground">
-          Đăng ký nhanh với mạng xã hội hoặc email
-        </p>
+        <p className="text-sm text-muted-foreground">{t("register.subtitle")}</p>
       </div>
 
       {/* Social SSO Authentication */}
       <SocialSsoButtons
         onGoogleClick={() => {
-          setSsoNotice("Đăng ký bằng Google sẽ sớm được hỗ trợ. Vui lòng dùng email.");
+          setSsoNotice(t("register.ssoGoogleNotice"));
         }}
         onAppleClick={() => {
-          setSsoNotice("Đăng ký bằng Apple sẽ sớm được hỗ trợ. Vui lòng dùng email.");
+          setSsoNotice(t("register.ssoAppleNotice"));
         }}
       />
       {ssoNotice && (
@@ -145,7 +144,7 @@ export function RegisterForm({
       <div className="relative flex items-center justify-center">
         <div className="w-full border-t border-border" />
         <span className="absolute bg-card px-3 text-xs text-muted-foreground">
-          Hoặc tạo tài khoản email
+          {t("register.divider")}
         </span>
       </div>
 
@@ -157,14 +156,14 @@ export function RegisterForm({
             htmlFor="fullName"
             className="block text-xs font-semibold text-foreground"
           >
-            Họ và tên
+            {t("register.fullNameLabel")}
           </label>
           <input
             id="fullName"
             name="fullName"
             type="text"
             autoComplete="name"
-            placeholder="Nguyễn Văn A"
+            placeholder={t("register.fullNamePlaceholder")}
             value={fullName}
             onChange={(e) => {
               setFullName(e.target.value);
@@ -189,7 +188,7 @@ export function RegisterForm({
             htmlFor="email"
             className="block text-xs font-semibold text-foreground"
           >
-            Địa chỉ email
+            {t("register.emailLabel")}
           </label>
           <input
             id="email"
@@ -221,7 +220,7 @@ export function RegisterForm({
             htmlFor="password"
             className="block text-xs font-semibold text-foreground"
           >
-            Mật khẩu
+            {t("register.passwordLabel")}
           </label>
           <div className="relative">
             <input
@@ -229,7 +228,7 @@ export function RegisterForm({
               name="password"
               type={showPassword ? "text" : "password"}
               autoComplete="new-password"
-              placeholder="Tối thiểu 8 ký tự..."
+              placeholder={t("register.passwordPlaceholder")}
               value={password}
               onChange={(e) => {
                 setPassword(e.target.value);
@@ -247,7 +246,9 @@ export function RegisterForm({
               type="button"
               onClick={() => setShowPassword(!showPassword)}
               className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
-              aria-label={showPassword ? "Ẩn mật khẩu" : "Hiện mật khẩu"}
+              aria-label={
+                showPassword ? t("register.hidePasswordAria") : t("register.showPasswordAria")
+              }
             >
               {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
             </button>
@@ -265,7 +266,7 @@ export function RegisterForm({
             htmlFor="confirmPassword"
             className="block text-xs font-semibold text-foreground"
           >
-            Xác nhận mật khẩu
+            {t("register.confirmPasswordLabel")}
           </label>
           <div className="relative">
             <input
@@ -273,7 +274,7 @@ export function RegisterForm({
               name="confirmPassword"
               type={showConfirmPassword ? "text" : "password"}
               autoComplete="new-password"
-              placeholder="Nhập lại mật khẩu..."
+              placeholder={t("register.confirmPasswordPlaceholder")}
               value={confirmPassword}
               onChange={(e) => {
                 setConfirmPassword(e.target.value);
@@ -293,7 +294,11 @@ export function RegisterForm({
               type="button"
               onClick={() => setShowConfirmPassword(!showConfirmPassword)}
               className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
-              aria-label={showConfirmPassword ? "Ẩn mật khẩu xác nhận" : "Hiện mật khẩu xác nhận"}
+              aria-label={
+                showConfirmPassword
+                  ? t("register.hideConfirmPasswordAria")
+                  : t("register.showConfirmPasswordAria")
+              }
             >
               {showConfirmPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
             </button>
@@ -317,15 +322,15 @@ export function RegisterForm({
               className="mt-0.5 h-4 w-4 rounded border-border text-primary focus:ring-primary/20"
             />
             <label htmlFor="agreeTerms" className="cursor-pointer">
-              Tôi đồng ý với{" "}
+              {t("register.termsPrefix")}{" "}
               <Link href="/terms" className="font-semibold text-primary underline underline-offset-2">
-                Điều khoản dịch vụ
+                {t("register.termsLink")}
               </Link>{" "}
-              và{" "}
+              {t("register.termsMiddle")}{" "}
               <Link href="/privacy" className="font-semibold text-primary underline underline-offset-2">
-                Chính sách bảo mật
+                {t("register.privacyLink")}
               </Link>{" "}
-              của VoiceBridge AI.
+              {t("register.termsSuffix")}
             </label>
           </div>
           {errors.agreeTerms && (
@@ -351,19 +356,19 @@ export function RegisterForm({
           {isLoading ? (
             <Loader2 className="h-4 w-4 animate-spin" />
           ) : (
-            "Tạo tài khoản"
+            t("register.submitBtn")
           )}
         </button>
       </form>
 
       {/* Redirect to Login */}
       <div className="text-center text-sm text-muted-foreground">
-        Đã có tài khoản?{" "}
+        {t("register.haveAccountPrefix")}{" "}
         <Link
           href="/login"
           className="font-semibold text-primary hover:underline underline-offset-2"
         >
-          Đăng nhập ngay
+          {t("register.loginNowLink")}
         </Link>
       </div>
     </div>

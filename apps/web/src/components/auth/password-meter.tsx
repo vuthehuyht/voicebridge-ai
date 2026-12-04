@@ -1,4 +1,10 @@
+"use client";
+
 import React from "react";
+import { authMessages } from "@/lib/i18n/messages/auth";
+import { useI18n } from "@/lib/i18n/provider";
+import { translateFromDictionary } from "@/lib/i18n/translate";
+import { DEFAULT_LOCALE, type Locale } from "@/lib/i18n/types";
 import { cn } from "@/lib/utils";
 
 export interface PasswordStrengthResult {
@@ -10,11 +16,14 @@ export interface PasswordStrengthResult {
 /**
  * Calculates password strength score (0-4) based on length, complexity and character variety.
  */
-export function calculatePasswordStrength(password: string): PasswordStrengthResult {
+export function calculatePasswordStrength(
+  password: string,
+  locale: Locale = DEFAULT_LOCALE
+): PasswordStrengthResult {
   if (!password) {
     return {
       score: 0,
-      label: "Chưa nhập mật khẩu",
+      label: translateFromDictionary(authMessages, locale, "passwordMeter.empty"),
       colorClass: "bg-muted",
     };
   }
@@ -51,26 +60,26 @@ export function calculatePasswordStrength(password: string): PasswordStrengthRes
     case 1:
       return {
         score: 1,
-        label: "Mật khẩu yếu (tối thiểu 8 ký tự)",
+        label: translateFromDictionary(authMessages, locale, "passwordMeter.weak"),
         colorClass: "bg-red-500",
       };
     case 2:
       return {
         score: 2,
-        label: "Mật khẩu trung bình (thêm số hoặc chữ hoa)",
+        label: translateFromDictionary(authMessages, locale, "passwordMeter.fair"),
         colorClass: "bg-amber-500",
       };
     case 3:
       return {
         score: 3,
-        label: "Mật khẩu khá (thêm ký tự đặc biệt)",
+        label: translateFromDictionary(authMessages, locale, "passwordMeter.good"),
         colorClass: "bg-blue-500",
       };
     case 4:
     default:
       return {
         score: 4,
-        label: "Mật khẩu mạnh (gồm chữ hoa, số và ký tự đặc biệt)",
+        label: translateFromDictionary(authMessages, locale, "passwordMeter.strong"),
         colorClass: "bg-emerald-500",
       };
   }
@@ -82,7 +91,8 @@ interface PasswordMeterProps {
 }
 
 export function PasswordMeter({ password, className }: PasswordMeterProps) {
-  const { score, label, colorClass } = calculatePasswordStrength(password);
+  const { locale } = useI18n();
+  const { score, label, colorClass } = calculatePasswordStrength(password, locale);
 
   return (
     <div className={cn("space-y-1.5", className)}>

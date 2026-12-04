@@ -1,6 +1,8 @@
 "use client";
 
 import React, { useRef, useEffect } from "react";
+import { authMessages } from "@/lib/i18n/messages/auth";
+import { useDomainTranslator } from "@/lib/i18n/provider";
 import { cn } from "@/lib/utils";
 
 interface OtpInput6Props {
@@ -20,6 +22,7 @@ export function OtpInput6({
   hasError = false,
   className,
 }: OtpInput6Props) {
+  const t = useDomainTranslator(authMessages);
   const inputRefs = useRef<(HTMLInputElement | null)[]>([]);
   const onCompleteRef = useRef(onComplete);
   onCompleteRef.current = onComplete;
@@ -105,7 +108,7 @@ export function OtpInput6({
           onChange={(e) => handleChange(i, e)}
           onKeyDown={(e) => handleKeyDown(i, e)}
           onPaste={handlePaste}
-          aria-label={`Mã OTP số ${i + 1}`}
+          aria-label={t("otp.digitAria", { index: i + 1 })}
           className={cn(
             "h-12 w-11 sm:h-14 sm:w-12 rounded-lg border text-center text-xl font-bold transition-all shadow-sm",
             "bg-background text-foreground focus-visible:outline-none focus-visible:ring-2",

@@ -3,6 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { ChangePasswordForm } from "./change-password-form";
 import { saveAuthSession } from "@/lib/auth-storage";
+import { resetLocaleStoreForTests, setCurrentLocale } from "@/lib/i18n/locale-store";
+import { I18nProvider } from "@/lib/i18n/provider";
 
 describe("ChangePasswordForm", () => {
   beforeEach(() => {
@@ -33,6 +35,7 @@ describe("ChangePasswordForm", () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+    resetLocaleStoreForTests();
   });
 
   it("renders the current/new/confirm password fields and the submit button", () => {
@@ -129,5 +132,18 @@ describe("ChangePasswordForm", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "Mật khẩu hiện tại không chính xác."
     );
+  });
+
+  it("renders English labels and submit button when locale is en", () => {
+    setCurrentLocale("en");
+    render(
+      <I18nProvider>
+        <ChangePasswordForm />
+      </I18nProvider>
+    );
+
+    expect(screen.getByLabelText("Current password")).toBeInTheDocument();
+    expect(screen.getByLabelText("New password")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Change password" })).toBeInTheDocument();
   });
 });

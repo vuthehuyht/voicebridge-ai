@@ -3,6 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import ProfilePage from "./page";
 import { getAuthSession, saveAuthSession } from "@/lib/auth-storage";
+import { resetLocaleStoreForTests, setCurrentLocale } from "@/lib/i18n/locale-store";
+import { I18nProvider } from "@/lib/i18n/provider";
 import type { UserMe } from "@/lib/user-api";
 
 const replaceMock = vi.fn();
@@ -67,6 +69,7 @@ describe("Profile Page (/dashboard/profile)", () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+    resetLocaleStoreForTests();
   });
 
   it("renders profile data, updates basic info, and syncs auth session", async () => {
@@ -225,5 +228,30 @@ describe("Profile Page (/dashboard/profile)", () => {
       expect(replaceMock).toHaveBeenCalledWith("/login?deleted=1");
     });
     expect(getAuthSession()).toBeNull();
+  });
+
+  it("renders English headings and section labels when locale is en", async () => {
+    setCurrentLocale("en");
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(JSON.stringify(sampleUserMe), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      })
+    );
+
+    render(
+      <I18nProvider>
+        <ProfilePage />
+      </I18nProvider>
+    );
+
+    expect(
+      screen.getByRole("heading", { name: "Personal Profile" })
+    ).toBeInTheDocument();
+    expect(await screen.findByText("Personal information")).toBeInTheDocument();
+    expect(screen.getByText("Company & VAT billing details")).toBeInTheDocument();
+    expect(
+      screen.getByText("Danger Zone — Delete Account (GDPR/PDPA)")
+    ).toBeInTheDocument();
   });
 });
