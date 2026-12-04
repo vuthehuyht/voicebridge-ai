@@ -4,6 +4,8 @@ Wraps presigned upload/download URLs, object existence verification, and asset u
 with automatic offline mock support for local and test environments.
 """
 
+import asyncio
+import contextlib
 import logging
 import os
 from abc import ABC, abstractmethod
@@ -127,6 +129,9 @@ class AwsS3Client(S3Client):
         self._boto_config = Config(
             signature_version="s3v4",
             s3={"addressing_style": "virtual"},
+            connect_timeout=5,
+            read_timeout=15,
+            max_pool_connections=50,
         )
         session_kwargs: dict[str, str] = {"region_name": region}
         if aws_access_key_id and aws_secret_access_key:
@@ -135,6 +140,45 @@ class AwsS3Client(S3Client):
             if aws_session_token:
                 session_kwargs["aws_session_token"] = aws_session_token
         self.session = aioboto3.Session(**session_kwargs)
+        self._client_lock = asyncio.Lock()
+        self._exit_stack: contextlib.AsyncExitStack | None = None
+        self._client: Any | None = None
+
+    async def _ensure_client(self) -> Any:
+        if self._client is not None:
+            return self._client
+        async with self._client_lock:
+            if self._client is not None:
+                return self._client
+            stack = contextlib.AsyncExitStack()
+            try:
+                client = await stack.enter_async_context(
+                    self.session.client(
+                        "s3",
+                        region_name=self.region,
+                        endpoint_url=self.endpoint_url,
+                        config=self._boto_config,
+                    )
+                )
+            except BaseException:
+                await stack.aclose()
+                raise
+            self._exit_stack = stack
+            self._client = client
+            return client
+
+    async def startup(self) -> None:
+        """Open the long-lived Amazon S3 client and connection pool."""
+        await self._ensure_client()
+
+    async def aclose(self) -> None:
+        """Close the long-lived Amazon S3 client and connection pool."""
+        async with self._client_lock:
+            stack = self._exit_stack
+            self._exit_stack = None
+            self._client = None
+        if stack is not None:
+            await stack.aclose()
 
     async def generate_presigned_upload_url(
         self,
@@ -143,25 +187,20 @@ class AwsS3Client(S3Client):
         max_size_bytes: int = 2097152,
         expires_in: int = 900,
     ) -> dict[str, Any]:
-        async with self.session.client(
-            "s3",
-            region_name=self.region,
-            endpoint_url=self.endpoint_url,
-            config=self._boto_config,
-        ) as client:
-            try:
-                upload_url = await client.generate_presigned_url(
-                    "put_object",
-                    Params={
-                        "Bucket": self.bucket_name,
-                        "Key": s3_key,
-                        "ContentType": content_type,
-                    },
-                    ExpiresIn=expires_in,
-                )
-            except ClientError as e:
-                logger.error("S3 generate_presigned_url failed for %s: %s", s3_key, e)
-                raise BadGatewayException("Storage service error") from e
+        client = await self._ensure_client()
+        try:
+            upload_url = await client.generate_presigned_url(
+                "put_object",
+                Params={
+                    "Bucket": self.bucket_name,
+                    "Key": s3_key,
+                    "ContentType": content_type,
+                },
+                ExpiresIn=expires_in,
+            )
+        except ClientError as e:
+            logger.error("S3 generate_presigned_url failed for %s: %s", s3_key, e)
+            raise BadGatewayException("Storage service error") from e
 
         return {
             "uploadUrl": upload_url,
@@ -172,39 +211,29 @@ class AwsS3Client(S3Client):
         }
 
     async def generate_presigned_download_url(self, s3_key: str, expires_in: int = 3600) -> str:
-        async with self.session.client(
-            "s3",
-            region_name=self.region,
-            endpoint_url=self.endpoint_url,
-            config=self._boto_config,
-        ) as client:
-            try:
-                url: str = await client.generate_presigned_url(
-                    "get_object",
-                    Params={"Bucket": self.bucket_name, "Key": s3_key},
-                    ExpiresIn=expires_in,
-                )
-                return url
-            except ClientError as e:
-                logger.error("S3 generate_presigned_download_url failed for %s: %s", s3_key, e)
-                raise BadGatewayException("Storage service error") from e
+        client = await self._ensure_client()
+        try:
+            url: str = await client.generate_presigned_url(
+                "get_object",
+                Params={"Bucket": self.bucket_name, "Key": s3_key},
+                ExpiresIn=expires_in,
+            )
+            return url
+        except ClientError as e:
+            logger.error("S3 generate_presigned_download_url failed for %s: %s", s3_key, e)
+            raise BadGatewayException("Storage service error") from e
 
     async def object_exists(self, s3_key: str) -> bool:
-        async with self.session.client(
-            "s3",
-            region_name=self.region,
-            endpoint_url=self.endpoint_url,
-            config=self._boto_config,
-        ) as client:
-            try:
-                await client.head_object(Bucket=self.bucket_name, Key=s3_key)
-                return True
-            except ClientError as e:
-                error_code = str(e.response.get("Error", {}).get("Code", ""))
-                if error_code in ("404", "NoSuchKey", "NotFound"):
-                    return False
-                logger.error("S3 head_object failed for %s: %s", s3_key, e)
-                raise BadGatewayException("Storage service error") from e
+        client = await self._ensure_client()
+        try:
+            await client.head_object(Bucket=self.bucket_name, Key=s3_key)
+            return True
+        except ClientError as e:
+            error_code = str(e.response.get("Error", {}).get("Code", ""))
+            if error_code in ("404", "NoSuchKey", "NotFound"):
+                return False
+            logger.error("S3 head_object failed for %s: %s", s3_key, e)
+            raise BadGatewayException("Storage service error") from e
 
     async def upload_bytes(
         self,
@@ -212,22 +241,17 @@ class AwsS3Client(S3Client):
         data: bytes,
         content_type: str = "application/octet-stream",
     ) -> str:
-        async with self.session.client(
-            "s3",
-            region_name=self.region,
-            endpoint_url=self.endpoint_url,
-            config=self._boto_config,
-        ) as client:
-            try:
-                await client.put_object(
-                    Bucket=self.bucket_name,
-                    Key=s3_key,
-                    Body=data,
-                    ContentType=content_type,
-                )
-            except ClientError as e:
-                logger.error("S3 put_object failed for %s: %s", s3_key, e)
-                raise BadGatewayException("Storage service error") from e
+        client = await self._ensure_client()
+        try:
+            await client.put_object(
+                Bucket=self.bucket_name,
+                Key=s3_key,
+                Body=data,
+                ContentType=content_type,
+            )
+        except ClientError as e:
+            logger.error("S3 put_object failed for %s: %s", s3_key, e)
+            raise BadGatewayException("Storage service error") from e
         return self.build_cdn_url(s3_key)
 
     async def delete_prefix(self, prefix: str) -> int:
@@ -235,43 +259,38 @@ class AwsS3Client(S3Client):
             raise ValueError("S3 delete prefix must be non-empty")
         deleted_count = 0
         continuation_token: str | None = None
-        async with self.session.client(
-            "s3",
-            region_name=self.region,
-            endpoint_url=self.endpoint_url,
-            config=self._boto_config,
-        ) as client:
-            try:
-                while True:
-                    list_kwargs: dict[str, Any] = {
-                        "Bucket": self.bucket_name,
-                        "Prefix": prefix,
-                    }
-                    if continuation_token:
-                        list_kwargs["ContinuationToken"] = continuation_token
-                    response = await client.list_objects_v2(**list_kwargs)
-                    contents = response.get("Contents", [])
-                    if contents:
-                        objects_to_delete = [{"Key": obj["Key"]} for obj in contents]
-                        delete_resp = await client.delete_objects(
-                            Bucket=self.bucket_name,
-                            Delete={"Objects": objects_to_delete, "Quiet": True},
+        client = await self._ensure_client()
+        try:
+            while True:
+                list_kwargs: dict[str, Any] = {
+                    "Bucket": self.bucket_name,
+                    "Prefix": prefix,
+                }
+                if continuation_token:
+                    list_kwargs["ContinuationToken"] = continuation_token
+                response = await client.list_objects_v2(**list_kwargs)
+                contents = response.get("Contents", [])
+                if contents:
+                    objects_to_delete = [{"Key": obj["Key"]} for obj in contents]
+                    delete_resp = await client.delete_objects(
+                        Bucket=self.bucket_name,
+                        Delete={"Objects": objects_to_delete, "Quiet": True},
+                    )
+                    errors = (delete_resp or {}).get("Errors", [])
+                    if errors:
+                        logger.warning(
+                            "S3 delete_objects reported %d error(s) under prefix %s: %s",
+                            len(errors),
+                            prefix,
+                            errors,
                         )
-                        errors = (delete_resp or {}).get("Errors", [])
-                        if errors:
-                            logger.warning(
-                                "S3 delete_objects reported %d error(s) under prefix %s: %s",
-                                len(errors),
-                                prefix,
-                                errors,
-                            )
-                        deleted_count += max(0, len(objects_to_delete) - len(errors))
-                    continuation_token = response.get("NextContinuationToken")
-                    if not response.get("IsTruncated") or not continuation_token:
-                        break
-            except ClientError as e:
-                logger.error("S3 delete_prefix failed for %s: %s", prefix, e)
-                raise BadGatewayException("Storage service error") from e
+                    deleted_count += max(0, len(objects_to_delete) - len(errors))
+                continuation_token = response.get("NextContinuationToken")
+                if not response.get("IsTruncated") or not continuation_token:
+                    break
+        except ClientError as e:
+            logger.error("S3 delete_prefix failed for %s: %s", prefix, e)
+            raise BadGatewayException("Storage service error") from e
         return deleted_count
 
 
@@ -311,3 +330,19 @@ def set_s3_client(client: S3Client) -> None:
     """Explicitly override S3 client for test dependency injection."""
     global _s3_instance
     _s3_instance = client
+
+
+async def init_s3_client() -> None:
+    """Warm up the S3 client connection pool during FastAPI lifespan startup."""
+    client = get_s3_client()
+    if isinstance(client, AwsS3Client):
+        await client.startup()
+
+
+async def close_s3_client() -> None:
+    """Dispose of the S3 client connection pool during FastAPI lifespan shutdown."""
+    global _s3_instance
+    client = _s3_instance
+    _s3_instance = None
+    if isinstance(client, AwsS3Client):
+        await client.aclose()

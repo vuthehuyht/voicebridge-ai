@@ -1921,6 +1921,179 @@ async def test_quota_exhausted_parks_watchdog_so_4402_and_broadcast_complete() -
     await bin_redis.aclose()
 
 
+async def test_commit_segment_is_monotonic_via_lua_and_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from redis.exceptions import ResponseError
+
+    text_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    bin_redis = fakeredis.aioredis.FakeRedis(decode_responses=False)
+    service = AudioIngestService(redis_client=text_redis, binary_redis_client=bin_redis)
+
+    assert await service.commit_segment("rm_lua", 10) == 10
+    assert await service.commit_segment("rm_lua", 5) == 10
+    assert await service.read_last_committed_seq("rm_lua", 0) == 10
+
+    async def no_eval(*_args: object, **_kwargs: object) -> None:
+        raise ResponseError("unknown command 'EVAL'")
+
+    monkeypatch.setattr(text_redis, "eval", no_eval)
+    assert await service.commit_segment("rm_lua", 8) == 10
+    assert await service.commit_segment("rm_lua", 15) == 15
+    await text_redis.aclose()
+    await bin_redis.aclose()
+
+
+async def test_forward_speech_ignores_error_on_already_retired_stt_session() -> None:
+    text_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    bin_redis = fakeredis.aioredis.FakeRedis(decode_responses=False)
+    service = AudioIngestService(redis_client=text_redis, binary_redis_client=bin_redis)
+    ws = _StubWebSocket([])
+    session = AudioIngestSession(room_id="rm_stt_race", ingest_service=service)
+
+    retired_stt: Any = AsyncMock()
+    replacement_stt: Any = AsyncMock()
+
+    async def fail_after_retire(*_args: object, **_kwargs: object) -> None:
+        session._stt_session = replacement_stt
+        raise RuntimeError("retired stream closed")
+
+    retired_stt.send_audio = AsyncMock(side_effect=fail_after_retire)
+    retired_stt.close = AsyncMock()
+    session._stt_session = retired_stt
+
+    await session._forward_speech(
+        ws,  # type: ignore[arg-type]
+        _make_pcm_frame(1, is_speech=True),
+    )
+
+    assert session._stt_session is replacement_stt
+    assert session._stt_last_failure_monotonic is None
+    assert not any(msg.get("event") == "ERROR" for msg in ws.sent)
+    await text_redis.aclose()
+    await bin_redis.aclose()
+
+
+async def test_process_segment_does_not_block_on_slow_appsync_publish() -> None:
+    import time
+
+    from app.integrations.appsync import MockAppSyncClient
+    from app.integrations.transcribe import TranscriptSegmentEvent
+    from app.integrations.translate import MockTranslateClient
+    from app.services.live_transcript_store import LiveTranscriptStore
+
+    class _SlowAppSync(MockAppSyncClient):
+        async def publish_subtitle_event(
+            self,
+            *,
+            room_id: str,
+            target_lang: str,
+            event_type: str,
+            payload: dict[str, Any],
+        ) -> bool:
+            await asyncio.sleep(0.15)
+            return await super().publish_subtitle_event(
+                room_id=room_id,
+                target_lang=target_lang,
+                event_type=event_type,
+                payload=payload,
+            )
+
+    text_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    bin_redis = fakeredis.aioredis.FakeRedis(decode_responses=False)
+    service = AudioIngestService(redis_client=text_redis, binary_redis_client=bin_redis)
+    store = LiveTranscriptStore(redis_client=text_redis)
+    appsync = _SlowAppSync()
+    ws = _StubWebSocket([])
+    session = AudioIngestSession(
+        room_id="rm_slow_app",
+        ingest_service=service,
+        source_lang="vi-VN",
+        target_langs=["en-US"],
+        translate_client=MockTranslateClient(),
+        appsync_client=appsync,
+        live_transcript_store=store,
+    )
+
+    seg = TranscriptSegmentEvent(
+        segment_id="seg-slow",
+        seq_start=1,
+        seq_end=2,
+        text="Xin chao",
+        is_final=True,
+        language_code="vi-VN",
+        timestamp_ms=1000,
+    )
+    started = time.monotonic()
+    await session._process_segment(ws, seg)  # type: ignore[arg-type]
+    elapsed = time.monotonic() - started
+
+    assert elapsed < 0.08
+    assert len(await store.list_segments("rm_slow_app", lang="en-US")) == 1
+    await session._shutdown(set())
+    assert len(appsync.published_events) == 1
+    await text_redis.aclose()
+    await bin_redis.aclose()
+
+
+async def test_shutdown_drains_inflight_tts_tasks_before_billing_release() -> None:
+    from unittest.mock import MagicMock
+
+    from app.integrations.s3 import MockS3Client
+    from app.integrations.transcribe import TranscriptSegmentEvent
+    from app.integrations.tts import MockTTSClient
+    from app.services.tts_pipeline import RealtimeTtsPipeline
+
+    class _DelayedTTSClient(MockTTSClient):
+        async def synthesize(self, *, text: str, lang: str) -> bytes | None:
+            await asyncio.sleep(0.05)
+            return await super().synthesize(text=text, lang=lang)
+
+    text_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    bin_redis = fakeredis.aioredis.FakeRedis(decode_responses=False)
+    await text_redis.hset("room:rm_tts_drain:tts_count", mapping={"en-US": 1})
+    service = AudioIngestService(redis_client=text_redis, binary_redis_client=bin_redis)
+    billing_session: Any = AsyncMock()
+    billing_session.record_tts_chars = MagicMock()
+    billing_session.release = AsyncMock()
+    tts_pipeline = RealtimeTtsPipeline(
+        tts_client=_DelayedTTSClient(),
+        s3_client=MockS3Client(),
+        redis_client=text_redis,
+    )
+    ws = _StubWebSocket([])
+    session = AudioIngestSession(
+        room_id="rm_tts_drain",
+        ingest_service=service,
+        source_lang="vi-VN",
+        target_langs=["en-US"],
+        billing_session=billing_session,
+        tts_pipeline=tts_pipeline,
+    )
+
+    seg = TranscriptSegmentEvent(
+        segment_id="seg-drain",
+        seq_start=1,
+        seq_end=2,
+        text="Xin chao",
+        is_final=True,
+        language_code="vi-VN",
+        timestamp_ms=1000,
+    )
+    session._schedule_tts_followup(
+        ws,  # type: ignore[arg-type]
+        seg,
+        {"en-US": "Hello"},
+        {"startTimeMs": 0, "endTimeMs": 500},
+    )
+    await session._shutdown(set())
+
+    billing_session.record_tts_chars.assert_called_once_with(len("Hello"))
+    billing_session.release.assert_awaited_once()
+    await text_redis.aclose()
+    await bin_redis.aclose()
+
+
 async def test_billing_loop_survives_transient_periodic_flush_error_and_escalates() -> None:
     text_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
     bin_redis = fakeredis.aioredis.FakeRedis(decode_responses=False)

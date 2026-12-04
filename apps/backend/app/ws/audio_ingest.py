@@ -23,7 +23,7 @@ from typing import Any, cast
 
 import redis.asyncio as aioredis
 from fastapi import WebSocket, WebSocketDisconnect
-from redis.exceptions import RedisError
+from redis.exceptions import RedisError, ResponseError
 
 from app.integrations.appsync import AppSyncClient
 from app.integrations.transcribe import (
@@ -46,6 +46,8 @@ logger = logging.getLogger(__name__)
 MAX_CONSECUTIVE_INVALID_FRAMES = 20
 MAX_CONSECUTIVE_BILLING_FLUSH_FAILURES = 3
 OWNER_LOCK_TTL_SECONDS = 15
+APPSYNC_MAX_CONCURRENT_PUBLISHES = 16
+SHUTDOWN_BG_DRAIN_TIMEOUT_SECONDS = 2.5
 
 WS_CLOSE_INVALID_PROTOCOL = 4400
 WS_CLOSE_QUOTA_EXHAUSTED = 4402
@@ -94,6 +96,16 @@ if redis.call('GET', KEYS[1]) == ARGV[1] then
   return redis.call('DEL', KEYS[1])
 end
 return 0
+"""
+_LUA_COMMIT_SEGMENT = """
+local cur = tonumber(redis.call('HGET', KEYS[1], 'last_committed_seq') or '0') or 0
+local target = tonumber(ARGV[1])
+if target > cur then
+  redis.call('HSET', KEYS[1], 'last_committed_seq', ARGV[1])
+  redis.call('EXPIRE', KEYS[1], tonumber(ARGV[2]))
+  return target
+end
+return cur
 """
 
 
@@ -341,11 +353,26 @@ class AudioIngestService:
 
     async def commit_segment(self, room_id: str, seq_end: int) -> int:
         """Advance last_committed_seq monotonically when an STT segment reaches Final."""
+        state_key = ingest_state_hash_key(room_id)
+        try:
+            raw = await self._redis.eval(
+                _LUA_COMMIT_SEGMENT,
+                1,
+                state_key,
+                str(seq_end),
+                str(self._state_ttl_seconds),
+            )
+            return int(raw)
+        except ResponseError:
+            # Fallback for Redis stubs/proxies without EVAL support.
+            pass
+        except RedisError:
+            return await self.read_last_committed_seq(room_id, 0)
+
         current = await self.read_last_committed_seq(room_id, 0)
         new_seq = max(current, seq_end)
         if new_seq <= current:
             return current
-        state_key = ingest_state_hash_key(room_id)
         try:
             pipe = self._redis.pipeline(transaction=False)
             pipe.hset(state_key, "last_committed_seq", str(new_seq))
@@ -399,6 +426,21 @@ async def _cancel_and_wait(tasks: Iterable[asyncio.Task[None]]) -> None:
             task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await task
+
+
+async def _drain_then_cancel(
+    tasks: Iterable[asyncio.Task[None]], *, drain_seconds: float
+) -> None:
+    """Wait briefly for in-flight background tasks to finish before cancelling stragglers."""
+    pending = {task for task in list(tasks) if not task.done()}
+    if not pending:
+        return
+    done, still_pending = await asyncio.wait(pending, timeout=drain_seconds)
+    for task in done:
+        with contextlib.suppress(Exception):
+            task.result()
+    if still_pending:
+        await _cancel_and_wait(still_pending)
 
 
 class AudioIngestSession:
@@ -464,6 +506,8 @@ class AudioIngestSession:
         self._superseded = False
         self._closing_for_quota = False
         self._tts_tasks: set[asyncio.Task[None]] = set()
+        self._appsync_tasks: set[asyncio.Task[None]] = set()
+        self._appsync_sem = asyncio.Semaphore(APPSYNC_MAX_CONCURRENT_PUBLISHES)
         self._translation_pipeline = (
             RealtimeTranslationPipeline(
                 translate_client=translate_client,
@@ -661,10 +705,11 @@ class AudioIngestSession:
         self._last_speech_monotonic = time.monotonic()
         if self._stt_session is None:
             await self._maybe_reopen_stt_session(websocket)
-        if self._stt_session is None:
+        stt = self._stt_session
+        if stt is None:
             return
         try:
-            await self._stt_session.send_audio(
+            await stt.send_audio(
                 frame.audio_payload,
                 seq_id=frame.seq_id,
                 timestamp_ms=frame.timestamp_ms,
@@ -674,12 +719,18 @@ class AudioIngestSession:
             self._has_pending_speech = True
             self._final_utterance_event.clear()
         except Exception as exc:
+            if self._stt_session is not stt:
+                logger.debug(
+                    "Ignoring send_audio error on retired STT stream for room %s: %s",
+                    self._room_id,
+                    exc,
+                )
+                return
             logger.warning("STT send_audio failed for room %s: %s", self._room_id, exc)
-            failed_session = self._stt_session
             self._stt_session = None
             self._stt_last_failure_monotonic = time.monotonic()
             with contextlib.suppress(Exception):
-                await failed_session.close()
+                await stt.close()
             with contextlib.suppress(Exception):
                 await self._send_error(
                     websocket, "STT_STREAM_ERROR", "Speech-to-text temporarily unavailable"
@@ -965,6 +1016,21 @@ class AudioIngestSession:
             payload=payload,
         )
 
+    def _schedule_appsync(self, publishes: list[Awaitable[bool]]) -> None:
+        """Dispatch AppSync fan-out in the background so it never stalls STT consumption."""
+        if not publishes:
+            return
+        task = asyncio.create_task(
+            self._run_appsync_bounded(publishes),
+            name=f"ws-ingest-appsync-{self._room_id}",
+        )
+        self._appsync_tasks.add(task)
+        task.add_done_callback(self._appsync_tasks.discard)
+
+    async def _run_appsync_bounded(self, publishes: list[Awaitable[bool]]) -> None:
+        async with self._appsync_sem:
+            await self._await_appsync(publishes)
+
     async def _await_appsync(self, publishes: list[Awaitable[bool]]) -> None:
         """Run AppSync publishes in parallel; a failed language never blocks the others."""
         if not publishes:
@@ -1047,7 +1113,7 @@ class AudioIngestSession:
                 publish = await self._deliver_subtitle(websocket, target_lang, payload)
                 if publish is not None:
                     appsync_publishes.append(publish)
-            await self._await_appsync(appsync_publishes)
+            self._schedule_appsync(appsync_publishes)
             # TTS synthesis runs in the background so a slow/stuck provider never
             # delays subtitle text delivery or the next STT segment in this loop.
             if self._tts_pipeline is not None and translations and seg.is_final:
@@ -1140,7 +1206,10 @@ class AudioIngestSession:
             await _cancel_and_wait([self._replay_task])
         await _cancel_and_wait(self._stt_tasks)
         await _cancel_and_wait(tasks)
-        await _cancel_and_wait(self._tts_tasks)
+        await _drain_then_cancel(
+            self._tts_tasks | self._appsync_tasks,
+            drain_seconds=SHUTDOWN_BG_DRAIN_TIMEOUT_SECONDS,
+        )
         if self._billing_session is None:
             return
         try:

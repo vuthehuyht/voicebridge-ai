@@ -175,3 +175,37 @@ def test_langs_with_tts_listeners_keeps_only_non_empty_text_with_listeners() -> 
     counts = {"en-US": "2", "ja-JP": "3", "th-TH": "0", "id-ID": "garbage"}
 
     assert langs_with_tts_listeners(translations, counts) == {"en-US": "Hello"}
+
+
+@pytest.mark.asyncio
+async def test_synthesize_and_upload_run_in_parallel_across_languages() -> None:
+    import asyncio
+    import time
+
+    redis_client = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    await redis_client.hset("room:rm_par:tts_count", mapping={"en-US": 1, "ja-JP": 1})
+
+    class _SlowUploadS3(MockS3Client):
+        async def upload_bytes(
+            self, s3_key: str, data: bytes, content_type: str = "application/octet-stream"
+        ) -> str:
+            await asyncio.sleep(0.06)
+            return await super().upload_bytes(s3_key, data, content_type=content_type)
+
+    pipeline = RealtimeTtsPipeline(
+        tts_client=MockTTSClient(),
+        s3_client=_SlowUploadS3(),
+        redis_client=redis_client,
+    )
+    started = time.monotonic()
+    result = await pipeline.synthesize_segment(
+        room_id="rm_par",
+        segment_id="seg-par",
+        translations={"en-US": "Hello", "ja-JP": "Konnichiwa"},
+        is_final=True,
+    )
+    elapsed = time.monotonic() - started
+
+    assert set(result.keys()) == {"en-US", "ja-JP"}
+    assert elapsed < 0.11
+    await redis_client.aclose()
