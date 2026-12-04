@@ -3,6 +3,8 @@
 import React, { useState } from "react";
 import { Gift, Loader2 } from "lucide-react";
 import { apiErrorMessage } from "@/lib/api-base";
+import { billingMessages } from "@/lib/i18n/messages/billing";
+import { useDomainTranslator } from "@/lib/i18n/provider";
 import { formatCredits, parseDecimalNumber } from "@/lib/utils";
 import { type WalletDetail, redeemPromoCode } from "@/lib/wallet-api";
 import type { BillingFeedback } from "./billing-feedback";
@@ -13,6 +15,7 @@ interface PromoCodeFormProps {
 }
 
 export function PromoCodeForm({ onWalletChange, feedback }: PromoCodeFormProps) {
+  const t = useDomainTranslator(billingMessages);
   const [promoCodeInput, setPromoCodeInput] = useState("");
   const [isRedeeming, setIsRedeeming] = useState(false);
 
@@ -29,10 +32,13 @@ export function PromoCodeForm({ onWalletChange, feedback }: PromoCodeFormProps) 
       onWalletChange(result.wallet);
       setPromoCodeInput("");
       feedback.showStatus(
-        `Áp dụng mã ${result.code} thành công! Đã cộng ${formatCredits(parseDecimalNumber(result.creditsGranted))} vào ngăn Khuyến mãi.`
+        t("promo.redeemSuccess", {
+          code: result.code,
+          credits: formatCredits(parseDecimalNumber(result.creditsGranted)),
+        })
       );
     } catch (error) {
-      feedback.showError(apiErrorMessage(error, "Mã khuyến mãi không hợp lệ hoặc đã được sử dụng."));
+      feedback.showError(apiErrorMessage(error, t("promo.redeemError")));
     } finally {
       setIsRedeeming(false);
     }
@@ -42,18 +48,16 @@ export function PromoCodeForm({ onWalletChange, feedback }: PromoCodeFormProps) 
     <section className="rounded-2xl border border-border bg-card p-5 shadow-sm">
       <div className="flex items-center gap-2">
         <Gift className="h-4 w-4 text-amber-600" />
-        <h2 className="text-sm font-bold text-foreground">Nhập mã khuyến mãi (Promo Code)</h2>
+        <h2 className="text-sm font-bold text-foreground">{t("promo.title")}</h2>
       </div>
-      <p className="mt-1 text-xs text-muted-foreground">
-        Credit từ mã khuyến mãi được cộng vào ngăn Khuyến mãi và ưu tiên trừ trước.
-      </p>
+      <p className="mt-1 text-xs text-muted-foreground">{t("promo.desc")}</p>
       <form onSubmit={(e) => void handleSubmit(e)} className="mt-4 flex gap-2">
         <input
           type="text"
           value={promoCodeInput}
           onChange={(e) => setPromoCodeInput(e.target.value.toUpperCase())}
-          placeholder="VD: LAUNCH500"
-          aria-label="Mã khuyến mãi"
+          placeholder={t("promo.placeholder")}
+          aria-label={t("promo.inputAria")}
           className="h-10 flex-1 rounded-lg border border-border bg-background px-3 text-xs font-semibold uppercase tracking-wider text-foreground focus:border-indigo-500 focus:outline-none"
         />
         <button
@@ -62,7 +66,7 @@ export function PromoCodeForm({ onWalletChange, feedback }: PromoCodeFormProps) 
           className="inline-flex h-10 items-center gap-1.5 rounded-lg bg-indigo-600 px-4 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-60"
         >
           {isRedeeming && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-          <span>Áp dụng</span>
+          <span>{t("promo.applyBtn")}</span>
         </button>
       </form>
     </section>

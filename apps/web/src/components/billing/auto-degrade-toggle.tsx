@@ -3,6 +3,8 @@
 import React, { useState } from "react";
 import { Lock, ShieldCheck } from "lucide-react";
 import { apiErrorMessage } from "@/lib/api-base";
+import { billingMessages } from "@/lib/i18n/messages/billing";
+import { useDomainTranslator } from "@/lib/i18n/provider";
 import { cn } from "@/lib/utils";
 import { type WalletDetail, updateWalletSettings } from "@/lib/wallet-api";
 import type { BillingFeedback } from "./billing-feedback";
@@ -21,6 +23,7 @@ export function AutoDegradeToggle({
   onWalletChange,
   feedback,
 }: AutoDegradeToggleProps) {
+  const t = useDomainTranslator(billingMessages);
   const [isSaving, setIsSaving] = useState(false);
   const isEnabled = Boolean(walletDetail?.autoDegradeTts);
 
@@ -35,11 +38,11 @@ export function AutoDegradeToggle({
       onWalletChange(updated);
       feedback.showStatus(
         updated.autoDegradeTts
-          ? "Đã bật tự động hạ cấp TTS sang Text-only khi ví còn dưới 1 phút."
-          : "Đã tắt tự động hạ cấp TTS."
+          ? t("autoDegrade.enabledStatus")
+          : t("autoDegrade.disabledStatus")
       );
     } catch (error) {
-      feedback.showError(apiErrorMessage(error, "Không thể cập nhật cài đặt bảo vệ ví lúc này."));
+      feedback.showError(apiErrorMessage(error, t("autoDegrade.saveError")));
     } finally {
       setIsSaving(false);
     }
@@ -50,7 +53,7 @@ export function AutoDegradeToggle({
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <ShieldCheck className="h-4 w-4 text-emerald-600" />
-          <h2 className="text-sm font-bold text-foreground">Bảo vệ chi phí (Auto Degrade TTS)</h2>
+          <h2 className="text-sm font-bold text-foreground">{t("autoDegrade.title")}</h2>
         </div>
         {!isAllowed && (
           <span className="inline-flex items-center gap-1 rounded bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-amber-700">
@@ -59,18 +62,16 @@ export function AutoDegradeToggle({
           </span>
         )}
       </div>
-      <p className="mt-1 text-xs text-muted-foreground">
-        Tự động hạ từ giọng nói TTS xuống chỉ phụ đề văn bản khi số dư ví còn dưới 1 phút để kéo
-        dài thời lượng cuộc họp.
-      </p>
+      <p className="mt-1 text-xs text-muted-foreground">{t("autoDegrade.desc")}</p>
       <div className="mt-4 flex items-center justify-between">
         <span className="text-xs font-semibold text-foreground">
-          Trạng thái: {isEnabled ? "Đang bật" : "Đang tắt"}
+          {t("autoDegrade.statusPrefix")}{" "}
+          {isEnabled ? t("autoDegrade.statusOn") : t("autoDegrade.statusOff")}
         </span>
         <button
           type="button"
           role="switch"
-          aria-label="Tự động hạ cấp TTS"
+          aria-label={t("autoDegrade.switchAria")}
           aria-checked={isEnabled}
           disabled={!isAllowed || isSaving || !walletDetail}
           onClick={() => void handleToggle()}

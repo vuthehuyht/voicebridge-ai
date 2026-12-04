@@ -10,9 +10,11 @@ import {
   createSubscriptionCheckout,
   scheduleSubscriptionDowngrade,
 } from "@/lib/plan-api";
+import { billingMessages, type BillingMessageKey } from "@/lib/i18n/messages/billing";
+import { useDomainTranslator, useI18n } from "@/lib/i18n/provider";
 import { getStatusBadgeClass, planChangeErrorMessage } from "@/lib/plan-display";
 import { redirectToStripeCheckout } from "@/lib/stripe-checkout";
-import { cn, formatDateVi, parseDecimalNumber } from "@/lib/utils";
+import { cn, formatDate, parseDecimalNumber } from "@/lib/utils";
 import type { BillingFeedback } from "./billing-feedback";
 import { CancelSubscriptionModal } from "./cancel-subscription-modal";
 import { PlanCard, type PlanCardRelation, getPlanCardRelation } from "./plan-card";
@@ -60,15 +62,16 @@ function lockedDowngradeLabel(
   relation: PlanCardRelation,
   planCode: string,
   scheduledDowngradeCode: string | null,
-  route: ReturnType<typeof downgradeRoute>
+  route: ReturnType<typeof downgradeRoute>,
+  t: (key: BillingMessageKey) => string
 ): string | undefined {
   if (relation !== "downgrade") {
     return undefined;
   }
   if (planCode === scheduledDowngradeCode) {
-    return "Đã lên lịch";
+    return t("plansTab.lockedScheduled");
   }
-  return route === "unavailable" ? "Chưa hỗ trợ hạ gói" : undefined;
+  return route === "unavailable" ? t("plansTab.lockedUnavailable") : undefined;
 }
 
 export function PlansTab({
@@ -77,6 +80,8 @@ export function PlansTab({
   onSubscriptionChange,
   feedback,
 }: PlansTabProps) {
+  const { locale } = useI18n();
+  const t = useDomainTranslator(billingMessages);
   const [checkoutTarget, setCheckoutTarget] = useState<string | null>(null);
   const [isCancelModalOpen, setIsCancelModalOpen] = useState(false);
   const cancelTriggerRef = useRef<HTMLButtonElement | null>(null);
@@ -89,9 +94,7 @@ export function PlansTab({
   const handleCancelled = (updated: SubscriptionDetail) => {
     onSubscriptionChange(updated);
     closeCancelModal();
-    feedback.showStatus(
-      "Đã ghi nhận hủy gia hạn cuối chu kỳ. Quyền lợi gói hiện tại vẫn được giữ nguyên đến hết ngày cuối chu kỳ và toàn bộ Top-up Credits được bảo toàn."
-    );
+    feedback.showStatus(t("plansTab.cancelSuccess"));
   };
 
   const handlePlanDowngrade = async (plan: PlanItem) => {
@@ -99,11 +102,9 @@ export function PlansTab({
     feedback.clear();
     try {
       onSubscriptionChange(await scheduleSubscriptionDowngrade(plan.code));
-      feedback.showStatus(
-        `Đã lên lịch hạ xuống gói ${plan.name}. Gói hiện tại giữ nguyên quyền lợi đến hết chu kỳ; gói ${plan.name} được áp dụng từ kỳ gia hạn tiếp theo.`
-      );
+      feedback.showStatus(t("plansTab.downgradeSuccess", { planName: plan.name }));
     } catch (error) {
-      feedback.showError(planChangeErrorMessage(error, "Không thể lên lịch hạ gói. Vui lòng thử lại."));
+      feedback.showError(planChangeErrorMessage(error, t("plansTab.downgradeError")));
     } finally {
       setCheckoutTarget(null);
     }
@@ -114,9 +115,9 @@ export function PlansTab({
     feedback.clear();
     try {
       onSubscriptionChange(await cancelScheduledDowngrade());
-      feedback.showStatus("Đã hủy lịch hạ gói. Gói hiện tại sẽ tiếp tục được gia hạn như cũ.");
+      feedback.showStatus(t("plansTab.keepSuccess"));
     } catch (error) {
-      feedback.showError(planChangeErrorMessage(error, "Không thể hủy lịch hạ gói. Vui lòng thử lại."));
+      feedback.showError(planChangeErrorMessage(error, t("plansTab.keepError")));
     } finally {
       setCheckoutTarget(null);
     }
@@ -128,19 +129,20 @@ export function PlansTab({
     try {
       const session = await createSubscriptionCheckout(plan.code);
       feedback.showStatus(
-        `Đã khởi tạo phiên thanh toán Stripe cho gói ${plan.name} ($${parseDecimalNumber(plan.priceUsd)}/tháng).`
+        t("plansTab.checkoutSuccess", {
+          planName: plan.name,
+          price: parseDecimalNumber(plan.priceUsd),
+        })
       );
       redirectToStripeCheckout(session.checkoutUrl);
     } catch (error) {
-      feedback.showError(
-        planChangeErrorMessage(error, "Không thể khởi tạo phiên thanh toán Stripe. Vui lòng thử lại.")
-      );
+      feedback.showError(planChangeErrorMessage(error, t("plansTab.checkoutError")));
     } finally {
       setCheckoutTarget(null);
     }
   };
 
-  const periodEndFormatted = formatDateVi(subscription?.currentPeriodEnd);
+  const periodEndFormatted = formatDate(subscription?.currentPeriodEnd, locale);
   const currentPlanCode = subscription?.planCode ?? null;
   const currentPlanSortOrder = plans.find((p) => p.code === currentPlanCode)?.sortOrder ?? 0;
   const scheduledDowngradeCode =
@@ -157,7 +159,7 @@ export function PlansTab({
             <div className="space-y-1">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-                  Gói hiện tại
+                  {t("plansTab.currentPlanLabel")}
                 </span>
                 <span
                   data-testid="current-plan-code"
@@ -177,17 +179,22 @@ export function PlansTab({
               </div>
               <p className="text-xs text-muted-foreground">
                 {periodEndFormatted
-                  ? `Hết hạn chu kỳ hiện tại: ${periodEndFormatted} · Cổng thanh toán: ${subscription.paymentProvider}`
-                  : "Gói miễn phí không giới hạn thời gian. Nâng cấp bất cứ lúc nào để mở khóa Broadcast & TTS."}
+                  ? t("plansTab.periodEndInfo", {
+                      date: periodEndFormatted,
+                      provider: subscription.paymentProvider,
+                    })
+                  : t("plansTab.freePlanInfo")}
               </p>
               {subscription.cancelAtPeriodEnd && (
                 <p
                   data-testid="cancel-scheduled-banner"
                   className="text-xs font-semibold text-amber-700"
                 >
-                  Đã lên lịch hủy gia hạn — sẽ chuyển về gói{" "}
+                  {t("plansTab.cancelScheduledPrefix")}{" "}
                   {subscription.scheduledPlanCode ?? PLAN_CODE.FREE}{" "}
-                  {periodEndFormatted ? `sau ngày ${periodEndFormatted}` : "vào cuối chu kỳ hiện tại"}
+                  {periodEndFormatted
+                    ? t("plansTab.afterDate", { date: periodEndFormatted })
+                    : t("plansTab.endOfPeriod")}
                   .
                 </p>
               )}
@@ -196,8 +203,10 @@ export function PlansTab({
                   data-testid="downgrade-scheduled-banner"
                   className="text-xs font-semibold text-amber-700"
                 >
-                  Đã lên lịch hạ xuống gói {scheduledDowngradeName}{" "}
-                  {periodEndFormatted ? `từ sau ngày ${periodEndFormatted}` : "từ kỳ gia hạn tiếp theo"}
+                  {t("plansTab.downgradeScheduledPrefix")} {scheduledDowngradeName}{" "}
+                  {periodEndFormatted
+                    ? t("plansTab.fromAfterDate", { date: periodEndFormatted })
+                    : t("plansTab.nextRenewal")}
                   .{" "}
                   <button
                     type="button"
@@ -205,7 +214,7 @@ export function PlansTab({
                     onClick={() => void handleKeepCurrentPlan()}
                     className="font-semibold text-indigo-700 underline underline-offset-2 hover:text-indigo-800 disabled:opacity-60"
                   >
-                    Giữ gói hiện tại
+                    {t("plansTab.keepCurrentBtn")}
                   </button>
                 </p>
               )}
@@ -218,7 +227,7 @@ export function PlansTab({
                 onClick={() => setIsCancelModalOpen(true)}
                 className="inline-flex h-10 items-center justify-center rounded-lg border border-destructive/30 bg-destructive/5 px-4 text-xs font-semibold text-destructive transition-colors hover:bg-destructive/10"
               >
-                Hủy gia hạn cuối chu kỳ
+                {t("plansTab.cancelRenewalBtn")}
               </button>
             )}
           </div>
@@ -236,7 +245,13 @@ export function PlansTab({
                 relation={relation}
                 isBusy={checkoutTarget === plan.code}
                 isCheckoutLocked={checkoutTarget !== null}
-                lockedLabel={lockedDowngradeLabel(relation, plan.code, scheduledDowngradeCode, route)}
+                lockedLabel={lockedDowngradeLabel(
+                  relation,
+                  plan.code,
+                  scheduledDowngradeCode,
+                  route,
+                  t
+                )}
                 onCheckout={(target) =>
                   void (relation === "downgrade" && route === "schedule"
                     ? handlePlanDowngrade(target)

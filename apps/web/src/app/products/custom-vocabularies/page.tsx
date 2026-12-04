@@ -3,60 +3,71 @@
 import React, { useState } from "react";
 import { BookOpen, CheckCircle2, Sparkles, Upload } from "lucide-react";
 import { ProductPageShell } from "@/components/products/product-page-shell";
+import { useDomainTranslator } from "@/lib/i18n/provider";
+import { marketingMessages } from "@/lib/i18n/messages/marketing";
 import { cn } from "@/lib/utils";
 
 type DomainKey = "cloud" | "medical" | "finance";
 
-const DOMAIN_EXAMPLES: Record<
-  DomainKey,
-  {
-    name: string;
-    terms: string[];
-    before: string;
-    after: string;
-  }
-> = {
-  cloud: {
-    name: "Công nghệ Cloud & AWS",
-    terms: ["ElastiCache", "AppSync Events", "Fargate", "uvloop", "VoiceBridge AI"],
-    before:
-      "Hệ thống dùng Elastic Cash và App Sink trên pha ghết để truyền âm thanh qua Voice Brick.",
-    after:
-      "Hệ thống dùng ElastiCache và AppSync Events trên Fargate để truyền âm thanh qua VoiceBridge AI.",
-  },
-  medical: {
-    name: "Y khoa & dược phẩm",
-    terms: ["Metformin", "Atorvastatin", "Echocardiography", "HbA1c", "MRI 3 Tesla"],
-    before:
-      "Bệnh nhân cần đo chỉ số hát bê a một xê và làm siêu âm tim ê cô trước khi dùng mét pho min.",
-    after:
-      "Bệnh nhân cần đo chỉ số HbA1c và làm siêu âm tim Echocardiography trước khi dùng Metformin.",
-  },
-  finance: {
-    name: "Tài chính & ngân hàng",
-    terms: ["NAPAS EMVCo", "VietQR", "EBITDA", "PCI-DSS", "Off-session Charge"],
-    before:
-      "Cổng thanh toán tuân thủ pi xi ai đi ét ét và sinh mã việc quy rờ theo chuẩn na phát.",
-    after:
-      "Cổng thanh toán tuân thủ PCI-DSS và sinh mã VietQR theo chuẩn NAPAS EMVCo.",
-  },
+const DOMAIN_TERMS: Record<DomainKey, string[]> = {
+  cloud: ["ElastiCache", "AppSync Events", "Fargate", "uvloop", "VoiceBridge AI"],
+  medical: ["Metformin", "Atorvastatin", "Echocardiography", "HbA1c", "MRI 3 Tesla"],
+  finance: ["NAPAS EMVCo", "VietQR", "EBITDA", "PCI-DSS", "Off-session Charge"],
 };
 
 export default function CustomVocabulariesProductPage() {
+  const t = useDomainTranslator(marketingMessages);
   const [domain, setDomain] = useState<DomainKey>("cloud");
-  const active = DOMAIN_EXAMPLES[domain];
+
+  const domainExamples: Record<
+    DomainKey,
+    { name: string; terms: string[]; before: string; after: string }
+  > = {
+    cloud: {
+      name: t("vocab.domain.cloud.name"),
+      terms: DOMAIN_TERMS.cloud,
+      before: t("vocab.domain.cloud.before"),
+      after: t("vocab.domain.cloud.after"),
+    },
+    medical: {
+      name: t("vocab.domain.medical.name"),
+      terms: DOMAIN_TERMS.medical,
+      before: t("vocab.domain.medical.before"),
+      after: t("vocab.domain.medical.after"),
+    },
+    finance: {
+      name: t("vocab.domain.finance.name"),
+      terms: DOMAIN_TERMS.finance,
+      before: t("vocab.domain.finance.before"),
+      after: t("vocab.domain.finance.after"),
+    },
+  };
+
+  const active = domainExamples[domain];
 
   return (
     <ProductPageShell
-      badge="Từ điển thuật ngữ"
-      title="Chuẩn hóa tên thương hiệu & thuật ngữ chuyên ngành"
-      subtitle="Nâng cao độ chính xác nhận diện tên thương hiệu, thuật ngữ kỹ thuật, y khoa, tài chính và giữ nguyên bản dịch chuẩn cho toàn bộ sự kiện."
+      badge={t("vocab.badge")}
+      title={t("vocab.title")}
+      subtitle={t("vocab.subtitle")}
     >
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
         {[
-          { plan: "PRO", quota: "2 bộ từ điển · 50 từ/bộ", note: "Phù hợp nhóm dự án nhỏ" },
-          { plan: "BUSINESS", quota: "10 bộ từ điển · 256 từ/bộ", note: "Hội thảo & doanh nghiệp" },
-          { plan: "ENTERPRISE", quota: "Không giới hạn + Import CSV", note: "Đồng bộ tự động AWS" },
+          {
+            plan: "PRO",
+            quota: t("vocab.tier.pro.quota"),
+            note: t("vocab.tier.pro.note"),
+          },
+          {
+            plan: "BUSINESS",
+            quota: t("vocab.tier.business.quota"),
+            note: t("vocab.tier.business.note"),
+          },
+          {
+            plan: "ENTERPRISE",
+            quota: t("vocab.tier.enterprise.quota"),
+            note: t("vocab.tier.enterprise.note"),
+          },
         ].map((tier) => (
           <div
             key={tier.plan}
@@ -74,7 +85,7 @@ export default function CustomVocabulariesProductPage() {
       <div className="rounded-2xl border border-border bg-card p-6 shadow-sm space-y-5">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-4">
           <div className="flex flex-wrap items-center gap-2">
-            {(Object.keys(DOMAIN_EXAMPLES) as DomainKey[]).map((key) => (
+            {(Object.keys(domainExamples) as DomainKey[]).map((key) => (
               <button
                 key={key}
                 type="button"
@@ -87,20 +98,20 @@ export default function CustomVocabulariesProductPage() {
                 )}
               >
                 <BookOpen className="h-3.5 w-3.5" />
-                <span>{DOMAIN_EXAMPLES[key].name}</span>
+                <span>{domainExamples[key].name}</span>
               </button>
             ))}
           </div>
 
           <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/25 bg-emerald-500/10 px-3 py-1 text-[11px] font-semibold text-emerald-700">
             <CheckCircle2 className="h-3.5 w-3.5" />
-            <span>AWS Sync Status: READY</span>
+            <span>{t("vocab.syncStatus")}</span>
           </span>
         </div>
 
         <div className="space-y-2">
           <p className="text-xs font-semibold text-muted-foreground">
-            Từ khóa trong bộ &ldquo;{active.name}&rdquo;:
+            {t("vocab.termsLabel", { name: active.name })}
           </p>
           <div className="flex flex-wrap gap-2">
             {active.terms.map((term) => (
@@ -117,7 +128,7 @@ export default function CustomVocabulariesProductPage() {
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
           <div className="rounded-xl border border-rose-200 bg-rose-50/50 p-4">
             <p className="text-[11px] font-bold uppercase tracking-wider text-rose-700">
-              Trước khi gắn từ điển (STT mặc định)
+              {t("vocab.beforeLabel")}
             </p>
             <p className="mt-2 text-sm leading-relaxed text-slate-700">
               {active.before}
@@ -127,7 +138,7 @@ export default function CustomVocabulariesProductPage() {
           <div className="rounded-xl border border-emerald-200 bg-emerald-50/50 p-4">
             <p className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-emerald-700">
               <Sparkles className="h-3.5 w-3.5" />
-              <span>Sau khi đồng bộ Custom Vocabulary</span>
+              <span>{t("vocab.afterLabel")}</span>
             </p>
             <p className="mt-2 text-sm font-medium leading-relaxed text-foreground">
               {active.after}
@@ -138,8 +149,8 @@ export default function CustomVocabulariesProductPage() {
         <div className="flex items-center gap-2 rounded-xl bg-slate-50 px-4 py-3 text-xs text-muted-foreground">
           <Upload className="h-4 w-4 shrink-0 text-indigo-600" />
           <span>
-            Hỗ trợ tải lên file <strong>.CSV / .TXT</strong> (tối đa 256 thuật ngữ/bộ)
-            và chọn nhanh ngay khi khởi tạo phòng dịch.
+            {t("vocab.uploadPrefix")} <strong>.CSV / .TXT</strong>{" "}
+            {t("vocab.uploadSuffix")}
           </span>
         </div>
       </div>

@@ -3,7 +3,11 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { Loader2 } from "lucide-react";
 import { apiErrorMessage } from "@/lib/api-base";
-import { cn, formatCredits, formatDateTimeVi, parseDecimalNumber } from "@/lib/utils";
+import { getCurrentLocale } from "@/lib/i18n/locale-store";
+import { billingMessages } from "@/lib/i18n/messages/billing";
+import { useDomainTranslator, useI18n } from "@/lib/i18n/provider";
+import { translateFromDictionary } from "@/lib/i18n/translate";
+import { cn, formatCredits, formatDateTime, parseDecimalNumber } from "@/lib/utils";
 import {
   type SessionBreakdownResponse,
   type UsageHistoryItem,
@@ -20,6 +24,8 @@ interface UsageHistoryTabProps {
 }
 
 export function UsageHistoryTab({ reloadNonce, feedback }: UsageHistoryTabProps) {
+  const { locale } = useI18n();
+  const t = useDomainTranslator(billingMessages);
   const [items, setItems] = useState<UsageHistoryItem[]>([]);
   const [filterEvent, setFilterEvent] = useState("");
   const [isLoading, setIsLoading] = useState(false);
@@ -42,7 +48,16 @@ export function UsageHistoryTab({ reloadNonce, feedback }: UsageHistoryTabProps)
         }
       } catch (err) {
         if (!cancelled) {
-          showError(apiErrorMessage(err, "Không thể tải lịch sử sử dụng Credit."));
+          showError(
+            apiErrorMessage(
+              err,
+              translateFromDictionary(
+                billingMessages,
+                getCurrentLocale(),
+                "usageHistory.loadError"
+              )
+            )
+          );
         }
       } finally {
         if (!cancelled) {
@@ -64,7 +79,7 @@ export function UsageHistoryTab({ reloadNonce, feedback }: UsageHistoryTabProps)
     try {
       setBreakdown(await getSessionBreakdown(roomId));
     } catch (error) {
-      feedback.showError(apiErrorMessage(error, "Không thể tải bảng kê đối soát phiên dịch."));
+      feedback.showError(apiErrorMessage(error, t("usageHistory.breakdownError")));
     } finally {
       setIsLoadingBreakdown(false);
     }
@@ -75,48 +90,45 @@ export function UsageHistoryTab({ reloadNonce, feedback }: UsageHistoryTabProps)
       <section className="rounded-2xl border border-border bg-card p-6 shadow-sm">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div>
-            <h2 className="text-base font-bold text-foreground">Lịch sử Sử dụng Credit</h2>
-            <p className="text-xs text-muted-foreground">
-              Sổ cái bất biến ghi nhận chi tiết từng đợt cấp, khấu trừ phiên dịch và hết hạn
-              Credit.
-            </p>
+            <h2 className="text-base font-bold text-foreground">{t("usageHistory.title")}</h2>
+            <p className="text-xs text-muted-foreground">{t("usageHistory.subtitle")}</p>
           </div>
           <select
-            aria-label="Lọc sự kiện sổ cái"
+            aria-label={t("usageHistory.filterAria")}
             value={filterEvent}
             onChange={(e) => setFilterEvent(e.target.value)}
             className="h-9 rounded-lg border border-border bg-background px-3 text-xs text-foreground"
           >
-            <option value="">Tất cả sự kiện</option>
-            <option value="ROOM_USAGE">Phiên dịch (ROOM_USAGE)</option>
+            <option value="">{t("usageHistory.filterAll")}</option>
+            <option value="ROOM_USAGE">{t("usageHistory.eventRoomUsage")}</option>
             <option value="AI_SUMMARY">AI Summary</option>
-            <option value="GRANT_PLAN">Cấp gói tháng</option>
-            <option value="GRANT_TOPUP">Nạp thêm Credit</option>
-            <option value="GRANT_PROMO">Khuyến mãi</option>
-            <option value="CREDIT_EXPIRED">Hết hạn Credit</option>
+            <option value="GRANT_PLAN">{t("usageHistory.eventGrantPlan")}</option>
+            <option value="GRANT_TOPUP">{t("usageHistory.eventGrantTopup")}</option>
+            <option value="GRANT_PROMO">{t("usageHistory.eventGrantPromo")}</option>
+            <option value="CREDIT_EXPIRED">{t("usageHistory.eventExpired")}</option>
           </select>
         </div>
 
         {isLoading ? (
           <div className="flex items-center justify-center py-12 text-xs text-muted-foreground">
             <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-            Đang tải sổ cái Credit...
+            {t("usageHistory.loading")}
           </div>
         ) : items.length === 0 ? (
           <p className="py-10 text-center text-xs text-muted-foreground">
-            Chưa có biến động Credit nào.
+            {t("usageHistory.empty")}
           </p>
         ) : (
           <div className="mt-4 overflow-x-auto">
             <table className="w-full text-left text-xs">
               <thead className="border-b border-border text-[11px] uppercase text-muted-foreground">
                 <tr>
-                  <th className="py-2.5 pr-4">Thời gian</th>
-                  <th className="py-2.5 pr-4">Sự kiện</th>
-                  <th className="py-2.5 pr-4">Mô tả</th>
-                  <th className="py-2.5 pr-4 text-right">Biến động</th>
-                  <th className="py-2.5 pr-4 text-right">Số dư sau</th>
-                  <th className="py-2.5 text-right">Chi tiết</th>
+                  <th className="py-2.5 pr-4">{t("usageHistory.colTime")}</th>
+                  <th className="py-2.5 pr-4">{t("usageHistory.colEvent")}</th>
+                  <th className="py-2.5 pr-4">{t("usageHistory.colDesc")}</th>
+                  <th className="py-2.5 pr-4 text-right">{t("usageHistory.colDelta")}</th>
+                  <th className="py-2.5 pr-4 text-right">{t("usageHistory.colBalanceAfter")}</th>
+                  <th className="py-2.5 text-right">{t("usageHistory.colDetail")}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-border/60">
@@ -126,7 +138,7 @@ export function UsageHistoryTab({ reloadNonce, feedback }: UsageHistoryTabProps)
                   return (
                     <tr key={entry.id}>
                       <td className="py-3 pr-4 text-muted-foreground">
-                        {formatDateTimeVi(entry.createdAt)}
+                        {formatDateTime(entry.createdAt, locale)}
                       </td>
                       <td className="py-3 pr-4">
                         <span className="rounded bg-muted px-2 py-0.5 text-[10px] font-semibold text-foreground">
@@ -154,7 +166,7 @@ export function UsageHistoryTab({ reloadNonce, feedback }: UsageHistoryTabProps)
                             onClick={() => void handleOpenBreakdown(roomId)}
                             className="rounded-lg border border-border px-2.5 py-1 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-50"
                           >
-                            Đối soát
+                            {t("usageHistory.breakdownBtn")}
                           </button>
                         ) : (
                           <span className="text-muted-foreground">—</span>

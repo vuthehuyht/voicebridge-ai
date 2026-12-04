@@ -1,9 +1,14 @@
 import React from "react";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { render, screen } from "@testing-library/react";
+import { resetLocaleStoreForTests, setCurrentLocale } from "@/lib/i18n/locale-store";
+import { I18nProvider } from "@/lib/i18n/provider";
 import HomePage from "./page";
 
 describe("HomePage (/)", () => {
+  afterEach(() => {
+    resetLocaleStoreForTests();
+  });
   it("renders the hero headline and the top-nav auth/CTA links", () => {
     render(<HomePage />);
 
@@ -37,5 +42,25 @@ describe("HomePage (/)", () => {
     expect(
       screen.getByRole("link", { name: /Chuẩn hóa tên thương hiệu/ })
     ).toHaveAttribute("href", "/products/custom-vocabularies");
+  });
+
+  it("renders English hero and nav links when locale is set to en", () => {
+    setCurrentLocale("en");
+    render(
+      <I18nProvider>
+        <HomePage />
+      </I18nProvider>
+    );
+
+    expect(
+      screen.getByRole("heading", {
+        level: 1,
+        name: /Real-time speech translation for every/i,
+      })
+    ).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Sign in" })).toHaveAttribute(
+      "href",
+      "/login"
+    );
   });
 });

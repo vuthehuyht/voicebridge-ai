@@ -1,9 +1,14 @@
 import React from "react";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { fireEvent, render, screen } from "@testing-library/react";
+import { resetLocaleStoreForTests, setCurrentLocale } from "@/lib/i18n/locale-store";
+import { I18nProvider } from "@/lib/i18n/provider";
 import TranscriptsAiSummaryProductPage from "./page";
 
 describe("TranscriptsAiSummaryProductPage (/products/transcripts-ai-summary)", () => {
+  afterEach(() => {
+    resetLocaleStoreForTests();
+  });
   it("renders the title and the AI summary tab (takeaways) by default", () => {
     render(<TranscriptsAiSummaryProductPage />);
 
@@ -40,6 +45,24 @@ describe("TranscriptsAiSummaryProductPage (/products/transcripts-ai-summary)", (
       screen.getByText(
         "Azure AI Speech tại Singapore xử lý giọng đọc tiếng Việt Neural với độ trễ mạng dưới 5ms."
       )
+    ).toBeInTheDocument();
+  });
+
+  it("renders English heading and summary tabs when locale is set to en", () => {
+    setCurrentLocale("en");
+    render(
+      <I18nProvider>
+        <TranscriptsAiSummaryProductPage />
+      </I18nProvider>
+    );
+
+    expect(
+      screen.getByRole("heading", {
+        name: "Multi-format transcripts & AI meeting summaries",
+      })
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Full transcript" })
     ).toBeInTheDocument();
   });
 });
