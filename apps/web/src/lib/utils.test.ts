@@ -3,6 +3,8 @@ import {
   cn,
   formatCredits,
   formatCurrency,
+  formatDate,
+  formatDateTime,
   formatDateTimeVi,
   formatDateVi,
   formatDuration,
@@ -96,5 +98,21 @@ describe("formatDateVi / formatDateTimeVi", () => {
     expect(formatDateVi("not-a-date")).toBeNull();
     expect(formatDateTimeVi(undefined)).toBe("—");
     expect(formatDateTimeVi("not-a-date")).toBe("—");
+  });
+
+  it("formats ISO strings in en-US when locale is 'en'", () => {
+    const iso = "2026-12-01T08:05:00Z";
+    expect(formatDate(iso, "en")).toBe(
+      new Date(iso).toLocaleDateString("en-US", { day: "2-digit", month: "2-digit", year: "numeric" })
+    );
+    expect(formatDateTime(iso, "en")).toBe(
+      new Date(iso).toLocaleString("en-US", {
+        day: "2-digit",
+        month: "2-digit",
+        year: "numeric",
+        hour: "2-digit",
+        minute: "2-digit",
+      })
+    );
   });
 });

@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { resetLocaleStoreForTests, setCurrentLocale } from "./i18n/locale-store";
 import { AudioIngestClient } from "./audio-ingest-client";
 import { unpackAudioFrame } from "./audio-protocol";
 
@@ -517,6 +518,15 @@ describe("AudioIngestClient", () => {
       message: "Raw English error",
     });
     expect(onError).toHaveBeenLastCalledWith("Lỗi giao thức truyền âm thanh.");
+
+    setCurrentLocale("en");
+    sockets[0].emitJson({
+      event: "ERROR",
+      code: "UNKNOWN_WS_CODE",
+      message: "Raw English error",
+    });
+    expect(onError).toHaveBeenLastCalledWith("Audio streaming protocol error.");
+    resetLocaleStoreForTests();
   });
 
   function makeReconnectingClient(onStateChange = vi.fn(), onError = vi.fn()) {

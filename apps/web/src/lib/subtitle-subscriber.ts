@@ -6,6 +6,7 @@
 
 import { getWsBaseUrl } from "./api-base";
 import { translateWsControlEvent } from "./errors/error-messages";
+import { getCurrentLocale } from "./i18n/locale-store";
 import { parseOptionalMs } from "./transcript-time";
 import type { SubtitleSegmentPayload } from "./audio-ingest-client";
 
@@ -219,8 +220,12 @@ export class SubtitleSubscriber {
 
     if (eventType === "ERROR") {
       const code = typeof parsed.code === "string" ? parsed.code : undefined;
+      const fallback =
+        getCurrentLocale() === "en"
+          ? "Live subtitle connection error."
+          : "Lỗi kết nối phụ đề trực tiếp.";
       this.callbacks.onError?.(
-        translateWsControlEvent(eventType, undefined, code, "Lỗi kết nối phụ đề trực tiếp.")
+        translateWsControlEvent(eventType, undefined, code, fallback)
       );
     }
   }

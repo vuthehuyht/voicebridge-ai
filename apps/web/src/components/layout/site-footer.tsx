@@ -1,17 +1,23 @@
+"use client";
+
 import React from "react";
 import Link from "next/link";
 import { AudioWaveform, Globe2, Mail, ShieldCheck } from "lucide-react";
+import { LanguageSwitcher } from "@/components/layout/language-switcher";
+import { commonMessages, type CommonMessageKey } from "@/lib/i18n/messages/common";
+import { useDomainTranslator } from "@/lib/i18n/provider";
 import { getSupportEmail } from "@/lib/support-email";
 
-const PRODUCT_FEATURES = [
-  { href: "/products/realtime-translation", label: "Phiên dịch trực tiếp" },
-  { href: "/pricing", label: "Bảng giá & gói cước" },
-  { href: "/products/transcripts-ai-summary", label: "Biên bản & tóm tắt AI" },
-  { href: "/products/custom-vocabularies", label: "Từ điển thuật ngữ" },
+const PRODUCT_FEATURES: ReadonlyArray<{ href: string; labelKey: CommonMessageKey }> = [
+  { href: "/products/realtime-translation", labelKey: "footer.productRealtime" },
+  { href: "/pricing", labelKey: "footer.productPricing" },
+  { href: "/products/transcripts-ai-summary", labelKey: "footer.productTranscripts" },
+  { href: "/products/custom-vocabularies", labelKey: "footer.productVocabularies" },
 ];
 
 export function SiteFooter() {
   const supportEmail = getSupportEmail();
+  const t = useDomainTranslator(commonMessages);
 
   return (
     <footer className="border-t border-border bg-card/90">
@@ -27,17 +33,16 @@ export function SiteFooter() {
               </span>
             </Link>
             <p className="max-w-sm text-xs leading-relaxed text-muted-foreground">
-              Nền tảng dịch giọng nói thời gian thực đa ngôn ngữ dưới 500ms với
-              Amazon Transcribe, Translate, Polly &amp; Azure Neural TTS.
+              {t("footer.tagline")}
             </p>
             <div className="flex flex-wrap items-center gap-2 pt-0.5">
               <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/25 bg-emerald-500/10 px-2.5 py-1 text-[11px] font-semibold text-emerald-700">
                 <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
-                <span>AWS ap-southeast-1 · Realtime</span>
+                <span>{t("footer.badgeRealtime")}</span>
               </span>
               <span className="inline-flex items-center gap-1.5 rounded-full border border-border bg-muted/60 px-2.5 py-1 text-[11px] font-medium text-muted-foreground">
                 <Globe2 className="h-3 w-3 text-indigo-600" />
-                <span>10 ngôn ngữ · 1.000 người nghe</span>
+                <span>{t("footer.badgeCapacity")}</span>
               </span>
             </div>
           </div>
@@ -45,7 +50,7 @@ export function SiteFooter() {
           <div className="grid grid-cols-2 gap-8 sm:grid-cols-3 lg:col-span-7">
             <div className="space-y-3">
               <p className="text-xs font-semibold uppercase tracking-wider text-foreground">
-                Sản phẩm
+                {t("footer.sectionProduct")}
               </p>
               <ul className="space-y-2 text-xs text-muted-foreground">
                 {PRODUCT_FEATURES.map((feature) => (
@@ -54,7 +59,7 @@ export function SiteFooter() {
                       href={feature.href}
                       className="transition-colors hover:text-foreground"
                     >
-                      {feature.label}
+                      {t(feature.labelKey)}
                     </Link>
                   </li>
                 ))}
@@ -63,7 +68,7 @@ export function SiteFooter() {
 
             <div className="space-y-3">
               <p className="text-xs font-semibold uppercase tracking-wider text-foreground">
-                Hỗ trợ
+                {t("footer.sectionSupport")}
               </p>
               <ul className="space-y-2 text-xs text-muted-foreground">
                 <li>
@@ -80,7 +85,7 @@ export function SiteFooter() {
                     href="/help"
                     className="transition-colors hover:text-foreground"
                   >
-                    Trung tâm trợ giúp
+                    {t("footer.helpCenter")}
                   </Link>
                 </li>
               </ul>
@@ -88,7 +93,7 @@ export function SiteFooter() {
 
             <div className="col-span-2 space-y-3 sm:col-span-1">
               <p className="text-xs font-semibold uppercase tracking-wider text-foreground">
-                Pháp lý &amp; bảo mật
+                {t("footer.sectionLegal")}
               </p>
               <ul className="space-y-2 text-xs text-muted-foreground">
                 <li>
@@ -96,7 +101,7 @@ export function SiteFooter() {
                     href="/terms"
                     className="transition-colors hover:text-foreground"
                   >
-                    Điều khoản sử dụng
+                    {t("footer.terms")}
                   </Link>
                 </li>
                 <li>
@@ -104,23 +109,24 @@ export function SiteFooter() {
                     href="/privacy"
                     className="transition-colors hover:text-foreground"
                   >
-                    Chính sách bảo mật
+                    {t("footer.privacy")}
                   </Link>
                 </li>
                 <li className="inline-flex items-center gap-1.5 text-[11px] font-medium text-emerald-700">
                   <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
-                  <span>Mã hóa TLS &amp; tuân thủ GDPR</span>
+                  <span>{t("footer.gdpr")}</span>
                 </li>
               </ul>
             </div>
           </div>
         </div>
 
-        <div className="mt-8 flex flex-col gap-2 border-t border-border/70 pt-5 text-xs text-muted-foreground sm:flex-row sm:items-center sm:justify-between">
+        <div className="mt-8 flex flex-col gap-3 border-t border-border/70 pt-5 text-xs text-muted-foreground sm:flex-row sm:items-center sm:justify-between">
           <p>© 2026 VoiceBridge AI. All rights reserved.</p>
-          <p>
-            Hỗ trợ Speech-to-Speech &amp; Speech-to-Text · Tính cước minh bạch theo từng giây.
-          </p>
+          <div className="flex flex-wrap items-center gap-3">
+            <p>{t("footer.bottomNote")}</p>
+            <LanguageSwitcher />
+          </div>
         </div>
       </div>
     </footer>

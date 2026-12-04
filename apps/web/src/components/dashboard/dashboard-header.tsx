@@ -12,8 +12,11 @@ import {
   ShieldAlert,
   User,
 } from "lucide-react";
+import { LanguageSwitcher } from "@/components/layout/language-switcher";
 import { signOutSession } from "@/lib/auth-logout";
 import { clearAuthSession } from "@/lib/auth-storage";
+import { commonMessages } from "@/lib/i18n/messages/common";
+import { useDomainTranslator } from "@/lib/i18n/provider";
 import { getPlanBadgeStyle } from "@/lib/plan-display";
 import { cn } from "@/lib/utils";
 
@@ -31,6 +34,7 @@ export function DashboardHeader({
   planCode,
 }: DashboardHeaderProps) {
   const router = useRouter();
+  const t = useDomainTranslator(commonMessages);
   const planBadge = getPlanBadgeStyle(planCode);
 
   const displayName = userName?.trim() || userEmail || "Host";
@@ -77,7 +81,7 @@ export function DashboardHeader({
     }
     if (
       global &&
-      !window.confirm("Đăng xuất khỏi tất cả thiết bị? Mọi phiên đang mở sẽ bị đóng.")
+      !window.confirm(t("header.logoutAllConfirm"))
     ) {
       return;
     }
@@ -90,7 +94,7 @@ export function DashboardHeader({
       // Keep the session: clearing locally while the HttpOnly cookie is alive would let silent
       // refresh sign the user straight back in.
       console.error("Logout failed", error);
-      setLogoutError("Không thể đăng xuất lúc này. Vui lòng thử lại.");
+      setLogoutError(t("header.logoutError"));
       signingOutRef.current = false;
       setIsSigningOut(false);
       return;
@@ -112,9 +116,10 @@ export function DashboardHeader({
         </Link>
 
         <div ref={menuContainerRef} className="relative flex items-center gap-3">
+          <LanguageSwitcher />
           <button
             type="button"
-            aria-label="Mở menu tài khoản"
+            aria-label={t("header.openMenuAria")}
             aria-haspopup="menu"
             aria-expanded={isMenuOpen}
             onClick={() => setIsMenuOpen((prev) => !prev)}
@@ -156,7 +161,7 @@ export function DashboardHeader({
           {isMenuOpen && (
             <div
               role="menu"
-              aria-label="Menu tài khoản"
+              aria-label={t("header.menuAria")}
               className="absolute right-0 top-full z-40 mt-2 w-64 origin-top-right rounded-xl border border-border bg-card p-1.5 shadow-lg shadow-slate-900/10"
             >
               <div className="border-b border-border/80 px-3 py-2.5">
@@ -188,7 +193,7 @@ export function DashboardHeader({
                   className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-xs font-medium text-foreground transition-colors hover:bg-muted"
                 >
                   <User className="h-3.5 w-3.5 text-muted-foreground" />
-                  <span>Hồ sơ cá nhân</span>
+                  <span>{t("header.profile")}</span>
                 </Link>
 
                 <Link
@@ -198,7 +203,7 @@ export function DashboardHeader({
                   className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-xs font-medium text-foreground transition-colors hover:bg-muted"
                 >
                   <Settings className="h-3.5 w-3.5 text-muted-foreground" />
-                  <span>Cài đặt</span>
+                  <span>{t("header.settings")}</span>
                 </Link>
 
                 <Link
@@ -208,7 +213,7 @@ export function DashboardHeader({
                   className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-xs font-medium text-foreground transition-colors hover:bg-muted"
                 >
                   <CreditCard className="h-3.5 w-3.5 text-muted-foreground" />
-                  <span>Thanh toán &amp; gói Credit</span>
+                  <span>{t("header.billing")}</span>
                 </Link>
               </div>
 
@@ -230,7 +235,7 @@ export function DashboardHeader({
                   className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-xs font-semibold text-foreground transition-colors hover:bg-muted disabled:opacity-60"
                 >
                   <LogOut className="h-3.5 w-3.5" />
-                  <span>Đăng xuất</span>
+                  <span>{t("header.logout")}</span>
                 </button>
 
                 <button
@@ -238,11 +243,11 @@ export function DashboardHeader({
                   role="menuitem"
                   onClick={() => void handleLogout(true)}
                   disabled={isSigningOut}
-                  title="Đăng xuất khỏi tất cả thiết bị"
+                  title={t("header.logoutAllTitle")}
                   className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-xs font-medium text-destructive transition-colors hover:bg-destructive/10 disabled:opacity-60"
                 >
                   <ShieldAlert className="h-3.5 w-3.5" />
-                  <span>Đăng xuất mọi thiết bị</span>
+                  <span>{t("header.logoutAll")}</span>
                 </button>
               </div>
             </div>
