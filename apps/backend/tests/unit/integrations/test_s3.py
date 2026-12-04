@@ -110,3 +110,28 @@ def test_s3client_is_abstract_and_implemented_by_every_client() -> None:
     for impl in (MockS3Client, AwsS3Client):
         assert issubclass(impl, S3Client)
         assert not inspect.isabstract(impl)
+
+
+async def test_aws_s3_client_reuses_persistent_client_and_closes_on_aclose() -> None:
+    mock_boto = AsyncMock()
+    mock_boto.head_object = AsyncMock(return_value={})
+    mock_boto.put_object = AsyncMock(return_value={})
+
+    s3 = AwsS3Client(bucket_name="live-bucket", region="ap-southeast-1")
+    ctx = MagicMock()
+    ctx.__aenter__ = AsyncMock(return_value=mock_boto)
+    ctx.__aexit__ = AsyncMock(return_value=False)
+    s3.session = MagicMock()
+    s3.session.client.return_value = ctx
+
+    assert s3._boto_config.connect_timeout == 5
+    assert s3._boto_config.read_timeout == 15
+
+    await s3.startup()
+    await s3.upload_bytes("tts/rm_1/seg-1_en-US.mp3", b"abc", content_type="audio/mpeg")
+    assert await s3.object_exists("tts/rm_1/seg-1_en-US.mp3") is True
+    assert s3.session.client.call_count == 1
+
+    await s3.aclose()
+    ctx.__aexit__.assert_awaited_once()
+    assert s3._client is None

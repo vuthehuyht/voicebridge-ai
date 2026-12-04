@@ -68,27 +68,32 @@ class RealtimeTtsPipeline:
             return {}
 
         outcomes = await asyncio.gather(
-            *(self._tts_client.synthesize(text=text, lang=lang) for lang, text in pending.items()),
-            return_exceptions=True,
+            *(
+                self._synthesize_and_upload(room_id, segment_id, lang, text)
+                for lang, text in pending.items()
+            )
         )
-        result: dict[str, str] = {}
-        for lang, outcome in zip(pending, outcomes, strict=True):
-            if isinstance(outcome, BaseException):
-                logger.warning(
-                    "TTS synthesis failed for room=%s segment=%s lang=%s: %s",
-                    room_id,
-                    segment_id,
-                    lang,
-                    outcome,
-                )
-                continue
-            if outcome is None:
-                continue
-            url = await self._upload_audio(room_id, segment_id, lang, outcome)
-            if url is not None:
-                result[lang] = url
+        return {lang: url for lang, url in outcomes if url is not None}
 
-        return result
+    async def _synthesize_and_upload(
+        self, room_id: str, segment_id: str, lang: str, text: str
+    ) -> tuple[str, str | None]:
+        """Synthesize and immediately upload one language's MP3 without waiting for others."""
+        try:
+            audio = await self._tts_client.synthesize(text=text, lang=lang)
+        except Exception as exc:
+            logger.warning(
+                "TTS synthesis failed for room=%s segment=%s lang=%s: %s",
+                room_id,
+                segment_id,
+                lang,
+                exc,
+            )
+            return lang, None
+        if audio is None:
+            return lang, None
+        url = await self._upload_audio(room_id, segment_id, lang, audio)
+        return lang, url
 
     async def _upload_audio(
         self, room_id: str, segment_id: str, lang: str, audio: bytes

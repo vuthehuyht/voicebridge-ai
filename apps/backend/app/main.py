@@ -27,6 +27,7 @@ from app.core.db import close_db_connections, get_session_factory
 from app.core.exceptions import register_exception_handlers
 from app.core.logging_config import configure_logging
 from app.integrations.appsync import close_appsync_client
+from app.integrations.s3 import close_s3_client, init_s3_client
 from app.integrations.stripe import close_stripe_client
 from app.integrations.translate import close_translate_client, init_translate_client
 from app.integrations.tts import close_tts_client, init_tts_client
@@ -48,6 +49,7 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
         if settings.env != "test":
             await init_translate_client()
             await init_tts_client()
+            await init_s3_client()
         if settings.env != "test" and settings.credit_sweep.enabled:
             redis_client = await get_redis()
             worker = CreditSweepWorker(
@@ -64,6 +66,7 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
         logger.info("Shutting down %s, disposing database and Redis pools...", settings.app_name)
         for teardown_name, teardown_fn in (
             ("tts", close_tts_client),
+            ("s3", close_s3_client),
             ("translate", close_translate_client),
             ("appsync", close_appsync_client),
             ("stripe", close_stripe_client),
