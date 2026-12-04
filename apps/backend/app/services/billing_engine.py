@@ -24,6 +24,11 @@ from app.models.wallet import Wallet
 from app.repositories.plan_repository import PlanRepository
 from app.repositories.room_repository import RoomRepository
 from app.repositories.wallet_repository import WalletRepository
+from app.services.listener_presence import (
+    LISTENER_PRESENCE_TTL_SECONDS,
+    prune_and_count_listeners,
+    tts_count_key,
+)
 from app.services.wallet_service import (
     WALLET_SEED_FLOOR_TTL_SECONDS,
     wallet_active_rooms_key,
@@ -38,7 +43,7 @@ SIX_DP = Decimal("0.000001")
 SECONDS_PER_MINUTE = Decimal("60")
 CHARS_PER_THOUSAND = Decimal("1000")
 LISTENER_SECONDS_UNIT = Decimal("6000")
-LISTENER_TTL_SECONDS = 45
+LISTENER_TTL_SECONDS = LISTENER_PRESENCE_TTL_SECONDS
 WALLET_REDIS_TTL_SECONDS = 86400
 SEED_ATTEMPTS = 3
 # An attempt that did not credit the wallet (lock held, charge pending, card declined) must
@@ -859,17 +864,13 @@ class RoomBillingSession:
         self._accumulator.record_tts_chars(chars)
 
     async def _count_active_listeners(self) -> int:
-        cutoff = time.time() - LISTENER_TTL_SECONDS
-        try:
-            count = await self._redis.zcount(
-                f"room:{self.room_id}:listeners",
-                f"({cutoff}",
-                "+inf",
-            )
-            return max(0, int(count))
-        except RedisError as exc:
-            logger.warning("Failed to count active listeners for room %s: %s", self.room_id, exc)
-            return 0
+        # Prune expired listeners on every tick so tts_count drops to 0 even after all
+        # listeners stop sending heartbeats.
+        return await prune_and_count_listeners(
+            self._redis,
+            self.room_id,
+            ttl_seconds=LISTENER_TTL_SECONDS,
+        )
 
     async def tick_once(self) -> dict[str, object]:
         """Run one 1-second metering + Redis deduction cycle and build BILLING_TICK payload."""
@@ -931,12 +932,11 @@ class RoomBillingSession:
 
     async def _sync_tts_degradation_state(self, warning_level: WarningLevel) -> None:
         state_key = f"room:{self.room_id}:state"
-        tts_count_key = f"room:{self.room_id}:tts_count"
         try:
             if warning_level == "GRACEFUL_DEGRADATION" and not self._tts_degraded:
                 self._tts_degraded = True
                 await self._redis.hset(state_key, mapping={"ttsDegraded": "1"})
-                await self._redis.delete(tts_count_key)
+                await self._redis.delete(tts_count_key(self.room_id))
             elif self._tts_degraded and warning_level in ("NONE", "LOW_BALANCE_WARNING"):
                 self._tts_degraded = False
                 await self._redis.hset(state_key, mapping={"ttsDegraded": "0"})
