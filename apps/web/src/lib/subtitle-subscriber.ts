@@ -5,6 +5,7 @@
  */
 
 import { getWsBaseUrl } from "./api-base";
+import { translateWsControlEvent } from "./errors/error-messages";
 import { parseOptionalMs } from "./transcript-time";
 import type { SubtitleSegmentPayload } from "./audio-ingest-client";
 
@@ -199,19 +200,28 @@ export class SubtitleSubscriber {
     }
 
     if (eventType === "GRACEFUL_DEGRADATION") {
-      const message = String(
-        parsed.message ?? "Phòng đang chuyển sang chế độ chỉ phụ đề văn bản để tiết kiệm Credit."
+      const reason = typeof parsed.reason === "string" ? parsed.reason : undefined;
+      this.callbacks.onGracefulDegradation?.(
+        translateWsControlEvent(eventType, reason)
       );
-      this.callbacks.onGracefulDegradation?.(message);
       return;
     }
 
     if (eventType === "QUOTA_EXHAUSTED") {
-      const message = String(parsed.message ?? "Phiên dịch đã kết thúc do hết hạn mức.");
+      const reason = typeof parsed.reason === "string" ? parsed.reason : undefined;
+      const message = translateWsControlEvent(eventType, reason);
       this.manualDisconnect = true;
       this.clearReconnectTimer();
       this.setState("DISCONNECTED");
       this.callbacks.onQuotaExhausted?.(message);
+      return;
+    }
+
+    if (eventType === "ERROR") {
+      const code = typeof parsed.code === "string" ? parsed.code : undefined;
+      this.callbacks.onError?.(
+        translateWsControlEvent(eventType, undefined, code, "Lỗi kết nối phụ đề trực tiếp.")
+      );
     }
   }
 

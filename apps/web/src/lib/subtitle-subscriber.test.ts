@@ -162,16 +162,62 @@ describe("SubtitleSubscriber", () => {
 
     subscriber.connect();
     sockets[0].emitOpen();
-    sockets[0].emitJson({ event: "GRACEFUL_DEGRADATION", message: "Text-only mode" });
-    expect(onGracefulDegradation).toHaveBeenCalledWith("Text-only mode");
+    sockets[0].emitJson({
+      event: "GRACEFUL_DEGRADATION",
+      reason: "LOW_BALANCE",
+      message: "Text-only mode",
+    });
+    expect(onGracefulDegradation).toHaveBeenCalledWith(
+      "Số dư Credit dưới 1 phút. Hệ thống tự động tạm tắt giọng nói TTS và giữ phụ đề văn bản."
+    );
 
-    sockets[0].emitJson({ event: "QUOTA_EXHAUSTED", message: "Room closed" });
-    expect(onQuotaExhausted).toHaveBeenCalledWith("Room closed");
+    sockets[0].emitJson({
+      event: "QUOTA_EXHAUSTED",
+      reason: "DURATION_LIMIT",
+      message: "Room closed",
+    });
+    expect(onQuotaExhausted).toHaveBeenCalledWith(
+      "Phiên dịch gói FREE đã đạt giới hạn 15 phút và được đóng an toàn."
+    );
     expect(subscriber.connectionState).toBe("DISCONNECTED");
 
     sockets[0].close(4402, "Quota exhausted");
     vi.advanceTimersByTime(1000);
     expect(sockets).toHaveLength(1);
     vi.useRealTimers();
+  });
+
+  it("translates ERROR events by code and falls back without leaking raw server message", () => {
+    const sockets: FakeWebSocket[] = [];
+    const onError = vi.fn();
+
+    const subscriber = new SubtitleSubscriber({
+      roomId: "rm_sub_err",
+      token: "eph_tok_err",
+      lang: "en-US",
+      wsBaseUrl: "ws://localhost:8000",
+      webSocketFactory: (url) => {
+        const ws = new FakeWebSocket(url);
+        sockets.push(ws);
+        return ws as unknown as WebSocket;
+      },
+      callbacks: { onError },
+    });
+
+    subscriber.connect();
+    sockets[0].emitOpen();
+    sockets[0].emitJson({
+      event: "ERROR",
+      code: "UNSUPPORTED_LANGUAGE",
+      message: "Unsupported target language: fr-FR",
+    });
+    expect(onError).toHaveBeenCalledWith("Ngôn ngữ được chọn chưa được hỗ trợ.");
+
+    sockets[0].emitJson({
+      event: "ERROR",
+      code: "UNKNOWN_SUB_ERROR",
+      message: "Internal debug error",
+    });
+    expect(onError).toHaveBeenLastCalledWith("Lỗi kết nối phụ đề trực tiếp.");
   });
 });
