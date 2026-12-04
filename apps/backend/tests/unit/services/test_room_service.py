@@ -620,3 +620,62 @@ async def test_transition_state_acquires_row_lock_and_pops_segment_atomically(
         redis_client=None,
     )
     assert await no_redis_service._pop_room_state_field("rm_lua_pop", "segmentStartedAt") is None
+
+
+@pytest.mark.asyncio
+async def test_end_room_skips_redis_wallet_release_while_ws_owner_lock_is_held(
+    db_session: AsyncSession,
+) -> None:
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    service = RoomService(
+        room_repo=RoomRepository(db_session),
+        wallet_repo=WalletRepository(db_session),
+        entitlement_guard=EntitlementGuard(
+            plan_repo=PlanRepository(db_session), redis_client=redis
+        ),
+        redis_client=redis,
+        appsync_client=MockAppSyncClient(),
+    )
+    host = await _seed_host(
+        db_session, host_id="host_end_owner", plan_code="PRO", credits=Decimal("500.00")
+    )
+    room_with_ws = await service.create_room(
+        host,
+        CreateRoomRequest(
+            title="WS Owned Room",
+            mode="1_ON_1",
+            sourceLang="vi-VN",
+            targetLangs=["en-US"],
+        ),
+    )
+    await service.transition_state(
+        host, room_with_ws.room_id, RoomStateActionRequest(action="START")
+    )
+    await redis.set(f"room:{room_with_ws.room_id}:ingest_owner", "owner-1")
+
+    await service.transition_state(
+        host, room_with_ws.room_id, RoomStateActionRequest(action="END_ROOM")
+    )
+    # WS owner lock present -> live wallet and active_rooms stay until RoomBillingSession.release()
+    assert await redis.exists(f"wallet:{host.id}:credits") == 1
+    assert await redis.sismember(f"wallet:{host.id}:active_rooms", room_with_ws.room_id) == 1
+
+    # Room without WS owner lock -> REST END_ROOM releases wallet immediately
+    room_no_ws = await service.create_room(
+        host,
+        CreateRoomRequest(
+            title="No WS Room",
+            mode="1_ON_1",
+            sourceLang="vi-VN",
+            targetLangs=["en-US"],
+        ),
+    )
+    await service.transition_state(
+        host, room_no_ws.room_id, RoomStateActionRequest(action="START")
+    )
+    await redis.srem(f"wallet:{host.id}:active_rooms", room_with_ws.room_id)
+    await service.transition_state(
+        host, room_no_ws.room_id, RoomStateActionRequest(action="END_ROOM")
+    )
+    assert await redis.exists(f"wallet:{host.id}:credits") == 0
+    await redis.aclose()

@@ -1793,3 +1793,74 @@ async def test_client_disconnect_flushes_and_persists_final_even_after_host_sock
 
     await text_redis.aclose()
     await bin_redis.aclose()
+
+
+async def test_superseded_connection_skips_final_flush_on_shutdown() -> None:
+    text_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    bin_redis = fakeredis.aioredis.FakeRedis(decode_responses=False)
+    service = AudioIngestService(redis_client=text_redis, binary_redis_client=bin_redis)
+    await service.claim_owner_lock("rm_sup_skip", "owner-new")
+
+    ws = _StubWebSocket([])
+    session = AudioIngestSession(
+        room_id="rm_sup_skip",
+        ingest_service=service,
+        owner_id="owner-old",
+        ack_interval_seconds=0.05,
+        silence_timeout_seconds=60.0,
+    )
+    stt_session: Any = AsyncMock()
+    stt_session.flush_utterance = AsyncMock()
+    stt_session.close = AsyncMock()
+    session._stt_session = stt_session
+    session._has_pending_speech = True
+
+    await session._ack_loop(ws)  # type: ignore[arg-type]
+    assert ws.closed_code == WS_CLOSE_SUPERSEDED
+    assert session._superseded is True
+
+    await session._shutdown(set())
+    stt_session.flush_utterance.assert_not_awaited()
+    await text_redis.aclose()
+    await bin_redis.aclose()
+
+
+async def test_quota_exhausted_parks_watchdog_so_4402_and_broadcast_complete() -> None:
+    from app.integrations.appsync import MockAppSyncClient
+    from app.ws.audio_ingest import WS_CLOSE_QUOTA_EXHAUSTED
+
+    text_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    bin_redis = fakeredis.aioredis.FakeRedis(decode_responses=False)
+    await text_redis.hset(room_config_hash_key("rm_quota_race"), "status", "ACTIVE")
+    service = AudioIngestService(redis_client=text_redis, binary_redis_client=bin_redis)
+    ws = _StubWebSocket([])
+    appsync = MockAppSyncClient()
+    billing_session: Any = AsyncMock()
+    billing_session.exhausted_reason = "ZERO_CREDITS"
+    billing_session.flush_to_db = AsyncMock()
+
+    async def mark_room_ended(_reason: str) -> None:
+        # Simulate REST/DB transition setting status=ENDED before broadcast finishes
+        await text_redis.hset(room_config_hash_key("rm_quota_race"), "status", "ENDED")
+        await asyncio.sleep(0.08)
+
+    session = AudioIngestSession(
+        room_id="rm_quota_race",
+        ingest_service=service,
+        silence_timeout_seconds=0.1,
+        billing_session=billing_session,
+        appsync_client=appsync,
+        on_quota_exhausted=mark_room_ended,
+    )
+
+    watchdog_task = asyncio.create_task(session._silence_watchdog_loop(ws))  # type: ignore[arg-type]
+    await session._handle_quota_exhausted(ws)  # type: ignore[arg-type]
+
+    assert not watchdog_task.done()
+    assert ws.closed_code == WS_CLOSE_QUOTA_EXHAUSTED
+    assert any(ev["eventType"] == "QUOTA_EXHAUSTED" for ev in appsync.published_events)
+
+    watchdog_task.cancel()
+    await asyncio.gather(watchdog_task, return_exceptions=True)
+    await text_redis.aclose()
+    await bin_redis.aclose()

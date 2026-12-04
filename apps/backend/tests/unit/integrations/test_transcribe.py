@@ -292,3 +292,65 @@ def test_transcribestreamsession_is_abstract_and_implemented_by_every_client() -
     for impl in (MockTranscribeStreamSession, AwsTranscribeStreamSession):
         assert issubclass(impl, TranscribeStreamSession)
         assert not inspect.isabstract(impl)
+
+
+@pytest.mark.asyncio
+async def test_aws_transcribe_client_gates_partial_stabilization_by_locale() -> None:
+    from unittest.mock import AsyncMock
+
+    from app.integrations.transcribe import AwsTranscribeClient
+
+    captured_calls: list[dict[str, Any]] = []
+
+    async def fake_start_stream(**kwargs: Any) -> Any:
+        captured_calls.append(kwargs)
+        return SimpleNamespace(input_stream=_FakeInputStream(), output_stream=_FakeOutputStream([]))
+
+    client = AwsTranscribeClient(region="ap-southeast-1")
+    client._client = SimpleNamespace(
+        start_stream_transcription=AsyncMock(side_effect=fake_start_stream)
+    )  # type: ignore[assignment]
+
+    await client.start_stream(room_id="rm_vi", language_code="vi-VN")
+    await client.start_stream(room_id="rm_th", language_code="th-TH")
+    await client.start_stream(room_id="rm_en", language_code="en-US")
+    await client.start_stream(room_id="rm_ja", language_code="ja-JP")
+
+    assert "enable_partial_results_stabilization" not in captured_calls[0]
+    assert "partial_results_stability" not in captured_calls[0]
+    assert "enable_partial_results_stabilization" not in captured_calls[1]
+    assert captured_calls[2]["enable_partial_results_stabilization"] is True
+    assert captured_calls[2]["partial_results_stability"] == "medium"
+    assert captured_calls[3]["enable_partial_results_stabilization"] is True
+
+
+@pytest.mark.asyncio
+async def test_aws_transcribe_client_falls_back_when_partial_stabilization_rejected() -> None:
+    from unittest.mock import AsyncMock
+
+    from app.integrations.transcribe import AwsTranscribeClient, AwsTranscribeStreamSession
+
+    class BadRequestException(Exception):
+        pass
+
+    captured_calls: list[dict[str, Any]] = []
+
+    async def fake_start_stream(**kwargs: Any) -> Any:
+        captured_calls.append(dict(kwargs))
+        if "enable_partial_results_stabilization" in kwargs:
+            raise BadRequestException("Partial results stabilization is not supported")
+        return SimpleNamespace(input_stream=_FakeInputStream(), output_stream=_FakeOutputStream([]))
+
+    client = AwsTranscribeClient(region="ap-southeast-1")
+    client._client = SimpleNamespace(
+        start_stream_transcription=AsyncMock(side_effect=fake_start_stream)
+    )  # type: ignore[assignment]
+
+    session = await client.start_stream(room_id="rm_fallback", language_code="en-US")
+
+    assert isinstance(session, AwsTranscribeStreamSession)
+    assert len(captured_calls) == 2
+    assert captured_calls[0]["enable_partial_results_stabilization"] is True
+    assert captured_calls[0]["partial_results_stability"] == "medium"
+    assert "enable_partial_results_stabilization" not in captured_calls[1]
+    assert "partial_results_stability" not in captured_calls[1]
