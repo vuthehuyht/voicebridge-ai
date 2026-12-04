@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useImperativeHandle, useRef, useState } from "react";
 import { Activity, Mic, MicOff, Monitor, RefreshCw, Wifi, WifiOff } from "lucide-react";
 import {
   AudioIngestClient,
@@ -17,7 +17,13 @@ import { cn } from "@/lib/utils";
 
 export type AudioInputSource = "mic" | "tab";
 
+/** Lets Host Studio start capture from its own START/RESUME click (getDisplayMedia needs a user gesture). */
+export interface HostMicPanelHandle {
+  startCapture: () => void;
+}
+
 interface HostMicPanelProps {
+  ref?: React.Ref<HostMicPanelHandle>;
   roomId: string;
   roomStatus: string;
   variant?: "card" | "toolbar";
@@ -94,6 +100,7 @@ function IngestConnectionNotice({
 }
 
 export function HostMicPanel({
+  ref,
   roomId,
   roomStatus,
   variant = "card",
@@ -408,6 +415,16 @@ export function HostMicPanel({
       }
     }
   }, [connectIngest, inputSource, isMicActive, stopMicrophone]);
+
+  useImperativeHandle(
+    ref,
+    () => ({
+      startCapture: () => {
+        void startMicrophone();
+      },
+    }),
+    [startMicrophone]
+  );
 
   // Auto-connect WS & start per-second billing as soon as room becomes ACTIVE.
   useEffect(() => {

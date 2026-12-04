@@ -1,7 +1,7 @@
 import React from "react";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import { HostMicPanel } from "./host-mic-panel";
+import { HostMicPanel, type HostMicPanelHandle } from "./host-mic-panel";
 import { clearAuthSession, saveAuthSession } from "@/lib/auth-storage";
 
 function seedHostAuthSession(): void {
@@ -203,6 +203,101 @@ describe("HostMicPanel", () => {
     globalThis.AudioWorkletNode = originalWorkletNode;
     globalThis.MediaStream = originalMediaStream;
     vi.restoreAllMocks();
+  });
+
+  it("startCapture() handle requests the microphone by default", () => {
+    const originalMediaDevices = navigator.mediaDevices;
+    const originalAudioContext = globalThis.AudioContext;
+    const getUserMedia = vi.fn(() => new Promise<MediaStream>(() => undefined));
+    Object.defineProperty(navigator, "mediaDevices", {
+      configurable: true,
+      value: { getUserMedia },
+    });
+    globalThis.AudioContext = class {} as unknown as typeof AudioContext;
+    try {
+      const ref = React.createRef<HostMicPanelHandle>();
+      render(<HostMicPanel ref={ref} roomId="rm_1" roomStatus="IDLE" variant="toolbar" />);
+
+      act(() => {
+        ref.current?.startCapture();
+      });
+      expect(getUserMedia).toHaveBeenCalledTimes(1);
+    } finally {
+      Object.defineProperty(navigator, "mediaDevices", {
+        configurable: true,
+        value: originalMediaDevices,
+      });
+      globalThis.AudioContext = originalAudioContext;
+    }
+  });
+
+  it("startCapture() opens the tab picker synchronously and never re-prompts while capturing", async () => {
+    const originalMediaDevices = navigator.mediaDevices;
+    const originalAudioContext = globalThis.AudioContext;
+    const originalWorkletNode = globalThis.AudioWorkletNode;
+    const originalMediaStream = globalThis.MediaStream;
+    const audioTrack = { stop: vi.fn(), onended: null as (() => void) | null };
+    const fakeDisplayStream = {
+      getVideoTracks: () => [{ stop: vi.fn() }],
+      getAudioTracks: () => [audioTrack],
+      getTracks: () => [audioTrack],
+    } as unknown as MediaStream;
+    const getDisplayMedia = vi.fn().mockResolvedValue(fakeDisplayStream);
+    Object.defineProperty(navigator, "mediaDevices", {
+      configurable: true,
+      value: { getDisplayMedia },
+    });
+    globalThis.MediaStream = class {
+      private tracks: unknown[];
+      constructor(tracks?: unknown[]) {
+        this.tracks = tracks ?? [];
+      }
+      getTracks() {
+        return this.tracks;
+      }
+    } as unknown as typeof MediaStream;
+    globalThis.AudioContext = class {
+      state = "running";
+      destination = {};
+      audioWorklet = { addModule: vi.fn().mockResolvedValue(undefined) };
+      createMediaStreamSource = vi.fn(() => ({ connect: vi.fn() }));
+      createGain = vi.fn(() => ({ gain: { value: 0 }, connect: vi.fn() }));
+      close = vi.fn().mockResolvedValue(undefined);
+    } as unknown as typeof AudioContext;
+    globalThis.AudioWorkletNode = class {
+      port = { onmessage: null };
+      connect = vi.fn();
+      disconnect = vi.fn();
+    } as unknown as typeof AudioWorkletNode;
+    try {
+      const ref = React.createRef<HostMicPanelHandle>();
+      render(<HostMicPanel ref={ref} roomId="rm_1" roomStatus="IDLE" variant="toolbar" />);
+      fireEvent.click(screen.getByRole("button", { name: /Tab trình duyệt/i }));
+
+      act(() => {
+        ref.current?.startCapture();
+      });
+      // Called synchronously, i.e. still inside the caller's click gesture.
+      expect(getDisplayMedia).toHaveBeenCalledTimes(1);
+      expect(getDisplayMedia).toHaveBeenCalledWith({ video: true, audio: true });
+
+      await waitFor(() => {
+        expect(screen.getByRole("button", { name: /Dừng Tab/i })).toBeInTheDocument();
+      });
+      // RESUME while capture is still running must not open the picker again.
+      act(() => {
+        ref.current?.startCapture();
+      });
+      expect(getDisplayMedia).toHaveBeenCalledTimes(1);
+    } finally {
+      Object.defineProperty(navigator, "mediaDevices", {
+        configurable: true,
+        value: originalMediaDevices,
+      });
+      globalThis.AudioContext = originalAudioContext;
+      globalThis.AudioWorkletNode = originalWorkletNode;
+      globalThis.MediaStream = originalMediaStream;
+    }
   });
 
   it("auto-connects WS immediately when roomStatus is ACTIVE and disconnects on PAUSED", async () => {

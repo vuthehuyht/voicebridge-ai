@@ -18,7 +18,7 @@ import {
   Users,
   type LucideIcon,
 } from "lucide-react";
-import { HostMicPanel } from "@/components/rooms/host-mic-panel";
+import { HostMicPanel, type HostMicPanelHandle } from "@/components/rooms/host-mic-panel";
 import { QuickTopupModal } from "@/components/rooms/quick-topup-modal";
 import {
   LiveTranscriptFeed,
@@ -114,6 +114,7 @@ export default function HostRoomControlPage() {
   const [degradationNotice, setDegradationNotice] = useState<string | null>(null);
   const [quotaExhaustedNotice, setQuotaExhaustedNotice] = useState<string | null>(null);
   const hasAutoOpenedTopupRef = useRef(false);
+  const micPanelRef = useRef<HostMicPanelHandle>(null);
 
   const handleBillingTick = useCallback((tick: BillingTickPayload) => {
     setBillingTick(tick);
@@ -244,6 +245,10 @@ export default function HostRoomControlPage() {
   const handleStateAction = async (action: RoomStateAction) => {
     if (!room || isActionBusy) {
       return;
+    }
+    if (action === "START" || action === "RESUME") {
+      // Must run before the first await: browsers only open the tab/mic picker inside the click gesture.
+      micPanelRef.current?.startCapture();
     }
     setIsActionBusy(true);
     setErrorMessage(null);
@@ -473,6 +478,7 @@ export default function HostRoomControlPage() {
           {/* Right: Compact Mic/VAD/WS + Config Toggle + QR + State Actions */}
           <div className="flex flex-wrap items-center gap-2">
             <HostMicPanel
+              ref={micPanelRef}
               roomId={room.roomId}
               roomStatus={room.status}
               variant="toolbar"
