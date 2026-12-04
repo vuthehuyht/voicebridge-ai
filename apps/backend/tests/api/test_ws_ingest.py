@@ -1,11 +1,15 @@
 """Integration tests for WS /ws/v1/rooms/{roomId}/ingest (EP05-S3 / TASK-AUD-05..08)."""
 
+import asyncio
+import time
 from collections.abc import Generator
 from datetime import UTC, datetime, timedelta
+from unittest.mock import AsyncMock
 
 import fakeredis.aioredis
 import pytest
 from fastapi.testclient import TestClient
+from redis.exceptions import RedisError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from starlette.websockets import WebSocketDisconnect
 from tests.conftest import TestSessionFactory
@@ -25,6 +29,7 @@ from app.ws.handshake import (
     WS_CLOSE_CONFLICT,
     WS_CLOSE_FORBIDDEN,
     WS_CLOSE_NOT_FOUND,
+    WS_CLOSE_SERVICE_UNAVAILABLE,
     WS_CLOSE_UNAUTHORIZED,
     get_ws_session_factory,
 )
@@ -280,7 +285,7 @@ async def test_ws_ingest_streams_source_transcript_events(ws_test_env: WsTestEnv
 async def test_ws_subscribe_streams_live_subtitles_and_supports_switch_lang(
     ws_test_env: WsTestEnv,
 ) -> None:
-    client, _text_redis, _bin_redis = ws_test_env
+    client, text_redis, _bin_redis = ws_test_env
     host_token = await _seed_host_and_room(
         host_id="host_sub_1",
         room_id="rm_sub_1",
@@ -306,6 +311,8 @@ async def test_ws_subscribe_streams_live_subtitles_and_supports_switch_lang(
         ) as ws:
             ws.receive_json()
     assert exc_wrong.value.code == WS_CLOSE_FORBIDDEN
+
+    await text_redis.zadd("room:rm_sub_1:listeners", {"lst_sub_1": time.time()})
 
     with (
         client.websocket_connect(
@@ -358,7 +365,7 @@ async def test_ws_subscribe_streams_live_subtitles_and_supports_switch_lang(
 
 
 async def test_ws_subscribe_ignores_non_object_text_frames(ws_test_env: WsTestEnv) -> None:
-    client, _text_redis, _bin_redis = ws_test_env
+    client, text_redis, _bin_redis = ws_test_env
     await _seed_host_and_room(
         host_id="host_sub_junk",
         room_id="rm_sub_junk",
@@ -371,6 +378,7 @@ async def test_ws_subscribe_ignores_non_object_text_frames(ws_test_env: WsTestEn
         display_name="Lan",
         preferred_lang="en-US",
     )
+    await text_redis.zadd("room:rm_sub_junk:listeners", {"lst_sub_junk": time.time()})
 
     with client.websocket_connect(
         f"/ws/v1/rooms/rm_sub_junk/subscribe?token={listener_token}"
@@ -426,6 +434,144 @@ async def test_ws_subscribe_enforces_auth_and_ended_room_close_codes(
         ) as ws:
             ws.receive_json()
     assert exc_ended.value.code == WS_CLOSE_CONFLICT
+
+
+async def test_ws_subscribe_requires_active_listener_and_limits_connections_per_listener(
+    ws_test_env: WsTestEnv,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, text_redis, _bin_redis = ws_test_env
+    host_token = await _seed_host_and_room(
+        host_id="host_sub_cap",
+        room_id="rm_sub_cap",
+        room_code="SUB-CAP",
+        target_languages=["en-US"],
+    )
+    listener_token = create_ephemeral_listener_token(
+        listener_id="lst_cap",
+        room_id="rm_sub_cap",
+        display_name="Cap",
+        preferred_lang="en-US",
+    )
+
+    # 1) Listener not active in Redis -> rejected with 4403
+    with pytest.raises(WebSocketDisconnect) as exc_inactive:
+        with client.websocket_connect(
+            f"/ws/v1/rooms/rm_sub_cap/subscribe?token={listener_token}"
+        ) as ws:
+            ws.receive_json()
+    assert exc_inactive.value.code == WS_CLOSE_FORBIDDEN
+
+    # 2) Expired listener (>45s) -> rejected with 4403
+    await text_redis.zadd("room:rm_sub_cap:listeners", {"lst_cap": time.time() - 60})
+    with pytest.raises(WebSocketDisconnect) as exc_expired:
+        with client.websocket_connect(
+            f"/ws/v1/rooms/rm_sub_cap/subscribe?token={listener_token}"
+        ) as ws:
+            ws.receive_json()
+    assert exc_expired.value.code == WS_CLOSE_FORBIDDEN
+
+    # 3) Active listener allows 2 concurrent sockets, rejects 3rd with 4409, and releases on close
+    await text_redis.zadd("room:rm_sub_cap:listeners", {"lst_cap": time.time()})
+    with client.websocket_connect(
+        f"/ws/v1/rooms/rm_sub_cap/subscribe?token={listener_token}"
+    ) as ws1:
+        assert ws1.receive_json()["event"] == "SUBSCRIBED"
+        with client.websocket_connect(
+            f"/ws/v1/rooms/rm_sub_cap/subscribe?token={listener_token}"
+        ) as ws2:
+            assert ws2.receive_json()["event"] == "SUBSCRIBED"
+            with pytest.raises(WebSocketDisconnect) as exc_cap:
+                with client.websocket_connect(
+                    f"/ws/v1/rooms/rm_sub_cap/subscribe?token={listener_token}"
+                ) as ws3:
+                    ws3.receive_json()
+            assert exc_cap.value.code == WS_CLOSE_CONFLICT
+
+        # ws2 closed -> slot freed, can connect again
+        with client.websocket_connect(
+            f"/ws/v1/rooms/rm_sub_cap/subscribe?token={listener_token}"
+        ) as ws2_retry:
+            assert ws2_retry.receive_json()["event"] == "SUBSCRIBED"
+
+    # 4) Host token does not require Redis listener presence
+    with client.websocket_connect(
+        f"/ws/v1/rooms/rm_sub_cap/subscribe?token={host_token}"
+    ) as host_ws:
+        assert host_ws.receive_json()["event"] == "SUBSCRIBED"
+
+    # 5) Redis outage during handshake fails closed with 4503
+    monkeypatch.setattr(text_redis, "zscore", AsyncMock(side_effect=RedisError("redis down")))
+    with pytest.raises(WebSocketDisconnect) as exc_redis:
+        with client.websocket_connect(
+            f"/ws/v1/rooms/rm_sub_cap/subscribe?token={listener_token}"
+        ) as ws:
+            ws.receive_json()
+    assert exc_redis.value.code == WS_CLOSE_SERVICE_UNAVAILABLE
+
+
+async def test_ws_subscribe_closes_connection_when_listener_expires_mid_session(
+    ws_test_env: WsTestEnv,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import app.ws.v1.subscribe as subscribe_mod
+
+    client, text_redis, _bin_redis = ws_test_env
+    await _seed_host_and_room(
+        host_id="host_sub_expire",
+        room_id="rm_sub_expire",
+        room_code="SUB-EXP",
+        target_languages=["en-US"],
+    )
+    listener_token = create_ephemeral_listener_token(
+        listener_id="lst_exp",
+        room_id="rm_sub_expire",
+        display_name="Exp",
+        preferred_lang="en-US",
+    )
+    await text_redis.zadd("room:rm_sub_expire:listeners", {"lst_exp": time.time()})
+    monkeypatch.setattr(subscribe_mod, "LISTENER_PRESENCE_RECHECK_INTERVAL_SECONDS", 0.05)
+
+    with client.websocket_connect(
+        f"/ws/v1/rooms/rm_sub_expire/subscribe?token={listener_token}"
+    ) as ws:
+        assert ws.receive_json()["event"] == "SUBSCRIBED"
+        await text_redis.zrem("room:rm_sub_expire:listeners", "lst_exp")
+        with pytest.raises(WebSocketDisconnect) as exc_closed:
+            ws.receive_json()
+        assert exc_closed.value.code == WS_CLOSE_FORBIDDEN
+
+
+async def test_ws_subscribe_tolerates_transient_redis_error_during_recheck(
+    ws_test_env: WsTestEnv,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import app.ws.v1.subscribe as subscribe_mod
+
+    client, text_redis, _bin_redis = ws_test_env
+    await _seed_host_and_room(
+        host_id="host_sub_flaky",
+        room_id="rm_sub_flaky",
+        room_code="SUB-FLK",
+        target_languages=["en-US"],
+    )
+    listener_token = create_ephemeral_listener_token(
+        listener_id="lst_flaky",
+        room_id="rm_sub_flaky",
+        display_name="Flaky",
+        preferred_lang="en-US",
+    )
+    await text_redis.zadd("room:rm_sub_flaky:listeners", {"lst_flaky": time.time()})
+    monkeypatch.setattr(subscribe_mod, "LISTENER_PRESENCE_RECHECK_INTERVAL_SECONDS", 0.05)
+
+    with client.websocket_connect(
+        f"/ws/v1/rooms/rm_sub_flaky/subscribe?token={listener_token}"
+    ) as ws:
+        assert ws.receive_json()["event"] == "SUBSCRIBED"
+        monkeypatch.setattr(text_redis, "zscore", AsyncMock(side_effect=RedisError("transient")))
+        await asyncio.sleep(0.12)
+        ws.send_json({"type": "PING"})
+        assert ws.receive_json()["event"] == "PONG"
 
 
 async def test_ws_ingest_gates_tts_pipeline_on_host_plan_allow_tts_entitlement(

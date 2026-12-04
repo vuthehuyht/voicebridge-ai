@@ -15,6 +15,7 @@ from app.services.listener_presence import (
     LISTENER_PRESENCE_TTL_SECONDS,
     LUA_PRUNE_AND_COUNT,
     LUA_REBUILD_TTS_COUNT,
+    is_listener_active,
     listener_meta_key,
     listeners_key,
     prune_and_count_listeners,
@@ -352,3 +353,29 @@ async def test_rebuild_tts_count_uses_lua_eval_and_handles_none_and_errors(
     with caplog.at_level(logging.WARNING):
         assert await rebuild_tts_count_from_listeners(mock_redis, "rm-fb-err") is None
     assert "rm-fb-err" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_is_listener_active_checks_ttl_boundary_missing_and_redis_error(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    redis_client = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    room_id = "rm-active-check"
+    now = 1_000.0
+    cutoff = now - LISTENER_PRESENCE_TTL_SECONDS
+    await redis_client.zadd(
+        listeners_key(room_id),
+        {"lst-fresh": cutoff + 0.001, "lst-at-cutoff": cutoff},
+    )
+
+    assert await is_listener_active(redis_client, room_id, "lst-fresh", now=now) is True
+    assert await is_listener_active(redis_client, room_id, "lst-at-cutoff", now=now) is False
+    assert await is_listener_active(redis_client, room_id, "lst-missing", now=now) is False
+    assert await is_listener_active(None, room_id, "lst-fresh", now=now) is False
+    await redis_client.aclose()
+
+    mock_redis: Any = AsyncMock()
+    mock_redis.zscore = AsyncMock(side_effect=RedisError("redis down"))
+    with caplog.at_level(logging.WARNING):
+        assert await is_listener_active(mock_redis, room_id, "lst-err", now=now) is None
+    assert room_id in caplog.text
