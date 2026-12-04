@@ -69,7 +69,7 @@ output "alerts_sns_topic_arn" {
 }
 
 output "amplify_app_id" {
-  description = "Set as GitHub Environment variable AMPLIFY_APP_ID"
+  description = "Amplify App ID (informational: CI looks the app up by name)"
   value       = module.amplify.app_id
 }
 

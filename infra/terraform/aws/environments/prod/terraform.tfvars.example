@@ -8,6 +8,5 @@ root_domain           = "voicesbridgeai.shop"
 cors_origins          = []
 alert_email           = "admin@example.com"
 stripe_publishable_key = "" # e.g. pk_live_xxx; empty disables card checkout UI
-# amplify_github_access_token = "" # Only needed when Terraform creates a new Amplify app (use TF_VAR_amplify_github_access_token)
 # Stripe secrets: never commit them; export TF_VAR_stripe_secret_key / TF_VAR_stripe_webhook_secret instead
 # ses_sandbox_recipient_emails = ["you@example.com"] # Only while SES is in sandbox; AWS emails each address a verification link

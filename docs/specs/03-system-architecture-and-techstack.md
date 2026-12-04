@@ -446,8 +446,8 @@ Cơ sở dữ liệu chính của hệ thống là **PostgreSQL 16**, kết nố
 
 ### 4.1. Phần mềm & Ngôn ngữ Lập trình (Application Stack)
 - **Frontend Service (AWS Amplify Hosting — không còn chạy trên ECS)**:
-  - Framework & Ngôn ngữ: **Next.js 15 (App Router, TypeScript, `output: "standalone"`)** + **TailwindCSS / Shadcn UI**.
-  - Triển khai bằng **AWS Amplify Hosting** (SSR compute do AWS quản lý, nằm ngoài VPC nên gọi Backend qua public HTTPS `api(-dev).<domain>`). Auto-build trên Amplify bị tắt; GitHub Actions gọi `aws amplify start-job` khi PR có label deploy.
+  - Framework & Ngôn ngữ: **Next.js 15 (App Router, TypeScript)** + **TailwindCSS / Shadcn UI**. Bản deploy là **static export** (`output: "export"` + `trailingSlash`, bật bằng `NEXT_OUTPUT_EXPORT=true`); `output: "standalone"` chỉ còn cho Docker local/CI. Frontend không dùng tính năng cần server (route handler, middleware, server action, `next/headers`). 2 route động `/dashboard/rooms/[roomId]` và `/r/[roomCode]` chỉ build 1 trang placeholder `_` (`generateStaticParams` trong `layout.tsx`) và đọc id từ URL qua `usePathname` (`lib/route-segment.ts`).
+  - Triển khai bằng **AWS Amplify Hosting** dạng static, app **không nối Git** (gọi Backend qua public HTTPS `api(-dev).<domain>`). Amplify không tự build; GitHub Actions build static export rồi upload zip khi PR có label deploy. Lý do: Terraform tạo lại app bất kỳ lúc nào mà không cần GitHub token (dev bị destroy/tạo lại thường xuyên), và app deploy thủ công của Amplify chỉ phục vụ file tĩnh, không chạy SSR (đã kiểm chứng 2026-12-04).
   - Xử lý âm thanh: **WebAudio API (`AudioWorklet`)** + bộ lọc VAD (`@ricky0123/vad-web` - Silero VAD WebAssembly) để cắt khoảng lặng ngay tại trình duyệt.
   - Nhận bản dịch: **AWS Amplify / AppSync Events WebSocket Client**.
 - **Backend Service (`ecs-service-backend` — Docker Image riêng trên ECS Fargate)**:
@@ -473,7 +473,7 @@ Cơ sở dữ liệu chính của hệ thống là **PostgreSQL 16**, kết nố
 | :--- | :--- | :--- |
 | **Container Registry** | **Amazon ECR** | 1 Repository theo môi trường `voicebridgeai/<env>/backend` (FastAPI) để dev/prod có thể chung 1 AWS account; tag `IMMUTABLE` (`sha-<7>`), Lifecycle Policy giữ 10 images gần nhất. Frontend không dùng ECR. |
 | **Compute (BE)** | **Amazon ECS on AWS Fargate** | Single-AZ (`ap-southeast-1a`), 1 Service `ecs-backend`: Auto-scaling `2..20 Tasks` (`1 vCPU, 2GB RAM`), kết hợp Fargate On-Demand + Fargate Spot. |
-| **Compute (FE)** | **AWS Amplify Hosting** | Next.js 15 SSR (`platform = WEB_COMPUTE`, framework `Next.js - SSR`); tính phí theo mức dùng (không có phí idle). Quản lý bằng Terraform module `amplify` (app `voicebridgeai-<env>-web`, branch `main`, auto-build tắt, env `AMPLIFY_MONOREPO_APP_ROOT=apps/web`, `NEXT_PUBLIC_API_URL=https://api(-dev).<root>`, `NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY` nếu có, `NEXT_PUBLIC_SUPPORT_EMAIL=support@dev.<root>` (dev) / `support@<root>` (prod) nếu có `root_domain`). Build spec monorepo ở `amplify.yml` (gốc repo; Node 20 + pnpm qua corepack); `next.config.ts` tắt `output: standalone` khi build trên Amplify (`AWS_APP_ID`). Domain (`aws_amplify_domain_association`, cert `AMPLIFY_MANAGED`, Amplify tự tạo record Route 53): `dev.<root>` (dev), `<root>` + `www.<root>` (prod). |
+| **Compute (FE)** | **AWS Amplify Hosting** | Next.js 15 static export (`platform = WEB`, framework `Next.js - SSG`, không nối Git, không cần GitHub token); tính phí theo mức dùng (không có phí idle). Quản lý bằng Terraform module `amplify` (app `voicebridgeai-<env>-web`, branch `main`, auto-build tắt, env `NEXT_PUBLIC_API_URL=https://api(-dev).<root>`, `NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY` nếu có, `NEXT_PUBLIC_SUPPORT_EMAIL=support@dev.<root>` (dev) / `support@<root>` (prod) nếu có `root_domain`; CI đọc các biến `NEXT_PUBLIC_*` này từ app lúc build). Rewrite rule theo thứ tự: `/dashboard/rooms/<id>` và `/r/<id>` (kèm `/` và `/index.txt`) → trang placeholder `_` (`200`), còn lại `/<*>` → `/404.html` (`404-200`). Domain (`aws_amplify_domain_association`, cert `AMPLIFY_MANAGED`, Amplify tự tạo record Route 53): `dev.<root>` (dev), `<root>` + `www.<root>` (prod). |
 | **Load Balancing** | **AWS Application Load Balancer (ALB)** | 1 ALB chỉ phục vụ Backend: HTTPS:443 (ACM) chỉ forward path allow-list `/api/*` và `/ws/*` (listener rule priority 10) về Target Group `ecs-backend` (bật WebSocket & Deregistration Delay 120s); mọi path khác (bot quét `/wp-content`, `/.env`, `/actuator`, `/docs`, ...) nhận `404` JSON `{"error":{"code":"NOT_FOUND"}}` ngay tại ALB (default action `fixed-response`) nên không tới container. HTTP:80 redirect 301 sang HTTPS. Backend nhận env `FORWARDED_ALLOW_IPS` = VPC CIDR để Uvicorn (proxy headers bật mặc định) tin `X-Forwarded-For`/`-Proto` từ ALB, nên access log ghi IP thật của client. |
 | **DNS & TLS** | **Amazon Route 53** + **AWS ACM** | Hosted Zone có sẵn (`var.root_domain`). Module `dns_acm` tạo 2 certificate DNS-validated: `ap-southeast-1` cho ALB, `us-east-1` cho CloudFront. Alias `A`/`AAAA`: ALB -> `api-dev.<root>` / `api.<root>`; CloudFront -> `cdn-dev.<root>` / `cdn.<root>`. Frontend Amplify: `dev.<root>` / `<root>`. |
 | **Realtime Fan-out** | **AWS AppSync Events** | Serverless Pub/Sub WebSocket, tính phí thuần túy theo số triệu bản tin và số phút kết nối. |
@@ -508,21 +508,21 @@ flowchart LR
 
     subgraph AWS_Cloud["AWS Cloud (OIDC Auth - Không dùng Static Keys)"]
         ECR_BE[("Amazon ECR\nrepo: voicebridgeai/<env>/backend (IMMUTABLE)\ntag: sha-<7 ký tự>")]
-        Amplify_FE["AWS Amplify Hosting\nstart-job RELEASE"]
+        Amplify_FE["AWS Amplify Hosting\nstatic, không nối Git\nupload zip"]
         ECS_BE["ECS Fargate Service: backend\nZero-Downtime Rolling Deploy\n+ SIGTERM Handover (120s)"]
     end
 
     Push --> GHA
     GHA -->|"Thay đổi trong apps/web/**"| TestFE
     GHA -->|"Thay đổi trong apps/backend/**"| TestBE
-    TestFE -->|"aws amplify start-job"| Amplify_FE
+    TestFE -->|"static export + create/start-deployment"| Amplify_FE
     TestBE -->|"Push Image"| ECR_BE
     ECR_BE -->|"Update Task Definition"| ECS_BE
 ```
 
-### 5.2. Thiết kế Đóng gói Docker cho BE (`backend`) và Build FE trên Amplify
+### 5.2. Thiết kế Đóng gói Docker cho BE (`backend`) và Build FE
 
-1. **Frontend (`apps/web` — Next.js 15, build & host bởi AWS Amplify; Dockerfile chỉ còn dùng cho kiểm tra local/CI)**:
+1. **Frontend (`apps/web` — Next.js 15, CI build static export và host trên AWS Amplify; Dockerfile chỉ còn dùng cho kiểm tra local/CI)**:
    - **Stage 1 (`deps`)**: Dùng `node:20-alpine`, cài đặt dependencies qua `pnpm install --frozen-lockfile`.
    - **Stage 2 (`builder`)**: Chạy `pnpm build` với cấu hình `output: "standalone"` trong `next.config.ts` để tách riêng thư mục `.next/standalone` siêu nhẹ (loại bỏ toàn bộ `devDependencies`).
    - **Stage 3 (`runner`)**: Dùng `node:20-alpine` chạy dưới quyền user `nextjs` (non-root), copy `.next/standalone` và `.next/static`, mở cổng `3000`, khởi chạy bằng `node server.js` (Kích thước image chỉ `~120MB`, thời gian khởi động container `< 2 giây`).
@@ -551,8 +551,8 @@ Pipeline được tách thành các workflow chuyên biệt theo **Path Filterin
    - Xác thực AWS bằng `aws-actions/configure-aws-credentials` (pin SHA 40 ký tự) qua **IAM OIDC**, role `voicebridgeai-<env>-github-deploy-role` (secret `AWS_DEPLOY_ROLE_ARN` theo GitHub Environment `dev`/`prod`, trust policy khóa theo `environment:<env>`; claim `sub` chứa tên repo, dạng `repo:vuthehuyht@31652864/voicebridge-ai@1451607004:environment:<env>` vì repo bật immutable subject, nên mỗi lần đổi tên repo phải cập nhật trust policy của role, hiện được quản lý ngoài Terraform). Không dùng static key và không dùng tag `latest`.
    - **Backend**: build `apps/backend` -> push `voicebridgeai/<env>/backend:sha-<7>` lên ECR (bỏ qua build nếu tag đã tồn tại) -> đăng ký Task Definition mới từ revision **mới nhất** của family (chỉ đổi image container `backend`, giữ env/secret do Terraform cập nhật) -> chạy one-off ECS task `alembic upgrade head` trong VPC (network config lấy từ service; dừng nếu `exitCode != 0`) -> `update-service --force-new-deployment` -> `aws ecs wait services-stable` -> xác nhận deployment `PRIMARY` dùng đúng revision mới và `rolloutState = COMPLETED` (phát hiện circuit breaker rollback).
    - Terraform `aws_ecs_service.backend` đặt `lifecycle.ignore_changes = [task_definition]`: CI là nơi duy nhất rollout image; `terraform apply` không kéo service về `var.backend_image_tag`. Thay đổi env/secret trong Terraform sẽ có hiệu lực ở lần chạy `deploy.yml` kế tiếp.
-   - IAM deploy role cần tối thiểu: `ecr:GetAuthorizationToken`, `ecr:BatchCheckLayerAvailability`, `ecr:InitiateLayerUpload`, `ecr:UploadLayerPart`, `ecr:CompleteLayerUpload`, `ecr:PutImage`, `ecr:DescribeImages`, `ecs:DescribeServices`, `ecs:DescribeTaskDefinition`, `ecs:RegisterTaskDefinition`, `ecs:RunTask`, `ecs:DescribeTasks`, `ecs:UpdateService`, `iam:PassRole` (execution + backend task role), `amplify:StartJob`, `amplify:GetJob`.
-   - **Frontend**: gọi `aws amplify start-job --job-type RELEASE --commit-id <sha>` (biến `AMPLIFY_APP_ID`, `AMPLIFY_BRANCH_NAME`) và poll đến `SUCCEED`. Auto-build của Amplify được Terraform tắt (`enable_auto_build = false`); `AMPLIFY_APP_ID` lấy từ output `amplify_app_id` và đặt làm **variable** (không phải secret) của GitHub Environment.
+   - IAM deploy role cần tối thiểu: `ecr:GetAuthorizationToken`, `ecr:BatchCheckLayerAvailability`, `ecr:InitiateLayerUpload`, `ecr:UploadLayerPart`, `ecr:CompleteLayerUpload`, `ecr:PutImage`, `ecr:DescribeImages`, `ecs:DescribeServices`, `ecs:DescribeTaskDefinition`, `ecs:RegisterTaskDefinition`, `ecs:RunTask`, `ecs:DescribeTasks`, `ecs:UpdateService`, `iam:PassRole` (execution + backend task role), `amplify:ListApps`, `amplify:CreateDeployment`, `amplify:StartDeployment`, `amplify:GetJob`.
+   - **Frontend**: tìm app theo tên `voicebridgeai-<env>-web` bằng `aws amplify list-apps` (đổi được qua biến `AMPLIFY_APP_NAME`; không lưu app id vì id đổi mỗi lần tạo lại app) và lấy các biến `NEXT_PUBLIC_*` từ app -> `pnpm build` với `NEXT_OUTPUT_EXPORT=true` -> nén `apps/web/out` -> `create-deployment` -> PUT zip lên `zipUploadUrl` -> `start-deployment` (branch `AMPLIFY_BRANCH_NAME`, mặc định `main`) -> poll `get-job` đến `SUCCEED`. App không nối Git nên Amplify không bao giờ tự build.
 
 3. **Giai đoạn 3 — Triển khai Không Gián Đoạn lên Amazon ECS Fargate (Zero-Downtime Rolling Deploy cho Backend)**:
    - Service `ecs-backend` dùng `deploymentConfiguration`: `minimumHealthyPercent = 100%`, `maximumPercent = 200%` (ECS khởi tạo container mới, đợi vượt qua ALB Healthcheck rồi mới gửi `SIGTERM` cho container cũ).

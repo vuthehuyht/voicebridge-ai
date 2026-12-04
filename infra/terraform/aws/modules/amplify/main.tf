@@ -1,29 +1,54 @@
-# AWS Amplify Hosting for the Next.js 15 frontend (SSR via WEB_COMPUTE).
-# Build spec lives in the repo (amplify.yml) so it is versioned with the app code.
-resource "aws_amplify_app" "web" {
-  name         = "${var.project_name}-${var.environment}-web"
-  repository   = var.repository_url
-  access_token = var.github_access_token != "" ? var.github_access_token : null
-  platform     = "WEB_COMPUTE"
+# AWS Amplify Hosting for the Next.js 15 frontend, served as a static export.
+# The app is NOT connected to Git: Terraform can (re)create it without a GitHub token, Amplify never
+# builds on its own, and .github/workflows/deploy.yml builds `out/` and uploads it as a zip
+# (create-deployment -> upload -> start-deployment), finding the app by name.
+# Manually deployed Amplify apps only serve static files, which is why the frontend uses `output: "export"`.
 
-  # Releases are triggered explicitly by .github/workflows/deploy.yml (aws amplify start-job)
+locals {
+  # Dynamic routes ship one placeholder page ("_", see apps/web/src/lib/route-segment.ts); every real
+  # id is rewritten to it. `index.txt` is the RSC payload fetched on client-side navigation.
+  dynamic_route_prefixes = ["/dashboard/rooms", "/r"]
+
+  dynamic_route_rules = flatten([
+    for prefix in local.dynamic_route_prefixes : [
+      { source = "${prefix}/<id>/index.txt", target = "${prefix}/_/index.txt" },
+      { source = "${prefix}/<id>/", target = "${prefix}/_/index.html" },
+      { source = "${prefix}/<id>", target = "${prefix}/_/index.html" },
+    ]
+  ])
+}
+
+resource "aws_amplify_app" "web" {
+  name     = "${var.project_name}-${var.environment}-web"
+  platform = "WEB"
+
   enable_branch_auto_build    = false
   enable_branch_auto_deletion = false
   enable_auto_branch_creation = false
 
-  # Empty values are omitted: Amplify rejects blank environment variable values.
+  # NEXT_PUBLIC_* values are baked in at build time; CI reads them from this app before `pnpm build`,
+  # so Terraform stays the single source of truth. Empty values are omitted: Amplify rejects them.
   environment_variables = merge(
-    {
-      AMPLIFY_MONOREPO_APP_ROOT = var.app_root
-      NEXT_PUBLIC_API_URL       = var.api_base_url
-    },
+    { NEXT_PUBLIC_API_URL = var.api_base_url },
     var.stripe_publishable_key != "" ? { NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY = var.stripe_publishable_key } : {},
     var.support_email != "" ? { NEXT_PUBLIC_SUPPORT_EMAIL = var.support_email } : {}
   )
 
-  lifecycle {
-    # The token is write-only and only needed on create; imported apps keep their existing connection.
-    ignore_changes = [access_token, oauth_token]
+  # Order matters: Amplify applies the first matching rule.
+  dynamic "custom_rule" {
+    for_each = local.dynamic_route_rules
+    content {
+      source = custom_rule.value.source
+      target = custom_rule.value.target
+      status = "200"
+    }
+  }
+
+  # Any other missing path returns the exported 404 page with HTTP 404.
+  custom_rule {
+    source = "/<*>"
+    target = "/404.html"
+    status = "404-200"
   }
 
   tags = {
@@ -35,9 +60,10 @@ resource "aws_amplify_app" "web" {
 resource "aws_amplify_branch" "main" {
   app_id      = aws_amplify_app.web.id
   branch_name = var.branch_name
-  framework   = "Next.js - SSR"
+  framework   = "Next.js - SSG"
   stage       = var.environment == "prod" ? "PRODUCTION" : "DEVELOPMENT"
 
+  # No Git source: releases happen only when CI uploads a build
   enable_auto_build = false
 
   tags = {

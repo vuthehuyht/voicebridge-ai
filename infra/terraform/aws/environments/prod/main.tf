@@ -254,14 +254,12 @@ locals {
   ses_sender_email = var.root_domain != "" ? module.ses[0].sender_email : ""
 }
 
-# Frontend: AWS Amplify Hosting (Next.js SSR). Releases are triggered by deploy.yml.
+# Frontend: AWS Amplify Hosting (static Next.js export, no Git connection). Releases are uploaded by deploy.yml.
 module "amplify" {
   source = "../../modules/amplify"
 
   project_name           = var.project_name
   environment            = var.environment
-  repository_url         = var.github_repository_url
-  github_access_token    = var.amplify_github_access_token
   api_base_url           = local.api_domain != "" ? "https://${local.api_domain}" : "${local.has_https ? "https" : "http"}://${module.alb.alb_dns_name}"
   stripe_publishable_key = var.stripe_publishable_key
   custom_domain          = local.app_domain
