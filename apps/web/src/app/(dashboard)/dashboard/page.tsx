@@ -13,7 +13,6 @@ import {
   WalletCardSkeleton,
 } from "@/components/dashboard/dashboard-skeleton";
 import type { RecentRoomItem } from "@/components/dashboard/recent-rooms-list";
-import { RoomShareQrModal } from "@/components/rooms/room-share-qr-modal";
 import { ApiError } from "@/lib/api-client";
 import { apiErrorMessage } from "@/lib/api-base";
 import {
@@ -79,6 +78,10 @@ const EMPTY_BUCKETS: WalletBuckets = {
   topupCredits: 0,
 };
 
+function roomControlPath(roomId: string): string {
+  return `/dashboard/rooms/${encodeURIComponent(roomId)}`;
+}
+
 function mapRoomToRecentItem(room: RoomItem): RecentRoomItem {
   const sourceShort = room.sourceLang.split("-")[0].toUpperCase();
   const targetPreview = room.targetLangs
@@ -125,7 +128,6 @@ export default function DashboardPage() {
   const [reloadNonce, setReloadNonce] = useState<number>(0);
   const [rooms, setRooms] = useState<RecentRoomItem[]>(INITIAL_PREVIEW_ROOMS);
   const [notice, setNotice] = useState<string | null>(null);
-  const [shareRoom, setShareRoom] = useState<RoomItem | null>(null);
 
   const handleRetryAccount = useCallback(() => {
     setReloadNonce((prev) => prev + 1);
@@ -230,12 +232,8 @@ export default function DashboardPage() {
         passcode: payload.passcode ?? null,
         allowListenerDownload: payload.allowTranscriptDownload,
       });
-      const mapped = mapRoomToRecentItem(created);
-      setRooms((prev) => [mapped, ...prev.filter((item) => item.id !== mapped.id)]);
-      setShareRoom(created);
-      setNotice(
-        `Đã khởi tạo phòng #${created.roomCode} ở chế độ Lobby Mic Check (0 Cr). Ước tính ${formatCredits(parseDecimalNumber(created.estimatedBurnRatePerMinCredits, 0))}/phút.`
-      );
+      // The Host lands in the room's IDLE lobby (Mic Check + QR share) instead of the dashboard.
+      router.push(roomControlPath(created.roomId));
     } catch (error) {
       if (error instanceof ApiError) {
         if (error.status === 402) {
@@ -256,7 +254,7 @@ export default function DashboardPage() {
   };
 
   const handleRoomAction = (room: RecentRoomItem) => {
-    router.push(`/dashboard/rooms/${encodeURIComponent(room.id)}`);
+    router.push(roomControlPath(room.id));
   };
 
   return (
@@ -351,18 +349,6 @@ export default function DashboardPage() {
       </div>
 
       <RecentRoomsList rooms={rooms} onRoomAction={handleRoomAction} />
-
-      {shareRoom && (
-        <RoomShareQrModal
-          isOpen={true}
-          roomId={shareRoom.roomId}
-          roomCode={shareRoom.roomCode}
-          roomTitle={shareRoom.title}
-          joinUrl={shareRoom.joinUrl}
-          hasPasscode={shareRoom.hasPasscode}
-          onClose={() => setShareRoom(null)}
-        />
-      )}
     </div>
   );
 }
