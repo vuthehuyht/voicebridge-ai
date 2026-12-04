@@ -246,3 +246,45 @@ async def test_user_repository_include_subscription_and_lazy_raise_guard(
     assert loaded_user is not None
     assert loaded_user.subscription is not None
     assert loaded_user.subscription.plan.code == "PRO"
+
+
+async def test_user_repository_delete_vocabularies_by_host_is_isolated(
+    db_session: AsyncSession,
+) -> None:
+    from sqlalchemy import select
+
+    from app.models.vocabulary import CustomVocabulary
+
+    repo = UserRepository(session=db_session)
+    await repo.create_user_with_profile(
+        User(id="vocab-host-a", email="va@example.com"),
+        UserProfile(user_id="vocab-host-a", full_name="Host A"),
+    )
+    await repo.create_user_with_profile(
+        User(id="vocab-host-b", email="vb@example.com"),
+        UserProfile(user_id="vocab-host-b", full_name="Host B"),
+    )
+    db_session.add_all(
+        [
+            CustomVocabulary(host_id="vocab-host-a", name="A1", terms=["t1"]),
+            CustomVocabulary(host_id="vocab-host-a", name="A2", terms=["t2"]),
+            CustomVocabulary(host_id="vocab-host-b", name="B1", terms=["t3"]),
+        ]
+    )
+    await db_session.flush()
+
+    deleted_count = await repo.delete_vocabularies_by_host("vocab-host-a")
+    assert deleted_count == 2
+
+    remaining_a = (
+        await db_session.execute(
+            select(CustomVocabulary).where(CustomVocabulary.host_id == "vocab-host-a")
+        )
+    ).scalars().all()
+    remaining_b = (
+        await db_session.execute(
+            select(CustomVocabulary).where(CustomVocabulary.host_id == "vocab-host-b")
+        )
+    ).scalars().all()
+    assert remaining_a == []
+    assert len(remaining_b) == 1

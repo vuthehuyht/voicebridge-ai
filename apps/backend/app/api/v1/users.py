@@ -200,12 +200,21 @@ async def mock_upload_avatar(
 )
 async def change_password(
     payload: ChangePasswordRequest,
-    _current_user: Annotated[User, Depends(get_current_user)],
+    response: Response,
+    current_user: Annotated[User, Depends(get_current_user)],
     token_context: Annotated[AccessTokenContext, Depends(get_access_token_context)],
     user_service: Annotated[UserService, Depends(get_user_service)],
 ) -> ChangePasswordResponse:
-    """Change the active user's password via Amazon Cognito ChangePassword."""
-    return await user_service.change_password(token_context.token, payload)
+    """Change the active user's password via Cognito and revoke all sessions."""
+    result = await user_service.change_password(
+        user_id=current_user.id,
+        access_token=token_context.token,
+        expires_at=token_context.expires_at,
+        payload=payload,
+    )
+    set_no_store_headers(response)
+    clear_refresh_cookies(response)
+    return result
 
 
 @router.delete(

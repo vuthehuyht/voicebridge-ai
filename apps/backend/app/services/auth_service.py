@@ -24,6 +24,7 @@ from app.core.exceptions import (
     BadGatewayException,
     ConflictException,
     EmailAlreadyRegisteredException,
+    ForbiddenException,
     InvalidCredentialsException,
     InvalidResetCodeException,
     NotFoundException,
@@ -120,32 +121,34 @@ class AuthService:
 
         await self.anti_abuse.check_email_allowed(normalized_email)
 
-        existing_user = await self.user_repo.get_by_email(normalized_email)
-        if existing_user and existing_user.status == "ACTIVE":
-            raise EmailAlreadyRegisteredException("An account with this email already exists")
-
-        deleted_record = await self.user_repo.get_deleted_account_by_email_hash(
-            hash_email(normalized_email)
-        )
-        if deleted_record is not None:
-            now = datetime.now(UTC)
-            re_register_at = ensure_utc(deleted_record.re_register_allowed_at)
-            if now < re_register_at:
-                retry_after_seconds = max(1, math.ceil((re_register_at - now).total_seconds()))
-                raise AccountReRegistrationCooldownException(
-                    re_register_at=re_register_at,
-                    retry_after_seconds=retry_after_seconds,
-                )
-
+        # Acquire IP rate-limit slot before DB account/cooldown checks so probing cannot bypass it.
         ip_slot = await self.anti_abuse.acquire_register_ip_slot(client_ip)
         try:
+            existing_user = await self.user_repo.get_by_email(normalized_email)
+            if existing_user and existing_user.status == "ACTIVE":
+                raise EmailAlreadyRegisteredException("An account with this email already exists")
+
+            deleted_record = await self.user_repo.get_deleted_account_by_email_hash(
+                hash_email(normalized_email)
+            )
+            if deleted_record is not None:
+                now = datetime.now(UTC)
+                re_register_at = ensure_utc(deleted_record.re_register_allowed_at)
+                if now < re_register_at:
+                    raise AccountReRegistrationCooldownException()
+
             await self.cognito.sign_up(
                 email=normalized_email,
                 password=request.password,
                 full_name=request.full_name,
             )
-        except (TooManyRequestsException, ConflictException):
-            # Preserve the consumed IP slot when Cognito throttles or rejects duplicate sign-ups.
+        except (
+            TooManyRequestsException,
+            ConflictException,
+            ValidationException,
+            ForbiddenException,
+        ):
+            # Preserve the consumed IP slot when anti-abuse, cooldown, or Cognito rejects sign-up.
             raise
         except Exception:
             await self.anti_abuse.release_register_ip_slot(client_ip, ip_slot)

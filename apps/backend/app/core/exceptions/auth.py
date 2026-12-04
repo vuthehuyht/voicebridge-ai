@@ -6,7 +6,6 @@ alone carries error semantics instead of a generic status-code class with a
 free-text message.
 """
 
-from datetime import datetime
 from typing import Any
 
 from app.core.exceptions.base import (
@@ -62,24 +61,18 @@ class InvalidResetCodeException(ValidationException):
 
 
 class AccountReRegistrationCooldownException(ForbiddenException):
-    """A deleted account cannot be re-registered until its 7-day cooldown ends (HTTP 403)."""
+    """A recently deleted account cannot be re-registered yet (HTTP 403)."""
 
     def __init__(
         self,
         message: str = (
-            "This email was recently deleted and cannot be re-registered for 7 days."
+            "Unable to register with this email address at this time. Please try again later."
         ),
-        *,
-        re_register_at: datetime,
-        retry_after_seconds: int,
     ) -> None:
         super().__init__(
             message=message,
             error_code="ACCOUNT_RE_REGISTRATION_COOLDOWN",
-            details={
-                "reRegisterAllowedAt": re_register_at.isoformat(),
-                "retryAfterSeconds": retry_after_seconds,
-            },
+            details={},
         )
 
 

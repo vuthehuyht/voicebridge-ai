@@ -5,8 +5,6 @@ it replaces produced before this refactor, since those values are part of the
 public API contract returned to clients.
 """
 
-from datetime import UTC, datetime
-
 from app.core.exceptions.auth import (
     AccountNotActiveException,
     AccountNotActiveOrSuspendedException,
@@ -83,16 +81,12 @@ def test_invalid_reset_code_matches_prior_validation_exception() -> None:
 
 
 def test_account_re_registration_cooldown_matches_prior_forbidden_exception() -> None:
-    re_register_at = datetime(2026, 12, 6, tzinfo=UTC)
-    exc = AccountReRegistrationCooldownException(
-        re_register_at=re_register_at, retry_after_seconds=604800
-    )
+    exc = AccountReRegistrationCooldownException()
     assert exc.status_code == 403
     assert exc.error_code == "ACCOUNT_RE_REGISTRATION_COOLDOWN"
-    assert exc.details == {
-        "reRegisterAllowedAt": re_register_at.isoformat(),
-        "retryAfterSeconds": 604800,
-    }
+    assert exc.details == {}
+    assert "deleted" not in exc.message.lower()
+    assert "7 days" not in exc.message.lower()
 
 
 def test_account_suspended_matches_prior_forbidden_exception() -> None:

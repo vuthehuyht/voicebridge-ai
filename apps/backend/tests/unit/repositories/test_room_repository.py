@@ -243,3 +243,103 @@ async def test_get_by_id_for_update_locks_room_and_returns_row_or_none(
     assert statements[0].rstrip().endswith("FOR NO KEY UPDATE")
     assert statements[1].rstrip().endswith("FOR NO KEY UPDATE")
     assert populate_flags == [True, True]
+
+
+async def test_room_repository_gdpr_list_scrub_and_close_isolated_by_host(
+    db_session: AsyncSession,
+) -> None:
+    from datetime import UTC, datetime
+
+    from app.models.room import RoomTranscript
+
+    repo = RoomRepository(session=db_session)
+    host_a = "host-gdpr-a"
+    host_b = "host-gdpr-b"
+    db_session.add_all(
+        [
+            User(id=host_a, email="gdpr-a@example.com"),
+            User(id=host_b, email="gdpr-b@example.com"),
+        ]
+    )
+    await db_session.flush()
+
+    ended_time = datetime(2026, 12, 1, 10, 0, tzinfo=UTC)
+    now_time = datetime(2026, 12, 4, 12, 0, tzinfo=UTC)
+    await repo.create(
+        Room(
+            id="rm-gdpr-a-idle",
+            host_id=host_a,
+            room_code="111-111",
+            title="Private Idle",
+            status="IDLE",
+            host_token_hash="tok-a1",
+            listener_passcode="1234",
+            branding_config={"logo": "https://x.test/logo.png"},
+            speaker_ids=["spk-1"],
+        )
+    )
+    await repo.create(
+        Room(
+            id="rm-gdpr-a-ended",
+            host_id=host_a,
+            room_code="222-222",
+            title="Private Ended",
+            status="ENDED",
+            ended_at=ended_time,
+            host_token_hash="tok-a2",
+        )
+    )
+    await repo.create(
+        Room(
+            id="rm-gdpr-b-idle",
+            host_id=host_b,
+            room_code="333-333",
+            title="Other Host Room",
+            status="IDLE",
+            host_token_hash="tok-b1",
+        )
+    )
+    db_session.add_all(
+        [
+            RoomTranscript(
+                room_id="rm-gdpr-a-ended",
+                s3_key_master="transcripts/rm-gdpr-a-ended/master.json",
+                s3_key_txt="transcripts/rm-gdpr-a-ended/t.txt",
+                summary_status="READY",
+                summary_s3_key="transcripts/rm-gdpr-a-ended/summary.json",
+            ),
+            RoomTranscript(
+                room_id="rm-gdpr-b-idle",
+                s3_key_master="transcripts/rm-gdpr-b-idle/master.json",
+                summary_status="READY",
+            ),
+        ]
+    )
+    await db_session.flush()
+
+    room_ids = await repo.list_all_room_ids_by_host(host_a)
+    assert set(room_ids) == {"rm-gdpr-a-idle", "rm-gdpr-a-ended"}
+
+    await repo.scrub_and_close_rooms_by_host(host_a, now_time)
+    await repo.scrub_transcripts_by_room_ids([])
+    await repo.scrub_transcripts_by_room_ids(room_ids)
+    db_session.expire_all()
+
+    a_idle = await repo.get_by_id("rm-gdpr-a-idle")
+    a_ended = await repo.get_by_id("rm-gdpr-a-ended")
+    b_idle = await repo.get_by_id("rm-gdpr-b-idle")
+    assert a_idle is not None and a_ended is not None and b_idle is not None
+    assert a_idle.status == "CLOSED" and a_idle.ended_at is not None
+    assert a_idle.title == "Deleted Room" and a_idle.room_code is None
+    assert a_idle.listener_passcode is None and a_idle.host_token_hash == ""
+    assert a_idle.branding_config == {} and a_idle.speaker_ids == []
+    assert a_ended.status == "ENDED" and a_ended.ended_at is not None
+    assert a_ended.title == "Deleted Room" and a_ended.room_code is None
+    assert b_idle.status == "IDLE" and b_idle.title == "Other Host Room"
+
+    tr_a = await repo.get_transcript_by_room_id("rm-gdpr-a-ended")
+    tr_b = await repo.get_transcript_by_room_id("rm-gdpr-b-idle")
+    assert tr_a is not None and tr_a.summary_status == "DELETED"
+    assert tr_a.s3_key_master is None and tr_a.summary_s3_key is None
+    assert tr_b is not None and tr_b.summary_status == "READY"
+    assert tr_b.s3_key_master == "transcripts/rm-gdpr-b-idle/master.json"

@@ -520,3 +520,146 @@ async def test_confirm_avatar_validates_existence_size_and_mime_type(
     res = await service.confirm_avatar("user-av-1", AvatarConfirmRequest(s3Key=ok_key))
     assert res.s3_key == ok_key
     assert res.avatar_url.endswith(ok_key)
+
+
+async def test_change_password_revokes_sessions_in_cognito_and_redis(
+    db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import fakeredis.aioredis
+
+    from app.core.exceptions import TooManyRequestsException
+    from app.schemas.requests.security import ChangePasswordRequest
+    from app.services import token_blocklist
+
+    fake_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    cognito = get_cognito_client()
+    monkeypatch.setattr(cognito, "change_password", AsyncMock())
+    global_sign_out = AsyncMock(side_effect=TooManyRequestsException("Cognito rate limit"))
+    monkeypatch.setattr(cognito, "global_sign_out", global_sign_out)
+
+    service = UserService(user_repo=UserRepository(session=db_session), redis_client=fake_redis)
+    resp = await service.change_password(
+        user_id="user-pw-1",
+        access_token="tok-pw-1",
+        expires_at=9_999_999_999,
+        payload=ChangePasswordRequest(
+            oldPassword="OldPassword123!",
+            newPassword="NewPassword456@",
+        ),
+    )
+    assert resp.status == "PASSWORD_CHANGED"
+    global_sign_out.assert_awaited_once_with(access_token="tok-pw-1")
+    assert (
+        await token_blocklist.is_revoked(
+            fake_redis,
+            token="tok-pw-1",
+            subject="user-pw-1",
+            issued_at=1,
+        )
+        is True
+    )
+    await fake_redis.aclose()
+
+
+async def test_delete_account_cleans_up_idle_rooms_vocabularies_transcripts_and_redis(
+    db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import fakeredis.aioredis
+    from sqlalchemy import select
+
+    from app.integrations.s3 import get_s3_client
+    from app.models.room import RoomTranscript
+    from app.models.vocabulary import CustomVocabulary
+
+    fake_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    user_repo = UserRepository(session=db_session)
+    room_repo = RoomRepository(session=db_session)
+    user = User(id="user-gdpr-all", email="gdpr.all@example.com", role="HOST", status="ACTIVE")
+    profile = UserProfile(user_id="user-gdpr-all", full_name="GDPR All")
+    await user_repo.create_user_with_profile(user, profile)
+
+    idle_room = Room(
+        id="rm-gdpr-idle",
+        host_id="user-gdpr-all",
+        title="Secret Board Meeting",
+        listener_passcode="secret-hash",
+        host_token_hash="secret-host-token",
+        status="IDLE",
+    )
+    ended_room = Room(
+        id="rm-gdpr-ended",
+        host_id="user-gdpr-all",
+        title="Past Confidential Call",
+        host_token_hash="secret-host-token-2",
+        status="ENDED",
+    )
+    db_session.add_all([idle_room, ended_room])
+    await db_session.flush()
+    db_session.add(
+        RoomTranscript(
+            room_id="rm-gdpr-ended",
+            s3_key_master="transcripts/rm-gdpr-ended/master.json",
+            s3_key_txt="transcripts/rm-gdpr-ended/transcript.txt",
+            summary_status="READY",
+            summary_s3_key="transcripts/rm-gdpr-ended/summary.json",
+        )
+    )
+    db_session.add(
+        CustomVocabulary(
+            host_id="user-gdpr-all",
+            name="Internal Jargon",
+            language_code="vi-VN",
+            terms=["ProjectX", "Acme"],
+        )
+    )
+    await db_session.commit()
+
+    s3 = get_s3_client()
+    await s3.upload_bytes(
+        "transcripts/rm-gdpr-ended/master.json", b"{}", content_type="application/json"
+    )
+    await s3.upload_bytes("tts/rm-gdpr-ended/seg1_en-US.mp3", b"mp3", content_type="audio/mpeg")
+    await fake_redis.rpush("room:rm-gdpr-ended:live_transcripts", '{"text":"secret"}')
+
+    monkeypatch.setattr(get_cognito_client(), "delete_user", AsyncMock())
+    service = UserService(
+        user_repo=user_repo,
+        room_repo=room_repo,
+        redis_client=fake_redis,
+    )
+    await service.delete_account(
+        user_id="user-gdpr-all",
+        access_token="tok-gdpr",
+        expires_at=None,
+    )
+
+    db_session.expire_all()
+    closed_idle = await room_repo.get_by_id("rm-gdpr-idle")
+    assert closed_idle is not None
+    assert closed_idle.status == "CLOSED"
+    assert closed_idle.title == "Deleted Room"
+    assert closed_idle.listener_passcode is None
+    assert closed_idle.host_token_hash == ""
+
+    scrubbed_tr = await room_repo.get_transcript_by_room_id("rm-gdpr-ended")
+    assert scrubbed_tr is not None
+    assert scrubbed_tr.summary_status == "DELETED"
+    assert scrubbed_tr.s3_key_master is None
+    assert scrubbed_tr.summary_s3_key is None
+
+    vocabs = (
+        (
+            await db_session.execute(
+                select(CustomVocabulary).where(CustomVocabulary.host_id == "user-gdpr-all")
+            )
+        )
+        .scalars()
+        .all()
+    )
+    assert vocabs == []
+    assert await s3.object_exists("transcripts/rm-gdpr-ended/master.json") is False
+    assert await s3.object_exists("tts/rm-gdpr-ended/seg1_en-US.mp3") is False
+    assert await fake_redis.exists("room:rm-gdpr-ended:live_transcripts") == 0
+    await fake_redis.aclose()

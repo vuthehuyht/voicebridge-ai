@@ -178,18 +178,15 @@ describe("Full Registration Flow (RegisterPage -> VerifyOtpPage)", () => {
     expect(pushMock).not.toHaveBeenCalled();
   });
 
-  it("shows 7-day cooldown message on RegisterPage when email was recently deleted", async () => {
+  it("shows generic cooldown message on RegisterPage when email cannot be registered", async () => {
     vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
       new Response(
         JSON.stringify({
           error: {
             code: "ACCOUNT_RE_REGISTRATION_COOLDOWN",
             message:
-              "This email was recently deleted and cannot be re-registered for 7 days.",
-            details: {
-              reRegisterAllowedAt: "2026-11-27T12:00:00+00:00",
-              retryAfterSeconds: 604800,
-            },
+              "Unable to register with this email address at this time. Please try again later.",
+            details: {},
           },
         }),
         { status: 403, headers: { "Content-Type": "application/json" } }
@@ -216,7 +213,7 @@ describe("Full Registration Flow (RegisterPage -> VerifyOtpPage)", () => {
     fireEvent.click(screen.getByRole("button", { name: "Tạo tài khoản" }));
 
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      /vừa được xóa tài khoản.*7 ngày/i
+      /Không thể đăng ký với địa chỉ email này vào lúc này/i
     );
     expect(pushMock).not.toHaveBeenCalled();
   });
