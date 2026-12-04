@@ -3,6 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import DashboardPage from "./page";
 import { ApiError } from "@/lib/api-base";
+import { resetLocaleStoreForTests, setCurrentLocale } from "@/lib/i18n/locale-store";
+import { I18nProvider } from "@/lib/i18n/provider";
 import { DEFAULT_FREE_ENTITLEMENTS } from "@/lib/plan-api";
 
 const pushMock = vi.fn();
@@ -107,6 +109,7 @@ describe("DashboardPage (/dashboard)", () => {
 
   afterEach(() => {
     vi.clearAllMocks();
+    resetLocaleStoreForTests();
   });
 
   it("greets the authenticated host and wires wallet/create-room/recent-rooms from GET /me", async () => {
@@ -178,5 +181,41 @@ describe("DashboardPage (/dashboard)", () => {
 
     expect(await screen.findByText(/Số dư ví Credit không đủ/)).toBeInTheDocument();
     expect(pushMock).not.toHaveBeenCalled();
+  });
+
+  it("renders English copy when locale is set to en", async () => {
+    getMeMock.mockResolvedValue({
+      wallet: {
+        balance: "500.00",
+        totalCredits: "500.00",
+        promoCredits: "0.00",
+        promoExpiresAt: null,
+        planCredits: "500.00",
+        planCreditsExpiresAt: null,
+        topupCredits: "0.00",
+        autoTopupEnabled: false,
+      },
+      subscription: { planCode: "PRO", planName: "Pro" },
+      entitlements: DEFAULT_FREE_ENTITLEMENTS,
+    });
+    setCurrentLocale("en");
+
+    render(
+      <I18nProvider>
+        <DashboardPage />
+      </I18nProvider>
+    );
+
+    expect(
+      screen.getByRole("heading", { name: "Hello, Pro Host" })
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "Manage your 3-bucket Credit wallet, launch live translation rooms, and review AI transcript history."
+      )
+    ).toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.getByTestId("wallet-card")).toHaveTextContent("plan:PRO");
+    });
   });
 });

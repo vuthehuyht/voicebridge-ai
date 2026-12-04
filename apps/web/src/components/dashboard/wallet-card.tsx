@@ -2,9 +2,11 @@
 
 import React, { useEffect, useRef, useState } from "react";
 import { AlertTriangle, Crown, Lock, Plus, X } from "lucide-react";
+import { dashboardMessages } from "@/lib/i18n/messages/dashboard";
+import { useDomainTranslator, useI18n } from "@/lib/i18n/provider";
 import { CREDIT_PACK_CODE, PLAN_CODE, type CreditPackItem } from "@/lib/plan-api";
 import { sortCreditPacksByOrder } from "@/lib/plan-display";
-import { cn, formatCredits, formatDateVi, parseDecimalNumber } from "@/lib/utils";
+import { cn, formatCredits, formatDate, parseDecimalNumber } from "@/lib/utils";
 
 export interface WalletBuckets {
   promoCredits: number;
@@ -56,6 +58,8 @@ export function WalletCard({
   onTopUpConfirm,
   onViewBilling,
 }: WalletCardProps) {
+  const { locale } = useI18n();
+  const t = useDomainTranslator(dashboardMessages);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [paymentTab, setPaymentTab] = useState<"stripe" | "vietqr">("stripe");
   const [selectedIndex, setSelectedIndex] = useState<number>(0);
@@ -111,8 +115,8 @@ export function WalletCard({
   const promoPct = bucketTotal > 0 ? (promoCredits / bucketTotal) * 100 : 0;
   const planPct = bucketTotal > 0 ? (planCredits / bucketTotal) * 100 : 0;
   const topupPct = bucketTotal > 0 ? (topupCredits / bucketTotal) * 100 : 0;
-  const promoExpiryLabel = formatDateVi(buckets?.promoExpiresAt);
-  const planExpiryLabel = formatDateVi(buckets?.planCreditsExpiresAt);
+  const promoExpiryLabel = formatDate(buckets?.promoExpiresAt, locale);
+  const planExpiryLabel = formatDate(buckets?.planCreditsExpiresAt, locale);
 
   const handleConfirm = () => {
     onTopUpConfirm(selectedPack.totalCredits, paymentTab, selectedPack.code);
@@ -126,14 +130,14 @@ export function WalletCard({
           <div className="bg-gradient-to-br from-indigo-600 via-indigo-700 to-slate-900 p-5 text-white">
             <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-semibold uppercase tracking-wider text-indigo-200">
-                Số dư ví khả dụng
+                {t("wallet.availableBalance")}
               </span>
               <span
                 data-testid="wallet-plan-badge"
                 className="inline-flex items-center gap-1 rounded-md bg-white/15 px-2 py-0.5 text-[11px] font-semibold text-white"
               >
                 <Crown className="h-3 w-3 text-amber-300" />
-                <span>Gói {planName}</span>
+                <span>{t("wallet.planBadge", { planName })}</span>
               </span>
             </div>
 
@@ -148,35 +152,35 @@ export function WalletCard({
 
             <p className="mt-1.5 text-xs text-indigo-100/90">
               {supportsBroadcast
-                ? `Ước tính ~${estimatedMinutes} phút Broadcast (100 người nghe)`
-                : `Ước tính ~${estimatedMinutes} phút 1-on-1 (2 người)`}
+                ? t("wallet.estBroadcast", { minutes: estimatedMinutes })
+                : t("wallet.estOneOnOne", { minutes: estimatedMinutes })}
             </p>
 
             {/* 3-bucket credit distribution bar (Promo -> Plan -> Top-up) */}
             <div className="mt-4 space-y-2 border-t border-white/15 pt-3">
               <div
-                aria-label="Phân bổ 3 ngăn Credit"
+                aria-label={t("wallet.bucketsAria")}
                 className="flex h-2 w-full overflow-hidden rounded-full bg-white/15"
               >
                 {promoCredits > 0 && (
                   <div
                     style={{ width: `${promoPct}%` }}
                     className="bg-amber-400 transition-all"
-                    title={`Khuyến mãi: ${formatCredits(promoCredits)}`}
+                    title={t("wallet.promoTitle", { amount: formatCredits(promoCredits) })}
                   />
                 )}
                 {planCredits > 0 && (
                   <div
                     style={{ width: `${planPct}%` }}
                     className="bg-sky-400 transition-all"
-                    title={`Gói tháng: ${formatCredits(planCredits)}`}
+                    title={t("wallet.planTitle", { amount: formatCredits(planCredits) })}
                   />
                 )}
                 {topupCredits > 0 && (
                   <div
                     style={{ width: `${topupPct}%` }}
                     className="bg-emerald-400 transition-all"
-                    title={`Nạp thêm: ${formatCredits(topupCredits)}`}
+                    title={t("wallet.topupTitle", { amount: formatCredits(topupCredits) })}
                   />
                 )}
               </div>
@@ -185,38 +189,42 @@ export function WalletCard({
                 <div data-testid="bucket-promo">
                   <div className="flex items-center gap-1 text-indigo-200">
                     <span className="h-2 w-2 rounded-full bg-amber-400" />
-                    <span>Khuyến mãi</span>
+                    <span>{t("wallet.promoLabel")}</span>
                   </div>
                   <p className="font-semibold tabular-nums text-white">
                     {formatCredits(promoCredits)}
                   </p>
                   {promoExpiryLabel && promoCredits > 0 && (
-                    <p className="text-[10px] text-indigo-200/80">HSD {promoExpiryLabel}</p>
+                    <p className="text-[10px] text-indigo-200/80">
+                      {t("wallet.promoExpiry", { date: promoExpiryLabel })}
+                    </p>
                   )}
                 </div>
 
                 <div data-testid="bucket-plan">
                   <div className="flex items-center gap-1 text-indigo-200">
                     <span className="h-2 w-2 rounded-full bg-sky-400" />
-                    <span>Gói tháng</span>
+                    <span>{t("wallet.planLabel")}</span>
                   </div>
                   <p className="font-semibold tabular-nums text-white">
                     {formatCredits(planCredits)}
                   </p>
                   {planExpiryLabel && planCredits > 0 && (
-                    <p className="text-[10px] text-indigo-200/80">Reset {planExpiryLabel}</p>
+                    <p className="text-[10px] text-indigo-200/80">
+                      {t("wallet.planReset", { date: planExpiryLabel })}
+                    </p>
                   )}
                 </div>
 
                 <div data-testid="bucket-topup">
                   <div className="flex items-center gap-1 text-indigo-200">
                     <span className="h-2 w-2 rounded-full bg-emerald-400" />
-                    <span>Nạp thêm</span>
+                    <span>{t("wallet.topupLabel")}</span>
                   </div>
                   <p className="font-semibold tabular-nums text-white">
                     {formatCredits(topupCredits)}
                   </p>
-                  <p className="text-[10px] text-indigo-200/80">Không hết hạn</p>
+                  <p className="text-[10px] text-indigo-200/80">{t("wallet.noExpiry")}</p>
                 </div>
               </div>
             </div>
@@ -231,11 +239,11 @@ export function WalletCard({
                 <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
                 <div>
                   <p className="font-semibold">
-                    Số dư dưới {formatCredits(LOW_BALANCE_THRESHOLD_CREDITS)}
+                    {t("wallet.lowBalanceTitle", {
+                      threshold: formatCredits(LOW_BALANCE_THRESHOLD_CREDITS),
+                    })}
                   </p>
-                  <p className="mt-0.5 text-amber-700">
-                    Vui lòng nạp thêm để tránh gián đoạn khi đang phát trực tiếp.
-                  </p>
+                  <p className="mt-0.5 text-amber-700">{t("wallet.lowBalanceDesc")}</p>
                 </div>
               </div>
             )}
@@ -247,7 +255,7 @@ export function WalletCard({
               className="flex h-11 w-full items-center justify-center gap-2 rounded-lg bg-gradient-to-r from-indigo-600 to-indigo-700 px-4 text-sm font-semibold text-white shadow-md shadow-indigo-600/20 transition-all hover:opacity-95"
             >
               <Plus className="h-4 w-4" />
-              <span>Nạp tiền nhanh (Stripe / VietQR)</span>
+              <span>{t("wallet.quickTopupBtn")}</span>
             </button>
 
             <div className="flex items-center justify-between gap-4 border-t border-border/60 pt-4">
@@ -262,8 +270,10 @@ export function WalletCard({
                   )}
                 </div>
                 <p className="text-[11px] text-muted-foreground">
-                  Tự động nạp {formatCredits(AUTO_TOP_UP_CREDITS)} khi số dư &lt;{" "}
-                  {formatCredits(LOW_BALANCE_THRESHOLD_CREDITS)}
+                  {t("wallet.autoTopupDesc", {
+                    amount: formatCredits(AUTO_TOP_UP_CREDITS),
+                    threshold: formatCredits(LOW_BALANCE_THRESHOLD_CREDITS),
+                  })}
                 </p>
               </div>
               <button
@@ -294,15 +304,13 @@ export function WalletCard({
         </div>
 
         <div className="flex items-center justify-between border-t border-border/60 bg-muted/40 px-5 py-3 text-xs">
-          <span className="text-muted-foreground">
-            Ưu tiên trừ: Khuyến mãi → Gói → Nạp thêm
-          </span>
+          <span className="text-muted-foreground">{t("wallet.deductionPriority")}</span>
           <button
             type="button"
             onClick={onViewBilling}
             className="shrink-0 font-semibold text-primary hover:underline"
           >
-            {planCode === PLAN_CODE.FREE ? "Nâng gói & Billing →" : "Quản lý gói & ví →"}
+            {planCode === PLAN_CODE.FREE ? t("wallet.upgradePlanLink") : t("wallet.manageWalletLink")}
           </button>
         </div>
       </section>
@@ -311,7 +319,7 @@ export function WalletCard({
         <div
           role="dialog"
           aria-modal="true"
-          aria-label="Nạp tiền vào ví Host"
+          aria-label={t("wallet.modalTitle")}
           onClick={(e) => {
             if (e.target === e.currentTarget) {
               closeModal();
@@ -322,17 +330,17 @@ export function WalletCard({
           <div className="w-full max-w-md overflow-hidden rounded-2xl border border-border bg-card shadow-2xl">
             <div className="flex items-center justify-between border-b border-border/70 px-5 py-4">
               <div>
-                <h3 className="text-sm font-bold text-foreground">Nạp tiền vào ví Host</h3>
+                <h3 className="text-sm font-bold text-foreground">{t("wallet.modalTitle")}</h3>
                 {topupBonusPct > 0 && (
                   <p className="text-[11px] font-medium text-emerald-700">
-                    Gói {planName} được tặng thêm +{topupBonusPct}% Credit khi nạp lẻ
+                    {t("wallet.bonusHint", { planName, bonusPct: topupBonusPct })}
                   </p>
                 )}
               </div>
               <button
                 ref={closeButtonRef}
                 type="button"
-                aria-label="Đóng modal nạp tiền"
+                aria-label={t("wallet.modalCloseAria")}
                 onClick={closeModal}
                 className="rounded-lg p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
               >
@@ -352,7 +360,7 @@ export function WalletCard({
                       : "text-muted-foreground hover:text-foreground"
                   )}
                 >
-                  Thẻ quốc tế (Stripe)
+                  {t("wallet.tabStripe")}
                 </button>
                 <button
                   type="button"
@@ -364,13 +372,13 @@ export function WalletCard({
                       : "text-muted-foreground hover:text-foreground"
                   )}
                 >
-                  Chuyển khoản VietQR
+                  {t("wallet.tabVietqr")}
                 </button>
               </div>
 
               <div>
                 <p className="mb-2 text-xs font-semibold text-foreground">
-                  Chọn gói nạp Credit (không hết hạn)
+                  {t("wallet.selectPackLabel")}
                 </p>
                 <div className="grid grid-cols-3 gap-2">
                   {resolvedPacks.map((pack, index) => (
@@ -401,19 +409,17 @@ export function WalletCard({
 
               {paymentTab === "stripe" ? (
                 <div className="space-y-1 rounded-xl border border-border bg-muted/50 p-3.5 text-xs text-muted-foreground">
-                  <p className="font-semibold text-foreground">
-                    Thanh toán bảo mật qua Stripe Checkout
-                  </p>
+                  <p className="font-semibold text-foreground">{t("wallet.stripeTitle")}</p>
                   <p>
-                    Bạn thanh toán{" "}
+                    {t("wallet.stripeDescPrefix")}{" "}
                     <span className="font-bold text-primary">
                       ${selectedPack.priceUsd.toFixed(2)}
                     </span>{" "}
-                    và nhận{" "}
+                    {t("wallet.stripeDescMiddle")}{" "}
                     <span className="font-bold text-primary">
                       {formatCredits(selectedPack.totalCredits)}
                     </span>{" "}
-                    vào ngăn Nạp thêm ngay sau khi xác nhận.
+                    {t("wallet.stripeDescSuffix")}
                   </p>
                 </div>
               ) : (
@@ -422,15 +428,15 @@ export function WalletCard({
                     [ VietQR Preview ]
                   </div>
                   <p className="text-xs font-semibold text-foreground">
-                    Quy đổi:{" "}
+                    {t("wallet.vietqrRatePrefix")}{" "}
                     <span className="text-primary">
-                      {(selectedPack.priceUsd * USD_TO_VND_RATE).toLocaleString("vi-VN")}{" "}
+                      {(selectedPack.priceUsd * USD_TO_VND_RATE).toLocaleString(
+                        locale === "en" ? "en-US" : "vi-VN"
+                      )}{" "}
                       VND
                     </span>
                   </p>
-                  <p className="text-[11px] text-muted-foreground">
-                    Quét mã bằng app ngân hàng, ví tự động cộng Credit sau 3–5 giây.
-                  </p>
+                  <p className="text-[11px] text-muted-foreground">{t("wallet.vietqrHint")}</p>
                 </div>
               )}
 
@@ -439,7 +445,7 @@ export function WalletCard({
                 onClick={handleConfirm}
                 className="h-11 w-full rounded-lg bg-gradient-to-r from-indigo-600 to-indigo-700 text-sm font-semibold text-white shadow-md shadow-indigo-600/20 transition-all hover:opacity-95"
               >
-                Xác nhận nạp {formatCredits(selectedPack.totalCredits)}
+                {t("wallet.confirmTopupBtn", { amount: formatCredits(selectedPack.totalCredits) })}
               </button>
             </div>
           </div>

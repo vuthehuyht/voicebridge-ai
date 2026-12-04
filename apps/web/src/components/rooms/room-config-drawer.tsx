@@ -2,11 +2,13 @@
 
 import React from "react";
 import { Check, Globe2 } from "lucide-react";
+import { roomsMessages } from "@/lib/i18n/messages/rooms";
+import { useDomainTranslator } from "@/lib/i18n/provider";
 import type { RoomItem } from "@/lib/room-api";
 import { cn } from "@/lib/utils";
 
 export const AVAILABLE_TARGET_LANGS = [
-  { code: "vi-VN", label: "Tiếng Việt" },
+  { code: "vi-VN", label: "Vietnamese" },
   { code: "en-US", label: "English (US)" },
   { code: "ja-JP", label: "Japanese" },
   { code: "ko-KR", label: "Korean" },
@@ -43,12 +45,16 @@ export function RoomConfigDrawer({
   onSaveLanguages,
   onToggleDownloadPermission,
 }: RoomConfigDrawerProps) {
+  const t = useDomainTranslator(roomsMessages);
+  const resolveLangLabel = (code: string) =>
+    code === "vi-VN" ? t("config.langVi") : targetLangLabel(code);
+
   return (
     <div className="mt-3 flex flex-col gap-3 border-t border-border pt-3 lg:flex-row lg:items-center lg:justify-between">
       <div className="flex flex-wrap items-center gap-2">
         <span className="inline-flex items-center gap-1 text-xs font-semibold text-foreground">
           <Globe2 className="h-3.5 w-3.5 text-indigo-600" />
-          Ngôn ngữ đích ({room.sourceLang}):
+          {t("config.targetLangsLabel", { sourceLang: room.sourceLang })}
         </span>
         {isLocked
           ? room.targetLangs.map((code) => (
@@ -56,7 +62,7 @@ export function RoomConfigDrawer({
                 key={code}
                 className="inline-flex items-center rounded-full border border-border bg-muted px-2.5 py-1 text-xs font-medium text-foreground"
               >
-                {targetLangLabel(code)}
+                {resolveLangLabel(code)}
               </span>
             ))
           : AVAILABLE_TARGET_LANGS.filter((lang) => lang.code !== room.sourceLang).map((lang) => {
@@ -75,7 +81,7 @@ export function RoomConfigDrawer({
                   )}
                 >
                   {active && <Check className="h-3 w-3" />}
-                  <span>{lang.label}</span>
+                  <span>{resolveLangLabel(lang.code)}</span>
                 </button>
               );
             })}
@@ -86,13 +92,13 @@ export function RoomConfigDrawer({
             onClick={onSaveLanguages}
             className="inline-flex h-8 items-center rounded-lg bg-indigo-600 px-3 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-60"
           >
-            Lưu ngôn ngữ đích
+            {t("config.saveLanguages")}
           </button>
         )}
       </div>
 
       <div className="flex items-center gap-2.5">
-        <span className="text-xs text-muted-foreground">Tải biên bản (Business+):</span>
+        <span className="text-xs text-muted-foreground">{t("config.downloadLabel")}</span>
         <button
           type="button"
           disabled={isLocked || isBusy}
@@ -104,7 +110,7 @@ export function RoomConfigDrawer({
               : "border border-border bg-background text-foreground hover:bg-muted"
           )}
         >
-          {room.allowListenerDownload ? "Đang cho phép tải" : "Đang khóa tải"}
+          {room.allowListenerDownload ? t("config.downloadEnabled") : t("config.downloadLocked")}
         </button>
       </div>
     </div>

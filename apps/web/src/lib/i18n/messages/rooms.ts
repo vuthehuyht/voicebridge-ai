@@ -1,0 +1,455 @@
+import type { LocaleMessages } from "../types";
+
+export type RoomsMessageKey =
+  // LiveTranscriptFeed
+  | "feed.emptyIdle"
+  | "feed.emptyActive"
+  | "feed.emptyPaused"
+  | "feed.emptyEnded"
+  | "feed.sourceTitle"
+  | "feed.receiving"
+  | "feed.sourceAria"
+  | "feed.segmentFinal"
+  | "feed.segmentPartial"
+  | "feed.targetTitle"
+  | "feed.targetLangsAria"
+  | "feed.viewTargetOnly"
+  | "feed.viewBilingual"
+  | "feed.targetAria"
+  | "feed.translating"
+  // RoomShareQrModal
+  | "qr.loadError"
+  | "qr.downloadError"
+  | "qr.title"
+  | "qr.closeAria"
+  | "qr.imgAlt"
+  | "qr.unavailable"
+  | "qr.joinCodeHeading"
+  | "qr.passcodeHint"
+  | "qr.joinUrlLabel"
+  | "qr.copied"
+  | "qr.copy"
+  | "qr.downloadPng"
+  | "qr.done"
+  // RoomConfigDrawer
+  | "config.targetLangsLabel"
+  | "config.saveLanguages"
+  | "config.downloadLabel"
+  | "config.downloadEnabled"
+  | "config.downloadLocked"
+  | "config.langVi"
+  // QuickTopupModal
+  | "topup.loadError"
+  | "topup.invalidUrl"
+  | "topup.checkoutError"
+  | "topup.title"
+  | "topup.subtitle"
+  | "topup.closeAria"
+  | "topup.loading"
+  | "topup.bonusBadge"
+  | "topup.receivePrefix"
+  | "topup.topupNow"
+  // HostMicPanel
+  | "mic.reconnecting"
+  | "mic.lostAudioTitle"
+  | "mic.lostAudioOfflineHint"
+  | "mic.lostAudioErrorHint"
+  | "mic.retryNow"
+  | "mic.reconnect"
+  | "mic.noTabSupport"
+  | "mic.noMicSupport"
+  | "mic.noWebAudioSupport"
+  | "mic.noTabAudioTrack"
+  | "mic.noWorkletSupport"
+  | "mic.labelTab"
+  | "mic.labelMic"
+  | "mic.accessErrorWithReason"
+  | "mic.accessErrorGeneric"
+  | "mic.sourceGroupAria"
+  | "mic.sourceMic"
+  | "mic.sourceTab"
+  | "mic.toolbarStopTab"
+  | "mic.toolbarStopMic"
+  | "mic.toolbarCheckTabIdle"
+  | "mic.toolbarStartTab"
+  | "mic.toolbarCheckMicIdle"
+  | "mic.toolbarStartMic"
+  | "mic.vadOffShort"
+  | "mic.levelTitle"
+  | "mic.cardTitle"
+  | "mic.cardSubtitleIdle"
+  | "mic.cardSubtitleActive"
+  | "mic.cardSubtitleOther"
+  | "mic.cardStopTab"
+  | "mic.cardStopMic"
+  | "mic.cardCheckTabIdle"
+  | "mic.cardStartTab"
+  | "mic.cardCheckMicIdle"
+  | "mic.cardStartMic"
+  | "mic.vadStatusLabel"
+  | "mic.vadMicOff"
+  | "mic.vadSpeaking"
+  | "mic.vadSilence"
+  | "mic.ingestConnectionLabel"
+  | "mic.ackAndBufferLabel"
+  // GuestRoomJoinPage (/r/[roomCode])
+  | "guest.invalidRoomCode"
+  | "guest.checkRoomError"
+  | "guest.roomEndedByHost"
+  | "guest.joinError"
+  | "guest.connectedStatusPrefix"
+  | "guest.channelLabel"
+  | "guest.listeningLabel"
+  | "guest.listenersUnit"
+  | "guest.ttsTitleSupported"
+  | "guest.ttsTitleUnsupported"
+  | "guest.ttsOn"
+  | "guest.ttsOff"
+  | "guest.consentBanner"
+  | "guest.listenerViewEyebrow"
+  | "guest.joinRoomTitleFallback"
+  | "guest.checkingRoom"
+  | "guest.roomCodeLabel"
+  | "guest.displayNameLabel"
+  | "guest.displayNamePlaceholder"
+  | "guest.passcodeLabel"
+  | "guest.passcodePlaceholder"
+  | "guest.preferredLangLabel"
+  | "guest.langOptionTts"
+  | "guest.langOptionSubtitleOnly"
+  | "guest.roomFullBtn"
+  | "guest.joinNowBtn"
+  // HostRoomControlPage (/dashboard/rooms/[roomId])
+  | "studio.actionStart"
+  | "studio.actionPause"
+  | "studio.actionResume"
+  | "studio.loadError"
+  | "studio.stateTransitionSuccess"
+  | "studio.stateTransitionError"
+  | "studio.saveLangsSuccess"
+  | "studio.saveLangsError"
+  | "studio.downloadEnabledSuccess"
+  | "studio.downloadDisabledSuccess"
+  | "studio.downloadPermissionError"
+  | "studio.loadingRoom"
+  | "studio.roomNotFound"
+  | "studio.backToDashboard"
+  | "studio.configLockedBadge"
+  | "studio.listenersUnit"
+  | "studio.modeDuplex"
+  | "studio.modeBroadcast"
+  | "studio.perMinuteSuffix"
+  | "studio.usedCreditsPrefix"
+  | "studio.configButton"
+  | "studio.endRoomButton"
+  | "studio.lowBalanceWarning"
+  | "studio.quickTopupButton"
+  | "studio.degradationFallback"
+  | "studio.goToBillingButton";
+
+export const roomsMessages: LocaleMessages<RoomsMessageKey> = {
+  vi: {
+    "feed.emptyIdle": "Phòng đang ở sảnh chờ. Phụ đề sẽ xuất hiện sau khi Host bấm bắt đầu.",
+    "feed.emptyActive": "Đang lắng nghe giọng nói...",
+    "feed.emptyPaused": "Phiên đang tạm dừng.",
+    "feed.emptyEnded": "Phiên đã kết thúc.",
+    "feed.sourceTitle": "Ngôn ngữ gốc (Source)",
+    "feed.receiving": "● Đang nhận",
+    "feed.sourceAria": "Phụ đề ngôn ngữ gốc",
+    "feed.segmentFinal": "Đã chốt",
+    "feed.segmentPartial": "Đang nói...",
+    "feed.targetTitle": "Bản dịch (Target)",
+    "feed.targetLangsAria": "Ngôn ngữ dịch",
+    "feed.viewTargetOnly": "Chỉ bản dịch",
+    "feed.viewBilingual": "Song ngữ",
+    "feed.targetAria": "Phụ đề bản dịch",
+    "feed.translating": "Đang dịch...",
+
+    "qr.loadError": "Không thể tải mã QR lúc này. Bạn vẫn có thể chia sẻ đường dẫn bên dưới.",
+    "qr.downloadError": "Không thể tải xuống mã QR PNG lúc này. Vui lòng thử lại.",
+    "qr.title": "Chia sẻ phòng dịch",
+    "qr.closeAria": "Đóng hộp thoại chia sẻ phòng",
+    "qr.imgAlt": "Mã QR tham gia phòng {roomCode}",
+    "qr.unavailable": "Không có mã QR",
+    "qr.joinCodeHeading": "Mã tham gia phòng",
+    "qr.passcodeHint": "Phòng có bảo vệ bằng mật khẩu — hãy gửi kèm mật khẩu cho người nghe.",
+    "qr.joinUrlLabel": "Đường dẫn tham gia nhanh",
+    "qr.copied": "Đã chép",
+    "qr.copy": "Sao chép",
+    "qr.downloadPng": "Tải QR PNG",
+    "qr.done": "Hoàn tất",
+
+    "config.targetLangsLabel": "Ngôn ngữ đích ({sourceLang}):",
+    "config.saveLanguages": "Lưu ngôn ngữ đích",
+    "config.downloadLabel": "Tải biên bản (Business+):",
+    "config.downloadEnabled": "Đang cho phép tải",
+    "config.downloadLocked": "Đang khóa tải",
+    "config.langVi": "Tiếng Việt",
+
+    "topup.loadError": "Không thể tải danh sách gói Credit.",
+    "topup.invalidUrl": "Liên kết thanh toán không hợp lệ. Vui lòng thử lại hoặc liên hệ hỗ trợ.",
+    "topup.checkoutError": "Không thể khởi tạo thanh toán nạp nhanh.",
+    "topup.title": "Nạp nhanh Credit ngay trong phiên",
+    "topup.subtitle": "Thanh toán mở ở tab mới, phiên dịch trực tiếp và Micro vẫn giữ nguyên.",
+    "topup.closeAria": "Đóng hộp thoại nạp nhanh",
+    "topup.loading": "Đang tải các gói nạp nhanh...",
+    "topup.bonusBadge": "+{bonusPct}% Bonus",
+    "topup.receivePrefix": "Nhận",
+    "topup.topupNow": "Nạp ngay",
+
+    "mic.reconnecting": "Đang kết nối lại luồng âm thanh…",
+    "mic.lostAudioTitle": "Mất kết nối âm thanh",
+    "mic.lostAudioOfflineHint": "Hệ thống vẫn tự thử lại mỗi 15 giây.",
+    "mic.lostAudioErrorHint": "Luồng âm thanh đã dừng, bấm để kết nối lại.",
+    "mic.retryNow": "Thử lại ngay",
+    "mic.reconnect": "Kết nối lại",
+    "mic.noTabSupport": "Trình duyệt không hỗ trợ chia sẻ âm thanh từ Tab.",
+    "mic.noMicSupport": "Trình duyệt không hỗ trợ thu âm từ Microphone.",
+    "mic.noWebAudioSupport": "Trình duyệt không hỗ trợ Web Audio API.",
+    "mic.noTabAudioTrack": "Tab được chọn chưa bật chia sẻ âm thanh (hãy chọn 'Share tab audio').",
+    "mic.noWorkletSupport": "Trình duyệt không hỗ trợ AudioWorklet để thu âm PCM 16kHz.",
+    "mic.labelTab": "Tab trình duyệt",
+    "mic.labelMic": "Microphone",
+    "mic.accessErrorWithReason": "Không thể truy cập {label}: {reason}",
+    "mic.accessErrorGeneric": "Không thể truy cập {label}. Vui lòng kiểm tra quyền trình duyệt.",
+    "mic.sourceGroupAria": "Nguồn âm thanh đầu vào",
+    "mic.sourceMic": "Micro",
+    "mic.sourceTab": "Tab trình duyệt",
+    "mic.toolbarStopTab": "Dừng Tab",
+    "mic.toolbarStopMic": "Tắt Micro",
+    "mic.toolbarCheckTabIdle": "Thử âm Tab (0 Cr)",
+    "mic.toolbarStartTab": "Thu âm Tab",
+    "mic.toolbarCheckMicIdle": "Kiểm tra Micro (0 Cr)",
+    "mic.toolbarStartMic": "Bật Micro",
+    "mic.vadOffShort": "Tắt",
+    "mic.levelTitle": "Mức âm lượng",
+    "mic.cardTitle": "Thu âm Microphone & Luồng WebSocket PCM 16kHz",
+    "mic.cardSubtitleIdle":
+      "Chế độ Lobby Mic Check cục bộ (0 Cr) — kiểm tra micro & đèn VAD trước khi bấm START.",
+    "mic.cardSubtitleActive":
+      "Đang sẵn sàng truyền khung âm thanh nhị phân 100ms kèm Ring Buffer 5s lên hệ thống.",
+    "mic.cardSubtitleOther":
+      "Luồng truyền âm thanh tạm ngắt khi phòng không ở trạng thái ACTIVE.",
+    "mic.cardStopTab": "Dừng chia sẻ Tab",
+    "mic.cardStopMic": "Tắt Microphone",
+    "mic.cardCheckTabIdle": "Kiểm tra âm Tab (0 Cr)",
+    "mic.cardStartTab": "Thu âm Tab trình duyệt",
+    "mic.cardCheckMicIdle": "Kiểm tra Micro (0 Cr)",
+    "mic.cardStartMic": "Bật Micro & Truyền âm thanh",
+    "mic.vadStatusLabel": "Trạng thái VAD",
+    "mic.vadMicOff": "Micro tắt",
+    "mic.vadSpeaking": "Đang nói (VAD=1)",
+    "mic.vadSilence": "Im lặng (VAD=0)",
+    "mic.ingestConnectionLabel": "Kết nối Audio Ingest",
+    "mic.ackAndBufferLabel": "Đồng bộ ACK & Ring Buffer 5s",
+
+    "guest.invalidRoomCode": "Mã phòng không hợp lệ.",
+    "guest.checkRoomError": "Không tìm thấy phòng dịch hoặc phòng đã kết thúc.",
+    "guest.roomEndedByHost": "Phòng dịch đã kết thúc bởi Host.",
+    "guest.joinError": "Không thể tham gia phòng lúc này.",
+    "guest.connectedStatusPrefix": "Đã kết nối vào phòng #{roomCode} ·",
+    "guest.channelLabel": "Kênh",
+    "guest.listeningLabel": "Đang nghe:",
+    "guest.listenersUnit": "người",
+    "guest.ttsTitleSupported": "Bật hoặc tắt giọng đọc AI (Neural TTS)",
+    "guest.ttsTitleUnsupported": "Gói hiện tại hoặc ngôn ngữ này chỉ hỗ trợ phụ đề văn bản",
+    "guest.ttsOn": "Đang bật loa",
+    "guest.ttsOff": "Đang tắt loa",
+    "guest.consentBanner":
+      "Phiên này đang được phiên dịch và có thể lưu biên bản tự động bằng AI theo chính sách quyền riêng tư.",
+    "guest.listenerViewEyebrow": "VoiceBridge AI · Listener View",
+    "guest.joinRoomTitleFallback": "Tham gia phòng #{roomCode}",
+    "guest.checkingRoom": "Đang kiểm tra mã phòng...",
+    "guest.roomCodeLabel": "Mã phòng:",
+    "guest.displayNameLabel": "Tên hiển thị của bạn",
+    "guest.displayNamePlaceholder": "VD: Minh Nguyễn",
+    "guest.passcodeLabel": "Mật khẩu phòng",
+    "guest.passcodePlaceholder": "Nhập mật khẩu do Host cung cấp",
+    "guest.preferredLangLabel": "Ngôn ngữ muốn nghe",
+    "guest.langOptionTts": "· Có giọng đọc AI (TTS)",
+    "guest.langOptionSubtitleOnly": "· Chỉ phụ đề",
+    "guest.roomFullBtn": "Phòng đã đạt sĩ số tối đa",
+    "guest.joinNowBtn": "Tham gia phòng ngay",
+
+    "studio.actionStart": "Bắt đầu phiên (START)",
+    "studio.actionPause": "Tạm dừng (PAUSE)",
+    "studio.actionResume": "Tiếp tục (RESUME)",
+    "studio.loadError": "Không thể tải thông tin phòng dịch.",
+    "studio.stateTransitionSuccess": "Trạng thái phòng đã chuyển sang {status}.",
+    "studio.stateTransitionError": "Không thể chuyển trạng thái phòng.",
+    "studio.saveLangsSuccess": "Đã lưu ngôn ngữ đích của phòng.",
+    "studio.saveLangsError": "Không thể cập nhật ngôn ngữ đích.",
+    "studio.downloadEnabledSuccess": "Đã bật quyền tải biên bản cho người nghe.",
+    "studio.downloadDisabledSuccess": "Đã tắt quyền tải biên bản cho người nghe.",
+    "studio.downloadPermissionError": "Không thể cập nhật quyền tải biên bản.",
+    "studio.loadingRoom": "Đang tải phòng dịch...",
+    "studio.roomNotFound": "Không tìm thấy phòng dịch.",
+    "studio.backToDashboard": "Quay lại Dashboard",
+    "studio.configLockedBadge": "Đã khóa sau khi bắt đầu",
+    "studio.listenersUnit": "người nghe",
+    "studio.modeDuplex": "1-on-1 Song công",
+    "studio.modeBroadcast": "Broadcast",
+    "studio.perMinuteSuffix": "/phút",
+    "studio.usedCreditsPrefix": "Đã dùng:",
+    "studio.configButton": "Cấu hình",
+    "studio.endRoomButton": "Kết thúc phòng",
+    "studio.lowBalanceWarning":
+      "Cảnh báo: Số dư Credit còn dưới 5 phút (~{minutes} phút). Nạp thêm để tránh gián đoạn.",
+    "studio.quickTopupButton": "Nạp nhanh Credit",
+    "studio.degradationFallback":
+      "Số dư Credit dưới 1 phút. Hệ thống tự động tạm tắt giọng nói TTS và giữ phụ đề văn bản.",
+    "studio.goToBillingButton": "Đi tới Ví & Thanh toán",
+  },
+  en: {
+    "feed.emptyIdle": "Room is in the lobby. Subtitles will appear once the Host starts.",
+    "feed.emptyActive": "Listening for speech...",
+    "feed.emptyPaused": "Session is paused.",
+    "feed.emptyEnded": "Session has ended.",
+    "feed.sourceTitle": "Source Language",
+    "feed.receiving": "● Receiving",
+    "feed.sourceAria": "Source language subtitles",
+    "feed.segmentFinal": "Final",
+    "feed.segmentPartial": "Speaking...",
+    "feed.targetTitle": "Translation (Target)",
+    "feed.targetLangsAria": "Target languages",
+    "feed.viewTargetOnly": "Target only",
+    "feed.viewBilingual": "Bilingual",
+    "feed.targetAria": "Translated subtitles",
+    "feed.translating": "Translating...",
+
+    "qr.loadError": "Unable to load QR code right now. You can still share the link below.",
+    "qr.downloadError": "Unable to download QR PNG right now. Please try again.",
+    "qr.title": "Share translation room",
+    "qr.closeAria": "Close share room dialog",
+    "qr.imgAlt": "Join QR code for room {roomCode}",
+    "qr.unavailable": "QR code unavailable",
+    "qr.joinCodeHeading": "Room join code",
+    "qr.passcodeHint": "This room is passcode-protected — remember to share the passcode.",
+    "qr.joinUrlLabel": "Quick join link",
+    "qr.copied": "Copied",
+    "qr.copy": "Copy",
+    "qr.downloadPng": "Download QR PNG",
+    "qr.done": "Done",
+
+    "config.targetLangsLabel": "Target languages ({sourceLang}):",
+    "config.saveLanguages": "Save target languages",
+    "config.downloadLabel": "Transcript download (Business+):",
+    "config.downloadEnabled": "Download enabled",
+    "config.downloadLocked": "Download locked",
+    "config.langVi": "Vietnamese",
+
+    "topup.loadError": "Unable to load credit packs.",
+    "topup.invalidUrl": "Invalid payment URL. Please try again or contact support.",
+    "topup.checkoutError": "Unable to start quick top-up checkout.",
+    "topup.title": "Quick Credit Top-up in Session",
+    "topup.subtitle": "Checkout opens in a new tab; your live translation & mic stay active.",
+    "topup.closeAria": "Close quick top-up dialog",
+    "topup.loading": "Loading credit packs...",
+    "topup.bonusBadge": "+{bonusPct}% Bonus",
+    "topup.receivePrefix": "Receive",
+    "topup.topupNow": "Top up now",
+
+    "mic.reconnecting": "Reconnecting audio stream…",
+    "mic.lostAudioTitle": "Audio connection lost",
+    "mic.lostAudioOfflineHint": "Retrying automatically every 15 seconds.",
+    "mic.lostAudioErrorHint": "Audio stream stopped; click to reconnect.",
+    "mic.retryNow": "Retry now",
+    "mic.reconnect": "Reconnect",
+    "mic.noTabSupport": "Your browser does not support sharing tab audio.",
+    "mic.noMicSupport": "Your browser does not support microphone capture.",
+    "mic.noWebAudioSupport": "Your browser does not support the Web Audio API.",
+    "mic.noTabAudioTrack": "The selected tab has no audio track (enable 'Share tab audio').",
+    "mic.noWorkletSupport": "Your browser does not support AudioWorklet for 16kHz PCM capture.",
+    "mic.labelTab": "Browser tab",
+    "mic.labelMic": "Microphone",
+    "mic.accessErrorWithReason": "Unable to access {label}: {reason}",
+    "mic.accessErrorGeneric": "Unable to access {label}. Please check browser permissions.",
+    "mic.sourceGroupAria": "Audio input source",
+    "mic.sourceMic": "Mic",
+    "mic.sourceTab": "Browser Tab",
+    "mic.toolbarStopTab": "Stop Tab",
+    "mic.toolbarStopMic": "Mute Mic",
+    "mic.toolbarCheckTabIdle": "Test Tab Audio (0 Cr)",
+    "mic.toolbarStartTab": "Capture Tab",
+    "mic.toolbarCheckMicIdle": "Mic Check (0 Cr)",
+    "mic.toolbarStartMic": "Start Mic",
+    "mic.vadOffShort": "Off",
+    "mic.levelTitle": "Audio level",
+    "mic.cardTitle": "Microphone Capture & 16kHz PCM WebSocket Stream",
+    "mic.cardSubtitleIdle":
+      "Local Lobby Mic Check (0 Cr) — test your mic & VAD indicator before clicking START.",
+    "mic.cardSubtitleActive":
+      "Ready to stream 100ms binary audio frames with a 5s Ring Buffer.",
+    "mic.cardSubtitleOther":
+      "Audio streaming is paused while the room is not ACTIVE.",
+    "mic.cardStopTab": "Stop Tab Share",
+    "mic.cardStopMic": "Stop Microphone",
+    "mic.cardCheckTabIdle": "Test Tab Audio (0 Cr)",
+    "mic.cardStartTab": "Capture Browser Tab",
+    "mic.cardCheckMicIdle": "Mic Check (0 Cr)",
+    "mic.cardStartMic": "Start Mic & Stream Audio",
+    "mic.vadStatusLabel": "VAD Status",
+    "mic.vadMicOff": "Mic off",
+    "mic.vadSpeaking": "Speaking (VAD=1)",
+    "mic.vadSilence": "Silence (VAD=0)",
+    "mic.ingestConnectionLabel": "Audio Ingest Connection",
+    "mic.ackAndBufferLabel": "ACK Sync & 5s Ring Buffer",
+
+    "guest.invalidRoomCode": "Invalid room code.",
+    "guest.checkRoomError": "Translation room not found or has already ended.",
+    "guest.roomEndedByHost": "The Host has ended this translation room.",
+    "guest.joinError": "Unable to join this room right now.",
+    "guest.connectedStatusPrefix": "Connected to room #{roomCode} ·",
+    "guest.channelLabel": "Channel",
+    "guest.listeningLabel": "Listening:",
+    "guest.listenersUnit": "listeners",
+    "guest.ttsTitleSupported": "Toggle AI voice (Neural TTS)",
+    "guest.ttsTitleUnsupported": "Current plan or language supports text subtitles only",
+    "guest.ttsOn": "Audio On",
+    "guest.ttsOff": "Audio Off",
+    "guest.consentBanner":
+      "This session is being translated in real time and may be automatically transcribed by AI under our privacy policy.",
+    "guest.listenerViewEyebrow": "VoiceBridge AI · Listener View",
+    "guest.joinRoomTitleFallback": "Join room #{roomCode}",
+    "guest.checkingRoom": "Checking room code...",
+    "guest.roomCodeLabel": "Room code:",
+    "guest.displayNameLabel": "Your display name",
+    "guest.displayNamePlaceholder": "e.g. Alex Nguyen",
+    "guest.passcodeLabel": "Room passcode",
+    "guest.passcodePlaceholder": "Enter the passcode from the Host",
+    "guest.preferredLangLabel": "Preferred language",
+    "guest.langOptionTts": "· AI Voice (TTS)",
+    "guest.langOptionSubtitleOnly": "· Subtitles only",
+    "guest.roomFullBtn": "Room is at full capacity",
+    "guest.joinNowBtn": "Join room now",
+
+    "studio.actionStart": "Start Session (START)",
+    "studio.actionPause": "Pause (PAUSE)",
+    "studio.actionResume": "Resume (RESUME)",
+    "studio.loadError": "Unable to load room details.",
+    "studio.stateTransitionSuccess": "Room status changed to {status}.",
+    "studio.stateTransitionError": "Unable to change room status.",
+    "studio.saveLangsSuccess": "Room target languages saved.",
+    "studio.saveLangsError": "Unable to update target languages.",
+    "studio.downloadEnabledSuccess": "Enabled transcript download for listeners.",
+    "studio.downloadDisabledSuccess": "Disabled transcript download for listeners.",
+    "studio.downloadPermissionError": "Unable to update transcript download permission.",
+    "studio.loadingRoom": "Loading translation room...",
+    "studio.roomNotFound": "Translation room not found.",
+    "studio.backToDashboard": "Back to Dashboard",
+    "studio.configLockedBadge": "Locked after start",
+    "studio.listenersUnit": "listeners",
+    "studio.modeDuplex": "1-on-1 Duplex",
+    "studio.modeBroadcast": "Broadcast",
+    "studio.perMinuteSuffix": "/min",
+    "studio.usedCreditsPrefix": "Used:",
+    "studio.configButton": "Settings",
+    "studio.endRoomButton": "End room",
+    "studio.lowBalanceWarning":
+      "Warning: Credit balance is below 5 minutes (~{minutes} min). Top up to avoid interruption.",
+    "studio.quickTopupButton": "Quick Top-up",
+    "studio.degradationFallback":
+      "Credit balance is below 1 minute. TTS audio paused; text subtitles remain active.",
+    "studio.goToBillingButton": "Go to Wallet & Billing",
+  },
+};

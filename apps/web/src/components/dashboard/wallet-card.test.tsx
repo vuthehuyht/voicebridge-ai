@@ -1,6 +1,8 @@
 import React from "react";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen } from "@testing-library/react";
+import { resetLocaleStoreForTests, setCurrentLocale } from "@/lib/i18n/locale-store";
+import { I18nProvider } from "@/lib/i18n/provider";
 import { WalletCard } from "./wallet-card";
 import type { CreditPackItem } from "@/lib/plan-api";
 
@@ -28,6 +30,9 @@ const SAMPLE_PACKS: CreditPackItem[] = [
 ];
 
 describe("WalletCard", () => {
+  afterEach(() => {
+    resetLocaleStoreForTests();
+  });
   it("defaults to fail-closed FREE state with 1-on-1 estimate and locked Auto Top-up", () => {
     const onToggle = vi.fn();
     render(
@@ -126,5 +131,34 @@ describe("WalletCard", () => {
 
     fireEvent.keyDown(window, { key: "Escape" });
     expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("renders English labels, date format, and VietQR number format when locale is en", () => {
+    setCurrentLocale("en");
+    render(
+      <I18nProvider>
+        <WalletCard
+          balance={75}
+          buckets={{
+            promoCredits: 75,
+            promoExpiresAt: "2026-12-20T00:00:00Z",
+            planCredits: 0,
+            planCreditsExpiresAt: null,
+            topupCredits: 0,
+          }}
+          creditPacks={SAMPLE_PACKS}
+          autoTopUp={false}
+          onToggleAutoTopUp={vi.fn()}
+          onTopUpConfirm={vi.fn()}
+        />
+      </I18nProvider>
+    );
+
+    expect(screen.getByText("Available wallet balance")).toBeInTheDocument();
+    expect(screen.getByTestId("bucket-promo")).toHaveTextContent("Exp 12/20/2026");
+
+    fireEvent.click(screen.getByRole("button", { name: "Quick Top-up (Stripe / VietQR)" }));
+    fireEvent.click(screen.getByRole("button", { name: "VietQR Bank Transfer" }));
+    expect(screen.getByText(/255,000 VND/)).toBeInTheDocument();
   });
 });

@@ -1,6 +1,8 @@
 "use client";
 
 import React from "react";
+import { dashboardMessages } from "@/lib/i18n/messages/dashboard";
+import { useDomainTranslator } from "@/lib/i18n/provider";
 
 export function WalletCardSkeleton() {
   return (
@@ -61,6 +63,7 @@ export function RecentRoomsListSkeleton() {
 }
 
 export function DashboardSkeleton({ includeHeader = false }: { includeHeader?: boolean }) {
+  const t = useDomainTranslator(dashboardMessages);
   return (
     <div
       role="status"
@@ -68,7 +71,7 @@ export function DashboardSkeleton({ includeHeader = false }: { includeHeader?: b
       data-testid="dashboard-skeleton"
       className="flex-1 bg-slate-50/70"
     >
-      <span className="sr-only">Đang tải không gian làm việc...</span>
+      <span className="sr-only">{t("skeleton.loading")}</span>
 
       {includeHeader && (
         <div className="border-b border-border bg-card/80 px-4 py-3.5 sm:px-6 lg:px-8 animate-pulse">

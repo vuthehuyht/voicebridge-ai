@@ -3,6 +3,10 @@
 import React, { useEffect, useState } from "react";
 import { Coins, ExternalLink, Loader2, X } from "lucide-react";
 import { apiErrorMessage } from "@/lib/api-base";
+import { getCurrentLocale } from "@/lib/i18n/locale-store";
+import { roomsMessages } from "@/lib/i18n/messages/rooms";
+import { useDomainTranslator } from "@/lib/i18n/provider";
+import { translateFromDictionary } from "@/lib/i18n/translate";
 import { type CreditPackCode, type CreditPackItem, listCreditPacks } from "@/lib/plan-api";
 import { openStripeCheckoutInNewTab } from "@/lib/stripe-checkout";
 import { formatCredits, parseDecimalNumber } from "@/lib/utils";
@@ -14,6 +18,7 @@ interface QuickTopupModalProps {
 }
 
 export function QuickTopupModal({ isOpen, onClose }: QuickTopupModalProps) {
+  const t = useDomainTranslator(roomsMessages);
   const [packs, setPacks] = useState<CreditPackItem[]>([]);
   const [isLoading, setIsLoading] = useState(false);
   const [busyPack, setBusyPack] = useState<string | null>(null);
@@ -35,7 +40,10 @@ export function QuickTopupModal({ isOpen, onClose }: QuickTopupModalProps) {
       .catch((err) => {
         if (!cancelled) {
           setErrorMessage(
-            apiErrorMessage(err, "Không thể tải danh sách gói Credit.")
+            apiErrorMessage(
+              err,
+              translateFromDictionary(roomsMessages, getCurrentLocale(), "topup.loadError")
+            )
           );
         }
       })
@@ -75,13 +83,13 @@ export function QuickTopupModal({ isOpen, onClose }: QuickTopupModalProps) {
       });
       // Open Stripe Checkout in a new tab so the live Host Studio WebSocket & mic are never dropped.
       if (!openStripeCheckoutInNewTab(res.checkoutUrl)) {
-        setErrorMessage("Liên kết thanh toán không hợp lệ. Vui lòng thử lại hoặc liên hệ hỗ trợ.");
+        setErrorMessage(t("topup.invalidUrl"));
         return;
       }
       onClose();
     } catch (err) {
       setErrorMessage(
-        apiErrorMessage(err, "Không thể khởi tạo thanh toán nạp nhanh.")
+        apiErrorMessage(err, t("topup.checkoutError"))
       );
     } finally {
       setBusyPack(null);
@@ -108,16 +116,16 @@ export function QuickTopupModal({ isOpen, onClose }: QuickTopupModalProps) {
             </div>
             <div>
               <h2 id="quick-topup-title" className="text-base font-bold text-foreground">
-                Nạp nhanh Credit ngay trong phiên
+                {t("topup.title")}
               </h2>
               <p className="text-xs text-muted-foreground">
-                Thanh toán mở ở tab mới, phiên dịch trực tiếp và Micro vẫn giữ nguyên.
+                {t("topup.subtitle")}
               </p>
             </div>
           </div>
           <button
             type="button"
-            aria-label="Đóng hộp thoại nạp nhanh"
+            aria-label={t("topup.closeAria")}
             onClick={onClose}
             className="rounded-lg p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
           >
@@ -137,7 +145,7 @@ export function QuickTopupModal({ isOpen, onClose }: QuickTopupModalProps) {
         {isLoading ? (
           <div className="flex items-center justify-center gap-2 py-10 text-xs text-muted-foreground">
             <Loader2 className="h-4 w-4 animate-spin text-indigo-600" />
-            <span>Đang tải các gói nạp nhanh...</span>
+            <span>{t("topup.loading")}</span>
           </div>
         ) : (
           <div className="mt-4 grid gap-3">
@@ -151,12 +159,12 @@ export function QuickTopupModal({ isOpen, onClose }: QuickTopupModalProps) {
                     <span className="text-sm font-bold text-foreground">{pack.name}</span>
                     {pack.bonusPct > 0 && (
                       <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-700">
-                        +{pack.bonusPct}% Bonus
+                        {t("topup.bonusBadge", { bonusPct: pack.bonusPct })}
                       </span>
                     )}
                   </div>
                   <p className="mt-0.5 text-xs text-muted-foreground">
-                    Nhận{" "}
+                    {t("topup.receivePrefix")}{" "}
                     <strong className="text-foreground">
                       {formatCredits(parseDecimalNumber(pack.totalCredits))}
                     </strong>{" "}
@@ -174,7 +182,7 @@ export function QuickTopupModal({ isOpen, onClose }: QuickTopupModalProps) {
                   ) : (
                     <ExternalLink className="h-3.5 w-3.5" />
                   )}
-                  <span>Nạp ngay</span>
+                  <span>{t("topup.topupNow")}</span>
                 </button>
               </div>
             ))}

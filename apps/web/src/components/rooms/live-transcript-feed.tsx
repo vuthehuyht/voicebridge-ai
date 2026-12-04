@@ -1,6 +1,8 @@
 "use client";
 
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import { roomsMessages, type RoomsMessageKey } from "@/lib/i18n/messages/rooms";
+import { useDomainTranslator } from "@/lib/i18n/provider";
 import { cn } from "@/lib/utils";
 
 /**
@@ -33,16 +35,16 @@ interface LiveTranscriptFeedProps {
 
 const AUTO_SCROLL_THRESHOLD_PX = 48;
 
-function emptyStateMessage(roomStatus: string): string {
+function emptyStateKey(roomStatus: string): RoomsMessageKey {
   switch (roomStatus) {
     case "IDLE":
-      return "Phòng đang ở sảnh chờ. Phụ đề sẽ xuất hiện sau khi Host bấm bắt đầu.";
+      return "feed.emptyIdle";
     case "ACTIVE":
-      return "Đang lắng nghe giọng nói...";
+      return "feed.emptyActive";
     case "PAUSED":
-      return "Phiên đang tạm dừng.";
+      return "feed.emptyPaused";
     default:
-      return "Phiên đã kết thúc.";
+      return "feed.emptyEnded";
   }
 }
 
@@ -55,6 +57,7 @@ export function LiveTranscriptFeed({
   roomStatus,
   className,
 }: LiveTranscriptFeedProps) {
+  const t = useDomainTranslator(roomsMessages);
   const [viewMode, setViewMode] = useState<TranscriptViewMode>("BILINGUAL");
   const sourceScrollRef = useRef<HTMLDivElement | null>(null);
   const targetScrollRef = useRef<HTMLDivElement | null>(null);
@@ -110,7 +113,7 @@ export function LiveTranscriptFeed({
   };
 
   const showSource = viewMode === "BILINGUAL";
-  const emptyText = emptyStateMessage(roomStatus);
+  const emptyText = t(emptyStateKey(roomStatus));
 
   return (
     <section
@@ -130,20 +133,20 @@ export function LiveTranscriptFeed({
           <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border bg-muted/30 px-4 py-2.5">
             <div className="flex items-center gap-2">
               <span className="h-2.5 w-2.5 rounded-full bg-indigo-600" />
-              <h2 className="text-sm font-bold text-foreground">Ngôn ngữ gốc (Source)</h2>
+              <h2 className="text-sm font-bold text-foreground">{t("feed.sourceTitle")}</h2>
               <span className="rounded-md bg-indigo-100 px-2 py-0.5 font-mono text-[11px] font-bold uppercase text-indigo-700">
                 {sourceLang}
               </span>
             </div>
             <span className="text-[11px] font-semibold text-muted-foreground">
-              {roomStatus === "ACTIVE" ? "● Đang nhận" : roomStatus}
+              {roomStatus === "ACTIVE" ? t("feed.receiving") : roomStatus}
             </span>
           </div>
 
           <div
             ref={sourceScrollRef}
             role="log"
-            aria-label="Phụ đề ngôn ngữ gốc"
+            aria-label={t("feed.sourceAria")}
             aria-live="polite"
             onScroll={handleSourceScroll}
             className="min-h-0 flex-1 space-y-3 overflow-y-auto p-4"
@@ -181,7 +184,7 @@ export function LiveTranscriptFeed({
                           : "bg-amber-100 text-amber-800"
                       )}
                     >
-                      {segment.isFinal ? "Đã chốt" : "Đang nói..."}
+                      {segment.isFinal ? t("feed.segmentFinal") : t("feed.segmentPartial")}
                     </span>
                   </div>
                   <p className="text-base leading-relaxed text-foreground">{segment.sourceText}</p>
@@ -200,11 +203,11 @@ export function LiveTranscriptFeed({
         <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/30 px-4 py-2">
           <div className="flex items-center gap-2">
             <span className="h-2.5 w-2.5 rounded-full bg-emerald-600" />
-            <h2 className="text-sm font-bold text-foreground">Bản dịch (Target)</h2>
+            <h2 className="text-sm font-bold text-foreground">{t("feed.targetTitle")}</h2>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <div role="group" aria-label="Ngôn ngữ dịch" className="flex flex-wrap gap-1.5">
+            <div role="group" aria-label={t("feed.targetLangsAria")} className="flex flex-wrap gap-1.5">
               {targetLangs.map((lang) => (
                 <button
                   key={lang}
@@ -228,7 +231,7 @@ export function LiveTranscriptFeed({
               onClick={() => setViewMode(showSource ? "TARGET_ONLY" : "BILINGUAL")}
               className="rounded-lg border border-border bg-background px-2.5 py-1 text-[11px] font-semibold text-foreground hover:bg-muted"
             >
-              {showSource ? "Chỉ bản dịch" : "Song ngữ"}
+              {showSource ? t("feed.viewTargetOnly") : t("feed.viewBilingual")}
             </button>
           </div>
         </div>
@@ -236,7 +239,7 @@ export function LiveTranscriptFeed({
         <div
           ref={targetScrollRef}
           role="log"
-          aria-label="Phụ đề bản dịch"
+          aria-label={t("feed.targetAria")}
           aria-live="polite"
           onScroll={handleTargetScroll}
           className="min-h-0 flex-1 space-y-3 overflow-y-auto p-4"
@@ -268,7 +271,7 @@ export function LiveTranscriptFeed({
                 </div>
                 {segment.translatedText === null ? (
                   <p className="text-base italic leading-relaxed text-muted-foreground">
-                    Đang dịch...
+                    {t("feed.translating")}
                   </p>
                 ) : (
                   <p className="text-base font-medium leading-relaxed text-foreground">

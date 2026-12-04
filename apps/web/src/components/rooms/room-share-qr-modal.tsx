@@ -2,6 +2,10 @@
 
 import React, { useEffect, useRef, useState } from "react";
 import { Check, Copy, Download, Loader2, QrCode, X } from "lucide-react";
+import { getCurrentLocale } from "@/lib/i18n/locale-store";
+import { roomsMessages } from "@/lib/i18n/messages/rooms";
+import { useDomainTranslator } from "@/lib/i18n/provider";
+import { translateFromDictionary } from "@/lib/i18n/translate";
 import { fetchRoomQrBlob } from "@/lib/room-api";
 
 export interface RoomShareQrModalProps {
@@ -23,6 +27,7 @@ export function RoomShareQrModal({
   hasPasscode = false,
   onClose,
 }: RoomShareQrModalProps) {
+  const t = useDomainTranslator(roomsMessages);
   const [qrObjectUrl, setQrObjectUrl] = useState<string | null>(null);
   const [isLoadingQr, setIsLoadingQr] = useState(false);
   const [qrError, setQrError] = useState<string | null>(null);
@@ -63,7 +68,7 @@ export function RoomShareQrModal({
         setQrObjectUrl(createdUrl);
       } catch {
         if (!cancelled) {
-          setQrError("Không thể tải mã QR lúc này. Bạn vẫn có thể chia sẻ đường dẫn bên dưới.");
+          setQrError(translateFromDictionary(roomsMessages, getCurrentLocale(), "qr.loadError"));
         }
       } finally {
         if (!cancelled) {
@@ -109,7 +114,7 @@ export function RoomShareQrModal({
       anchor.remove();
       URL.revokeObjectURL(url);
     } catch {
-      setQrError("Không thể tải xuống mã QR PNG lúc này. Vui lòng thử lại.");
+      setQrError(t("qr.downloadError"));
     } finally {
       setIsDownloadingPng(false);
     }
@@ -135,14 +140,14 @@ export function RoomShareQrModal({
             </div>
             <div>
               <h3 id="room-qr-modal-title" className="text-base font-bold text-foreground">
-                Chia sẻ phòng dịch
+                {t("qr.title")}
               </h3>
               <p className="text-xs text-muted-foreground">{roomTitle}</p>
             </div>
           </div>
           <button
             type="button"
-            aria-label="Đóng hộp thoại chia sẻ phòng"
+            aria-label={t("qr.closeAria")}
             onClick={onClose}
             className="rounded-lg p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
           >
@@ -159,31 +164,31 @@ export function RoomShareQrModal({
             // eslint-disable-next-line @next/next/no-img-element
             <img
               src={qrObjectUrl}
-              alt={`Mã QR tham gia phòng ${roomCode}`}
+              alt={t("qr.imgAlt", { roomCode })}
               className="h-48 w-48 rounded-xl bg-white p-2 shadow-sm"
             />
           ) : (
             <div className="flex h-48 w-48 items-center justify-center rounded-xl bg-white p-4 text-center text-xs text-muted-foreground">
-              {qrError ?? "Không có mã QR"}
+              {qrError ?? t("qr.unavailable")}
             </div>
           )}
 
           <p className="mt-3 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-            Mã tham gia phòng
+            {t("qr.joinCodeHeading")}
           </p>
           <p className="mt-0.5 font-mono text-2xl font-extrabold tracking-widest text-indigo-600">
             {roomCode}
           </p>
           {hasPasscode && (
             <p className="mt-1 text-[11px] font-medium text-amber-700">
-              Phòng có bảo vệ bằng mật khẩu — hãy gửi kèm mật khẩu cho người nghe.
+              {t("qr.passcodeHint")}
             </p>
           )}
         </div>
 
         <div className="mt-4 space-y-2">
           <label htmlFor="room-share-join-url" className="block text-xs font-semibold text-foreground">
-            Đường dẫn tham gia nhanh
+            {t("qr.joinUrlLabel")}
           </label>
           <div className="flex gap-2">
             <input
@@ -199,7 +204,7 @@ export function RoomShareQrModal({
               className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-border bg-background px-3 text-xs font-semibold text-foreground hover:bg-muted"
             >
               {copied ? <Check className="h-3.5 w-3.5 text-emerald-600" /> : <Copy className="h-3.5 w-3.5" />}
-              <span>{copied ? "Đã chép" : "Sao chép"}</span>
+              <span>{copied ? t("qr.copied") : t("qr.copy")}</span>
             </button>
           </div>
         </div>
@@ -216,14 +221,14 @@ export function RoomShareQrModal({
             ) : (
               <Download className="h-3.5 w-3.5" />
             )}
-            <span>Tải QR PNG</span>
+            <span>{t("qr.downloadPng")}</span>
           </button>
           <button
             type="button"
             onClick={onClose}
             className="h-9 rounded-lg bg-indigo-600 px-4 text-xs font-semibold text-white hover:bg-indigo-700"
           >
-            Hoàn tất
+            {t("qr.done")}
           </button>
         </div>
       </div>

@@ -1,6 +1,8 @@
 import React from "react";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { resetLocaleStoreForTests, setCurrentLocale } from "@/lib/i18n/locale-store";
+import { I18nProvider } from "@/lib/i18n/provider";
 import { HostMicPanel, type HostMicPanelHandle } from "./host-mic-panel";
 import { clearAuthSession, saveAuthSession } from "@/lib/auth-storage";
 
@@ -523,6 +525,24 @@ describe("HostMicPanel", () => {
       } finally {
         teardown();
       }
+    });
+  });
+
+  describe("i18n en rendering", () => {
+    afterEach(() => {
+      resetLocaleStoreForTests();
+    });
+
+    it("renders English toolbar labels when locale is en", () => {
+      setCurrentLocale("en");
+      render(
+        <I18nProvider>
+          <HostMicPanel roomId="rm_en" roomStatus="IDLE" variant="toolbar" />
+        </I18nProvider>
+      );
+
+      expect(screen.getByRole("button", { name: "Mic Check (0 Cr)" })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Browser Tab" })).toBeInTheDocument();
     });
   });
 });

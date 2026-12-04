@@ -2,6 +2,8 @@
 
 import React, { useMemo, useState } from "react";
 import { Mic } from "lucide-react";
+import { dashboardMessages } from "@/lib/i18n/messages/dashboard";
+import { useDomainTranslator } from "@/lib/i18n/provider";
 
 export interface RecentRoomItem {
   id: string;
@@ -23,6 +25,7 @@ export function RecentRoomsList({
   rooms,
   onRoomAction,
 }: RecentRoomsListProps) {
+  const t = useDomainTranslator(dashboardMessages);
   const [searchQuery, setSearchQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<"ALL" | "LIVE" | "ENDED">(
     "ALL"
@@ -45,12 +48,8 @@ export function RecentRoomsList({
     <section className="overflow-hidden rounded-xl border border-border bg-card shadow-sm">
       <div className="flex flex-col gap-3 border-b border-border p-5 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <h2 className="text-base font-bold text-foreground">
-            Phòng dịch gần đây
-          </h2>
-          <p className="text-xs text-muted-foreground">
-            Theo dõi phiên đang chạy, thời lượng, chi phí và xem lại tóm tắt AI.
-          </p>
+          <h2 className="text-base font-bold text-foreground">{t("recent.title")}</h2>
+          <p className="text-xs text-muted-foreground">{t("recent.subtitle")}</p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -58,8 +57,8 @@ export function RecentRoomsList({
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Tìm tên hoặc mã phòng..."
-            aria-label="Tìm kiếm phòng dịch"
+            placeholder={t("recent.searchPlaceholder")}
+            aria-label={t("recent.searchAria")}
             className="h-9 rounded-lg border border-border bg-background px-3 text-xs text-foreground placeholder:text-muted-foreground/60 focus-visible:border-primary focus-visible:outline-none"
           />
           <select
@@ -67,12 +66,12 @@ export function RecentRoomsList({
             onChange={(e) =>
               setStatusFilter(e.target.value as "ALL" | "LIVE" | "ENDED")
             }
-            aria-label="Lọc trạng thái phòng"
+            aria-label={t("recent.filterAria")}
             className="h-9 rounded-lg border border-border bg-background px-2.5 text-xs font-medium text-foreground focus-visible:border-primary focus-visible:outline-none"
           >
-            <option value="ALL">Tất cả trạng thái</option>
-            <option value="LIVE">Đang LIVE</option>
-            <option value="ENDED">Đã kết thúc</option>
+            <option value="ALL">{t("recent.filterAll")}</option>
+            <option value="LIVE">{t("recent.filterLive")}</option>
+            <option value="ENDED">{t("recent.filterEnded")}</option>
           </select>
         </div>
       </div>
@@ -82,13 +81,8 @@ export function RecentRoomsList({
           <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-indigo-50 text-indigo-600">
             <Mic className="h-6 w-6" />
           </div>
-          <h3 className="mt-3 text-sm font-bold text-foreground">
-            Chưa có phòng dịch nào
-          </h3>
-          <p className="mt-1 text-xs text-muted-foreground">
-            Hãy chọn ngôn ngữ đích và bấm &quot;Tạo &amp; mở phòng dịch ngay&quot; ở
-            phía trên.
-          </p>
+          <h3 className="mt-3 text-sm font-bold text-foreground">{t("recent.emptyTitle")}</h3>
+          <p className="mt-1 text-xs text-muted-foreground">{t("recent.emptyDesc")}</p>
         </div>
       ) : (
         <>
@@ -96,13 +90,13 @@ export function RecentRoomsList({
             <table className="w-full text-left text-xs">
               <thead className="bg-muted/50 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
                 <tr>
-                  <th className="px-5 py-3">Phòng / Mã</th>
-                  <th className="px-5 py-3">Chế độ</th>
-                  <th className="px-5 py-3">Ngôn ngữ</th>
-                  <th className="px-5 py-3">Trạng thái</th>
-                  <th className="px-5 py-3">Thời lượng</th>
-                  <th className="px-5 py-3">Chi phí</th>
-                  <th className="px-5 py-3 text-right">Thao tác</th>
+                  <th className="px-5 py-3">{t("recent.colRoom")}</th>
+                  <th className="px-5 py-3">{t("recent.colMode")}</th>
+                  <th className="px-5 py-3">{t("recent.colLangs")}</th>
+                  <th className="px-5 py-3">{t("recent.colStatus")}</th>
+                  <th className="px-5 py-3">{t("recent.colDuration")}</th>
+                  <th className="px-5 py-3">{t("recent.colCost")}</th>
+                  <th className="px-5 py-3 text-right">{t("recent.colActions")}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-border/60">
@@ -183,6 +177,7 @@ function RoomActionButton({
   room: RecentRoomItem;
   onAction?: (room: RecentRoomItem) => void;
 }) {
+  const t = useDomainTranslator(dashboardMessages);
   return (
     <button
       type="button"
@@ -193,7 +188,7 @@ function RoomActionButton({
           : "rounded-lg border border-border bg-background px-3 py-1.5 text-xs font-semibold text-foreground hover:bg-muted"
       }
     >
-      {room.status === "LIVE" ? "Vào lại phòng" : "Lịch sử & AI"}
+      {room.status === "LIVE" ? t("recent.rejoinBtn") : t("recent.historyAiBtn")}
     </button>
   );
 }

@@ -1,6 +1,8 @@
 import React from "react";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { render, screen } from "@testing-library/react";
+import { resetLocaleStoreForTests, setCurrentLocale } from "@/lib/i18n/locale-store";
+import { I18nProvider } from "@/lib/i18n/provider";
 import {
   CreateRoomCardSkeleton,
   DashboardSkeleton,
@@ -9,6 +11,9 @@ import {
 } from "./dashboard-skeleton";
 
 describe("dashboard-skeleton placeholders", () => {
+  afterEach(() => {
+    resetLocaleStoreForTests();
+  });
   it("WalletCardSkeleton renders its placeholder container", () => {
     render(<WalletCardSkeleton />);
     expect(screen.getByTestId("wallet-card-skeleton")).toBeInTheDocument();
@@ -37,5 +42,15 @@ describe("dashboard-skeleton placeholders", () => {
   it("DashboardSkeleton renders the header placeholder when includeHeader is true", () => {
     const { container } = render(<DashboardSkeleton includeHeader={true} />);
     expect(container.querySelector(".border-b")).not.toBeNull();
+  });
+
+  it("DashboardSkeleton renders English sr-only loading text when locale is en", () => {
+    setCurrentLocale("en");
+    render(
+      <I18nProvider>
+        <DashboardSkeleton />
+      </I18nProvider>
+    );
+    expect(screen.getByRole("status")).toHaveTextContent("Loading workspace...");
   });
 });

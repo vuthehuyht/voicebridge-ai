@@ -1,6 +1,8 @@
 import React from "react";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { resetLocaleStoreForTests, setCurrentLocale } from "@/lib/i18n/locale-store";
+import { I18nProvider } from "@/lib/i18n/provider";
 import { QuickTopupModal } from "./quick-topup-modal";
 import { saveAuthSession, clearAuthSession } from "@/lib/auth-storage";
 
@@ -74,6 +76,7 @@ describe("QuickTopupModal", () => {
   afterEach(() => {
     vi.restoreAllMocks();
     clearAuthSession();
+    resetLocaleStoreForTests();
   });
 
   it("loads credit packs and opens Stripe Checkout in a new tab without closing the live room", async () => {
@@ -113,5 +116,21 @@ describe("QuickTopupModal", () => {
     expect(await screen.findByText(/Liên kết thanh toán không hợp lệ/)).toBeInTheDocument();
     expect(openSpy).not.toHaveBeenCalled();
     expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("renders English modal copy and does not refetch packs on locale change", async () => {
+    loginHost();
+    mockQuickTopupFetches("https://checkout.stripe.com/pay/cs_test_1");
+    setCurrentLocale("en");
+
+    render(
+      <I18nProvider>
+        <QuickTopupModal isOpen onClose={vi.fn()} />
+      </I18nProvider>
+    );
+
+    expect(screen.getByText("Quick Credit Top-up in Session")).toBeInTheDocument();
+    expect(await screen.findByText("Starter Pack")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Top up now/i })).toBeInTheDocument();
   });
 });
