@@ -174,3 +174,124 @@ def test_sanitize_validation_errors_strips_input_and_ctx() -> None:
             "msg": "Password is too weak",
         }
     ]
+
+
+def test_base_exceptions_accept_custom_error_code() -> None:
+    from app.core.exceptions.base import (
+        BadRequestException,
+        GoneException,
+        ServiceUnavailableException,
+        ValidationException,
+    )
+
+    cases = [
+        (NotFoundException("msg", error_code="CUSTOM_NOT_FOUND"), "CUSTOM_NOT_FOUND"),
+        (GoneException("msg", error_code="CUSTOM_GONE"), "CUSTOM_GONE"),
+        (ConflictException("msg", error_code="CUSTOM_CONFLICT"), "CUSTOM_CONFLICT"),
+        (UnauthorizedException("msg", error_code="CUSTOM_UNAUTH"), "CUSTOM_UNAUTH"),
+        (ForbiddenException("msg", error_code="CUSTOM_FORBIDDEN"), "CUSTOM_FORBIDDEN"),
+        (BadRequestException("msg", error_code="CUSTOM_BAD_REQ"), "CUSTOM_BAD_REQ"),
+        (ValidationException("msg", error_code="CUSTOM_VALIDATION"), "CUSTOM_VALIDATION"),
+        (BadGatewayException("msg", error_code="CUSTOM_GATEWAY"), "CUSTOM_GATEWAY"),
+        (ServiceUnavailableException("msg", error_code="CUSTOM_UNAVAIL"), "CUSTOM_UNAVAIL"),
+        (TooManyRequestsException("msg", error_code="CUSTOM_RATE"), "CUSTOM_RATE"),
+        (PaymentRequiredException("msg", error_code="CUSTOM_PAY"), "CUSTOM_PAY"),
+    ]
+    for exc, expected_code in cases:
+        assert exc.error_code == expected_code
+
+
+def test_all_exported_domain_exceptions_define_unique_non_generic_error_codes() -> None:
+    import importlib
+    import inspect
+    import pkgutil
+    import re
+
+    import app.core.exceptions as exc_pkg
+    from app.core.exceptions.base import (
+        AppException,
+        BadRequestException,
+        GoneException,
+        ServiceUnavailableException,
+        ValidationException,
+    )
+
+    base_classes = {
+        AppException,
+        BadGatewayException,
+        BadRequestException,
+        ConflictException,
+        ForbiddenException,
+        GoneException,
+        NotFoundException,
+        ServiceUnavailableException,
+        TooManyRequestsException,
+        UnauthorizedException,
+        ValidationException,
+        PaymentRequiredException,
+    }
+    generic_codes = {
+        "INTERNAL_SERVER_ERROR",
+        "BAD_GATEWAY",
+        "BAD_REQUEST",
+        "RESOURCE_CONFLICT",
+        "FORBIDDEN",
+        "GONE",
+        "NOT_FOUND",
+        "SERVICE_UNAVAILABLE",
+        "RATE_LIMIT_EXCEEDED",
+        "UNAUTHORIZED",
+        "VALIDATION_ERROR",
+        "INSUFFICIENT_FUNDS",
+    }
+
+    required_kwargs: dict[str, dict[str, object]] = {
+        "ChallengeRequiredException": {"challenge_name": "NEW_PASSWORD_REQUIRED"},
+        "RoomNotFoundException": {"message": "Room not found"},
+        "RoomCapacityExceededException": {"max_listeners": 10},
+        "PasscodeRateLimitedException": {"message": "Rate limited"},
+        "ListenerLanguageNotEnabledException": {"message": "Language not enabled"},
+        "InvalidRoomStateTransitionException": {"message": "Invalid state"},
+        "RoomDurationLimitReachedException": {"message": "Duration limit"},
+        "InsufficientCreditsToResumeException": {"message": "Insufficient credits"},
+        "InsufficientCreditsToOpenRoomException": {"message": "Insufficient credits"},
+        "UpgradeRequiredException": {"feature": "tts", "required_plan": "PRO"},
+        "DuplicateTransactionException": {"message": "Duplicate tx"},
+        "PlanNotFoundException": {"message": "Plan not found"},
+        "AlreadySubscribedToPlanException": {"message": "Already subscribed"},
+        "PlanDowngradeNotAvailableException": {"message": "Cannot downgrade"},
+        "PlanStripePriceNotConfiguredException": {"plan_code": "PRO"},
+        "CreditPackNotFoundException": {"message": "Pack not found"},
+        "InsufficientWalletBalanceException": {"message": "Insufficient balance"},
+    }
+
+    discovered: dict[str, type[AppException]] = {}
+    for module_info in pkgutil.iter_modules(exc_pkg.__path__):
+        mod = importlib.import_module(f"{exc_pkg.__name__}.{module_info.name}")
+        for attr_name, obj in inspect.getmembers(mod, inspect.isclass):
+            if (
+                issubclass(obj, AppException)
+                and obj not in base_classes
+                and obj.__module__ == mod.__name__
+            ):
+                discovered[attr_name] = obj
+
+    assert discovered, "Expected domain exception subclasses across app.core.exceptions"
+    exported = set(exc_pkg.__all__)
+    missing_exports = set(discovered) - exported
+    assert not missing_exports, f"Domain exceptions missing from __all__: {sorted(missing_exports)}"
+
+    seen_codes: dict[str, str] = {}
+    for name, obj in sorted(discovered.items()):
+        instance = obj(**required_kwargs.get(name, {}))
+        assert re.fullmatch(r"[A-Z][A-Z0-9_]*", instance.error_code), (
+            f"{name} error_code {instance.error_code!r} must be UPPER_SNAKE_CASE"
+        )
+        assert instance.error_code not in generic_codes, (
+            f"{name} must not inherit generic error_code {instance.error_code!r}"
+        )
+        assert instance.error_code not in seen_codes, (
+            f"Duplicate error_code {instance.error_code!r} "
+            f"on {name} and {seen_codes[instance.error_code]}"
+        )
+        seen_codes[instance.error_code] = name

@@ -64,6 +64,27 @@ voicebridgeai/
 
 Toàn bộ các endpoint của Host yêu cầu Header `Authorization: Bearer <Cognito_AccessToken>`. Các endpoint của Listener dùng `Authorization: Bearer <Ephemeral_Room_JWT>`.
 
+### Quy chuẩn Error Envelope (RFC 7807 & i18n-Ready Contract)
+
+Mọi phản hồi lỗi REST trả về cấu trúc JSON thống nhất:
+
+```json
+{
+  "error": {
+    "code": "INSUFFICIENT_CREDITS_TO_OPEN_ROOM",
+    "message": "Insufficient credits to open room",
+    "details": {
+      "requiredCredits": "138.00",
+      "availableCredits": "50.00"
+    }
+  }
+}
+```
+
+- `error.code`: Mã lỗi domain `UPPER_SNAKE_CASE` duy nhất cho từng điều kiện lỗi (ví dụ `EMAIL_ALREADY_REGISTERED`, `AVATAR_FILE_TYPE_INVALID`), đóng vai trò key i18n cho Frontend.
+- `error.message`: Chuỗi chẩn đoán tiếng Anh ngắn gọn phục vụ developer/Swagger/CloudWatch logs (Frontend **không** render trực tiếp lên UI).
+- `error.details`: Chỉ chứa tham số an toàn cho UI interpolation (`retryAfter`, `requiredPlan`, `currentPlan`, `feature`, `requiredCredits`, `availableCredits`, `maxListeners`, hoặc metadata `loc` đã sanitize cho `422 VALIDATION_ERROR`). Chi tiết nội bộ của AWS/Stripe hoặc input nhạy cảm chỉ được log ở Backend.
+
 ### 2.1. Phân hệ Hệ thống, Xác thực & Hồ sơ (`Health, Auth & Profile`)
 
 | Method | Endpoint | Quyền | Trạng thái | Mô tả & Payload chính |
@@ -84,7 +105,7 @@ Toàn bộ các endpoint của Host yêu cầu Header `Authorization: Bearer <Co
 | `POST` | `/api/v1/users/me/avatar/upload-url` | Host | `DONE` | Sinh S3 Presigned POST policy tải ảnh đại diện (ràng buộc `Content-Type` JPEG/PNG/WebP và `content-length-range` 1B..2MB). |
 | `POST` | `/api/v1/users/me/avatar/confirm` | Host | `DONE` | Xác nhận object S3 (`head_object` kiểm tra tồn tại, kích thước `<= 2MB`, MIME hợp lệ, chống IDOR) và lưu CloudFront CDN URL. |
 | `POST` | `/api/v1/users/me/change-password` | Host | `DONE` | Đổi mật khẩu qua Amazon Cognito `ChangePassword`, thu hồi toàn bộ phiên cũ (`GlobalSignOut` + Redis token blocklist) và xóa refresh cookie. |
-| `DELETE` | `/api/v1/users/me` | Host | `DONE` | **Xóa tài khoản & dữ liệu cá nhân (`FR-107`, GDPR/PDPA)**: Yêu cầu `{"confirmation": "DELETE"}`, chặn `409` nếu còn phòng `ACTIVE`/`PAUSED`, huỷ ngay Stripe subscription đang chạy **trước** khi xóa Cognito (Stripe lỗi -> `503 SERVICE_UNAVAILABLE`, tài khoản giữ nguyên; subscription đã không còn trên Stripe thì coi như đã huỷ) và chuyển `subscriptions.status = CANCELLED` (giữ `external_subscription_id` để đối chiếu webhook đến muộn), đóng mọi phòng `IDLE` & ẩn danh metadata phòng, xóa `custom_vocabularies`, ẩn danh `room_transcripts`, xóa Cognito user, thu hồi toàn bộ phiên Redis, ẩn danh PII (giữ sổ cái kế toán), xóa avatar + transcript/TTS S3 và live transcript/buffer Redis của các phòng thuộc Host, lưu `deleted_account_records` (cooldown 7 ngày mới đăng ký lại được & không cấp quyền lợi tài khoản mới; phản hồi chung chống email enumeration). |
+| `DELETE` | `/api/v1/users/me` | Host | `DONE` | **Xóa tài khoản & dữ liệu cá nhân (`FR-107`, GDPR/PDPA)**: Yêu cầu `{"confirmation": "DELETE"}`, chặn `409` nếu còn phòng `ACTIVE`/`PAUSED`, huỷ ngay Stripe subscription đang chạy **trước** khi xóa Cognito (Stripe lỗi -> `503 ACCOUNT_DELETION_SUBSCRIPTION_CANCEL_FAILED`, tài khoản giữ nguyên; subscription đã không còn trên Stripe thì coi như đã huỷ) và chuyển `subscriptions.status = CANCELLED` (giữ `external_subscription_id` để đối chiếu webhook đến muộn), đóng mọi phòng `IDLE` & ẩn danh metadata phòng, xóa `custom_vocabularies`, ẩn danh `room_transcripts`, xóa Cognito user, thu hồi toàn bộ phiên Redis, ẩn danh PII (giữ sổ cái kế toán), xóa avatar + transcript/TTS S3 và live transcript/buffer Redis của các phòng thuộc Host, lưu `deleted_account_records` (cooldown 7 ngày mới đăng ký lại được & không cấp quyền lợi tài khoản mới; phản hồi chung chống email enumeration). |
 
 ### 2.2. Phân hệ Quản lý Phòng & Tham gia (`Rooms & Sessions`)
 

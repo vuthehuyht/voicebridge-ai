@@ -36,10 +36,10 @@ async def test_auth_api_full_registration_and_login_flow(async_client: AsyncClie
     assert reg_data["status"] == "CONFIRMATION_REQUIRED"
     assert reg_data.get("userSub") is None
 
-    # 2. Duplicate registration returns 409 Conflict with RESOURCE_CONFLICT error code
+    # 2. Duplicate registration returns 409 Conflict with EMAIL_ALREADY_REGISTERED error code
     dup_resp = await async_client.post("/api/v1/auth/register", json=reg_payload)
     assert dup_resp.status_code == 409
-    assert dup_resp.json()["error"]["code"] == "RESOURCE_CONFLICT"
+    assert dup_resp.json()["error"]["code"] == "EMAIL_ALREADY_REGISTERED"
 
     # 2b. Resend OTP succeeds (200) and immediate retry is rate-limited (429)
     resend_resp = await async_client.post(
@@ -107,7 +107,7 @@ async def test_auth_api_full_registration_and_login_flow(async_client: AsyncClie
         json={"email": "api.test@example.com", "password": "WrongPassword123!"},
     )
     assert bad_login_resp.status_code == 401
-    assert bad_login_resp.json()["error"]["code"] == "UNAUTHORIZED"
+    assert bad_login_resp.json()["error"]["code"] == "INVALID_CREDENTIALS"
 
 
 async def test_auth_api_validation_errors(async_client: AsyncClient) -> None:
@@ -212,9 +212,9 @@ async def test_auth_api_login_rejects_unconfirmed_and_suspended_users(
         json={"email": email, "password": password},
     )
     assert unconfirmed_resp.status_code == 401
-    assert unconfirmed_resp.json()["error"]["code"] == "UNAUTHORIZED"
+    assert unconfirmed_resp.json()["error"]["code"] == "USER_NOT_CONFIRMED"
 
-    # Confirm user, then suspend in PostgreSQL -> 403 FORBIDDEN
+    # Confirm user, then suspend in PostgreSQL -> 403 ACCOUNT_SUSPENDED
     confirm_resp = await async_client.post(
         "/api/v1/auth/confirm",
         json={"email": email, "otpCode": "123456"},
@@ -231,7 +231,7 @@ async def test_auth_api_login_rejects_unconfirmed_and_suspended_users(
         json={"email": email, "password": password},
     )
     assert suspended_resp.status_code == 403
-    assert suspended_resp.json()["error"]["code"] == "FORBIDDEN"
+    assert suspended_resp.json()["error"]["code"] == "ACCOUNT_SUSPENDED"
 
 
 async def test_auth_api_refresh_token_cookie_only(
@@ -296,7 +296,7 @@ async def test_auth_api_refresh_token_cookie_only(
     # 4. Missing cookie -> 401
     missing_resp = await async_client.post("/api/v1/auth/refresh", json={})
     assert missing_resp.status_code == 401
-    assert missing_resp.json()["error"]["code"] == "UNAUTHORIZED"
+    assert missing_resp.json()["error"]["code"] == "SESSION_INVALID"
 
     # 5. Invalid cookie token -> 401 and clears cookies
     async_client.cookies.set("ws_refresh_token", "invalid_token", path="/api/v1/auth")
@@ -313,7 +313,7 @@ async def test_auth_api_refresh_token_cookie_only(
     async_client.cookies.set("ws_refresh_token", refresh_token, path="/api/v1/auth")
     suspended_resp = await async_client.post("/api/v1/auth/refresh")
     assert suspended_resp.status_code == 403
-    assert suspended_resp.json()["error"]["code"] == "FORBIDDEN"
+    assert suspended_resp.json()["error"]["code"] == "ACCOUNT_SUSPENDED"
     assert any(
         h.startswith('ws_refresh_token=""') and "Max-Age=0" in h
         for h in suspended_resp.headers.get_list("set-cookie")
