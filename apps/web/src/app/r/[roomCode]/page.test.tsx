@@ -257,21 +257,29 @@ describe("GuestRoomJoinPage (/r/[roomCode])", () => {
         latestOnMessage?.({
           data: JSON.stringify({
             event: "GRACEFUL_DEGRADATION",
-            message: "TTS tạm tắt để tiết kiệm Credit",
+            reason: "LOW_BALANCE",
+            message: "Credit balance below 1 minute. TTS audio paused.",
           }),
         } as MessageEvent);
       });
-      expect(await screen.findByText("TTS tạm tắt để tiết kiệm Credit")).toBeInTheDocument();
+      expect(
+        await screen.findByText(
+          "Số dư Credit dưới 1 phút. Hệ thống tự động tạm tắt giọng nói TTS và giữ phụ đề văn bản."
+        )
+      ).toBeInTheDocument();
 
       act(() => {
         latestOnMessage?.({
           data: JSON.stringify({
             event: "QUOTA_EXHAUSTED",
-            message: "Phòng đã đóng do hết Credit",
+            reason: "ZERO_CREDITS",
+            message: "Credit balance exhausted.",
           }),
         } as MessageEvent);
       });
-      expect(await screen.findByRole("alert")).toHaveTextContent("Phòng đã đóng do hết Credit");
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        "Số dư Credit đã hết (0.00 Cr). Phòng họp đã được đóng an toàn."
+      );
     } finally {
       globalThis.WebSocket = originalWebSocket;
     }

@@ -248,6 +248,8 @@ export const ERROR_MESSAGES_VI: Record<ErrorCode, ErrorMessageFormatter> = {
     "Bộ đệm âm thanh tạm thời không khả dụng.",
   [ERROR_CODES.INVALID_AUDIO_FRAME]: "Gói dữ liệu âm thanh không hợp lệ.",
   [ERROR_CODES.INVALID_CONTROL_FRAME]: "Lệnh điều khiển phiên không hợp lệ.",
+  [ERROR_CODES.FRAME_TOO_LARGE]: "Gói dữ liệu âm thanh vượt quá kích thước cho phép.",
+  [ERROR_CODES.UNKNOWN_CONTROL_TYPE]: "Lệnh điều khiển không được hỗ trợ.",
   [ERROR_CODES.UNSUPPORTED_LANGUAGE]: "Ngôn ngữ được chọn chưa được hỗ trợ.",
 };
 

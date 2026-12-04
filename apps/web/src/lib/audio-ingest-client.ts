@@ -7,6 +7,7 @@
 import { getWsBaseUrl } from "./api-base";
 import { AUDIO_CODEC_PCM_16KHZ, packAudioFrame } from "./audio-protocol";
 import { ClientAudioRingBuffer } from "./audio-ring-buffer";
+import { translateWsControlEvent } from "./errors/error-messages";
 import { parseOptionalMs } from "./transcript-time";
 
 export type IngestConnectionState =
@@ -541,19 +542,16 @@ export class AudioIngestClient {
     }
 
     if (eventType === "GRACEFUL_DEGRADATION") {
-      const message = String(
-        parsed.message ??
-          "Số dư Credit dưới 1 phút. Hệ thống tự động tạm tắt giọng nói TTS và giữ phụ đề văn bản."
+      const reason = typeof parsed.reason === "string" ? parsed.reason : undefined;
+      this.callbacks.onGracefulDegradation?.(
+        translateWsControlEvent(eventType, reason)
       );
-      this.callbacks.onGracefulDegradation?.(message);
       return;
     }
 
     if (eventType === "QUOTA_EXHAUSTED") {
       const reason = String(parsed.reason ?? "ZERO_CREDITS");
-      const message = String(
-        parsed.message ?? "Số dư Credit đã hết. Phòng họp đã được đóng an toàn."
-      );
+      const message = translateWsControlEvent(eventType, reason);
       this.manualDisconnect = true;
       this.clearReconnectTimer();
       this.setState("DISCONNECTED");
@@ -562,9 +560,8 @@ export class AudioIngestClient {
     }
 
     if (eventType === "ROOM_AUTO_PAUSED") {
-      const message = String(
-        parsed.message ?? "Phòng họp đã tự động tạm dừng do im lặng quá 15 phút."
-      );
+      const reason = typeof parsed.reason === "string" ? parsed.reason : undefined;
+      const message = translateWsControlEvent(eventType, reason);
       this.manualDisconnect = true;
       this.clearReconnectTimer();
       this.setState("AUTO_PAUSED");
@@ -573,7 +570,10 @@ export class AudioIngestClient {
     }
 
     if (eventType === "ERROR") {
-      this.callbacks.onError?.(String(parsed.message ?? "Lỗi giao thức truyền âm thanh."));
+      const code = typeof parsed.code === "string" ? parsed.code : undefined;
+      this.callbacks.onError?.(
+        translateWsControlEvent(eventType, undefined, code, "Lỗi giao thức truyền âm thanh.")
+      );
     }
   }
 

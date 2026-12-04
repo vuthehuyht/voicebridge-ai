@@ -59,8 +59,7 @@ WS_CLOSE_SUPERSEDED = 4410
 WS_CLOSE_SERVICE_UNAVAILABLE = 4503
 
 SILENCE_AUTO_PAUSE_MESSAGE = (
-    "Phòng họp đã tự động tạm dừng do không phát hiện tiếng nói trong 15 phút "
-    "để bảo vệ số dư ví."
+    "Room auto-paused after 15 minutes of silence to protect wallet balance."
 )
 
 
@@ -1290,8 +1289,8 @@ class AudioIngestSession:
                         "roomId": self._room_id,
                         "reason": "LOW_BALANCE",
                         "message": (
-                            "Số dư Credit dưới 1 phút. Hệ thống tự động tạm tắt giọng nói TTS "
-                            "và giữ phụ đề văn bản."
+                            "Credit balance below 1 minute. "
+                            "TTS audio paused; text subtitles remain active."
                         ),
                     },
                 )
@@ -1337,9 +1336,9 @@ class AudioIngestSession:
             except Exception:
                 logger.exception("on_quota_exhausted callback failed for room %s", self._room_id)
         message = (
-            "Phiên dịch gói FREE đã đạt giới hạn 15 phút và được đóng an toàn."
+            "FREE plan session reached the 15-minute duration limit and was closed safely."
             if reason == "DURATION_LIMIT"
-            else "Số dư Credit đã hết (0.00 Cr). Phòng họp đã được đóng an toàn."
+            else "Credit balance exhausted (0.00 Cr). Room closed safely."
         )
         await self._broadcast_room_control(
             websocket,

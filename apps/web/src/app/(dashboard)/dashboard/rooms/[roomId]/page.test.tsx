@@ -356,11 +356,14 @@ describe("HostRoomControlPage (/dashboard/rooms/[roomId])", () => {
       activeSocket!.onmessage?.({
         data: JSON.stringify({
           event: "GRACEFUL_DEGRADATION",
-          message: "TTS tạm tắt",
+          reason: "LOW_BALANCE",
+          message: "Credit balance below 1 minute. TTS audio paused.",
         }),
       } as MessageEvent);
     });
-    expect(await screen.findByTestId("graceful-degradation-banner")).toHaveTextContent("TTS tạm tắt");
+    expect(await screen.findByTestId("graceful-degradation-banner")).toHaveTextContent(
+      "Số dư Credit dưới 1 phút. Hệ thống tự động tạm tắt giọng nói TTS và giữ phụ đề văn bản."
+    );
 
     // QUOTA_EXHAUSTED banner & room state -> ENDED
     act(() => {
@@ -368,11 +371,13 @@ describe("HostRoomControlPage (/dashboard/rooms/[roomId])", () => {
         data: JSON.stringify({
           event: "QUOTA_EXHAUSTED",
           reason: "ZERO_CREDITS",
-          message: "Đã hết Credit",
+          message: "Credit balance exhausted.",
         }),
       } as MessageEvent);
     });
-    expect(await screen.findByTestId("quota-exhausted-banner")).toHaveTextContent("Đã hết Credit");
+    expect(await screen.findByTestId("quota-exhausted-banner")).toHaveTextContent(
+      "Số dư Credit đã hết (0.00 Cr). Phòng họp đã được đóng an toàn."
+    );
 
     Object.defineProperty(navigator, "mediaDevices", {
       configurable: true,

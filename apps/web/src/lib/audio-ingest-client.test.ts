@@ -220,12 +220,14 @@ describe("AudioIngestClient", () => {
     sockets[0].emitJson({
       event: "ROOM_AUTO_PAUSED",
       reason: "SILENCE_TIMEOUT",
-      message: "Tạm dừng sau 15 phút im lặng",
+      message: "Room auto-paused after 15 minutes of silence.",
     });
     sockets[0].emitClose(4408, "Silence timeout");
 
     expect(client.connectionState).toBe("AUTO_PAUSED");
-    expect(onAutoPaused).toHaveBeenCalledWith("Tạm dừng sau 15 phút im lặng");
+    expect(onAutoPaused).toHaveBeenCalledWith(
+      "Phòng họp đã tự động tạm dừng do không phát hiện tiếng nói trong 15 phút để bảo vệ số dư ví."
+    );
   });
 
   it("syncs seqCounter from server handshake STREAM_ACK and refreshes token via getToken on reconnect", async () => {
@@ -457,8 +459,14 @@ describe("AudioIngestClient", () => {
 
     client.connect();
     sockets[0].emitOpen();
-    sockets[0].emitJson({ event: "GRACEFUL_DEGRADATION", message: "TTS paused" });
-    expect(onGracefulDegradation).toHaveBeenCalledWith("TTS paused");
+    sockets[0].emitJson({
+      event: "GRACEFUL_DEGRADATION",
+      reason: "LOW_BALANCE",
+      message: "TTS paused",
+    });
+    expect(onGracefulDegradation).toHaveBeenCalledWith(
+      "Số dư Credit dưới 1 phút. Hệ thống tự động tạm tắt giọng nói TTS và giữ phụ đề văn bản."
+    );
 
     sockets[0].emitJson({
       event: "QUOTA_EXHAUSTED",
@@ -467,13 +475,48 @@ describe("AudioIngestClient", () => {
     });
     expect(onQuotaExhausted).toHaveBeenCalledWith({
       reason: "ZERO_CREDITS",
-      message: "Out of credits",
+      message: "Số dư Credit đã hết (0.00 Cr). Phòng họp đã được đóng an toàn.",
     });
 
     sockets[0].emitClose(4402, "Quota exhausted");
     vi.advanceTimersByTime(1000);
     expect(sockets).toHaveLength(1);
     vi.useRealTimers();
+  });
+
+  it("translates WebSocket ERROR events by code without leaking raw backend message", () => {
+    const sockets: FakeWebSocket[] = [];
+    const onError = vi.fn();
+
+    const client = new AudioIngestClient({
+      roomId: "rm_err",
+      token: "jwt_host_token",
+      wsBaseUrl: "ws://localhost:8000",
+      webSocketFactory: (url) => {
+        const ws = new FakeWebSocket(url);
+        sockets.push(ws);
+        return ws as unknown as WebSocket;
+      },
+      callbacks: { onError },
+    });
+
+    client.connect();
+    sockets[0].emitOpen();
+    sockets[0].emitJson({
+      event: "ERROR",
+      code: "STT_STREAM_ERROR",
+      message: "Speech-to-text temporarily unavailable",
+    });
+    expect(onError).toHaveBeenCalledWith(
+      "Dịch vụ nhận dạng giọng nói tạm thời gián đoạn. Hệ thống đang kết nối lại."
+    );
+
+    sockets[0].emitJson({
+      event: "ERROR",
+      code: "UNKNOWN_WS_CODE",
+      message: "Raw English error",
+    });
+    expect(onError).toHaveBeenLastCalledWith("Lỗi giao thức truyền âm thanh.");
   });
 
   function makeReconnectingClient(onStateChange = vi.fn(), onError = vi.fn()) {

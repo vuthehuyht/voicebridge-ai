@@ -405,9 +405,15 @@ describe("HostMicPanel", () => {
     });
 
     onMessageHolder.fn?.({
-      data: JSON.stringify({ event: "GRACEFUL_DEGRADATION", message: "TTS paused" }),
+      data: JSON.stringify({
+        event: "GRACEFUL_DEGRADATION",
+        reason: "LOW_BALANCE",
+        message: "TTS paused",
+      }),
     } as MessageEvent);
-    expect(onGracefulDegradation).toHaveBeenCalledWith("TTS paused");
+    expect(onGracefulDegradation).toHaveBeenCalledWith(
+      "Số dư Credit dưới 1 phút. Hệ thống tự động tạm tắt giọng nói TTS và giữ phụ đề văn bản."
+    );
 
     onMessageHolder.fn?.({
       data: JSON.stringify({
@@ -418,7 +424,7 @@ describe("HostMicPanel", () => {
     } as MessageEvent);
     expect(onQuotaExhausted).toHaveBeenCalledWith({
       reason: "ZERO_CREDITS",
-      message: "Out of credits",
+      message: "Số dư Credit đã hết (0.00 Cr). Phòng họp đã được đóng an toàn.",
     });
 
     clearAuthSession();

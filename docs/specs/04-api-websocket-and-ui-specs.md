@@ -219,10 +219,11 @@ Tất cả các endpoint ghi/sửa/xóa dưới đây bắt buộc gửi trườ
 { "event": "ERROR", "code": "INVALID_AUDIO_FRAME", "message": "..." }
 
 // 1c. Tự động tạm dừng sau 15 phút im lặng liên tục (TASK-AUD-08, đóng socket mã 4408)
+//     Backend phát event + reason/code + message chẩn đoán tiếng Anh; Frontend dịch sang ngôn ngữ UI qua `src/lib/errors/`.
 {
   "event": "ROOM_AUTO_PAUSED",
   "reason": "SILENCE_TIMEOUT",
-  "message": "Phòng họp đã tự động tạm dừng do không phát hiện tiếng nói trong 15 phút để bảo vệ số dư ví."
+  "message": "Room auto-paused after 15 minutes of silence to protect wallet balance."
 }
 
 // 1d. Luồng bù âm thanh tồn đọng (Planned — 03 mục 2.6). BACKFILL_ACK gửi mỗi 500ms cùng nhịp STREAM_ACK;
@@ -262,6 +263,20 @@ Tất cả các endpoint ghi/sửa/xóa dưới đây bắt buộc gửi trườ
   "burnRatePerMinCredits": 15.00,
   "estimatedRemainingMinutes": 28.0,
   "warningLevel": "NONE" // "NONE" | "LOW_BALANCE_WARNING" | "GRACEFUL_DEGRADATION" | "QUOTA_EXHAUSTED"
+}
+
+// 5. Cảnh báo hạ cấp TTS & đóng phòng do hết hạn mức (dịch trên Frontend theo `event` + `reason`)
+{
+  "event": "GRACEFUL_DEGRADATION",
+  "roomId": "rm_...",
+  "reason": "LOW_BALANCE",
+  "message": "Credit balance below 1 minute. TTS audio paused; text subtitles remain active."
+}
+{
+  "event": "QUOTA_EXHAUSTED",
+  "roomId": "rm_...",
+  "reason": "ZERO_CREDITS", // "ZERO_CREDITS" | "DURATION_LIMIT"
+  "message": "Credit balance exhausted (0.00 Cr). Room closed safely."
 }
 ```
 
