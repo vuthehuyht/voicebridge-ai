@@ -25,6 +25,7 @@ from app.api.v1.webhooks import router as webhooks_router
 from app.core.config import get_settings
 from app.core.db import close_db_connections, get_session_factory
 from app.core.exceptions import register_exception_handlers
+from app.core.logging_config import configure_logging
 from app.integrations.appsync import close_appsync_client
 from app.integrations.stripe import close_stripe_client
 from app.integrations.translate import close_translate_client, init_translate_client
@@ -78,6 +79,7 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
 def create_app() -> FastAPI:
     """Application factory for FastAPI instance."""
     settings = get_settings()
+    configure_logging(settings.log_level)
     application = FastAPI(
         title=settings.app_name,
         version="0.1.0",
