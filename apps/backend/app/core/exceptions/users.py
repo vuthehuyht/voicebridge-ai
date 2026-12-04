@@ -88,3 +88,12 @@ class AvatarFileSizeInvalidException(BadRequestException):
 
     def __init__(self, message: str = "Avatar file must be between 1 byte and 2 MB") -> None:
         super().__init__(message=message)
+
+
+class AvatarFileTypeInvalidException(BadRequestException):
+    """The uploaded avatar content type is not an allowed image MIME type (HTTP 400)."""
+
+    def __init__(
+        self, message: str = "Avatar file must be a JPEG, PNG, or WebP image"
+    ) -> None:
+        super().__init__(message=message)

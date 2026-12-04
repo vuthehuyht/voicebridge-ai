@@ -62,7 +62,7 @@ export function AvatarUploader({
         fileType: file.type as (typeof ALLOWED_AVATAR_TYPES)[number],
         fileSizeBytes: file.size,
       });
-      await uploadAvatarBinary(presigned.uploadUrl, file);
+      await uploadAvatarBinary(presigned.uploadUrl, file, presigned.fields);
       const confirmed = await confirmAvatarUpload(presigned.s3Key);
       onAvatarUpdated(confirmed.avatarUrl);
       setSuccess("Đã cập nhật ảnh đại diện thành công.");

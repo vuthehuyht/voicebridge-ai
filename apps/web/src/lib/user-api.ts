@@ -233,22 +233,38 @@ export function requestAvatarUploadUrl(
 }
 
 /**
- * Upload raw avatar bytes directly to the presigned S3 PUT URL (or local mock endpoint).
+ * Upload avatar bytes directly to S3 presigned POST (or legacy PUT / local mock endpoint).
  */
 export async function uploadAvatarBinary(
   uploadUrl: string,
-  file: File
+  file: File,
+  fields: Record<string, string>
 ): Promise<void> {
   const targetUrl = uploadUrl.startsWith("/")
     ? `${getApiBaseUrl()}${uploadUrl}`
     : uploadUrl;
-  const response = await fetch(targetUrl, {
-    method: "PUT",
-    headers: {
-      "Content-Type": file.type,
-    },
-    body: file,
-  });
+  const hasFields = Object.keys(fields).length > 0;
+  let response: Response;
+  if (hasFields) {
+    const formData = new FormData();
+    for (const [key, value] of Object.entries(fields)) {
+      formData.append(key, value);
+    }
+    // S3 presigned POST requires `file` to be the final field in the multipart form.
+    formData.append("file", file);
+    response = await fetch(targetUrl, {
+      method: "POST",
+      body: formData,
+    });
+  } else {
+    response = await fetch(targetUrl, {
+      method: "PUT",
+      headers: {
+        "Content-Type": file.type,
+      },
+      body: file,
+    });
+  }
   if (!response.ok) {
     throw new ApiError(
       response.status,

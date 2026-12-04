@@ -466,3 +466,57 @@ async def test_delete_account_does_not_recancel_already_cancelled_subscription(
     )
 
     stripe_cancel.assert_not_awaited()
+
+
+async def test_confirm_avatar_validates_existence_size_and_mime_type(
+    db_session: AsyncSession,
+) -> None:
+    from app.core.exceptions.users import (
+        AvatarFileSizeInvalidException,
+        AvatarFileTypeInvalidException,
+        AvatarObjectMissingException,
+    )
+    from app.integrations.s3 import get_s3_client
+    from app.schemas.requests.avatar import MAX_AVATAR_SIZE_BYTES, AvatarConfirmRequest
+
+    user_repo = UserRepository(session=db_session)
+    user = User(id="user-av-1", email="av1@example.com", role="HOST", status="ACTIVE")
+    profile = UserProfile(user_id="user-av-1", full_name="Avatar Host")
+    await user_repo.create_user_with_profile(user, profile)
+    await db_session.commit()
+
+    service = UserService(user_repo=user_repo)
+    s3 = get_s3_client()
+
+    # 1. Missing object
+    with pytest.raises(AvatarObjectMissingException):
+        await service.confirm_avatar(
+            "user-av-1", AvatarConfirmRequest(s3Key="avatars/user-av-1/missing.png")
+        )
+
+    # 2. Zero-byte object
+    zero_key = "avatars/user-av-1/empty.png"
+    await s3.upload_bytes(zero_key, b"", content_type="image/png")
+    with pytest.raises(AvatarFileSizeInvalidException):
+        await service.confirm_avatar("user-av-1", AvatarConfirmRequest(s3Key=zero_key))
+
+    # 3. Oversized object (> 2 MB)
+    big_key = "avatars/user-av-1/big.png"
+    await s3.upload_bytes(
+        big_key, b"x" * (MAX_AVATAR_SIZE_BYTES + 1), content_type="image/png"
+    )
+    with pytest.raises(AvatarFileSizeInvalidException):
+        await service.confirm_avatar("user-av-1", AvatarConfirmRequest(s3Key=big_key))
+
+    # 4. Disallowed MIME type
+    bad_mime_key = "avatars/user-av-1/bad.png"
+    await s3.upload_bytes(bad_mime_key, b"<svg/>", content_type="image/svg+xml")
+    with pytest.raises(AvatarFileTypeInvalidException):
+        await service.confirm_avatar("user-av-1", AvatarConfirmRequest(s3Key=bad_mime_key))
+
+    # 5. Valid size and MIME with parameters -> succeeds
+    ok_key = "avatars/user-av-1/ok.png"
+    await s3.upload_bytes(ok_key, b"\x89PNG\r\n\x1a\n", content_type="image/png; charset=binary")
+    res = await service.confirm_avatar("user-av-1", AvatarConfirmRequest(s3Key=ok_key))
+    assert res.s3_key == ok_key
+    assert res.avatar_url.endswith(ok_key)

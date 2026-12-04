@@ -949,3 +949,22 @@ async def test_auth_register_ip_rate_limit_ignores_spoofed_leftmost_xff(
         headers={"X-Forwarded-For": "10.0.0.99, 198.51.100.200"},
     )
     assert blocked.status_code == 429
+
+
+async def test_auth_register_422_never_echoes_plaintext_password(
+    async_client: AsyncClient,
+) -> None:
+    resp = await async_client.post(
+        "/api/v1/auth/register",
+        json={
+            "email": "weakpw@example.com",
+            "password": "weakpassword1",
+            "confirmPassword": "weakpassword1",
+            "fullName": "Weak Pw",
+        },
+    )
+    assert resp.status_code == 422
+    assert "weakpassword1" not in resp.text
+    for item in resp.json()["error"]["details"]:
+        assert "input" not in item
+        assert "ctx" not in item

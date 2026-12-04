@@ -98,15 +98,19 @@ describe("AvatarUploader", () => {
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
-  it("uploads via presigned URL -> PUT -> confirm and calls onAvatarUpdated", async () => {
+  it("uploads via presigned POST -> multipart -> confirm and calls onAvatarUpdated", async () => {
     const onAvatarUpdated = vi.fn();
-    vi.spyOn(globalThis, "fetch")
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
       .mockResolvedValueOnce(
         new Response(
           JSON.stringify({
             uploadUrl: "/api/v1/users/me/avatar/mock-upload/avatars/user-1/pic.png",
             s3Key: "avatars/user-1/pic.png",
-            fields: {},
+            fields: {
+              key: "avatars/user-1/pic.png",
+              "Content-Type": "image/png",
+            },
             expiresIn: 900,
             maxSizeBytes: 2097152,
           }),
@@ -147,6 +151,11 @@ describe("AvatarUploader", () => {
     expect(onAvatarUpdated).toHaveBeenCalledWith(
       "https://cdn.example.com/avatars/user-1/pic.png"
     );
+    const uploadInit = fetchSpy.mock.calls[1][1];
+    expect(uploadInit?.method).toBe("POST");
+    expect(uploadInit?.body).toBeInstanceOf(FormData);
+    const keys = Array.from((uploadInit?.body as FormData).keys());
+    expect(keys[keys.length - 1]).toBe("file");
   });
 
   it("surfaces an API error when requesting the presigned upload URL fails", async () => {

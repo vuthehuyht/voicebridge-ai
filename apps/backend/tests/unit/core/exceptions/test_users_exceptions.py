@@ -3,6 +3,7 @@
 from app.core.exceptions.users import (
     AccountHasActiveRoomsException,
     AvatarFileSizeInvalidException,
+    AvatarFileTypeInvalidException,
     AvatarKeyNotOwnedException,
     AvatarObjectMissingException,
     InvalidMockUploadKeyException,
@@ -66,3 +67,10 @@ def test_avatar_file_size_invalid_matches_prior_bad_request_exception() -> None:
     exc = AvatarFileSizeInvalidException()
     assert exc.status_code == 400
     assert exc.message == "Avatar file must be between 1 byte and 2 MB"
+
+
+def test_avatar_file_type_invalid_matches_prior_bad_request_exception() -> None:
+    exc = AvatarFileTypeInvalidException()
+    assert exc.status_code == 400
+    assert exc.error_code == "BAD_REQUEST"
+    assert exc.message == "Avatar file must be a JPEG, PNG, or WebP image"
