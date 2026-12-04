@@ -145,7 +145,7 @@ describe("ForgotPasswordForm component", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent(/Hệ thống tạm thời bận/i);
 
     fireEvent.click(submitBtn);
-    expect(await screen.findByRole("alert")).toHaveTextContent(/Custom API message/i);
+    expect(await screen.findByRole("alert")).toHaveTextContent(/Yêu cầu không hợp lệ/i);
 
     fireEvent.click(submitBtn);
     expect(await screen.findByRole("alert")).toHaveTextContent(/Không thể kết nối tới máy chủ/i);

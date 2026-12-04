@@ -2,7 +2,7 @@
 
 import React, { useEffect, useRef, useState } from "react";
 import { AlertTriangle, Loader2, Trash2, X } from "lucide-react";
-import { ApiError } from "@/lib/api-client";
+import { apiErrorMessage } from "@/lib/api-base";
 import { cancelPendingRefreshes } from "@/lib/auth-refresh";
 import { deleteAccount } from "@/lib/user-api";
 
@@ -79,17 +79,7 @@ export function DeleteAccountSection({
       setIsModalOpen(false);
       onAccountDeleted();
     } catch (err) {
-      if (err instanceof ApiError) {
-        if (err.status === 409) {
-          setError(
-            "Không thể xóa tài khoản khi bạn đang có phòng dịch hoạt động. Vui lòng kết thúc tất cả phòng đang mở trước."
-          );
-        } else {
-          setError(err.message);
-        }
-      } else {
-        setError("Không thể xóa tài khoản lúc này. Vui lòng thử lại sau.");
-      }
+      setError(apiErrorMessage(err, "Không thể xóa tài khoản lúc này. Vui lòng thử lại sau."));
     } finally {
       submittingRef.current = false;
       setIsSubmitting(false);

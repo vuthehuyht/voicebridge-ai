@@ -473,7 +473,7 @@ describe("Billing Page (/dashboard/billing)", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: /xác nhận hủy gia hạn/i }));
 
     expect(await within(dialog).findByRole("alert")).toHaveTextContent(
-      /Subscription cannot be cancelled right now/i
+      /Yêu cầu không hợp lệ/i
     );
 
     await waitFor(() => {

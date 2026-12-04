@@ -3,7 +3,7 @@
 import React, { useState } from "react";
 import { CheckCircle2, Eye, EyeOff, KeyRound, Loader2 } from "lucide-react";
 import { PasswordMeter } from "@/components/auth/password-meter";
-import { ApiError } from "@/lib/api-client";
+import { apiErrorMessage } from "@/lib/api-base";
 import { changePassword } from "@/lib/user-api";
 
 interface ChangePasswordFormProps {
@@ -73,15 +73,7 @@ export function ChangePasswordForm({
       setSuccess("Đã đổi mật khẩu thành công.");
       onPasswordChanged?.();
     } catch (err) {
-      if (err instanceof ApiError) {
-        if (err.status === 400) {
-          setError("Mật khẩu hiện tại không chính xác.");
-        } else {
-          setError(err.message);
-        }
-      } else {
-        setError("Không thể đổi mật khẩu lúc này. Vui lòng thử lại.");
-      }
+      setError(apiErrorMessage(err, "Không thể đổi mật khẩu lúc này. Vui lòng thử lại."));
     } finally {
       setIsSubmitting(false);
     }

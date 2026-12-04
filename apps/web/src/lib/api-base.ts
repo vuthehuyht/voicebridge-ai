@@ -1,3 +1,5 @@
+import { translateErrorCode } from "./errors/error-messages";
+
 export interface ApiErrorPayload {
   error?: {
     code?: string;
@@ -52,9 +54,13 @@ export function getWsBaseUrl(): string {
 }
 
 /**
- * Message to show for a failed API call: the server's localized message for ApiError,
- * otherwise the caller's fallback (network errors, unexpected exceptions).
+ * User-facing localized message for a failed API call: translates ApiError.code
+ * (+ safe details) via the centralized i18n registry, falling back to `fallback`
+ * for unknown codes or non-ApiError failures. Never exposes raw server debug messages.
  */
 export function apiErrorMessage(error: unknown, fallback: string): string {
-  return error instanceof ApiError ? error.message : fallback;
+  if (error instanceof ApiError) {
+    return translateErrorCode(error.code, error.details, fallback);
+  }
+  return fallback;
 }

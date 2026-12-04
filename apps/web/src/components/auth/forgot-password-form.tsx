@@ -3,7 +3,7 @@
 import React, { useState } from "react";
 import Link from "next/link";
 import { ArrowLeft, Loader2 } from "lucide-react";
-import { ApiError } from "@/lib/api-client";
+import { ApiError, apiErrorMessage } from "@/lib/api-base";
 import { forgotPassword } from "@/lib/auth-api";
 import { cn } from "@/lib/utils";
 
@@ -12,37 +12,11 @@ interface ForgotPasswordFormProps {
   className?: string;
 }
 
-function formatRetryAfter(seconds: number): string {
-  const totalSeconds = Math.max(1, Math.ceil(seconds));
-  if (totalSeconds < 60) {
-    return `${totalSeconds} giây`;
-  }
-  const minutes = Math.floor(totalSeconds / 60);
-  const remainingSeconds = totalSeconds % 60;
-  if (remainingSeconds === 0) {
-    return `${minutes} phút`;
-  }
-  return `${minutes} phút ${remainingSeconds} giây`;
-}
-
 function getApiErrorMessage(err: unknown): string {
-  if (err instanceof ApiError) {
-    if (err.status === 429) {
-      const details = err.details as { retryAfter?: unknown } | undefined;
-      if (typeof details?.retryAfter === "number" && details.retryAfter > 0) {
-        return `Bạn đã yêu cầu quá số lần cho phép. Vui lòng thử lại sau ${formatRetryAfter(details.retryAfter)}.`;
-      }
-      return "Bạn đã yêu cầu quá số lần cho phép. Vui lòng thử lại sau ít phút.";
-    }
-    if (err.status === 422) {
-      return "Địa chỉ email không hợp lệ (ví dụ: host@company.com)";
-    }
-    if (err.status >= 500) {
-      return "Hệ thống tạm thời bận. Vui lòng thử lại sau ít phút.";
-    }
-    return err.message;
+  if (err instanceof ApiError && err.status === 422) {
+    return "Địa chỉ email không hợp lệ (ví dụ: host@company.com)";
   }
-  return "Không thể kết nối tới máy chủ. Vui lòng thử lại.";
+  return apiErrorMessage(err, "Không thể kết nối tới máy chủ. Vui lòng thử lại.");
 }
 
 export function ForgotPasswordForm({

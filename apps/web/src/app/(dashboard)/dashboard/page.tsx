@@ -13,7 +13,6 @@ import {
   WalletCardSkeleton,
 } from "@/components/dashboard/dashboard-skeleton";
 import type { RecentRoomItem } from "@/components/dashboard/recent-rooms-list";
-import { ApiError } from "@/lib/api-client";
 import { apiErrorMessage } from "@/lib/api-base";
 import {
   DEFAULT_FREE_ENTITLEMENTS,
@@ -235,21 +234,12 @@ export default function DashboardPage() {
       // The Host lands in the room's IDLE lobby (Mic Check + QR share) instead of the dashboard.
       router.push(roomControlPath(created.roomId));
     } catch (error) {
-      if (error instanceof ApiError) {
-        if (error.status === 402) {
-          setNotice(
-            "Số dư Credit chưa đủ cho tối thiểu 10 phút dịch thuật. Vui lòng nạp thêm Credit tại trang Thanh toán."
-          );
-          return;
-        }
-        if (error.status === 403 && error.code === "UPGRADE_REQUIRED") {
-          setNotice(`Tính năng vượt giới hạn gói hiện tại: ${error.message}`);
-          return;
-        }
-        setNotice(error.message);
-        return;
-      }
-      setNotice("Không thể kết nối máy chủ để tạo phòng dịch. Vui lòng thử lại sau.");
+      setNotice(
+        apiErrorMessage(
+          error,
+          "Không thể kết nối máy chủ để tạo phòng dịch. Vui lòng thử lại sau."
+        )
+      );
     }
   };
 

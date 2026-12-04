@@ -145,7 +145,7 @@ describe("Full Registration Flow (RegisterPage -> VerifyOtpPage)", () => {
       new Response(
         JSON.stringify({
           error: {
-            code: "RESOURCE_CONFLICT",
+            code: "EMAIL_ALREADY_REGISTERED",
             message: "User already exists",
           },
         }),
@@ -274,7 +274,7 @@ describe("Full Registration Flow (RegisterPage -> VerifyOtpPage)", () => {
     fireEvent.click(screen.getByRole("button", { name: "Tạo tài khoản" }));
 
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      /quá nhiều yêu cầu đăng ký.*60 phút/i
+      /quá số lần cho phép.*60 phút/i
     );
     expect(pushMock).not.toHaveBeenCalled();
   });

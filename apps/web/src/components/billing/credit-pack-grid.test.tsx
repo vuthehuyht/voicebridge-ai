@@ -65,7 +65,11 @@ describe("CreditPackGrid", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Mua Starter Pack" }));
 
-    await waitFor(() => expect(feedback.showError).toHaveBeenCalledWith("Gói không hợp lệ."));
+    await waitFor(() =>
+      expect(feedback.showError).toHaveBeenCalledWith(
+        "Yêu cầu không hợp lệ. Vui lòng kiểm tra lại thông tin."
+      )
+    );
     expect(redirectToStripeCheckout).not.toHaveBeenCalled();
     expect(screen.getByRole("button", { name: "Mua Starter Pack" })).toBeEnabled();
   });

@@ -136,7 +136,7 @@ describe("TranslationPreferencesForm", () => {
     fireEvent.click(screen.getByRole("button", { name: /Lưu cài đặt dịch/i }));
 
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      "Dữ liệu không hợp lệ."
+      "Dữ liệu nhập vào chưa hợp lệ. Vui lòng kiểm tra lại."
     );
   });
 });

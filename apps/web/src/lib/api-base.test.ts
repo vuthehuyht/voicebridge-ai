@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiError, apiErrorMessage, getApiBaseUrl, getWsBaseUrl } from "./api-base";
+import { ERROR_CODES } from "./errors/error-codes";
 
 describe("api-base URL helpers", () => {
   afterEach(() => {
@@ -22,14 +23,32 @@ describe("api-base URL helpers", () => {
 });
 
 describe("apiErrorMessage", () => {
-  it("returns the server message for ApiError", () => {
-    expect(apiErrorMessage(new ApiError(400, "BAD", "Mã không hợp lệ"), "fallback")).toBe(
-      "Mã không hợp lệ"
+  it("translates known ApiError codes to Vietnamese instead of exposing raw server message", () => {
+    const err = new ApiError(
+      409,
+      ERROR_CODES.EMAIL_ALREADY_REGISTERED,
+      "Raw English debug message from backend"
     );
+    const msg = apiErrorMessage(err, "Lỗi mặc định");
+    expect(msg).not.toBe("Raw English debug message from backend");
+    expect(msg).toContain("Email này đã được đăng ký");
   });
 
-  it("returns the fallback for any other error", () => {
-    expect(apiErrorMessage(new Error("network"), "Vui lòng thử lại.")).toBe("Vui lòng thử lại.");
-    expect(apiErrorMessage(undefined, "Vui lòng thử lại.")).toBe("Vui lòng thử lại.");
+  it("interpolates safe details for known ApiError codes", () => {
+    const err = new ApiError(429, ERROR_CODES.RATE_LIMIT_EXCEEDED, "Rate limited", {
+      retryAfter: 120,
+    });
+    expect(apiErrorMessage(err, "Lỗi mặc định")).toContain("2 phút");
+  });
+
+  it("returns caller fallback for unknown ApiError codes (never raw English message)", () => {
+    const err = new ApiError(400, "SOME_UNKNOWN_CODE", "Internal Cognito error");
+    expect(apiErrorMessage(err, "Thao tác thất bại")).toBe("Thao tác thất bại");
+  });
+
+  it("returns caller fallback for non-ApiError values", () => {
+    expect(apiErrorMessage(new Error("Network failed"), "Mất kết nối")).toBe("Mất kết nối");
+    expect(apiErrorMessage("boom", "Mất kết nối")).toBe("Mất kết nối");
+    expect(apiErrorMessage(null, "Mất kết nối")).toBe("Mất kết nối");
   });
 });

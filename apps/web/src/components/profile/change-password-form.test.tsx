@@ -105,7 +105,9 @@ describe("ChangePasswordForm", () => {
   it("surfaces a specific error when the server rejects the current password (400)", async () => {
     vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
       new Response(
-        JSON.stringify({ error: { code: "BAD_REQUEST", message: "Wrong" } }),
+        JSON.stringify({
+          error: { code: "INCORRECT_CURRENT_PASSWORD", message: "Current password is incorrect" },
+        }),
         { status: 400, headers: { "Content-Type": "application/json" } }
       )
     );

@@ -56,7 +56,9 @@ describe("CancelSubscriptionModal", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Xác nhận hủy gia hạn" }));
 
-    expect(await screen.findByRole("alert")).toHaveTextContent("Không thể hủy.");
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Yêu cầu không hợp lệ. Vui lòng kiểm tra lại thông tin."
+    );
     expect(screen.getByRole("button", { name: "Giữ lại gói" })).toBeEnabled();
     expect(props.onCancelled).not.toHaveBeenCalled();
   });

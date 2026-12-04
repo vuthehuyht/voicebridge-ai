@@ -169,12 +169,14 @@ describe("DashboardPage (/dashboard)", () => {
 
   it("stays on the dashboard with a notice when room creation is rejected", async () => {
     getMeMock.mockRejectedValue(new Error("network down"));
-    createRoomMock.mockRejectedValue(new ApiError(402, "INSUFFICIENT_CREDITS", "low balance"));
+    createRoomMock.mockRejectedValue(
+      new ApiError(402, "INSUFFICIENT_CREDITS_TO_OPEN_ROOM", "low balance")
+    );
 
     render(<DashboardPage />);
     fireEvent.click(await screen.findByRole("button", { name: "create-room" }));
 
-    expect(await screen.findByText(/Số dư Credit chưa đủ/)).toBeInTheDocument();
+    expect(await screen.findByText(/Số dư ví Credit không đủ/)).toBeInTheDocument();
     expect(pushMock).not.toHaveBeenCalled();
   });
 });

@@ -124,7 +124,7 @@ describe("BillingInfoForm", () => {
     fireEvent.click(screen.getByRole("button", { name: /Lưu thông tin VAT/i }));
 
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      "Dữ liệu không hợp lệ."
+      "Dữ liệu nhập vào chưa hợp lệ. Vui lòng kiểm tra lại."
     );
   });
 });
