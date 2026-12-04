@@ -6,6 +6,8 @@ import { ArrowLeft, CheckCircle2, Loader2, MailCheck, RefreshCw } from "lucide-r
 import { cn } from "@/lib/utils";
 import { ApiError, apiErrorMessage } from "@/lib/api-base";
 import { readRetryAfterSeconds } from "@/lib/errors/error-messages";
+import { authMessages } from "@/lib/i18n/messages/auth";
+import { useDomainTranslator } from "@/lib/i18n/provider";
 import {
   confirmRegistration,
   resendOtp,
@@ -26,6 +28,7 @@ export function VerifyOtpForm({
   onVerified,
   className,
 }: VerifyOtpFormProps) {
+  const t = useDomainTranslator(authMessages);
   const [otpCode, setOtpCode] = useState("");
   const [countdown, setCountdown] = useState(INITIAL_COOLDOWN_SECONDS);
   const [isVerifying, setIsVerifying] = useState(false);
@@ -68,9 +71,7 @@ export function VerifyOtpForm({
       }
     } catch (error) {
       // Keep lastSubmittedOtpRef set so failed OTP is not auto-resubmitted on re-render
-      setErrorMessage(
-        apiErrorMessage(error, "Không thể kết nối tới máy chủ. Vui lòng thử lại.")
-      );
+      setErrorMessage(apiErrorMessage(error, t("verifyOtp.networkError")));
     } finally {
       setIsVerifying(false);
     }
@@ -79,7 +80,7 @@ export function VerifyOtpForm({
   const handleManualSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (otpCode.length !== 6) {
-      setErrorMessage("Vui lòng nhập đủ 6 chữ số OTP.");
+      setErrorMessage(t("verifyOtp.errIncomplete"));
       return;
     }
     lastSubmittedOtpRef.current = null;
@@ -99,7 +100,7 @@ export function VerifyOtpForm({
       setCountdown(res.retryAfter ?? INITIAL_COOLDOWN_SECONDS);
       setOtpCode("");
       lastSubmittedOtpRef.current = null;
-      setInfoMessage("Đã gửi lại mã OTP mới. Vui lòng kiểm tra hộp thư của bạn.");
+      setInfoMessage(t("verifyOtp.resentSuccess"));
     } catch (error) {
       if (error instanceof ApiError && error.status === 429) {
         const retryAfter =
@@ -108,13 +109,11 @@ export function VerifyOtpForm({
         setErrorMessage(
           apiErrorMessage(
             error,
-            `Vui lòng đợi ${retryAfter} giây trước khi gửi lại mã.`
+            t("verifyOtp.rateLimitFallback", { seconds: retryAfter })
           )
         );
       } else {
-        setErrorMessage(
-          apiErrorMessage(error, "Không thể kết nối tới máy chủ. Vui lòng thử lại.")
-        );
+        setErrorMessage(apiErrorMessage(error, t("verifyOtp.networkError")));
       }
     } finally {
       setIsResending(false);
@@ -129,17 +128,15 @@ export function VerifyOtpForm({
         </div>
         <div className="space-y-2">
           <h2 className="text-2xl font-bold tracking-tight text-foreground">
-            Kích hoạt tài khoản thành công!
+            {t("verifyOtp.successTitle")}
           </h2>
-          <p className="text-sm text-muted-foreground">
-            Tài khoản và ví Host của bạn đã sẵn sàng. Đang chuyển sang trang đăng nhập...
-          </p>
+          <p className="text-sm text-muted-foreground">{t("verifyOtp.successDesc")}</p>
         </div>
         <Link
           href={`/login?verified=1&email=${encodeURIComponent(email)}`}
           className="inline-flex h-11 w-full items-center justify-center rounded-lg bg-gradient-to-r from-indigo-600 to-indigo-700 px-4 text-sm font-semibold text-white shadow-md shadow-indigo-600/25 hover:opacity-95"
         >
-          Đăng nhập ngay
+          {t("verifyOtp.loginNowBtn")}
         </Link>
       </div>
     );
@@ -152,11 +149,14 @@ export function VerifyOtpForm({
           <MailCheck className="h-5 w-5" />
         </div>
         <h2 className="text-2xl font-bold tracking-tight text-foreground">
-          Xác thực email của bạn
+          {t("verifyOtp.title")}
         </h2>
         <p className="text-sm text-muted-foreground">
-          Chúng tôi đã gửi mã OTP gồm 6 chữ số tới{" "}
-          <span className="font-semibold text-foreground">{email || "email của bạn"}</span>.
+          {t("verifyOtp.subtitlePrefix")}{" "}
+          <span className="font-semibold text-foreground">
+            {email || t("verifyOtp.emailFallback")}
+          </span>
+          .
         </p>
       </div>
 
@@ -166,7 +166,7 @@ export function VerifyOtpForm({
             role="alert"
             className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-xs font-medium text-amber-700 dark:text-amber-400"
           >
-            Thiếu địa chỉ email xác thực. Vui lòng quay lại trang đăng ký để bắt đầu lại.
+            {t("verifyOtp.missingEmailAlert")}
           </div>
         )}
         <div className="space-y-2">
@@ -203,13 +203,13 @@ export function VerifyOtpForm({
           {isVerifying ? (
             <Loader2 className="h-4 w-4 animate-spin" />
           ) : (
-            "Xác nhận OTP"
+            t("verifyOtp.submitBtn")
           )}
         </button>
       </form>
 
       <div className="flex items-center justify-between text-xs text-muted-foreground">
-        <span>Chưa nhận được mã?</span>
+        <span>{t("verifyOtp.notReceived")}</span>
         <button
           type="button"
           onClick={handleResend}
@@ -218,8 +218,8 @@ export function VerifyOtpForm({
         >
           <RefreshCw className={cn("h-3.5 w-3.5", isResending && "animate-spin")} />
           {countdown > 0
-            ? `Gửi lại mã sau ${countdown}s`
-            : "Gửi lại mã OTP"}
+            ? t("verifyOtp.resendCountdown", { seconds: countdown })
+            : t("verifyOtp.resendBtn")}
         </button>
       </div>
 
@@ -229,7 +229,7 @@ export function VerifyOtpForm({
           className="inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground hover:text-foreground"
         >
           <ArrowLeft className="h-3.5 w-3.5" />
-          Quay lại trang đăng ký
+          {t("verifyOtp.backToRegister")}
         </Link>
       </div>
     </div>

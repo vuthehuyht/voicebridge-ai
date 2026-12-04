@@ -93,13 +93,13 @@ export interface DeleteAccountPayload {
 }
 
 export const SUPPORTED_LANGUAGE_OPTIONS = [
-  { code: "vi-VN", label: "Tiếng Việt (vi-VN)" },
+  { code: "vi-VN", label: "Vietnamese (vi-VN)" },
   { code: "en-US", label: "English - US (en-US)" },
   { code: "en-GB", label: "English - UK (en-GB)" },
   { code: "ja-JP", label: "日本語 (ja-JP)" },
   { code: "ko-KR", label: "한국어 (ko-KR)" },
-  { code: "zh-CN", label: "中文 - Giản thể (zh-CN)" },
-  { code: "zh-TW", label: "中文 - Phồn thể (zh-TW)" },
+  { code: "zh-CN", label: "简体中文 (zh-CN)" },
+  { code: "zh-TW", label: "繁體中文 (zh-TW)" },
   { code: "fr-FR", label: "Français (fr-FR)" },
   { code: "de-DE", label: "Deutsch (de-DE)" },
   { code: "es-ES", label: "Español (es-ES)" },
@@ -269,7 +269,7 @@ export async function uploadAvatarBinary(
     throw new ApiError(
       response.status,
       "AVATAR_UPLOAD_FAILED",
-      "Không thể tải ảnh đại diện lên kho lưu trữ. Vui lòng thử lại."
+      "Failed to upload avatar to storage."
     );
   }
 }

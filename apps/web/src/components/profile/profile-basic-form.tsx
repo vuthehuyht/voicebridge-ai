@@ -3,6 +3,8 @@
 import React, { useMemo, useState } from "react";
 import { CheckCircle2, Loader2, Save, User as UserIcon } from "lucide-react";
 import { apiErrorMessage } from "@/lib/api-base";
+import { profileMessages } from "@/lib/i18n/messages/profile";
+import { useDomainTranslator } from "@/lib/i18n/provider";
 import {
   type UserMe,
   getAllTimezoneOptions,
@@ -17,6 +19,7 @@ interface ProfileBasicFormProps {
 const E164_REGEX = /^\+[1-9]\d{6,14}$/;
 
 export function ProfileBasicForm({ user, onUpdated }: ProfileBasicFormProps) {
+  const t = useDomainTranslator(profileMessages);
   const [fullName, setFullName] = useState(user.fullName);
   const [phoneNumber, setPhoneNumber] = useState(user.phoneNumber ?? "");
   const [timezone, setTimezone] = useState(user.timezone);
@@ -39,15 +42,13 @@ export function ProfileBasicForm({ user, onUpdated }: ProfileBasicFormProps) {
 
     const trimmedName = fullName.trim();
     if (trimmedName.length < 2) {
-      setError("Họ và tên phải có ít nhất 2 ký tự.");
+      setError(t("basic.errMinName"));
       return;
     }
 
     const normalizedPhone = phoneNumber.replace(/[\s\-().]/g, "").trim();
     if (normalizedPhone && !E164_REGEX.test(normalizedPhone)) {
-      setError(
-        "Số điện thoại phải theo chuẩn quốc tế E.164 (ví dụ: +84901234567)."
-      );
+      setError(t("basic.errPhoneE164"));
       return;
     }
 
@@ -60,9 +61,9 @@ export function ProfileBasicForm({ user, onUpdated }: ProfileBasicFormProps) {
         bio: bio.trim() || null,
       });
       onUpdated(updated);
-      setSuccess("Đã lưu thông tin cá nhân.");
+      setSuccess(t("basic.saveSuccess"));
     } catch (err) {
-      setError(apiErrorMessage(err, "Không thể cập nhật thông tin cá nhân. Vui lòng thử lại."));
+      setError(apiErrorMessage(err, t("basic.saveError")));
     } finally {
       setIsSaving(false);
     }
@@ -76,11 +77,9 @@ export function ProfileBasicForm({ user, onUpdated }: ProfileBasicFormProps) {
         </div>
         <div>
           <h2 className="text-base font-semibold text-foreground">
-            Thông tin cá nhân
+            {t("basic.title")}
           </h2>
-          <p className="text-xs text-muted-foreground">
-            Tên hiển thị, số điện thoại liên hệ và múi giờ làm việc mặc định.
-          </p>
+          <p className="text-xs text-muted-foreground">{t("basic.subtitle")}</p>
         </div>
       </div>
 
@@ -91,7 +90,7 @@ export function ProfileBasicForm({ user, onUpdated }: ProfileBasicFormProps) {
               htmlFor="profile-full-name"
               className="block text-xs font-semibold text-foreground"
             >
-              Họ và tên
+              {t("basic.fullNameLabel")}
             </label>
             <input
               id="profile-full-name"
@@ -110,7 +109,7 @@ export function ProfileBasicForm({ user, onUpdated }: ProfileBasicFormProps) {
               htmlFor="profile-phone"
               className="block text-xs font-semibold text-foreground"
             >
-              Số điện thoại (E.164)
+              {t("basic.phoneLabel")}
             </label>
             <input
               id="profile-phone"
@@ -128,7 +127,7 @@ export function ProfileBasicForm({ user, onUpdated }: ProfileBasicFormProps) {
             htmlFor="profile-timezone"
             className="block text-xs font-semibold text-foreground"
           >
-            Múi giờ
+            {t("basic.timezoneLabel")}
           </label>
           <select
             id="profile-timezone"
@@ -149,13 +148,13 @@ export function ProfileBasicForm({ user, onUpdated }: ProfileBasicFormProps) {
             htmlFor="profile-bio"
             className="block text-xs font-semibold text-foreground"
           >
-            Giới thiệu ngắn
+            {t("basic.bioLabel")}
           </label>
           <textarea
             id="profile-bio"
             rows={3}
             maxLength={500}
-            placeholder="Ví dụ: Điều phối viên hội thảo công nghệ quốc tế..."
+            placeholder={t("basic.bioPlaceholder")}
             value={bio}
             onChange={(e) => setBio(e.target.value)}
             className="w-full rounded-xl border border-border bg-background px-3.5 py-2.5 text-sm text-foreground outline-none transition-colors focus:border-indigo-600 focus:ring-2 focus:ring-indigo-600/15"
@@ -189,12 +188,12 @@ export function ProfileBasicForm({ user, onUpdated }: ProfileBasicFormProps) {
             {isSaving ? (
               <>
                 <Loader2 className="h-4 w-4 animate-spin" />
-                <span>Đang lưu...</span>
+                <span>{t("basic.savingBtn")}</span>
               </>
             ) : (
               <>
                 <Save className="h-4 w-4" />
-                <span>Lưu thông tin</span>
+                <span>{t("basic.saveBtn")}</span>
               </>
             )}
           </button>

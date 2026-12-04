@@ -3,6 +3,8 @@
 import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { Eye, EyeOff, Loader2 } from "lucide-react";
+import { authMessages } from "@/lib/i18n/messages/auth";
+import { useDomainTranslator } from "@/lib/i18n/provider";
 import { cn } from "@/lib/utils";
 import { SocialSsoButtons } from "./social-sso-buttons";
 
@@ -29,6 +31,7 @@ export function LoginForm({
   initialEmail = "",
   className,
 }: LoginFormProps) {
+  const t = useDomainTranslator(authMessages);
   const [email, setEmail] = useState(initialEmail);
   const [hasEditedEmail, setHasEditedEmail] = useState(false);
 
@@ -53,13 +56,13 @@ export function LoginForm({
     const newErrors: typeof errors = {};
 
     if (!email.trim()) {
-      newErrors.email = "Vui lòng nhập địa chỉ email";
+      newErrors.email = t("login.errEmailRequired");
     } else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
-      newErrors.email = "Địa chỉ email không hợp lệ (ví dụ: name@example.com)";
+      newErrors.email = t("login.errEmailInvalid");
     }
 
     if (!password) {
-      newErrors.password = "Vui lòng nhập mật khẩu";
+      newErrors.password = t("login.errPasswordRequired");
     }
 
     setErrors(newErrors);
@@ -92,11 +95,9 @@ export function LoginForm({
     <div className={cn("w-full max-w-[440px] mx-auto space-y-6", className)}>
       <div className="space-y-1 text-left">
         <h2 className="text-2xl font-bold tracking-tight text-foreground">
-          Chào mừng trở lại
+          {t("login.title")}
         </h2>
-        <p className="text-sm text-muted-foreground">
-          Đăng nhập để quản lý phòng dịch và số dư ví
-        </p>
+        <p className="text-sm text-muted-foreground">{t("login.subtitle")}</p>
       </div>
 
       {/* Info / Server Error Banners */}
@@ -123,14 +124,10 @@ export function LoginForm({
       <SocialSsoButtons
         mode="login"
         onGoogleClick={() => {
-          setSsoNotice(
-            "Đăng nhập bằng Google / Apple SSO đang được phát triển và sẽ sớm ra mắt."
-          );
+          setSsoNotice(t("login.ssoNotice"));
         }}
         onAppleClick={() => {
-          setSsoNotice(
-            "Đăng nhập bằng Google / Apple SSO đang được phát triển và sẽ sớm ra mắt."
-          );
+          setSsoNotice(t("login.ssoNotice"));
         }}
       />
 
@@ -144,7 +141,7 @@ export function LoginForm({
       <div className="relative flex items-center justify-center">
         <div className="w-full border-t border-border" />
         <span className="absolute bg-card px-3 text-xs uppercase tracking-wider text-muted-foreground">
-          Hoặc đăng nhập với email
+          {t("login.divider")}
         </span>
       </div>
 
@@ -156,7 +153,7 @@ export function LoginForm({
             htmlFor="email"
             className="block text-xs font-semibold text-foreground"
           >
-            Địa chỉ email
+            {t("login.emailLabel")}
           </label>
           <input
             id="email"
@@ -190,13 +187,13 @@ export function LoginForm({
               htmlFor="password"
               className="block text-xs font-semibold text-foreground"
             >
-              Mật khẩu
+              {t("login.passwordLabel")}
             </label>
             <Link
               href="/forgot-password"
               className="text-xs font-medium text-primary hover:underline underline-offset-2"
             >
-              Quên mật khẩu?
+              {t("login.forgotPasswordLink")}
             </Link>
           </div>
           <div className="relative">
@@ -223,7 +220,7 @@ export function LoginForm({
               type="button"
               onClick={() => setShowPassword(!showPassword)}
               className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
-              aria-label={showPassword ? "Ẩn mật khẩu" : "Hiện mật khẩu"}
+              aria-label={showPassword ? t("login.hidePasswordAria") : t("login.showPasswordAria")}
             >
               {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
             </button>
@@ -244,7 +241,7 @@ export function LoginForm({
               className="h-4 w-4 rounded border-border text-primary focus:ring-primary/20"
             />
             <label htmlFor="rememberMe" className="cursor-pointer">
-              Ghi nhớ đăng nhập
+              {t("login.rememberMe")}
             </label>
           </div>
         </div>
@@ -258,19 +255,19 @@ export function LoginForm({
           {isLoading ? (
             <Loader2 className="h-4 w-4 animate-spin" />
           ) : (
-            "Đăng nhập vào hệ thống"
+            t("login.submitBtn")
           )}
         </button>
       </form>
 
       {/* Redirect to Register */}
       <div className="text-center text-sm text-muted-foreground">
-        Chưa có tài khoản Host?{" "}
+        {t("login.noAccountPrefix")}{" "}
         <Link
           href="/register"
           className="font-semibold text-primary hover:underline underline-offset-2"
         >
-          Đăng ký miễn phí
+          {t("login.registerLink")}
         </Link>
       </div>
     </div>

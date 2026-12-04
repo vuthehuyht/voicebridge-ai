@@ -3,6 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { AvatarUploader } from "./avatar-uploader";
 import { saveAuthSession } from "@/lib/auth-storage";
+import { resetLocaleStoreForTests, setCurrentLocale } from "@/lib/i18n/locale-store";
+import { I18nProvider } from "@/lib/i18n/provider";
 
 describe("AvatarUploader", () => {
   beforeEach(() => {
@@ -33,6 +35,7 @@ describe("AvatarUploader", () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+    resetLocaleStoreForTests();
   });
 
   it("renders the initial avatar, email, and upload controls", () => {
@@ -186,5 +189,23 @@ describe("AvatarUploader", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "Yêu cầu không hợp lệ. Vui lòng kiểm tra lại thông tin."
     );
+  });
+
+  it("renders English headings and upload button when locale is en", () => {
+    setCurrentLocale("en");
+    render(
+      <I18nProvider>
+        <AvatarUploader
+          fullName="Nguyen Van A"
+          email="host@example.com"
+          avatarUrl={null}
+          onAvatarUpdated={vi.fn()}
+        />
+      </I18nProvider>
+    );
+
+    expect(screen.getByText("Avatar")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Choose a new avatar" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Upload new photo" })).toBeInTheDocument();
   });
 });

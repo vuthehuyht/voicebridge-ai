@@ -12,10 +12,15 @@ import { ProfileBasicForm } from "@/components/profile/profile-basic-form";
 import { apiErrorMessage } from "@/lib/api-base";
 import { cancelPendingRefreshes, patchAuthSessionUser } from "@/lib/auth-refresh";
 import { clearAuthSession } from "@/lib/auth-storage";
+import { getCurrentLocale } from "@/lib/i18n/locale-store";
+import { profileMessages } from "@/lib/i18n/messages/profile";
+import { useDomainTranslator } from "@/lib/i18n/provider";
+import { translateFromDictionary } from "@/lib/i18n/translate";
 import { type UserMe, getMe } from "@/lib/user-api";
 import { formatCredits } from "@/lib/utils";
 
 export default function ProfilePage() {
+  const t = useDomainTranslator(profileMessages);
   const router = useRouter();
   const [user, setUser] = useState<UserMe | null>(null);
   const [isLoading, setIsLoading] = useState(true);
@@ -35,7 +40,12 @@ export default function ProfilePage() {
         timezone: data.timezone,
       });
     } catch (err) {
-      setLoadError(apiErrorMessage(err, "Không thể tải thông tin hồ sơ cá nhân."));
+      setLoadError(
+        apiErrorMessage(
+          err,
+          translateFromDictionary(profileMessages, getCurrentLocale(), "profilePage.loadError")
+        )
+      );
     } finally {
       setIsLoading(false);
     }
@@ -74,14 +84,13 @@ export default function ProfilePage() {
             className="inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
           >
             <ArrowLeft className="h-3.5 w-3.5" />
-            <span>Quay lại Host Studio</span>
+            <span>{t("profilePage.backToStudio")}</span>
           </Link>
           <h1 className="mt-1.5 text-2xl font-bold tracking-tight text-foreground">
-            Hồ sơ cá nhân
+            {t("profilePage.title")}
           </h1>
           <p className="mt-1 text-sm text-muted-foreground">
-            Quản lý ảnh đại diện, thông tin cá nhân, thông tin hóa đơn VAT và
-            mật khẩu tài khoản.
+            {t("profilePage.subtitle")}
           </p>
         </div>
 
@@ -90,7 +99,7 @@ export default function ProfilePage() {
             <Wallet className="h-4 w-4 text-indigo-600" />
             <div className="leading-tight">
               <p className="text-[11px] font-medium text-indigo-700/80">
-                Số dư ví hiện tại
+                {t("profilePage.walletBalanceLabel")}
               </p>
               <p className="text-sm font-bold text-indigo-950">
                 {formattedBalance}
@@ -106,7 +115,7 @@ export default function ProfilePage() {
           className="flex items-center justify-center gap-2 rounded-2xl border border-border bg-card py-16 text-sm text-muted-foreground"
         >
           <Loader2 className="h-5 w-5 animate-spin text-indigo-600" />
-          <span>Đang tải hồ sơ cá nhân...</span>
+          <span>{t("profilePage.loading")}</span>
         </div>
       )}
 
@@ -117,7 +126,7 @@ export default function ProfilePage() {
         >
           <div>
             <p className="text-sm font-semibold text-destructive">
-              Không thể tải dữ liệu hồ sơ
+              {t("profilePage.loadErrorHeading")}
             </p>
             <p className="mt-0.5 text-xs text-muted-foreground">{loadError}</p>
           </div>
@@ -127,7 +136,7 @@ export default function ProfilePage() {
             className="inline-flex items-center gap-1.5 rounded-xl border border-border bg-background px-3.5 py-2 text-xs font-semibold text-foreground transition-colors hover:bg-muted"
           >
             <RefreshCw className="h-3.5 w-3.5" />
-            <span>Thử lại</span>
+            <span>{t("profilePage.retryBtn")}</span>
           </button>
         </div>
       )}

@@ -2,11 +2,14 @@ import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { afterEach, describe, it, expect, vi } from "vitest";
 import { ApiError } from "@/lib/api-client";
 import * as authApi from "@/lib/auth-api";
+import { resetLocaleStoreForTests, setCurrentLocale } from "@/lib/i18n/locale-store";
+import { I18nProvider } from "@/lib/i18n/provider";
 import { ForgotPasswordForm } from "./forgot-password-form";
 
 describe("ForgotPasswordForm component", () => {
   afterEach(() => {
     vi.restoreAllMocks();
+    resetLocaleStoreForTests();
   });
 
   it("renders back link, input field and submit button", () => {
@@ -153,5 +156,20 @@ describe("ForgotPasswordForm component", () => {
     // Editing email clears the error alert
     fireEvent.change(emailInput, { target: { value: "other@example.com" } });
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("renders English labels and validation error when locale is en", async () => {
+    setCurrentLocale("en");
+    render(
+      <I18nProvider>
+        <ForgotPasswordForm />
+      </I18nProvider>
+    );
+
+    expect(screen.getByRole("heading", { name: "Forgot password?" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Send verification code via email/i }));
+    expect(
+      await screen.findByText("Please enter your registered email address")
+    ).toBeInTheDocument();
   });
 });

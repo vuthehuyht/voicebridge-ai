@@ -6,8 +6,11 @@ import { AudioTechHero } from "@/components/auth/audio-tech-hero";
 import { RegisterForm, type RegisterFormData } from "@/components/auth/register-form";
 import { apiErrorMessage } from "@/lib/api-base";
 import { registerHost } from "@/lib/auth-api";
+import { authMessages } from "@/lib/i18n/messages/auth";
+import { useDomainTranslator } from "@/lib/i18n/provider";
 
 export default function RegisterPage() {
+  const t = useDomainTranslator(authMessages);
   const router = useRouter();
   const [serverError, setServerError] = useState<string | null>(null);
 
@@ -23,9 +26,7 @@ export default function RegisterPage() {
       const searchParams = new URLSearchParams({ email: response.email });
       router.push(`/verify-otp?${searchParams.toString()}`);
     } catch (error) {
-      setServerError(
-        apiErrorMessage(error, "Không thể kết nối tới máy chủ. Vui lòng thử lại sau.")
-      );
+      setServerError(apiErrorMessage(error, t("register.networkError")));
     }
   };
 

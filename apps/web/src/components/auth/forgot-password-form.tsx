@@ -5,6 +5,8 @@ import Link from "next/link";
 import { ArrowLeft, Loader2 } from "lucide-react";
 import { ApiError, apiErrorMessage } from "@/lib/api-base";
 import { forgotPassword } from "@/lib/auth-api";
+import { authMessages, type AuthMessageKey } from "@/lib/i18n/messages/auth";
+import { useDomainTranslator } from "@/lib/i18n/provider";
 import { cn } from "@/lib/utils";
 
 interface ForgotPasswordFormProps {
@@ -12,28 +14,29 @@ interface ForgotPasswordFormProps {
   className?: string;
 }
 
-function getApiErrorMessage(err: unknown): string {
+function getApiErrorMessage(err: unknown, t: ReturnType<typeof useDomainTranslator<AuthMessageKey>>): string {
   if (err instanceof ApiError && err.status === 422) {
-    return "Địa chỉ email không hợp lệ (ví dụ: host@company.com)";
+    return t("forgot.errEmailInvalid");
   }
-  return apiErrorMessage(err, "Không thể kết nối tới máy chủ. Vui lòng thử lại.");
+  return apiErrorMessage(err, t("forgot.networkError"));
 }
 
 export function ForgotPasswordForm({
   onSubmitSuccess,
   className,
 }: ForgotPasswordFormProps) {
+  const t = useDomainTranslator(authMessages);
   const [email, setEmail] = useState("");
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | undefined>();
 
   const validate = (): boolean => {
     if (!email.trim()) {
-      setError("Vui lòng nhập địa chỉ email đã đăng ký");
+      setError(t("forgot.errEmailRequired"));
       return false;
     }
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
-      setError("Địa chỉ email không hợp lệ (ví dụ: host@company.com)");
+      setError(t("forgot.errEmailInvalid"));
       return false;
     }
     setError(undefined);
@@ -57,7 +60,7 @@ export function ForgotPasswordForm({
         onSubmitSuccess(response.email);
       }
     } catch (err) {
-      setError(getApiErrorMessage(err));
+      setError(getApiErrorMessage(err, t));
     } finally {
       setIsLoading(false);
     }
@@ -71,16 +74,15 @@ export function ForgotPasswordForm({
           className="inline-flex items-center gap-1.5 text-xs font-semibold text-muted-foreground transition-colors hover:text-foreground"
         >
           <ArrowLeft className="h-3.5 w-3.5" />
-          <span>Quay lại đăng nhập</span>
+          <span>{t("forgot.backToLogin")}</span>
         </Link>
 
         <div className="space-y-1.5">
           <h2 className="text-2xl font-bold tracking-tight text-foreground">
-            Quên mật khẩu?
+            {t("forgot.title")}
           </h2>
           <p className="text-sm text-muted-foreground leading-relaxed">
-            Đừng lo lắng! Hãy nhập địa chỉ email tài khoản của bạn, chúng tôi sẽ
-            gửi mã xác thực 6 số để bạn đặt lại mật khẩu mới.
+            {t("forgot.subtitle")}
           </p>
         </div>
       </div>
@@ -91,7 +93,7 @@ export function ForgotPasswordForm({
             htmlFor="email"
             className="block text-xs font-semibold text-foreground"
           >
-            Địa chỉ email đã đăng ký
+            {t("forgot.emailLabel")}
           </label>
           <input
             id="email"
@@ -133,7 +135,7 @@ export function ForgotPasswordForm({
           {isLoading ? (
             <Loader2 className="h-4 w-4 animate-spin" />
           ) : (
-            "Gửi mã xác thực qua email →"
+            t("forgot.submitBtn")
           )}
         </button>
       </form>

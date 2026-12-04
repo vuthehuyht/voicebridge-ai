@@ -3,6 +3,8 @@
 import React, { useState } from "react";
 import { Building2, CheckCircle2, Loader2, Save } from "lucide-react";
 import { apiErrorMessage } from "@/lib/api-base";
+import { profileMessages } from "@/lib/i18n/messages/profile";
+import { useDomainTranslator } from "@/lib/i18n/provider";
 import { type UserMe, updateBillingInfo } from "@/lib/user-api";
 
 interface BillingInfoFormProps {
@@ -13,6 +15,7 @@ interface BillingInfoFormProps {
 const TAX_CODE_REGEX = /^(?:\d{10}|\d{13}|\d{10}-\d{3})$/;
 
 export function BillingInfoForm({ user, onUpdated }: BillingInfoFormProps) {
+  const t = useDomainTranslator(profileMessages);
   const [companyName, setCompanyName] = useState(user.companyName ?? "");
   const [taxCode, setTaxCode] = useState(user.taxCode ?? "");
   const [companyAddress, setCompanyAddress] = useState(
@@ -29,9 +32,7 @@ export function BillingInfoForm({ user, onUpdated }: BillingInfoFormProps) {
 
     const trimmedTaxCode = taxCode.trim();
     if (trimmedTaxCode && !TAX_CODE_REGEX.test(trimmedTaxCode)) {
-      setError(
-        "Mã số thuế phải gồm 10 hoặc 13 chữ số (ví dụ: 0101234567 hoặc 0101234567-001)."
-      );
+      setError(t("billingInfo.errTaxCode"));
       return;
     }
 
@@ -43,9 +44,9 @@ export function BillingInfoForm({ user, onUpdated }: BillingInfoFormProps) {
         companyAddress: companyAddress.trim() || null,
       });
       onUpdated(updated);
-      setSuccess("Đã lưu thông tin xuất hóa đơn VAT.");
+      setSuccess(t("billingInfo.saveSuccess"));
     } catch (err) {
-      setError(apiErrorMessage(err, "Không thể lưu thông tin hóa đơn VAT. Vui lòng thử lại."));
+      setError(apiErrorMessage(err, t("billingInfo.saveError")));
     } finally {
       setIsSaving(false);
     }
@@ -59,11 +60,9 @@ export function BillingInfoForm({ user, onUpdated }: BillingInfoFormProps) {
         </div>
         <div>
           <h2 className="text-base font-semibold text-foreground">
-            Thông tin doanh nghiệp &amp; hóa đơn VAT
+            {t("billingInfo.title")}
           </h2>
-          <p className="text-xs text-muted-foreground">
-            Tự động gắn vào biên lai thanh toán PDF khi nạp tiền hoặc gia hạn gói.
-          </p>
+          <p className="text-xs text-muted-foreground">{t("billingInfo.subtitle")}</p>
         </div>
       </div>
 
@@ -74,13 +73,13 @@ export function BillingInfoForm({ user, onUpdated }: BillingInfoFormProps) {
               htmlFor="billing-company-name"
               className="block text-xs font-semibold text-foreground"
             >
-              Tên công ty / Tổ chức
+              {t("billingInfo.companyNameLabel")}
             </label>
             <input
               id="billing-company-name"
               type="text"
               maxLength={255}
-              placeholder="Công ty Cổ phần VoiceBridge Việt Nam"
+              placeholder={t("billingInfo.companyNamePlaceholder")}
               value={companyName}
               onChange={(e) => setCompanyName(e.target.value)}
               className="w-full rounded-xl border border-border bg-background px-3.5 py-2.5 text-sm text-foreground outline-none transition-colors focus:border-indigo-600 focus:ring-2 focus:ring-indigo-600/15"
@@ -92,13 +91,13 @@ export function BillingInfoForm({ user, onUpdated }: BillingInfoFormProps) {
               htmlFor="billing-tax-code"
               className="block text-xs font-semibold text-foreground"
             >
-              Mã số thuế
+              {t("billingInfo.taxCodeLabel")}
             </label>
             <input
               id="billing-tax-code"
               type="text"
               maxLength={64}
-              placeholder="0101234567 hoặc 0101234567-001"
+              placeholder={t("billingInfo.taxCodePlaceholder")}
               value={taxCode}
               onChange={(e) => setTaxCode(e.target.value)}
               className="w-full rounded-xl border border-border bg-background px-3.5 py-2.5 text-sm text-foreground outline-none transition-colors focus:border-indigo-600 focus:ring-2 focus:ring-indigo-600/15"
@@ -111,13 +110,13 @@ export function BillingInfoForm({ user, onUpdated }: BillingInfoFormProps) {
             htmlFor="billing-company-address"
             className="block text-xs font-semibold text-foreground"
           >
-            Địa chỉ xuất hóa đơn
+            {t("billingInfo.companyAddressLabel")}
           </label>
           <input
             id="billing-company-address"
             type="text"
             maxLength={512}
-            placeholder="Số 123 Nguyễn Huệ, Quận 1, TP. Hồ Chí Minh"
+            placeholder={t("billingInfo.companyAddressPlaceholder")}
             value={companyAddress}
             onChange={(e) => setCompanyAddress(e.target.value)}
             className="w-full rounded-xl border border-border bg-background px-3.5 py-2.5 text-sm text-foreground outline-none transition-colors focus:border-indigo-600 focus:ring-2 focus:ring-indigo-600/15"
@@ -151,12 +150,12 @@ export function BillingInfoForm({ user, onUpdated }: BillingInfoFormProps) {
             {isSaving ? (
               <>
                 <Loader2 className="h-4 w-4 animate-spin" />
-                <span>Đang lưu...</span>
+                <span>{t("billingInfo.savingBtn")}</span>
               </>
             ) : (
               <>
                 <Save className="h-4 w-4" />
-                <span>Lưu thông tin VAT</span>
+                <span>{t("billingInfo.saveBtn")}</span>
               </>
             )}
           </button>

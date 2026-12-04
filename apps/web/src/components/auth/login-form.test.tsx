@@ -1,8 +1,13 @@
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
-import { describe, it, expect, vi } from "vitest";
+import { afterEach, describe, it, expect, vi } from "vitest";
+import { resetLocaleStoreForTests, setCurrentLocale } from "@/lib/i18n/locale-store";
+import { I18nProvider } from "@/lib/i18n/provider";
 import { LoginForm } from "./login-form";
 
 describe("LoginForm component", () => {
+  afterEach(() => {
+    resetLocaleStoreForTests();
+  });
   it("renders all required form controls, buttons, and links matching mockup", () => {
     render(<LoginForm />);
     expect(screen.getByLabelText(/Địa chỉ Email/i)).toBeInTheDocument();
@@ -113,5 +118,19 @@ describe("LoginForm component", () => {
     expect(
       screen.getByText(/đăng nhập bằng google \/ apple sso đang được phát triển/i)
     ).toBeInTheDocument();
+  });
+
+  it("renders English labels and validation errors when locale is en", async () => {
+    setCurrentLocale("en");
+    render(
+      <I18nProvider>
+        <LoginForm />
+      </I18nProvider>
+    );
+
+    expect(screen.getByLabelText("Email address")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    expect(await screen.findByText("Please enter your email address")).toBeInTheDocument();
+    expect(screen.getByText("Please enter your password")).toBeInTheDocument();
   });
 });

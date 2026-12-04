@@ -4,9 +4,12 @@ import React from "react";
 import { useRouter } from "next/navigation";
 import { SecurityBrandHero } from "@/components/auth/security-brand-hero";
 import { ForgotPasswordForm } from "@/components/auth/forgot-password-form";
+import { authMessages } from "@/lib/i18n/messages/auth";
+import { useDomainTranslator } from "@/lib/i18n/provider";
 import { getSupportEmail } from "@/lib/support-email";
 
 export default function ForgotPasswordPage() {
+  const t = useDomainTranslator(authMessages);
   const router = useRouter();
 
   const handleForgotPasswordSuccess = (email: string) => {
@@ -19,11 +22,11 @@ export default function ForgotPasswordPage() {
       {/* Left Column: Security Information */}
       <SecurityBrandHero
         icon="🔐"
-        title="Bảo mật tài khoản Host"
-        description="Hệ thống sử dụng dịch vụ xác thực chuẩn AWS Cognito. Mã bảo mật 6 số sẽ được gửi trực tiếp đến hòm thư đã đăng ký của bạn."
+        title={t("forgot.heroTitle")}
+        description={t("forgot.heroDesc")}
         footerText={
           <span>
-            Cần trợ giúp khẩn cấp? Liên hệ:{" "}
+            {t("forgot.heroFooterPrefix")}{" "}
             <span className="text-slate-300">{getSupportEmail()}</span>
           </span>
         }

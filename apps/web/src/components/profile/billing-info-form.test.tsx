@@ -3,6 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { BillingInfoForm } from "./billing-info-form";
 import { saveAuthSession } from "@/lib/auth-storage";
+import { resetLocaleStoreForTests, setCurrentLocale } from "@/lib/i18n/locale-store";
+import { I18nProvider } from "@/lib/i18n/provider";
 import type { UserMe } from "@/lib/user-api";
 
 const sampleUserMe: UserMe = {
@@ -53,6 +55,7 @@ describe("BillingInfoForm", () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+    resetLocaleStoreForTests();
   });
 
   it("renders with initial billing values from the user prop", () => {
@@ -126,5 +129,18 @@ describe("BillingInfoForm", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "Dữ liệu nhập vào chưa hợp lệ. Vui lòng kiểm tra lại."
     );
+  });
+
+  it("renders English labels and save button when locale is en", () => {
+    setCurrentLocale("en");
+    render(
+      <I18nProvider>
+        <BillingInfoForm user={sampleUserMe} onUpdated={vi.fn()} />
+      </I18nProvider>
+    );
+
+    expect(screen.getByText("Company & VAT billing details")).toBeInTheDocument();
+    expect(screen.getByLabelText("Tax ID")).toHaveValue("0101234567");
+    expect(screen.getByRole("button", { name: "Save VAT details" })).toBeInTheDocument();
   });
 });

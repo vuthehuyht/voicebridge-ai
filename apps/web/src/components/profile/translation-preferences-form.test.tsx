@@ -3,6 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { TranslationPreferencesForm } from "./translation-preferences-form";
 import { saveAuthSession } from "@/lib/auth-storage";
+import { resetLocaleStoreForTests, setCurrentLocale } from "@/lib/i18n/locale-store";
+import { I18nProvider } from "@/lib/i18n/provider";
 import type { UserMe } from "@/lib/user-api";
 
 const sampleUserMe: UserMe = {
@@ -53,6 +55,7 @@ describe("TranslationPreferencesForm", () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+    resetLocaleStoreForTests();
   });
 
   it("renders initial source/target language and VAD/subtitle selections", () => {
@@ -138,5 +141,18 @@ describe("TranslationPreferencesForm", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "Dữ liệu nhập vào chưa hợp lệ. Vui lòng kiểm tra lại."
     );
+  });
+
+  it("renders English labels and Vietnamese (vi-VN) option when locale is en", () => {
+    setCurrentLocale("en");
+    render(
+      <I18nProvider>
+        <TranslationPreferencesForm user={sampleUserMe} onUpdated={vi.fn()} />
+      </I18nProvider>
+    );
+
+    expect(screen.getByText("Default translation preferences")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Vietnamese (vi-VN)" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Save preferences" })).toBeInTheDocument();
   });
 });

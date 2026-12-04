@@ -1,8 +1,13 @@
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
-import { describe, it, expect, vi } from "vitest";
+import { afterEach, describe, it, expect, vi } from "vitest";
+import { resetLocaleStoreForTests, setCurrentLocale } from "@/lib/i18n/locale-store";
+import { I18nProvider } from "@/lib/i18n/provider";
 import { RegisterForm } from "./register-form";
 
 describe("RegisterForm component", () => {
+  afterEach(() => {
+    resetLocaleStoreForTests();
+  });
   it("renders all required form inputs and buttons matching mockup", () => {
     render(<RegisterForm />);
     expect(screen.getByLabelText(/Họ và tên/i)).toBeInTheDocument();
@@ -183,5 +188,19 @@ describe("RegisterForm component", () => {
     ).toBeInTheDocument();
     expect(screen.getByText(/Mật khẩu xác nhận không khớp/i)).toBeInTheDocument();
     expect(handleSuccess).not.toHaveBeenCalled();
+  });
+
+  it("renders English labels and validation errors when locale is en", async () => {
+    setCurrentLocale("en");
+    render(
+      <I18nProvider>
+        <RegisterForm />
+      </I18nProvider>
+    );
+
+    expect(screen.getByLabelText("Full name")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Create account" }));
+    expect(await screen.findByText("Please enter your full name")).toBeInTheDocument();
+    expect(screen.getByText("You must agree to the Terms of Service to continue")).toBeInTheDocument();
   });
 });

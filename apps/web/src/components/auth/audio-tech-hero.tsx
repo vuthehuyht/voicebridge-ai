@@ -1,5 +1,9 @@
+"use client";
+
 import React from "react";
 import { Mic, Zap, Users, DollarSign } from "lucide-react";
+import { authMessages } from "@/lib/i18n/messages/auth";
+import { useDomainTranslator } from "@/lib/i18n/provider";
 import { cn } from "@/lib/utils";
 
 interface AudioTechHeroProps {
@@ -19,22 +23,17 @@ export function AudioTechHero({
   showTrialCard,
   className,
 }: AudioTechHeroProps) {
+  const t = useDomainTranslator(authMessages);
   const isRegister = variant === "register" || showTrialCard;
 
   const resolvedBadge =
-    badgeText ?? (isRegister ? "Tài khoản Host miễn phí" : "AWS Realtime Speech Pipeline");
+    badgeText ?? (isRegister ? t("hero.registerBadge") : t("hero.loginBadge"));
 
   const resolvedTitle =
-    title ??
-    (isRegister
-      ? "Bắt đầu tổ chức phiên dịch trong 30 giây"
-      : "Xóa bỏ rào cản ngôn ngữ với tốc độ dưới 500ms");
+    title ?? (isRegister ? t("hero.registerTitle") : t("hero.loginTitle"));
 
   const resolvedDescription =
-    description ??
-    (isRegister
-      ? "Tạo tài khoản để sở hữu phòng dịch riêng, hỗ trợ dịch song song 10 ngôn ngữ và nhận biên bản tóm tắt AI tự động từ Bedrock."
-      : "Nền tảng truyền phát âm thanh nhị phân 16kHz kết hợp Amazon Transcribe, Translate và Polly Neural cho hội nghị quốc tế và webinar quy mô 1.000 người nghe.");
+    description ?? (isRegister ? t("hero.registerDesc") : t("hero.loginDesc"));
 
   return (
     <div
@@ -81,12 +80,12 @@ export function AudioTechHero({
           <div className="rounded-xl border border-white/10 bg-white/5 p-5 backdrop-blur-md shadow-lg">
             <div className="flex items-center gap-2.5 text-sm font-semibold text-[#34d399] mb-2.5">
               <span className="text-base" role="img" aria-label="gift">🎁</span>
-              <span>Tặng 10 phút dịch thử nghiệm miễn phí</span>
+              <span>{t("hero.trialTitle")}</span>
             </div>
             <ul className="space-y-1.5 text-xs text-[#cbd5e1] pl-5 list-disc leading-relaxed">
-              <li>Truyền phát âm thanh chuẩn PCM 16kHz</li>
-              <li>Hỗ trợ tối đa 1.000 người nghe cùng lúc</li>
-              <li>Không yêu cầu nhập thẻ tín dụng trước</li>
+              <li>{t("hero.trialBullet1")}</li>
+              <li>{t("hero.trialBullet2")}</li>
+              <li>{t("hero.trialBullet3")}</li>
             </ul>
           </div>
         ) : (
@@ -117,8 +116,10 @@ export function AudioTechHero({
 
             <div className="space-y-1 border-t border-white/10 pt-2.5 text-xs">
               <div className="flex items-center gap-2 text-slate-200">
-                <span className="font-mono text-[11px] text-slate-400">[vi-VN]</span>
-                <span>&quot;Chào mừng mọi người đến với phiên dịch tự động...&quot;</span>
+                <span className="font-mono text-[11px] text-slate-400">
+                  {t("hero.sampleSourceTag")}
+                </span>
+                <span>{t("hero.sampleLine")}</span>
               </div>
               <div className="flex items-center gap-2 text-cyan-300">
                 <span className="font-mono text-[11px] text-cyan-500">[ja-JP]</span>
@@ -133,7 +134,7 @@ export function AudioTechHero({
       <div className="relative z-10 border-t border-white/8 pt-4">
         {isRegister ? (
           <div className="flex items-center justify-between text-xs text-[#64748b]">
-            <span>Được hỗ trợ bởi AWS Transcribe &amp; Bedrock</span>
+            <span>{t("hero.poweredBy")}</span>
             <span className="text-[#94a3b8]">24/7 Support</span>
           </div>
         ) : (
@@ -143,21 +144,21 @@ export function AudioTechHero({
                 <Zap className="h-3.5 w-3.5 text-cyan-400" />
                 <span>&lt; 500ms</span>
               </div>
-              <div className="text-[11px] text-slate-400">Độ trễ đầu cuối</div>
+              <div className="text-[11px] text-slate-400">{t("hero.metricLatency")}</div>
             </div>
             <div className="border-x border-white/10">
               <div className="flex items-center justify-center gap-1 text-base font-bold text-white">
                 <Users className="h-3.5 w-3.5 text-indigo-400" />
                 <span>1,000+</span>
               </div>
-              <div className="text-[11px] text-slate-400">Người nghe/phòng</div>
+              <div className="text-[11px] text-slate-400">{t("hero.metricListeners")}</div>
             </div>
             <div>
               <div className="flex items-center justify-center gap-1 text-base font-bold text-emerald-400">
                 <DollarSign className="h-3.5 w-3.5" />
                 <span>0 Cr Idle</span>
               </div>
-              <div className="text-[11px] text-slate-400">Không tốn phí khi chờ</div>
+              <div className="text-[11px] text-slate-400">{t("hero.metricIdleCost")}</div>
             </div>
           </div>
         )}
