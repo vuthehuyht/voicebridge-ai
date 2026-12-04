@@ -198,3 +198,48 @@ async def test_lock_for_update_takes_a_no_key_update_row_lock_on_the_room(
     assert len(statements) == 1
     assert "FROM rooms" in statements[0]
     assert statements[0].rstrip().endswith("FOR NO KEY UPDATE")
+
+
+async def test_get_by_id_for_update_locks_room_and_returns_row_or_none(
+    db_session: AsyncSession,
+) -> None:
+    from sqlalchemy.dialects import postgresql
+
+    repo = RoomRepository(session=db_session)
+    host_id = "host-for-update-1"
+    room_id = "rm-for-update-1"
+    db_session.add(User(id=host_id, email="forupdate@example.com"))
+    await db_session.flush()
+    await repo.create(
+        Room(
+            id=room_id,
+            host_id=host_id,
+            title="Locked Room",
+            status="ACTIVE",
+            host_token_hash="h-lock",
+        )
+    )
+
+    statements: list[str] = []
+    populate_flags: list[bool] = []
+    real_execute = db_session.execute
+
+    async def _capture(stmt, *args, **kwargs):  # type: ignore[no-untyped-def]
+        statements.append(str(stmt.compile(dialect=postgresql.dialect())))
+        populate_flags.append(bool(stmt.get_execution_options().get("populate_existing")))
+        return await real_execute(stmt, *args, **kwargs)
+
+    db_session.execute = _capture  # type: ignore[method-assign]
+    try:
+        found = await repo.get_by_id_for_update(room_id)
+        missing = await repo.get_by_id_for_update("rm-missing")
+    finally:
+        db_session.execute = real_execute  # type: ignore[method-assign]
+
+    assert found is not None
+    assert found.id == room_id
+    assert missing is None
+    assert len(statements) == 2
+    assert statements[0].rstrip().endswith("FOR NO KEY UPDATE")
+    assert statements[1].rstrip().endswith("FOR NO KEY UPDATE")
+    assert populate_flags == [True, True]

@@ -110,6 +110,21 @@ class RoomRepository(BaseRepository[Room]):
         stmt = select(Room.id).where(Room.id == room_id).with_for_update(key_share=True)
         await self.session.execute(stmt)
 
+    async def get_by_id_for_update(self, room_id: str) -> Room | None:
+        """Fetch a Room row with a FOR NO KEY UPDATE lock until the transaction ends.
+
+        Serializes concurrent state transitions (e.g. PAUSE vs END_ROOM) without blocking
+        foreign-key inserts into child tables such as usage_ledger.
+        """
+        stmt = (
+            select(Room)
+            .where(Room.id == room_id)
+            .with_for_update(key_share=True)
+            .execution_options(populate_existing=True)
+        )
+        result = await self.session.execute(stmt)
+        return result.scalar_one_or_none()
+
     async def record_usage_ledger(self, ledger: UsageLedger) -> UsageLedger:
         """Record 10-second micro-billing ledger entry."""
         self.session.add(ledger)
