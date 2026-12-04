@@ -6,7 +6,7 @@ const compat = new FlatCompat({ baseDirectory: dirname(fileURLToPath(import.meta
 
 // eslint-config-next 15 still ships legacy (eslintrc) presets, so FlatCompat bridges them.
 const eslintConfig = [
-  { ignores: [".next/**", "node_modules/**", "next-env.d.ts", "coverage/**"] },
+  { ignores: [".next/**", "out/**", "node_modules/**", "next-env.d.ts", "coverage/**"] },
   ...compat.extends("next/core-web-vitals", "next/typescript"),
 ];
 

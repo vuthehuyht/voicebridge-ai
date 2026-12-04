@@ -5,7 +5,7 @@ import HostRoomControlPage from "./page";
 import { clearAuthSession, saveAuthSession } from "@/lib/auth-storage";
 
 vi.mock("next/navigation", () => ({
-  useParams: () => ({ roomId: "rm_ctrl_1" }),
+  usePathname: () => "/dashboard/rooms/rm_ctrl_1/",
 }));
 
 const BASE_ROOM = {

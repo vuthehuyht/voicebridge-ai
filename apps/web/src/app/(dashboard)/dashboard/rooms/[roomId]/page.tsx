@@ -2,7 +2,8 @@
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { useParams } from "next/navigation";
+import { usePathname } from "next/navigation";
+import { pathSegmentAt } from "@/lib/route-segment";
 import {
   ArrowLeft,
   Clock,
@@ -93,8 +94,8 @@ const upgradePartialToFinal: SegmentReplacePolicy = (existing, incoming) =>
   !existing.isFinal && incoming.isFinal;
 
 export default function HostRoomControlPage() {
-  const params = useParams<{ roomId: string }>();
-  const roomId = params?.roomId ?? "";
+  // Read from the URL, not useParams: the static export serves one placeholder page for every room.
+  const roomId = pathSegmentAt(usePathname(), 2);
 
   const [room, setRoom] = useState<RoomItem | null>(null);
   const [isLoading, setIsLoading] = useState(true);

@@ -23,7 +23,7 @@ voicebridgeai/
 ├── .github/
 │   └── workflows/                    # GitHub Actions: CI (backend-ci, frontend-ci, infra-ci, pr-check) + CD label-gated (deploy.yml)
 ├── apps/
-│   ├── web/                          # Next.js 15 (App Router, TypeScript, TailwindCSS, output: "standalone")
+│   ├── web/                          # Next.js 15 (App Router, TypeScript, TailwindCSS; static export for Amplify, standalone for Docker)
 │   │   ├── Dockerfile                # Chỉ dùng cho build/kiểm tra local (FE chạy trên Amplify, không deploy lên ECS)
 │   │   ├── src/app/                  # Route groups: (auth) [DONE], (dashboard) [Preview], live rooms [Planned]
 │   │   ├── src/components/           # auth/*, dashboard/*, layout/* kèm Vitest tests co-located

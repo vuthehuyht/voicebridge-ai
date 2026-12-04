@@ -1,15 +1,18 @@
 import type { NextConfig } from "next";
 
-// Amplify Hosting (SSR / WEB_COMPUTE) packages the default .next output itself, so standalone
-// output is unnecessary there and only adds a non-default layout; AWS_APP_ID is set in every Amplify build.
-const isAmplifyBuild = Boolean(process.env.AWS_APP_ID);
+// CI builds the Amplify release as a static export (NEXT_OUTPUT_EXPORT=true): the Amplify app is not
+// connected to Git, and a manually deployed (zip) Amplify app can only serve static files, not SSR.
+const isStaticExport = process.env.NEXT_OUTPUT_EXPORT === "true";
 
 const isStandalone =
-  !isAmplifyBuild && (process.env.NEXT_OUTPUT_STANDALONE === "true" || process.platform !== "win32");
+  !isStaticExport &&
+  (process.env.NEXT_OUTPUT_STANDALONE === "true" || process.platform !== "win32");
 
 const nextConfig: NextConfig = {
-  // Use standalone output in Linux Docker containers / CI; disable locally on Windows to prevent symlink EPERM
-  output: isStandalone ? "standalone" : undefined,
+  // Standalone output for Linux Docker containers; disabled locally on Windows to prevent symlink EPERM
+  output: isStaticExport ? "export" : isStandalone ? "standalone" : undefined,
+  // Emit `page/index.html` so Amplify's static hosting resolves `/page/` without a `.html` suffix
+  trailingSlash: isStaticExport,
   reactStrictMode: true,
 };
 

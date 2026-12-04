@@ -9,28 +9,10 @@ variable "project_name" {
   default     = "voicebridgeai"
 }
 
-variable "repository_url" {
-  description = "GitHub repository URL connected to the Amplify app"
-  type        = string
-}
-
-variable "github_access_token" {
-  description = "GitHub token used only when Terraform CREATES the app (ignored afterwards and for imported apps)"
-  type        = string
-  default     = ""
-  sensitive   = true
-}
-
 variable "branch_name" {
-  description = "Git branch Amplify builds from (releases are triggered by CI via start-job)"
+  description = "Amplify branch that CI deploys the static export to"
   type        = string
   default     = "main"
-}
-
-variable "app_root" {
-  description = "Monorepo path of the Next.js app; must match appRoot in amplify.yml"
-  type        = string
-  default     = "apps/web"
 }
 
 variable "api_base_url" {

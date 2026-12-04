@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { useParams } from "next/navigation";
+import { usePathname } from "next/navigation";
 import { Headphones, Info, Loader2, Lock, Users, Volume2, VolumeX } from "lucide-react";
 import { apiErrorMessage } from "@/lib/api-base";
 import type { SubtitleSegmentPayload } from "@/lib/audio-ingest-client";
@@ -21,6 +21,7 @@ import {
   sendListenerHeartbeat,
 } from "@/lib/room-api";
 import { SubtitleSubscriber } from "@/lib/subtitle-subscriber";
+import { pathSegmentAt } from "@/lib/route-segment";
 
 const HEARTBEAT_INTERVAL_MS = 15_000;
 function safeDecodeRoomCode(raw: string): string {
@@ -32,8 +33,8 @@ function safeDecodeRoomCode(raw: string): string {
 }
 
 export default function GuestRoomJoinPage() {
-  const params = useParams<{ roomCode: string }>();
-  const rawRoomCode = safeDecodeRoomCode(params?.roomCode ?? "");
+  // Read from the URL, not useParams: the static export serves one placeholder page for every code.
+  const rawRoomCode = safeDecodeRoomCode(pathSegmentAt(usePathname(), 1));
 
   const [roomInfo, setRoomInfo] = useState<RoomCheckResponse | null>(null);
   const [isChecking, setIsChecking] = useState(true);

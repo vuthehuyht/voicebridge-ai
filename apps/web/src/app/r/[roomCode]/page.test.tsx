@@ -4,7 +4,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import GuestRoomJoinPage from "./page";
 
 vi.mock("next/navigation", () => ({
-  useParams: () => ({ roomCode: "849-201" }),
+  usePathname: () => "/r/849-201/",
 }));
 
 describe("GuestRoomJoinPage (/r/[roomCode])", () => {
