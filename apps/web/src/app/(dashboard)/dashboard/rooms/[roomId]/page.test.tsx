@@ -1,6 +1,8 @@
 import React from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { resetLocaleStoreForTests } from "@/lib/i18n/locale-store";
+import { I18nProvider } from "@/lib/i18n/provider";
 import HostRoomControlPage from "./page";
 import { clearAuthSession, saveAuthSession } from "@/lib/auth-storage";
 
@@ -58,6 +60,7 @@ describe("HostRoomControlPage (/dashboard/rooms/[roomId])", () => {
   afterEach(() => {
     vi.restoreAllMocks();
     clearAuthSession();
+    resetLocaleStoreForTests();
   });
 
   it("loads IDLE room, edits target languages while IDLE, then locks config after START", async () => {
@@ -386,5 +389,50 @@ describe("HostRoomControlPage (/dashboard/rooms/[roomId])", () => {
     globalThis.AudioContext = originalAudioContext;
     globalThis.AudioWorkletNode = originalWorkletNode;
     globalThis.WebSocket = originalWebSocket;
+  });
+
+  it("renders English copy when locale switches to en", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/wallets/me")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              totalCredits: "100.00",
+              promoCredits: "0.00",
+              planCredits: "100.00",
+              topupCredits: "0.00",
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          )
+        );
+      }
+      if (url.includes("/transcripts")) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ roomId: "rm_ctrl_1", segments: [] }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          })
+        );
+      }
+      return Promise.resolve(
+        new Response(JSON.stringify(BASE_ROOM), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        })
+      );
+    });
+
+    render(
+      <I18nProvider>
+        <HostRoomControlPage />
+      </I18nProvider>
+    );
+
+    expect(await screen.findByText("Product Launch")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "English" }));
+
+    expect(screen.getByRole("button", { name: "Start Session (START)" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "End room" })).toBeInTheDocument();
   });
 });

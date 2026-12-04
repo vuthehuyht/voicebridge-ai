@@ -7,10 +7,15 @@ import { apiErrorMessage } from "@/lib/api-base";
 import type { SubtitleSegmentPayload } from "@/lib/audio-ingest-client";
 import { mergeTranscriptSegments, toLiveTranscriptSegment } from "@/lib/live-transcript-segments";
 import { AdaptiveAudioQueue, resolveTtsSegmentAudioUrl } from "@/lib/adaptive-audio-queue";
+import { LanguageSwitcher } from "@/components/layout/language-switcher";
 import {
   LiveTranscriptFeed,
   type LiveTranscriptSegment,
 } from "@/components/rooms/live-transcript-feed";
+import { getCurrentLocale } from "@/lib/i18n/locale-store";
+import { roomsMessages } from "@/lib/i18n/messages/rooms";
+import { useDomainTranslator } from "@/lib/i18n/provider";
+import { translateFromDictionary } from "@/lib/i18n/translate";
 import {
   type JoinRoomResponse,
   type RoomCheckResponse,
@@ -33,6 +38,7 @@ function safeDecodeRoomCode(raw: string): string {
 }
 
 export default function GuestRoomJoinPage() {
+  const t = useDomainTranslator(roomsMessages);
   // Read from the URL, not useParams: the static export serves one placeholder page for every code.
   const rawRoomCode = safeDecodeRoomCode(pathSegmentAt(usePathname(), 1));
 
@@ -80,7 +86,9 @@ export default function GuestRoomJoinPage() {
   useEffect(() => {
     if (!rawRoomCode) {
       setIsChecking(false);
-      setCheckError("Mã phòng không hợp lệ.");
+      setCheckError(
+        translateFromDictionary(roomsMessages, getCurrentLocale(), "guest.invalidRoomCode")
+      );
       return;
     }
     let cancelled = false;
@@ -100,7 +108,10 @@ export default function GuestRoomJoinPage() {
       } catch (error) {
         if (!cancelled) {
           setCheckError(
-            apiErrorMessage(error, "Không tìm thấy phòng dịch hoặc phòng đã kết thúc.")
+            apiErrorMessage(
+              error,
+              translateFromDictionary(roomsMessages, getCurrentLocale(), "guest.checkRoomError")
+            )
           );
         }
       } finally {
@@ -205,7 +216,9 @@ export default function GuestRoomJoinPage() {
         setActiveListeners(res.activeListeners);
       } catch (error) {
         if (isRoomGoneError(error)) {
-          setRoomEndedNotice("Phòng dịch đã kết thúc bởi Host.");
+          setRoomEndedNotice(
+            translateFromDictionary(roomsMessages, getCurrentLocale(), "guest.roomEndedByHost")
+          );
         }
       }
     };
@@ -232,7 +245,7 @@ export default function GuestRoomJoinPage() {
       setJoinedSession(response);
       setActiveListeners(response.room.activeListeners);
     } catch (error) {
-      setJoinError(apiErrorMessage(error, "Không thể tham gia phòng lúc này."));
+      setJoinError(apiErrorMessage(error, t("guest.joinError")));
     } finally {
       setIsJoining(false);
     }
@@ -327,35 +340,36 @@ export default function GuestRoomJoinPage() {
                   </span>
                 </div>
                 <p role="status" className="text-[11px] text-emerald-700">
-                  Đã kết nối vào phòng #{joinedSession.roomCode} ·{" "}
-                  <strong>{joinedSession.displayName}</strong> · Kênh{" "}
-                  <span className="font-mono font-semibold">{activeLang}</span> · Đang nghe:{" "}
-                  <strong>{activeListeners}</strong> người
+                  {t("guest.connectedStatusPrefix", { roomCode: joinedSession.roomCode })}{" "}
+                  <strong>{joinedSession.displayName}</strong> · {t("guest.channelLabel")}{" "}
+                  <span className="font-mono font-semibold">{activeLang}</span> · {t("guest.listeningLabel")}{" "}
+                  <strong>{activeListeners}</strong> {t("guest.listenersUnit")}
                 </p>
               </div>
             </div>
 
             <div className="flex items-center gap-2">
+              <LanguageSwitcher />
               <button
                 type="button"
                 disabled={!isTtsAvailable || Boolean(roomEndedNotice)}
                 onClick={() => void handleToggleTts()}
                 title={
                   isTtsAvailable
-                    ? "Bật hoặc tắt giọng đọc AI (Neural TTS)"
-                    : "Gói hiện tại hoặc ngôn ngữ này chỉ hỗ trợ phụ đề văn bản"
+                    ? t("guest.ttsTitleSupported")
+                    : t("guest.ttsTitleUnsupported")
                 }
                 className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-border bg-background px-3.5 text-xs font-semibold text-foreground hover:bg-muted disabled:cursor-not-allowed disabled:opacity-50"
               >
                 {ttsEnabled ? (
                   <>
                     <Volume2 className="h-4 w-4 text-emerald-600" />
-                    <span>Đang bật loa</span>
+                    <span>{t("guest.ttsOn")}</span>
                   </>
                 ) : (
                   <>
                     <VolumeX className="h-4 w-4 text-muted-foreground" />
-                    <span>Đang tắt loa</span>
+                    <span>{t("guest.ttsOff")}</span>
                   </>
                 )}
               </button>
@@ -368,10 +382,7 @@ export default function GuestRoomJoinPage() {
             className="mx-auto mt-2 flex max-w-[1600px] items-center gap-2 rounded-lg border border-indigo-200 bg-indigo-50/70 px-3 py-1.5 text-[11px] text-indigo-900"
           >
             <Info className="h-3.5 w-3.5 shrink-0 text-indigo-600" />
-            <span>
-              Phiên này đang được phiên dịch và có thể lưu biên bản tự động bằng AI theo chính sách
-              quyền riêng tư.
-            </span>
+            <span>{t("guest.consentBanner")}</span>
           </div>
 
           {degradationNotice && !roomEndedNotice && (
@@ -411,18 +422,23 @@ export default function GuestRoomJoinPage() {
   return (
     <main className="mx-auto flex min-h-screen max-w-lg flex-col justify-center px-4 py-10">
       <div className="rounded-2xl border border-border bg-card p-6 shadow-sm">
-        <div className="flex items-center gap-2.5">
-          <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-indigo-600/10 text-indigo-600">
-            <Headphones className="h-5 w-5" />
+        <div className="flex items-start justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-indigo-600/10 text-indigo-600">
+              <Headphones className="h-5 w-5" />
+            </div>
+            <div>
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-indigo-600">
+                {t("guest.listenerViewEyebrow")}
+              </p>
+              <h1 className="text-lg font-bold text-foreground">
+                {roomInfo
+                  ? roomInfo.title
+                  : t("guest.joinRoomTitleFallback", { roomCode: rawRoomCode })}
+              </h1>
+            </div>
           </div>
-          <div>
-            <p className="text-[11px] font-semibold uppercase tracking-wider text-indigo-600">
-              VoiceBridge AI · Listener View
-            </p>
-            <h1 className="text-lg font-bold text-foreground">
-              {roomInfo ? roomInfo.title : `Tham gia phòng #${rawRoomCode}`}
-            </h1>
-          </div>
+          <LanguageSwitcher />
         </div>
 
         {/* Mandatory AI Consent Banner (FR-107) */}
@@ -431,16 +447,13 @@ export default function GuestRoomJoinPage() {
           className="mt-4 flex items-start gap-2 rounded-xl border border-indigo-200 bg-indigo-50/70 px-3.5 py-2.5 text-xs text-indigo-900"
         >
           <Info className="mt-0.5 h-4 w-4 shrink-0 text-indigo-600" />
-          <span>
-            Phiên này đang được phiên dịch và có thể lưu biên bản tự động bằng AI theo chính sách
-            quyền riêng tư.
-          </span>
+          <span>{t("guest.consentBanner")}</span>
         </div>
 
         {isChecking && (
           <div className="flex items-center justify-center gap-2 py-12 text-sm text-muted-foreground">
             <Loader2 className="h-5 w-5 animate-spin text-indigo-600" />
-            <span>Đang kiểm tra mã phòng...</span>
+            <span>{t("guest.checkingRoom")}</span>
           </div>
         )}
 
@@ -457,7 +470,7 @@ export default function GuestRoomJoinPage() {
           <form onSubmit={(e) => void handleJoinSubmit(e)} className="mt-5 space-y-4">
             <div className="flex items-center justify-between rounded-xl bg-muted/40 px-3.5 py-2.5 text-xs">
               <span className="text-muted-foreground">
-                Mã phòng: <strong className="font-mono text-foreground">{roomInfo.roomCode}</strong>
+                {t("guest.roomCodeLabel")} <strong className="font-mono text-foreground">{roomInfo.roomCode}</strong>
               </span>
               <span className="inline-flex items-center gap-1 font-semibold text-foreground">
                 <Users className="h-3.5 w-3.5 text-indigo-600" />
@@ -470,14 +483,14 @@ export default function GuestRoomJoinPage() {
                 htmlFor="guest-display-name"
                 className="block text-xs font-semibold text-foreground"
               >
-                Tên hiển thị của bạn
+                {t("guest.displayNameLabel")}
               </label>
               <input
                 id="guest-display-name"
                 type="text"
                 required
                 maxLength={64}
-                placeholder="VD: Minh Nguyễn"
+                placeholder={t("guest.displayNamePlaceholder")}
                 value={displayName}
                 onChange={(e) => setDisplayName(e.target.value)}
                 className="h-10 w-full rounded-xl border border-border bg-background px-3.5 text-sm text-foreground outline-none focus:border-indigo-600"
@@ -491,13 +504,13 @@ export default function GuestRoomJoinPage() {
                   className="inline-flex items-center gap-1 text-xs font-semibold text-foreground"
                 >
                   <Lock className="h-3.5 w-3.5 text-amber-600" />
-                  <span>Mật khẩu phòng</span>
+                  <span>{t("guest.passcodeLabel")}</span>
                 </label>
                 <input
                   id="guest-passcode"
                   type="password"
                   required
-                  placeholder="Nhập mật khẩu do Host cung cấp"
+                  placeholder={t("guest.passcodePlaceholder")}
                   value={passcode}
                   onChange={(e) => setPasscode(e.target.value)}
                   className="h-10 w-full rounded-xl border border-border bg-background px-3.5 text-sm text-foreground outline-none focus:border-indigo-600"
@@ -507,7 +520,7 @@ export default function GuestRoomJoinPage() {
 
             <div className="space-y-1.5">
               <label htmlFor="guest-lang" className="block text-xs font-semibold text-foreground">
-                Ngôn ngữ muốn nghe
+                {t("guest.preferredLangLabel")}
               </label>
               <select
                 id="guest-lang"
@@ -517,7 +530,10 @@ export default function GuestRoomJoinPage() {
               >
                 {roomInfo.targetLangs.map((lang) => (
                   <option key={lang.code} value={lang.code}>
-                    {lang.code} {lang.ttsSupported ? "· Có giọng đọc AI (TTS)" : "· Chỉ phụ đề"}
+                    {lang.code}{" "}
+                    {lang.ttsSupported
+                      ? t("guest.langOptionTts")
+                      : t("guest.langOptionSubtitleOnly")}
                   </option>
                 ))}
               </select>
@@ -538,7 +554,7 @@ export default function GuestRoomJoinPage() {
               className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-xl bg-indigo-600 px-4 text-sm font-semibold text-white hover:bg-indigo-700 disabled:opacity-60"
             >
               {isJoining && <Loader2 className="h-4 w-4 animate-spin" />}
-              <span>{roomInfo.isFull ? "Phòng đã đạt sĩ số tối đa" : "Tham gia phòng ngay"}</span>
+              <span>{roomInfo.isFull ? t("guest.roomFullBtn") : t("guest.joinNowBtn")}</span>
             </button>
           </form>
         )}

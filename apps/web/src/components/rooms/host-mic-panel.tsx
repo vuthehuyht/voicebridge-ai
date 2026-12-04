@@ -13,6 +13,8 @@ import {
 } from "@/lib/audio-ingest-client";
 import { silentRefreshSession } from "@/lib/auth-refresh";
 import { getAuthSession } from "@/lib/auth-storage";
+import { roomsMessages } from "@/lib/i18n/messages/rooms";
+import { useDomainTranslator } from "@/lib/i18n/provider";
 import { cn } from "@/lib/utils";
 
 export type AudioInputSource = "mic" | "tab";
@@ -57,6 +59,7 @@ function IngestConnectionNotice({
   onRetryNow,
   onReconnect,
 }: IngestConnectionNoticeProps) {
+  const t = useDomainTranslator(roomsMessages);
   const boxClass = compact
     ? "inline-flex items-center gap-2 rounded-lg px-2.5 py-1 text-[11px] font-medium"
     : "mt-4 flex flex-wrap items-center justify-between gap-2 rounded-xl px-4 py-2.5 text-xs font-medium";
@@ -70,7 +73,7 @@ function IngestConnectionNotice({
         data-testid="ingest-connection-notice"
         className={cn(boxClass, "border border-amber-300 bg-amber-50 text-amber-800")}
       >
-        Đang kết nối lại luồng âm thanh…
+        {t("mic.reconnecting")}
       </div>
     );
   }
@@ -79,19 +82,17 @@ function IngestConnectionNotice({
     return (
       <div
         role="alertdialog"
-        aria-label="Mất kết nối âm thanh"
+        aria-label={t("mic.lostAudioTitle")}
         data-testid="ingest-connection-notice"
         className={cn(boxClass, "border border-destructive/30 bg-destructive/10 text-destructive")}
       >
         <span>
-          <strong>Mất kết nối âm thanh.</strong>{" "}
-          {offline
-            ? "Hệ thống vẫn tự thử lại mỗi 15 giây."
-            : "Luồng âm thanh đã dừng, bấm để kết nối lại."}
+          <strong>{t("mic.lostAudioTitle")}.</strong>{" "}
+          {offline ? t("mic.lostAudioOfflineHint") : t("mic.lostAudioErrorHint")}
         </span>
         <button type="button" onClick={offline ? onRetryNow : onReconnect} className={buttonClass}>
           <RefreshCw className="h-3 w-3" />
-          {offline ? "Thử lại ngay" : "Kết nối lại"}
+          {offline ? t("mic.retryNow") : t("mic.reconnect")}
         </button>
       </div>
     );
@@ -111,6 +112,7 @@ export function HostMicPanel({
   onGracefulDegradation,
   onQuotaExhausted,
 }: HostMicPanelProps) {
+  const t = useDomainTranslator(roomsMessages);
   const [inputSource, setInputSource] = useState<AudioInputSource>("mic");
   const [isMicActive, setIsMicActive] = useState(false);
   const [isSpeech, setIsSpeech] = useState(false);
@@ -259,23 +261,19 @@ export function HostMicPanel({
     }
     setMicError(null);
     if (typeof navigator === "undefined" || !navigator.mediaDevices) {
-      setMicError(
-        inputSource === "tab"
-          ? "Trình duyệt không hỗ trợ chia sẻ âm thanh từ Tab."
-          : "Trình duyệt không hỗ trợ thu âm từ Microphone."
-      );
+      setMicError(inputSource === "tab" ? t("mic.noTabSupport") : t("mic.noMicSupport"));
       return;
     }
     if (inputSource === "mic" && typeof navigator.mediaDevices.getUserMedia !== "function") {
-      setMicError("Trình duyệt không hỗ trợ thu âm từ Microphone.");
+      setMicError(t("mic.noMicSupport"));
       return;
     }
     if (inputSource === "tab" && typeof navigator.mediaDevices.getDisplayMedia !== "function") {
-      setMicError("Trình duyệt không hỗ trợ chia sẻ âm thanh từ Tab.");
+      setMicError(t("mic.noTabSupport"));
       return;
     }
     if (typeof AudioContext === "undefined") {
-      setMicError("Trình duyệt không hỗ trợ Web Audio API.");
+      setMicError(t("mic.noWebAudioSupport"));
       return;
     }
 
@@ -316,7 +314,7 @@ export function HostMicPanel({
         const audioTracks = rawDisplayStream.getAudioTracks();
         if (audioTracks.length === 0) {
           cleanupLocal();
-          setMicError("Tab được chọn chưa bật chia sẻ âm thanh (hãy chọn 'Share tab audio').");
+          setMicError(t("mic.noTabAudioTrack"));
           return;
         }
         stream = new MediaStream(audioTracks);
@@ -349,7 +347,7 @@ export function HostMicPanel({
 
       if (!audioContext.audioWorklet) {
         cleanupLocal();
-        setMicError("Trình duyệt không hỗ trợ AudioWorklet để thu âm PCM 16kHz.");
+        setMicError(t("mic.noWorkletSupport"));
         return;
       }
 
@@ -402,11 +400,11 @@ export function HostMicPanel({
       cleanupLocal();
       if (generation === captureGenerationRef.current) {
         stopMicrophone();
-        const label = inputSource === "tab" ? "Tab trình duyệt" : "Microphone";
+        const label = inputSource === "tab" ? t("mic.labelTab") : t("mic.labelMic");
         setMicError(
           error instanceof Error
-            ? `Không thể truy cập ${label}: ${error.message}`
-            : `Không thể truy cập ${label}. Vui lòng kiểm tra quyền trình duyệt.`
+            ? t("mic.accessErrorWithReason", { label, reason: error.message })
+            : t("mic.accessErrorGeneric", { label })
         );
       }
     } finally {
@@ -414,7 +412,7 @@ export function HostMicPanel({
         isStartingRef.current = false;
       }
     }
-  }, [connectIngest, inputSource, isMicActive, stopMicrophone]);
+  }, [connectIngest, inputSource, isMicActive, stopMicrophone, t]);
 
   useImperativeHandle(
     ref,
@@ -454,7 +452,7 @@ export function HostMicPanel({
         <div className="flex flex-wrap items-center gap-2 rounded-xl border border-border bg-muted/40 px-2.5 py-1.5">
           <div
             role="group"
-            aria-label="Nguồn âm thanh đầu vào"
+            aria-label={t("mic.sourceGroupAria")}
             className="inline-flex items-center rounded-lg border border-border bg-background p-0.5"
           >
             <button
@@ -470,7 +468,7 @@ export function HostMicPanel({
               )}
             >
               <Mic className="h-3 w-3" />
-              <span>Micro</span>
+              <span>{t("mic.sourceMic")}</span>
             </button>
             <button
               type="button"
@@ -485,7 +483,7 @@ export function HostMicPanel({
               )}
             >
               <Monitor className="h-3 w-3" />
-              <span>Tab trình duyệt</span>
+              <span>{t("mic.sourceTab")}</span>
             </button>
           </div>
 
@@ -510,15 +508,15 @@ export function HostMicPanel({
             <span>
               {isMicActive
                 ? inputSource === "tab"
-                  ? "Dừng Tab"
-                  : "Tắt Micro"
+                  ? t("mic.toolbarStopTab")
+                  : t("mic.toolbarStopMic")
                 : inputSource === "tab"
                   ? roomStatus === "IDLE"
-                    ? "Thử âm Tab (0 Cr)"
-                    : "Thu âm Tab"
+                    ? t("mic.toolbarCheckTabIdle")
+                    : t("mic.toolbarStartTab")
                   : roomStatus === "IDLE"
-                    ? "Kiểm tra Micro (0 Cr)"
-                    : "Bật Micro"}
+                    ? t("mic.toolbarCheckMicIdle")
+                    : t("mic.toolbarStartMic")}
             </span>
           </button>
 
@@ -539,12 +537,12 @@ export function HostMicPanel({
                 isMicActive && isSpeech ? "animate-pulse bg-emerald-500" : "bg-slate-400"
               )}
             />
-            {!isMicActive ? "Tắt" : isSpeech ? "VAD=1" : "VAD=0"}
+            {!isMicActive ? t("mic.vadOffShort") : isSpeech ? "VAD=1" : "VAD=0"}
           </span>
 
           <div
             className="hidden h-2 w-12 overflow-hidden rounded-full bg-slate-200 sm:block"
-            title="Mức âm lượng"
+            title={t("mic.levelTitle")}
           >
             <div
               data-testid="mic-level-bar"
@@ -607,14 +605,14 @@ export function HostMicPanel({
           <Activity className="h-4 w-4 text-indigo-600" />
           <div>
             <h2 className="text-base font-bold text-foreground">
-              Thu âm Microphone & Luồng WebSocket PCM 16kHz
+              {t("mic.cardTitle")}
             </h2>
             <p className="text-xs text-muted-foreground">
               {roomStatus === "IDLE"
-                ? "Chế độ Lobby Mic Check cục bộ (0 Cr) — kiểm tra micro & đèn VAD trước khi bấm START."
+                ? t("mic.cardSubtitleIdle")
                 : roomStatus === "ACTIVE"
-                  ? "Đang sẵn sàng truyền khung âm thanh nhị phân 100ms kèm Ring Buffer 5s lên hệ thống."
-                  : "Luồng truyền âm thanh tạm ngắt khi phòng không ở trạng thái ACTIVE."}
+                  ? t("mic.cardSubtitleActive")
+                  : t("mic.cardSubtitleOther")}
             </p>
           </div>
         </div>
@@ -622,7 +620,7 @@ export function HostMicPanel({
         <div className="flex flex-wrap items-center gap-2 self-start">
           <div
             role="group"
-            aria-label="Nguồn âm thanh đầu vào"
+            aria-label={t("mic.sourceGroupAria")}
             className="inline-flex items-center rounded-xl border border-border bg-muted/40 p-1"
           >
             <button
@@ -638,7 +636,7 @@ export function HostMicPanel({
               )}
             >
               <Mic className="h-3.5 w-3.5" />
-              <span>Micro</span>
+              <span>{t("mic.sourceMic")}</span>
             </button>
             <button
               type="button"
@@ -653,7 +651,7 @@ export function HostMicPanel({
               )}
             >
               <Monitor className="h-3.5 w-3.5" />
-              <span>Tab trình duyệt</span>
+              <span>{t("mic.sourceTab")}</span>
             </button>
           </div>
 
@@ -671,19 +669,19 @@ export function HostMicPanel({
             {isMicActive ? (
               <>
                 <MicOff className="h-4 w-4" />
-                <span>{inputSource === "tab" ? "Dừng chia sẻ Tab" : "Tắt Microphone"}</span>
+                <span>{inputSource === "tab" ? t("mic.cardStopTab") : t("mic.cardStopMic")}</span>
               </>
             ) : inputSource === "tab" ? (
               <>
                 <Monitor className="h-4 w-4" />
                 <span>
-                  {roomStatus === "IDLE" ? "Kiểm tra âm Tab (0 Cr)" : "Thu âm Tab trình duyệt"}
+                  {roomStatus === "IDLE" ? t("mic.cardCheckTabIdle") : t("mic.cardStartTab")}
                 </span>
               </>
             ) : (
               <>
                 <Mic className="h-4 w-4" />
-                <span>{roomStatus === "IDLE" ? "Kiểm tra Micro (0 Cr)" : "Bật Micro & Truyền âm thanh"}</span>
+                <span>{roomStatus === "IDLE" ? t("mic.cardCheckMicIdle") : t("mic.cardStartMic")}</span>
               </>
             )}
           </button>
@@ -712,7 +710,7 @@ export function HostMicPanel({
         {/* VAD Indicator & Audio Level */}
         <div className="rounded-xl border border-border bg-muted/30 p-4">
           <div className="flex items-center justify-between text-xs font-semibold text-muted-foreground">
-            <span>Trạng thái VAD</span>
+            <span>{t("mic.vadStatusLabel")}</span>
             <span
               data-testid="vad-indicator"
               className={cn(
@@ -730,7 +728,7 @@ export function HostMicPanel({
                   isMicActive && isSpeech ? "bg-emerald-500 animate-pulse" : "bg-slate-400"
                 )}
               />
-              {!isMicActive ? "Micro tắt" : isSpeech ? "Đang nói (VAD=1)" : "Im lặng (VAD=0)"}
+              {!isMicActive ? t("mic.vadMicOff") : isSpeech ? t("mic.vadSpeaking") : t("mic.vadSilence")}
             </span>
           </div>
           <div className="mt-3 h-2.5 w-full overflow-hidden rounded-full bg-slate-200">
@@ -748,7 +746,7 @@ export function HostMicPanel({
         {/* WebSocket Ingest Connection */}
         <div className="rounded-xl border border-border bg-muted/30 p-4">
           <div className="flex items-center justify-between text-xs font-semibold text-muted-foreground">
-            <span>Kết nối Audio Ingest</span>
+            <span>{t("mic.ingestConnectionLabel")}</span>
             {wsState === "CONNECTED" ? (
               <Wifi className="h-4 w-4 text-emerald-600" />
             ) : (
@@ -766,7 +764,7 @@ export function HostMicPanel({
         {/* Sequence Watermarks & 5s Ring Buffer */}
         <div className="rounded-xl border border-border bg-muted/30 p-4">
           <p className="text-xs font-semibold text-muted-foreground">
-            Đồng bộ ACK & Ring Buffer 5s
+            {t("mic.ackAndBufferLabel")}
           </p>
           <div className="mt-2 flex items-baseline justify-between text-xs">
             <span className="text-muted-foreground">Received / Committed:</span>

@@ -14,6 +14,10 @@ import {
 } from "@/components/dashboard/dashboard-skeleton";
 import type { RecentRoomItem } from "@/components/dashboard/recent-rooms-list";
 import { apiErrorMessage } from "@/lib/api-base";
+import { getCurrentLocale } from "@/lib/i18n/locale-store";
+import { dashboardMessages } from "@/lib/i18n/messages/dashboard";
+import { useDomainTranslator } from "@/lib/i18n/provider";
+import { translateFromDictionary } from "@/lib/i18n/translate";
 import {
   DEFAULT_FREE_ENTITLEMENTS,
   PLAN_CODE,
@@ -104,6 +108,7 @@ function mapRoomToRecentItem(room: RoomItem): RecentRoomItem {
 }
 
 export default function DashboardPage() {
+  const t = useDomainTranslator(dashboardMessages);
   const router = useRouter();
   const session = useDashboardSession();
   const displayName =
@@ -183,7 +188,10 @@ export default function DashboardPage() {
           return;
         }
         setAccountError(
-          apiErrorMessage(error, "Không thể đồng bộ thông tin ví Credit và gói dịch vụ. Quyền tạo phòng đang tạm giới hạn ở mức Free.")
+          apiErrorMessage(
+            error,
+            translateFromDictionary(dashboardMessages, getCurrentLocale(), "page.syncAccountError")
+          )
         );
       } finally {
         if (!cancelled) {
@@ -209,19 +217,24 @@ export default function DashboardPage() {
     }));
     const providerLabel = method === "stripe" ? "Stripe" : "VietQR";
     setNotice(
-      `Đã ghi nhận yêu cầu nạp +${formatCredits(credits)} qua ${providerLabel} (cổng thanh toán sẽ kích hoạt ở EP03-S2/S3).`
+      t("page.topupQueuedNotice", {
+        amount: formatCredits(credits),
+        provider: providerLabel,
+      })
     );
   };
 
   const handleToggleAutoTopUp = (nextValue: boolean) => {
     setAutoTopUp(nextValue);
     setNotice(
-      `Auto Top-up đã chuyển sang trạng thái ${nextValue ? "BẬT" : "TẮT"}.`
+      t("page.autoTopupNotice", {
+        status: nextValue ? t("page.statusOn") : t("page.statusOff"),
+      })
     );
   };
 
   const handleCreateRoom = async (payload: CreateRoomFormPayload) => {
-    const resolvedTitle = payload.title.trim() || "Phiên dịch trực tiếp mới";
+    const resolvedTitle = payload.title.trim() || t("page.defaultRoomTitle");
     try {
       const created = await createRoom({
         title: resolvedTitle,
@@ -234,12 +247,7 @@ export default function DashboardPage() {
       // The Host lands in the room's IDLE lobby (Mic Check + QR share) instead of the dashboard.
       router.push(roomControlPath(created.roomId));
     } catch (error) {
-      setNotice(
-        apiErrorMessage(
-          error,
-          "Không thể kết nối máy chủ để tạo phòng dịch. Vui lòng thử lại sau."
-        )
-      );
+      setNotice(apiErrorMessage(error, t("page.createRoomError")));
     }
   };
 
@@ -252,12 +260,9 @@ export default function DashboardPage() {
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-foreground">
-            Xin chào, {displayName}
+            {t("page.greeting", { name: displayName })}
           </h1>
-          <p className="mt-1 text-sm text-muted-foreground">
-            Quản lý số dư ví Credit 3 ngăn, khởi tạo phòng dịch trực tiếp và xem lại
-            lịch sử biên bản AI.
-          </p>
+          <p className="mt-1 text-sm text-muted-foreground">{t("page.subtitle")}</p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 self-start">
@@ -280,7 +285,7 @@ export default function DashboardPage() {
             className="inline-flex items-center gap-1.5 rounded-lg border border-destructive/30 bg-background px-3 py-1.5 text-xs font-semibold text-destructive hover:bg-destructive/5"
           >
             <RefreshCw className="h-3.5 w-3.5" />
-            <span>Thử lại</span>
+            <span>{t("page.retryBtn")}</span>
           </button>
         </div>
       )}
@@ -296,7 +301,7 @@ export default function DashboardPage() {
             onClick={() => setNotice(null)}
             className="shrink-0 font-semibold text-indigo-700 hover:underline"
           >
-            Đóng
+            {t("page.closeBtn")}
           </button>
         </div>
       )}

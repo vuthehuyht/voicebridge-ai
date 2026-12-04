@@ -1,6 +1,8 @@
 import React from "react";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen } from "@testing-library/react";
+import { resetLocaleStoreForTests, setCurrentLocale } from "@/lib/i18n/locale-store";
+import { I18nProvider } from "@/lib/i18n/provider";
 import { CreateRoomCard } from "./create-room-card";
 import { DEFAULT_FREE_ENTITLEMENTS, type PlanEntitlements } from "@/lib/plan-api";
 
@@ -17,6 +19,9 @@ const BUSINESS_ENTITLEMENTS: PlanEntitlements = {
 };
 
 describe("CreateRoomCard", () => {
+  afterEach(() => {
+    resetLocaleStoreForTests();
+  });
   it("fails closed to FREE entitlements when entitlements prop is omitted", () => {
     const onCreateRoom = vi.fn();
     render(
@@ -96,5 +101,25 @@ describe("CreateRoomCard", () => {
     expect(screen.getByText(/đã chọn 1\/1 ngôn ngữ đích/i)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /broadcast/i })).toBeDisabled();
     expect(screen.getByRole("checkbox")).toBeDisabled();
+  });
+
+  it("renders English copy, Vietnamese option label, and en-US listener count when locale is en", () => {
+    setCurrentLocale("en");
+    render(
+      <I18nProvider>
+        <CreateRoomCard
+          initialSourceLang="en-US"
+          initialTargetLangs={["vi-VN"]}
+          planCode="ENTERPRISE"
+          entitlements={{ ...BUSINESS_ENTITLEMENTS, maxListeners: 1000 }}
+          onCreateRoom={vi.fn()}
+        />
+      </I18nProvider>
+    );
+
+    expect(screen.getByText("Create a new translation room")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Vietnamese" })).toBeInTheDocument();
+    expect(screen.getByText(/Up to 1,000 QR listeners/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Create & open translation room" })).toBeInTheDocument();
   });
 });

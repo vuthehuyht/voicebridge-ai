@@ -18,6 +18,7 @@ import {
   Users,
   type LucideIcon,
 } from "lucide-react";
+import { LanguageSwitcher } from "@/components/layout/language-switcher";
 import { HostMicPanel, type HostMicPanelHandle } from "@/components/rooms/host-mic-panel";
 import { QuickTopupModal } from "@/components/rooms/quick-topup-modal";
 import {
@@ -27,6 +28,10 @@ import {
 import { RoomConfigDrawer } from "@/components/rooms/room-config-drawer";
 import { RoomShareQrModal } from "@/components/rooms/room-share-qr-modal";
 import { apiErrorMessage } from "@/lib/api-base";
+import { getCurrentLocale } from "@/lib/i18n/locale-store";
+import { roomsMessages, type RoomsMessageKey } from "@/lib/i18n/messages/rooms";
+import { useDomainTranslator } from "@/lib/i18n/provider";
+import { translateFromDictionary } from "@/lib/i18n/translate";
 import {
   type SegmentReplacePolicy,
   mergeTranscriptSegments,
@@ -64,26 +69,26 @@ const PRIMARY_STATE_ACTION: Record<
   string,
   {
     action: RoomStateAction;
-    label: string;
+    labelKey: RoomsMessageKey;
     icon: LucideIcon;
     className: string;
   }
 > = {
   IDLE: {
     action: "START",
-    label: "Bắt đầu phiên (START)",
+    labelKey: "studio.actionStart",
     icon: Play,
     className: RESUME_BUTTON_CLASS,
   },
   ACTIVE: {
     action: "PAUSE",
-    label: "Tạm dừng (PAUSE)",
+    labelKey: "studio.actionPause",
     icon: Pause,
     className: "bg-amber-600 hover:bg-amber-700",
   },
   PAUSED: {
     action: "RESUME",
-    label: "Tiếp tục (RESUME)",
+    labelKey: "studio.actionResume",
     icon: Play,
     className: RESUME_BUTTON_CLASS,
   },
@@ -94,6 +99,7 @@ const upgradePartialToFinal: SegmentReplacePolicy = (existing, incoming) =>
   !existing.isFinal && incoming.isFinal;
 
 export default function HostRoomControlPage() {
+  const t = useDomainTranslator(roomsMessages);
   // Read from the URL, not useParams: the static export serves one placeholder page for every room.
   const roomId = pathSegmentAt(usePathname(), 2);
 
@@ -196,7 +202,12 @@ export default function HostRoomControlPage() {
         }
       } catch (error) {
         if (!cancelled) {
-          setErrorMessage(apiErrorMessage(error, "Không thể tải thông tin phòng dịch."));
+          setErrorMessage(
+            apiErrorMessage(
+              error,
+              translateFromDictionary(roomsMessages, getCurrentLocale(), "studio.loadError")
+            )
+          );
         }
       } finally {
         if (!cancelled) {
@@ -256,7 +267,7 @@ export default function HostRoomControlPage() {
     try {
       const updated = await transitionRoomState(room.roomId, action);
       setRoom(updated);
-      setStatusMessage(`Trạng thái phòng đã chuyển sang ${updated.status}.`);
+      setStatusMessage(t("studio.stateTransitionSuccess", { status: updated.status }));
       if (action === "START") {
         setIsConfigOpen(false);
       }
@@ -266,7 +277,7 @@ export default function HostRoomControlPage() {
           .catch(() => undefined);
       }
     } catch (error) {
-      setErrorMessage(apiErrorMessage(error, "Không thể chuyển trạng thái phòng."));
+      setErrorMessage(apiErrorMessage(error, t("studio.stateTransitionError")));
     } finally {
       setIsActionBusy(false);
     }
@@ -317,8 +328,8 @@ export default function HostRoomControlPage() {
         setSelectedLangs(updated.targetLangs);
         return updated;
       },
-      () => "Đã lưu ngôn ngữ đích của phòng.",
-      "Không thể cập nhật ngôn ngữ đích."
+      () => t("studio.saveLangsSuccess"),
+      t("studio.saveLangsError")
     );
   };
 
@@ -327,9 +338,9 @@ export default function HostRoomControlPage() {
       (current) => updateRoomPermissions(current.roomId, !current.allowListenerDownload),
       (updated) =>
         updated.allowListenerDownload
-          ? "Đã bật quyền tải biên bản cho người nghe."
-          : "Đã tắt quyền tải biên bản cho người nghe.",
-      "Không thể cập nhật quyền tải biên bản."
+          ? t("studio.downloadEnabledSuccess")
+          : t("studio.downloadDisabledSuccess"),
+      t("studio.downloadPermissionError")
     );
   };
 
@@ -337,7 +348,7 @@ export default function HostRoomControlPage() {
     return (
       <div className="flex items-center justify-center gap-2 rounded-2xl border border-border bg-card py-16 text-sm text-muted-foreground">
         <Loader2 className="h-5 w-5 animate-spin text-indigo-600" />
-        <span>Đang tải phòng dịch...</span>
+        <span>{t("studio.loadingRoom")}</span>
       </div>
     );
   }
@@ -346,14 +357,14 @@ export default function HostRoomControlPage() {
     return (
       <div className="space-y-4 rounded-2xl border border-destructive/30 bg-destructive/5 p-6">
         <p role="alert" className="text-sm font-medium text-destructive">
-          {errorMessage ?? "Không tìm thấy phòng dịch."}
+          {errorMessage ?? t("studio.roomNotFound")}
         </p>
         <Link
           href="/dashboard"
           className="inline-flex items-center gap-1.5 text-xs font-semibold text-indigo-600 hover:underline"
         >
           <ArrowLeft className="h-3.5 w-3.5" />
-          <span>Quay lại Dashboard</span>
+          <span>{t("studio.backToDashboard")}</span>
         </Link>
       </div>
     );
@@ -377,7 +388,7 @@ export default function HostRoomControlPage() {
           <div className="flex min-w-0 items-center gap-3">
             <Link
               href="/dashboard"
-              aria-label="Quay lại Dashboard"
+              aria-label={t("studio.backToDashboard")}
               className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-border text-muted-foreground hover:bg-muted hover:text-foreground"
             >
               <ArrowLeft className="h-4 w-4" />
@@ -405,7 +416,7 @@ export default function HostRoomControlPage() {
                     className="inline-flex items-center gap-1 rounded-full bg-slate-200 px-2.5 py-0.5 text-[11px] font-bold text-slate-700"
                   >
                     <Lock className="h-3 w-3" />
-                    Đã khóa sau khi bắt đầu
+                    {t("studio.configLockedBadge")}
                   </span>
                 )}
               </div>
@@ -413,7 +424,7 @@ export default function HostRoomControlPage() {
                 <span className="inline-flex items-center gap-1">
                   <Users className="h-3 w-3 text-indigo-600" />
                   <strong className="text-foreground">{room.activeListeners}</strong> /{" "}
-                  {room.maxListeners} người nghe
+                  {room.maxListeners} {t("studio.listenersUnit")}
                 </span>
                 <span>·</span>
                 <span className="inline-flex items-center gap-1">
@@ -425,10 +436,10 @@ export default function HostRoomControlPage() {
                 </span>
                 <span>·</span>
                 <span>
-                  {room.mode === "1_ON_1" ? "1-on-1 Song công" : "Broadcast"} ·{" "}
+                  {room.mode === "1_ON_1" ? t("studio.modeDuplex") : t("studio.modeBroadcast")} ·{" "}
                   <strong className="text-foreground">
                     {formatCredits(billingTick ? billingTick.burnRatePerMinCredits : burnRate)}
-                    /phút
+                    {t("studio.perMinuteSuffix")}
                   </strong>
                   {room.duplexRouting.enabled && " (x2)"}
                 </span>
@@ -461,7 +472,7 @@ export default function HostRoomControlPage() {
                       </strong>
                       {billingTick && (
                         <span className="opacity-75">
-                          (Đã dùng: {formatCredits(billingTick.sessionCreditsUsed)}
+                          ({t("studio.usedCreditsPrefix")} {formatCredits(billingTick.sessionCreditsUsed)}
                           {room.status === "ACTIVE" && billingTick.estimatedRemainingMinutes > 0
                             ? ` · ~${billingTick.estimatedRemainingMinutes.toFixed(1)}m`
                             : ""}
@@ -512,8 +523,10 @@ export default function HostRoomControlPage() {
               ) : (
                 <Settings2 className="h-3.5 w-3.5 text-indigo-600" />
               )}
-              <span>Cấu hình</span>
+              <span>{t("studio.configButton")}</span>
             </button>
+
+            <LanguageSwitcher />
 
             <button
               type="button"
@@ -535,7 +548,7 @@ export default function HostRoomControlPage() {
                 )}
               >
                 <primaryAction.icon className="h-3.5 w-3.5" />
-                <span>{primaryAction.label}</span>
+                <span>{t(primaryAction.labelKey)}</span>
               </button>
             )}
             {!isEnded && (
@@ -546,7 +559,7 @@ export default function HostRoomControlPage() {
                 className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-destructive px-3.5 text-xs font-semibold text-white hover:opacity-90 disabled:opacity-60"
               >
                 <Square className="h-3.5 w-3.5" />
-                <span>Kết thúc phòng</span>
+                <span>{t("studio.endRoomButton")}</span>
               </button>
             )}
           </div>
@@ -593,15 +606,16 @@ export default function HostRoomControlPage() {
             className="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-300 bg-amber-50 px-4 py-2 text-xs font-medium text-amber-900"
           >
             <span>
-              Cảnh báo: Số dư Credit còn dưới 5 phút (~
-              {billingTick.estimatedRemainingMinutes.toFixed(1)} phút). Nạp thêm để tránh gián đoạn.
+              {t("studio.lowBalanceWarning", {
+                minutes: billingTick.estimatedRemainingMinutes.toFixed(1),
+              })}
             </span>
             <button
               type="button"
               onClick={() => setIsQuickTopupOpen(true)}
               className="rounded-lg bg-amber-600 px-3 py-1 text-[11px] font-bold text-white hover:bg-amber-700"
             >
-              Nạp nhanh Credit
+              {t("studio.quickTopupButton")}
             </button>
           </div>
         )}
@@ -614,16 +628,13 @@ export default function HostRoomControlPage() {
             data-testid="graceful-degradation-banner"
             className="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-xl border border-orange-300 bg-orange-50 px-4 py-2 text-xs font-medium text-orange-900"
           >
-            <span>
-              {degradationNotice ??
-                "Số dư Credit dưới 1 phút. Hệ thống tự động tạm tắt giọng nói TTS và giữ phụ đề văn bản."}
-            </span>
+            <span>{degradationNotice ?? t("studio.degradationFallback")}</span>
             <button
               type="button"
               onClick={() => setIsQuickTopupOpen(true)}
               className="rounded-lg bg-orange-600 px-3 py-1 text-[11px] font-bold text-white hover:bg-orange-700"
             >
-              Nạp nhanh Credit
+              {t("studio.quickTopupButton")}
             </button>
           </div>
         )}
@@ -639,7 +650,7 @@ export default function HostRoomControlPage() {
             href="/dashboard/billing"
             className="rounded-lg bg-destructive px-3 py-1 text-[11px] font-bold text-white hover:opacity-90"
           >
-            Đi tới Ví & Thanh toán
+            {t("studio.goToBillingButton")}
           </Link>
         </div>
       )}

@@ -1,6 +1,8 @@
 import React from "react";
 import { fireEvent, render, screen } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { resetLocaleStoreForTests, setCurrentLocale } from "@/lib/i18n/locale-store";
+import { I18nProvider } from "@/lib/i18n/provider";
 import { LiveTranscriptFeed, type LiveTranscriptSegment } from "./live-transcript-feed";
 
 function makeSegment(overrides: Partial<LiveTranscriptSegment> = {}): LiveTranscriptSegment {
@@ -24,6 +26,9 @@ const BASE_PROPS = {
 };
 
 describe("LiveTranscriptFeed (50/50 split-screen)", () => {
+  afterEach(() => {
+    resetLocaleStoreForTests();
+  });
   it("renders source pane before target pane side-by-side with source and translated text", () => {
     render(<LiveTranscriptFeed {...BASE_PROPS} segments={[makeSegment()]} />);
 
@@ -147,5 +152,31 @@ describe("LiveTranscriptFeed (50/50 split-screen)", () => {
     expect(sources[1]).toContain("Tạm biệt");
     expect(screen.getByText("Đang dịch...")).toBeInTheDocument();
     expect(screen.getByText("さようなら")).toBeInTheDocument();
+  });
+
+  it("renders English headings, empty state, and segment badges when locale is en", () => {
+    setCurrentLocale("en");
+    const { rerender } = render(
+      <I18nProvider>
+        <LiveTranscriptFeed {...BASE_PROPS} roomStatus="IDLE" segments={[]} />
+      </I18nProvider>
+    );
+    expect(
+      screen.getAllByText("Room is in the lobby. Subtitles will appear once the Host starts.")
+        .length
+    ).toBeGreaterThan(0);
+
+    rerender(
+      <I18nProvider>
+        <LiveTranscriptFeed
+          {...BASE_PROPS}
+          segments={[makeSegment({ isFinal: false, translatedText: null })]}
+        />
+      </I18nProvider>
+    );
+    expect(screen.getByText("Source Language")).toBeInTheDocument();
+    expect(screen.getByText("Translation (Target)")).toBeInTheDocument();
+    expect(screen.getByText("Speaking...")).toBeInTheDocument();
+    expect(screen.getByText("Translating...")).toBeInTheDocument();
   });
 });

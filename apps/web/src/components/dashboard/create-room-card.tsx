@@ -2,6 +2,8 @@
 
 import React, { useEffect, useState } from "react";
 import { Check, Lock, Play } from "lucide-react";
+import { dashboardMessages } from "@/lib/i18n/messages/dashboard";
+import { useDomainTranslator, useI18n } from "@/lib/i18n/provider";
 import {
   DEFAULT_FREE_ENTITLEMENTS,
   PLAN_CODE,
@@ -31,7 +33,7 @@ interface CreateRoomCardProps {
 }
 
 const SOURCE_LANGUAGES = [
-  { code: "vi-VN", label: "Tiếng Việt (vi-VN)" },
+  { code: "vi-VN", labelKey: "createRoom.langViLabel" as const },
   { code: "en-US", label: "English - US (en-US)" },
   { code: "ja-JP", label: "日本語 - Japanese (ja-JP)" },
   { code: "ko-KR", label: "한국어 - Korean (ko-KR)" },
@@ -39,7 +41,7 @@ const SOURCE_LANGUAGES = [
 ];
 
 const TARGET_LANGUAGES = [
-  { code: "vi-VN", label: "Tiếng Việt" },
+  { code: "vi-VN", labelKey: "createRoom.langViShort" as const },
   { code: "en-US", label: "English (US)" },
   { code: "ja-JP", label: "Japanese" },
   { code: "ko-KR", label: "Korean" },
@@ -61,6 +63,8 @@ export function CreateRoomCard({
   entitlements,
   onCreateRoom,
 }: CreateRoomCardProps) {
+  const { locale } = useI18n();
+  const t = useDomainTranslator(dashboardMessages);
   // Fail-closed to FREE entitlements until GET /api/v1/users/me confirms a higher tier.
   const effectiveEntitlements = entitlements ?? DEFAULT_FREE_ENTITLEMENTS;
   const allowBroadcast = effectiveEntitlements.allowedRoomModes.includes(ROOM_MODE.BROADCAST);
@@ -147,13 +151,13 @@ export function CreateRoomCard({
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (targetLangs.length === 0) {
-      setErrorMessage("Vui lòng chọn ít nhất 1 ngôn ngữ đích.");
+      setErrorMessage(t("createRoom.errNoTarget"));
       return;
     }
 
     const trimmedPasscode = allowRoomPasscode ? passcode.trim() : "";
     if (trimmedPasscode && trimmedPasscode.length < 4) {
-      setErrorMessage("Mật khẩu phòng cần tối thiểu 4 ký tự.");
+      setErrorMessage(t("createRoom.errShortPasscode"));
       return;
     }
 
@@ -174,21 +178,24 @@ export function CreateRoomCard({
       <form onSubmit={handleSubmit} className="space-y-5">
         <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
           <div>
-            <h2 className="text-base font-bold text-foreground">
-              Tạo phòng dịch mới
-            </h2>
+            <h2 className="text-base font-bold text-foreground">{t("createRoom.title")}</h2>
             <p className="text-xs text-muted-foreground">
-              Chọn chế độ, ngôn ngữ nguồn và tối đa {maxTargetLanguages} ngôn ngữ đích cho người
-              nghe.
+              {t("createRoom.subtitle", { max: maxTargetLanguages })}
               {maxDurationMinutes !== null && (
                 <span className="ml-1 font-medium text-amber-700">
-                  (Gói {planCode ?? PLAN_CODE.FREE}: tối đa {maxDurationMinutes} phút/phòng)
+                  {t("createRoom.limitHint", {
+                    plan: planCode ?? PLAN_CODE.FREE,
+                    minutes: maxDurationMinutes,
+                  })}
                 </span>
               )}
             </p>
           </div>
           <span className="inline-flex items-center self-start rounded-full bg-indigo-50 px-2.5 py-1 text-xs font-semibold text-indigo-700 tabular-nums">
-            Đã chọn {targetLangs.length}/{maxTargetLanguages} ngôn ngữ đích
+            {t("createRoom.selectedCount", {
+              count: targetLangs.length,
+              max: maxTargetLanguages,
+            })}
           </span>
         </div>
 
@@ -198,14 +205,14 @@ export function CreateRoomCard({
               htmlFor="room-title"
               className="block text-xs font-semibold text-foreground"
             >
-              Tên phòng họp (tùy chọn)
+              {t("createRoom.roomTitleLabel")}
             </label>
             <input
               id="room-title"
               type="text"
               value={title}
               onChange={(e) => setTitle(e.target.value)}
-              placeholder="Ví dụ: Hội nghị đối tác Q4 - Tokyo"
+              placeholder={t("createRoom.roomTitlePlaceholder")}
               className="flex h-10 w-full rounded-lg border border-border bg-background px-3.5 text-sm text-foreground placeholder:text-muted-foreground/60 focus-visible:border-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/20"
             />
           </div>
@@ -215,7 +222,7 @@ export function CreateRoomCard({
               htmlFor="source-lang"
               className="block text-xs font-semibold text-foreground"
             >
-              Ngôn ngữ nguồn (Speaker)
+              {t("createRoom.sourceLangLabel")}
             </label>
             <select
               id="source-lang"
@@ -225,7 +232,7 @@ export function CreateRoomCard({
             >
               {SOURCE_LANGUAGES.map((lang) => (
                 <option key={lang.code} value={lang.code}>
-                  {lang.label}
+                  {"labelKey" in lang && lang.labelKey ? t(lang.labelKey) : lang.label}
                 </option>
               ))}
             </select>
@@ -234,7 +241,7 @@ export function CreateRoomCard({
 
         <div className="space-y-2">
           <span className="block text-xs font-semibold text-foreground">
-            Chế độ phòng
+            {t("createRoom.roomModeLabel")}
           </span>
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <button
@@ -262,7 +269,7 @@ export function CreateRoomCard({
               <div className="min-w-0 flex-1">
                 <div className="flex items-center justify-between gap-2">
                   <p className="text-xs font-bold text-foreground">
-                    Broadcast (Hội trường / Webinar)
+                    {t("createRoom.broadcastTitle")}
                   </p>
                   {!allowBroadcast && (
                     <span className="inline-flex shrink-0 items-center gap-0.5 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">
@@ -273,8 +280,10 @@ export function CreateRoomCard({
                 </div>
                 <p className="mt-0.5 text-[11px] text-muted-foreground">
                   {allowBroadcast
-                    ? `1 Host nói · Tối đa ${maxListeners.toLocaleString("vi-VN")} người nghe qua QR · ~15 Cr/phút`
-                    : `1 Host nói · 100 – 1.000 người nghe qua QR · Mở khóa từ gói ${PLAN_CODE.PRO}`}
+                    ? t("createRoom.broadcastActiveDesc", {
+                        maxListeners: maxListeners.toLocaleString(locale === "en" ? "en-US" : "vi-VN"),
+                      })
+                    : t("createRoom.broadcastLockedDesc", { plan: PLAN_CODE.PRO })}
                 </p>
               </div>
             </button>
@@ -300,10 +309,10 @@ export function CreateRoomCard({
               />
               <div>
                 <p className="text-xs font-bold text-foreground">
-                  1-on-1 (Hội thoại 2 chiều)
+                  {t("createRoom.oneOnOneTitle")}
                 </p>
                 <p className="mt-0.5 text-[11px] text-muted-foreground">
-                  Phiên dịch song phương 2 người · ~7,5 Cr/phút
+                  {t("createRoom.oneOnOneDesc")}
                 </p>
               </div>
             </button>
@@ -312,7 +321,7 @@ export function CreateRoomCard({
 
         <div className="space-y-2">
           <span className="block text-xs font-semibold text-foreground">
-            Ngôn ngữ đích (chọn ít nhất 1, tối đa {maxTargetLanguages})
+            {t("createRoom.targetLangsLabel", { max: maxTargetLanguages })}
           </span>
           <div className="flex flex-wrap gap-2">
             {availableTargetLanguages.map((lang) => {
@@ -336,7 +345,7 @@ export function CreateRoomCard({
                   )}
                 >
                   {isSelected && <Check className="h-3 w-3" />}
-                  <span>{lang.label}</span>
+                  <span>{"labelKey" in lang && lang.labelKey ? t(lang.labelKey) : lang.label}</span>
                 </button>
               );
             })}
@@ -351,7 +360,7 @@ export function CreateRoomCard({
         <div className="space-y-1.5">
           <div className="flex items-center gap-2">
             <label htmlFor="create-room-passcode" className="text-xs font-semibold text-foreground">
-              Mật khẩu phòng (tùy chọn)
+              {t("createRoom.passcodeLabel")}
             </label>
             {!allowRoomPasscode && (
               <span className="inline-flex items-center gap-0.5 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">
@@ -367,8 +376,8 @@ export function CreateRoomCard({
             maxLength={32}
             placeholder={
               allowRoomPasscode
-                ? "Để trống nếu phòng mở công khai (tối thiểu 4 ký tự)"
-                : "Nâng cấp gói PRO+ để đặt mật khẩu bảo vệ phòng"
+                ? t("createRoom.passcodePlaceholderEnabled")
+                : t("createRoom.passcodePlaceholderLocked")
             }
             value={allowRoomPasscode ? passcode : ""}
             onChange={(e) => setPasscode(e.target.value)}
@@ -390,7 +399,7 @@ export function CreateRoomCard({
               onChange={(e) => setAllowTranscriptDownload(e.target.checked)}
               className="h-4 w-4 rounded border-border text-primary focus:ring-primary/20"
             />
-            <span>Cho phép người nghe tải biên bản dịch (.TXT / .SRT)</span>
+            <span>{t("createRoom.allowDownloadLabel")}</span>
             {!allowListenerDownload && (
               <span className="inline-flex items-center gap-0.5 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">
                 <Lock className="h-2.5 w-2.5" />
@@ -404,7 +413,7 @@ export function CreateRoomCard({
             className="inline-flex h-11 items-center justify-center gap-2 rounded-lg bg-gradient-to-r from-indigo-600 to-indigo-700 px-5 text-sm font-semibold text-white shadow-md shadow-indigo-600/20 transition-all hover:opacity-95"
           >
             <Play className="h-4 w-4 fill-current" />
-            <span>Tạo &amp; mở phòng dịch ngay</span>
+            <span>{t("createRoom.submitBtn")}</span>
           </button>
         </div>
       </form>

@@ -1,6 +1,8 @@
 import React from "react";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen } from "@testing-library/react";
+import { resetLocaleStoreForTests, setCurrentLocale } from "@/lib/i18n/locale-store";
+import { I18nProvider } from "@/lib/i18n/provider";
 import { RecentRoomsList, type RecentRoomItem } from "./recent-rooms-list";
 
 const ROOMS: RecentRoomItem[] = [
@@ -27,6 +29,9 @@ const ROOMS: RecentRoomItem[] = [
 ];
 
 describe("RecentRoomsList", () => {
+  afterEach(() => {
+    resetLocaleStoreForTests();
+  });
   it("renders an empty state when there are no rooms", () => {
     render(<RecentRoomsList rooms={[]} />);
     expect(screen.getByText("Chưa có phòng dịch nào")).toBeInTheDocument();
@@ -72,5 +77,24 @@ describe("RecentRoomsList", () => {
     fireEvent.click(screen.getAllByRole("button", { name: "Vào lại phòng" })[0]);
 
     expect(onRoomAction).toHaveBeenCalledWith(ROOMS[0]);
+  });
+
+  it("renders English headers, empty state, and action buttons when locale is en", () => {
+    setCurrentLocale("en");
+    const { rerender } = render(
+      <I18nProvider>
+        <RecentRoomsList rooms={[]} />
+      </I18nProvider>
+    );
+    expect(screen.getByText("No translation rooms yet")).toBeInTheDocument();
+
+    rerender(
+      <I18nProvider>
+        <RecentRoomsList rooms={ROOMS} />
+      </I18nProvider>
+    );
+    expect(screen.getByText("Recent translation rooms")).toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: "Rejoin room" }).length).toBeGreaterThan(0);
+    expect(screen.getAllByRole("button", { name: "History & AI" }).length).toBeGreaterThan(0);
   });
 });

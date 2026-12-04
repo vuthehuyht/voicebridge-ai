@@ -1,6 +1,8 @@
 import React from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { resetLocaleStoreForTests } from "@/lib/i18n/locale-store";
+import { I18nProvider } from "@/lib/i18n/provider";
 import GuestRoomJoinPage from "./page";
 
 vi.mock("next/navigation", () => ({
@@ -10,6 +12,7 @@ vi.mock("next/navigation", () => ({
 describe("GuestRoomJoinPage (/r/[roomCode])", () => {
   afterEach(() => {
     vi.restoreAllMocks();
+    resetLocaleStoreForTests();
   });
 
   it("checks room code, shows AI consent banner, joins with passcode, and toggles TTS heartbeat", async () => {
@@ -283,5 +286,38 @@ describe("GuestRoomJoinPage (/r/[roomCode])", () => {
     } finally {
       globalThis.WebSocket = originalWebSocket;
     }
+  });
+
+  it("renders English copy when locale switches to en", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          roomId: "rm_guest_en",
+          roomCode: "849-201",
+          title: "English Townhall",
+          mode: "BROADCAST",
+          status: "ACTIVE",
+          sourceLang: "vi-VN",
+          targetLangs: [{ code: "en-US", ttsSupported: true }],
+          requiresPasscode: false,
+          activeListeners: 1,
+          maxListeners: 100,
+          isFull: false,
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      )
+    );
+
+    render(
+      <I18nProvider>
+        <GuestRoomJoinPage />
+      </I18nProvider>
+    );
+
+    expect(await screen.findByText("English Townhall")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "English" }));
+
+    expect(screen.getByLabelText("Your display name")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Join room now" })).toBeInTheDocument();
   });
 });

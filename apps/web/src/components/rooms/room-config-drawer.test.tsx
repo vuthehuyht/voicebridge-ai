@@ -1,6 +1,8 @@
 import React from "react";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen } from "@testing-library/react";
+import { resetLocaleStoreForTests, setCurrentLocale } from "@/lib/i18n/locale-store";
+import { I18nProvider } from "@/lib/i18n/provider";
 import type { RoomItem } from "@/lib/room-api";
 import { RoomConfigDrawer } from "./room-config-drawer";
 
@@ -27,6 +29,9 @@ function renderDrawer(overrides: Partial<React.ComponentProps<typeof RoomConfigD
 }
 
 describe("RoomConfigDrawer", () => {
+  afterEach(() => {
+    resetLocaleStoreForTests();
+  });
   it("lets the Host pick target languages other than the source language in the lobby", () => {
     const props = renderDrawer();
 
@@ -53,5 +58,26 @@ describe("RoomConfigDrawer", () => {
     expect(screen.getByText("xx-XX")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Lưu ngôn ngữ đích" })).toBeNull();
     expect(screen.getByRole("button", { name: "Đang cho phép tải" })).toBeDisabled();
+  });
+
+  it("renders English labels and Vietnamese chip when source language is en-US and locale is en", () => {
+    setCurrentLocale("en");
+    render(
+      <I18nProvider>
+        <RoomConfigDrawer
+          room={{ ...ROOM, sourceLang: "en-US" } as RoomItem}
+          isLocked={false}
+          isBusy={false}
+          selectedLangs={["vi-VN"]}
+          onToggleLang={vi.fn()}
+          onSaveLanguages={vi.fn()}
+          onToggleDownloadPermission={vi.fn()}
+        />
+      </I18nProvider>
+    );
+
+    expect(screen.getByRole("button", { name: "Vietnamese" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Save target languages" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Download locked" })).toBeInTheDocument();
   });
 });
