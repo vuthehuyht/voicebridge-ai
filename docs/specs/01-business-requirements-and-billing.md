@@ -180,7 +180,7 @@ $$\text{Credits} = \left(\frac{S_{\text{audio}}}{60} \times R_{\text{stt}}\right
 | :--- | :--- | :--- |
 | **Trước khi mở phòng** | Kiểm tra điều kiện (`Pre-check`) | Kiểm tra `EntitlementGuard` theo gói + yêu cầu `total_credits` đủ cho **10 phút** ước tính. Không đủ -> Chặn mở phòng (`402`), gợi ý mua Top-up Pack. |
 | **Còn đủ `< 5 phút`** | Cảnh báo sớm (`LOW_BALANCE_WARNING`) | Hiển thị banner cảnh báo riêng Host kèm popup mua nhanh `PACK_S/M/L` ngay trong phòng (In-room Quick Top-up). |
-| **Còn đủ `< 1 phút`** | Hạ cấp mềm (`GRACEFUL_DEGRADATION`) | Nếu gói có quyền `allowAutoDegradeTts` và Host bật -> tự tắt TTS (chỉ giữ dịch phụ đề chữ) để kéo dài thời gian hội thảo. |
+| **Còn đủ `< 1 phút`** | Hạ cấp mềm (`GRACEFUL_DEGRADATION`) | Nếu gói có quyền `allowAutoDegradeTts` và Host bật -> tự tắt TTS (chỉ giữ dịch phụ đề chữ) để kéo dài thời gian hội thảo. Khi đã tắt TTS, giữ nguyên trạng thái hạ cấp cho tới khi số dư phục hồi `>= 2 phút` (hysteresis chống bật/tắt liên tục), và tự động dựng lại `tts_count` từ danh sách listener đang hoạt động khi thoát hạ cấp. |
 | **Số dư `= 0.00 Cr`** | Đóng phiên an toàn (`QUOTA_EXHAUSTED`) | Chốt câu dịch cuối đang xử lý, flush chính xác phần giây lẻ cuối cùng, đóng phòng an toàn và tổng hợp biên bản S3. |
 
 ### 5.4. Cơ chế Thanh toán, Tự động Nạp & 2 Sổ Lịch sử Tài chính

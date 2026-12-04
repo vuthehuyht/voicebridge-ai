@@ -30,6 +30,7 @@ from app.services.billing_engine import (
     RoomBillingSession,
     RoomUsageAccumulator,
     compute_usage_cost,
+    compute_warning_level,
     write_room_usage_credit_ledger,
 )
 from app.services.tts_pipeline import RealtimeTtsPipeline
@@ -1226,4 +1227,268 @@ async def test_billing_tick_prunes_stale_listeners_and_stops_tts_when_all_leave(
     )
     assert urls == {}
     assert tts_client.calls == []
+    await redis_client.aclose()
+
+
+def test_compute_warning_level_hysteresis_prevents_degradation_flapping() -> None:
+    kwargs = {
+        "total_credits": Decimal("10.00"),
+        "allow_auto_degrade_tts": True,
+        "auto_degrade_tts": True,
+    }
+    assert (
+        compute_warning_level(estimated_remaining_minutes=0.9, currently_degraded=False, **kwargs)
+        == "GRACEFUL_DEGRADATION"
+    )
+    assert (
+        compute_warning_level(estimated_remaining_minutes=1.0, currently_degraded=False, **kwargs)
+        == "LOW_BALANCE_WARNING"
+    )
+    # While already degraded, remain degraded in [1.0, 2.0) to absorb burn-rate drops.
+    assert (
+        compute_warning_level(estimated_remaining_minutes=1.0, currently_degraded=True, **kwargs)
+        == "GRACEFUL_DEGRADATION"
+    )
+    assert (
+        compute_warning_level(estimated_remaining_minutes=1.5, currently_degraded=True, **kwargs)
+        == "GRACEFUL_DEGRADATION"
+    )
+    assert (
+        compute_warning_level(estimated_remaining_minutes=2.0, currently_degraded=True, **kwargs)
+        == "LOW_BALANCE_WARNING"
+    )
+    assert (
+        compute_warning_level(estimated_remaining_minutes=5.0, currently_degraded=True, **kwargs)
+        == "NONE"
+    )
+    assert (
+        compute_warning_level(
+            total_credits=Decimal("0.00"),
+            estimated_remaining_minutes=0.0,
+            allow_auto_degrade_tts=True,
+            auto_degrade_tts=True,
+            currently_degraded=True,
+        )
+        == "QUOTA_EXHAUSTED"
+    )
+    assert (
+        compute_warning_level(
+            total_credits=Decimal("10.00"),
+            estimated_remaining_minutes=1.5,
+            allow_auto_degrade_tts=True,
+            auto_degrade_tts=False,
+            currently_degraded=True,
+        )
+        == "LOW_BALANCE_WARNING"
+    )
+
+
+@pytest.mark.asyncio
+async def test_tts_degradation_hysteresis_and_topup_recovery_rebuilds_tts_count() -> None:
+    host_id = "host-deg-recover"
+    room_id = f"rm-{host_id}"
+    await _seed_host_and_room(
+        host_id=host_id,
+        room_id=room_id,
+        promo=Decimal("0.00"),
+        plan=Decimal("4.00"),
+        topup=Decimal("0.00"),
+    )
+    redis_client = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    now_ts = time.time()
+    await redis_client.zadd(f"room:{room_id}:listeners", {"lst-1": now_ts})
+    await redis_client.hset(
+        f"room:{room_id}:listener_meta",
+        "lst-1",
+        json.dumps({"displayName": "Guest", "preferredLang": "en-US", "ttsEnabled": True}),
+    )
+    await redis_client.hset(f"room:{room_id}:tts_count", mapping={"en-US": "1"})
+
+    session = RoomBillingSession(
+        room_id=room_id,
+        host_id=host_id,
+        redis_client=redis_client,
+        session_factory=TestSessionFactory,
+        baseline_burn_rate_per_min=Decimal("6.90"),
+        allow_auto_degrade_tts=True,
+        auto_degrade_tts=True,
+    )
+    await session.initialize(
+        promo_credits=Decimal("0.00"),
+        plan_credits=Decimal("4.00"),
+        topup_credits=Decimal("0.00"),
+        version=0,
+    )
+
+    tts_client = MockTTSClient()
+    pipeline = RealtimeTtsPipeline(
+        tts_client=tts_client,
+        s3_client=MockS3Client(),
+        redis_client=redis_client,
+    )
+
+    # 4.00 / 6.90 = 0.6 min (< 1.0) -> enters GRACEFUL_DEGRADATION and deletes tts_count
+    tick1 = await session.tick_once()
+    assert tick1["warningLevel"] == "GRACEFUL_DEGRADATION"
+    assert session.is_tts_degraded is True
+    assert await redis_client.hget(f"room:{room_id}:state", "ttsDegraded") == "1"
+    assert await redis_client.exists(f"room:{room_id}:tts_count") == 0
+    assert (
+        await pipeline.synthesize_segment(
+            room_id=room_id,
+            segment_id="seg-deg",
+            translations={"en-US": "Muted"},
+            is_final=True,
+        )
+        == {}
+    )
+    assert tts_client.calls == []
+
+    # 10.35 / 6.90 = 1.5 min (inside [1.0, 2.0) hysteresis band) -> stays degraded
+    await redis_client.hset(
+        wallet_redis_key(host_id), mapping={"topup": "6.35", "total": "10.35"}
+    )
+    tick2 = await session.tick_once()
+    assert tick2["warningLevel"] == "GRACEFUL_DEGRADATION"
+    assert session.is_tts_degraded is True
+    assert await redis_client.hget(f"room:{room_id}:state", "ttsDegraded") == "1"
+    assert await redis_client.exists(f"room:{room_id}:tts_count") == 0
+
+    # Top-up to 54.00 Cr (7.8 min >= 2.0) -> exits degradation and rebuilds tts_count
+    await redis_client.hset(
+        wallet_redis_key(host_id), mapping={"topup": "50.00", "total": "54.00"}
+    )
+    tick3 = await session.tick_once()
+    assert tick3["warningLevel"] == "NONE"
+    assert session.is_tts_degraded is False
+    assert await redis_client.hget(f"room:{room_id}:state", "ttsDegraded") == "0"
+    assert await redis_client.hget(f"room:{room_id}:tts_count", "en-US") == "1"
+
+    resumed_urls = await pipeline.synthesize_segment(
+        room_id=room_id,
+        segment_id="seg-resumed",
+        translations={"en-US": "Back online"},
+        is_final=True,
+    )
+    assert set(resumed_urls.keys()) == {"en-US"}
+    assert len(tts_client.calls) == 1
+    await redis_client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_tts_degradation_recovery_retries_on_next_tick_when_rebuild_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    host_id = "host-deg-retry"
+    room_id = f"rm-{host_id}"
+    await _seed_host_and_room(
+        host_id=host_id,
+        room_id=room_id,
+        promo=Decimal("0.00"),
+        plan=Decimal("4.00"),
+        topup=Decimal("0.00"),
+    )
+    redis_client = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    await redis_client.zadd(f"room:{room_id}:listeners", {"lst-1": time.time()})
+    await redis_client.hset(
+        f"room:{room_id}:listener_meta",
+        "lst-1",
+        json.dumps({"displayName": "Guest", "preferredLang": "en-US", "ttsEnabled": True}),
+    )
+
+    session = RoomBillingSession(
+        room_id=room_id,
+        host_id=host_id,
+        redis_client=redis_client,
+        session_factory=TestSessionFactory,
+        baseline_burn_rate_per_min=Decimal("6.90"),
+        allow_auto_degrade_tts=True,
+        auto_degrade_tts=True,
+    )
+    await session.initialize(
+        promo_credits=Decimal("0.00"),
+        plan_credits=Decimal("4.00"),
+        topup_credits=Decimal("0.00"),
+        version=0,
+    )
+
+    await session.tick_once()
+    assert session.is_tts_degraded is True
+    assert await redis_client.hget(f"room:{room_id}:state", "ttsDegraded") == "1"
+
+    await redis_client.hset(
+        wallet_redis_key(host_id), mapping={"topup": "50.00", "total": "54.00"}
+    )
+
+    import app.services.billing_engine as billing_mod
+
+    real_rebuild = billing_mod.rebuild_tts_count_from_listeners
+    calls = 0
+
+    async def flaky_rebuild(*args: object, **kwargs: object) -> int | None:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return None
+        return await real_rebuild(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(billing_mod, "rebuild_tts_count_from_listeners", flaky_rebuild)
+
+    # First recovery attempt fails rebuild -> stays degraded so next tick retries
+    await session.tick_once()
+    assert session.is_tts_degraded is True
+    assert await redis_client.hget(f"room:{room_id}:state", "ttsDegraded") == "1"
+
+    # Next tick succeeds -> clears ttsDegraded and restores tts_count
+    await session.tick_once()
+    assert session.is_tts_degraded is False
+    assert await redis_client.hget(f"room:{room_id}:state", "ttsDegraded") == "0"
+    assert await redis_client.hget(f"room:{room_id}:tts_count", "en-US") == "1"
+    await redis_client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_billing_session_initialize_hydrates_tts_degraded_and_recovers_after_reconnect() -> (
+    None
+):
+    host_id = "host-deg-reconn"
+    room_id = f"rm-{host_id}"
+    await _seed_host_and_room(
+        host_id=host_id,
+        room_id=room_id,
+        promo=Decimal("0.00"),
+        plan=Decimal("0.00"),
+        topup=Decimal("50.00"),
+    )
+    redis_client = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    await redis_client.hset(f"room:{room_id}:state", mapping={"ttsDegraded": "1"})
+    await redis_client.zadd(f"room:{room_id}:listeners", {"lst-1": time.time()})
+    await redis_client.hset(
+        f"room:{room_id}:listener_meta",
+        "lst-1",
+        json.dumps({"displayName": "Guest", "preferredLang": "en-US", "ttsEnabled": True}),
+    )
+
+    reconnected = RoomBillingSession(
+        room_id=room_id,
+        host_id=host_id,
+        redis_client=redis_client,
+        session_factory=TestSessionFactory,
+        baseline_burn_rate_per_min=Decimal("6.90"),
+        allow_auto_degrade_tts=True,
+        auto_degrade_tts=True,
+    )
+    await reconnected.initialize(
+        promo_credits=Decimal("0.00"),
+        plan_credits=Decimal("0.00"),
+        topup_credits=Decimal("50.00"),
+        version=0,
+    )
+    assert reconnected.is_tts_degraded is True
+
+    tick = await reconnected.tick_once()
+    assert tick["warningLevel"] == "NONE"
+    assert reconnected.is_tts_degraded is False
+    assert await redis_client.hget(f"room:{room_id}:state", "ttsDegraded") == "0"
+    assert await redis_client.hget(f"room:{room_id}:tts_count", "en-US") == "1"
     await redis_client.aclose()

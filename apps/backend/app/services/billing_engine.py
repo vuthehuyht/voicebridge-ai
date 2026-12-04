@@ -27,6 +27,7 @@ from app.repositories.wallet_repository import WalletRepository
 from app.services.listener_presence import (
     LISTENER_PRESENCE_TTL_SECONDS,
     prune_and_count_listeners,
+    rebuild_tts_count_from_listeners,
     tts_count_key,
 )
 from app.services.wallet_service import (
@@ -44,6 +45,8 @@ SECONDS_PER_MINUTE = Decimal("60")
 CHARS_PER_THOUSAND = Decimal("1000")
 LISTENER_SECONDS_UNIT = Decimal("6000")
 LISTENER_TTL_SECONDS = LISTENER_PRESENCE_TTL_SECONDS
+DEGRADATION_ENTER_MINUTES = 1.0
+DEGRADATION_EXIT_MINUTES = 2.0
 WALLET_REDIS_TTL_SECONDS = 86400
 SEED_ATTEMPTS = 3
 # An attempt that did not credit the wallet (lock held, charge pending, card declined) must
@@ -732,11 +735,19 @@ def compute_warning_level(
     estimated_remaining_minutes: float,
     allow_auto_degrade_tts: bool,
     auto_degrade_tts: bool,
+    currently_degraded: bool = False,
 ) -> WarningLevel:
     """Determine Host Studio warningLevel from live remaining balance and burn estimate."""
     if total_credits <= ZERO_CREDITS:
         return "QUOTA_EXHAUSTED"
-    if estimated_remaining_minutes < 1.0 and allow_auto_degrade_tts and auto_degrade_tts:
+    degrade_threshold = (
+        DEGRADATION_EXIT_MINUTES if currently_degraded else DEGRADATION_ENTER_MINUTES
+    )
+    if (
+        estimated_remaining_minutes < degrade_threshold
+        and allow_auto_degrade_tts
+        and auto_degrade_tts
+    ):
         return "GRACEFUL_DEGRADATION"
     if estimated_remaining_minutes < 5.0:
         return "LOW_BALANCE_WARNING"
@@ -800,6 +811,15 @@ class RoomBillingSession:
         """Reason the session hit QUOTA_EXHAUSTED ('ZERO_CREDITS' or 'DURATION_LIMIT')."""
         return self._exhausted_reason
 
+    async def _hydrate_tts_degraded_state(self) -> None:
+        # Hydrate prior degradation state on reconnect/handover/resume so a Host who topped
+        # up while disconnected still triggers tts_count rebuild and clears ttsDegraded.
+        try:
+            raw = await self._redis.hget(f"room:{self.room_id}:state", "ttsDegraded")
+            self._tts_degraded = raw in ("1", b"1")
+        except RedisError as exc:
+            logger.warning("Failed to read ttsDegraded flag for room %s: %s", self.room_id, exc)
+
     async def initialize(
         self,
         *,
@@ -813,6 +833,7 @@ class RoomBillingSession:
         The balances are the wallet as read at row `version`; if a newer change missed the
         live wallet meanwhile, the cache is seeded from a fresh PostgreSQL read instead.
         """
+        await self._hydrate_tts_degraded_state()
         if await self._ledger.ensure_initialized(
             host_id=self.host_id,
             room_id=self.room_id,
@@ -902,6 +923,7 @@ class RoomBillingSession:
             estimated_remaining_minutes=warning_rem,
             allow_auto_degrade_tts=self._allow_auto_degrade_tts,
             auto_degrade_tts=self._auto_degrade_tts,
+            currently_degraded=self._tts_degraded,
         )
 
         elapsed_total = self._prior_duration_seconds + int(
@@ -934,12 +956,23 @@ class RoomBillingSession:
         state_key = f"room:{self.room_id}:state"
         try:
             if warning_level == "GRACEFUL_DEGRADATION" and not self._tts_degraded:
+                async with self._redis.pipeline(transaction=True) as pipe:
+                    pipe.hset(state_key, mapping={"ttsDegraded": "1"})
+                    pipe.delete(tts_count_key(self.room_id))
+                    await pipe.execute()
                 self._tts_degraded = True
-                await self._redis.hset(state_key, mapping={"ttsDegraded": "1"})
-                await self._redis.delete(tts_count_key(self.room_id))
             elif self._tts_degraded and warning_level in ("NONE", "LOW_BALANCE_WARNING"):
-                self._tts_degraded = False
+                # Rebuild tts_count before clearing ttsDegraded so the first Final segment
+                # after recovery immediately sees active TTS listeners.
+                rebuilt = await rebuild_tts_count_from_listeners(
+                    self._redis,
+                    self.room_id,
+                    ttl_seconds=LISTENER_TTL_SECONDS,
+                )
+                if rebuilt is None:
+                    return
                 await self._redis.hset(state_key, mapping={"ttsDegraded": "0"})
+                self._tts_degraded = False
         except RedisError as exc:
             logger.warning("Failed to sync ttsDegraded flag for room %s: %s", self.room_id, exc)
 
