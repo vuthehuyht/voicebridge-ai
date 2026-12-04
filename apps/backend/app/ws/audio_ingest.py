@@ -469,6 +469,11 @@ class AudioIngestSession:
                 on_billed_chars=(
                     billing_session.record_mt_chars if billing_session is not None else None
                 ),
+                on_unbilled_chars=(
+                    billing_session.record_mt_partial_chars
+                    if billing_session is not None
+                    else None
+                ),
             )
             if translate_client is not None and self._target_langs
             else None

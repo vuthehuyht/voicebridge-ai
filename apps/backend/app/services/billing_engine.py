@@ -151,6 +151,8 @@ class UsageSnapshot:
     tts_chars: int
     listener_seconds: int
     fanout_events: int
+    # Partial re-translation characters: real MT spend (COGS) that is never billed.
+    mt_partial_chars: int = 0
 
 
 @dataclass(frozen=True)
@@ -196,7 +198,8 @@ def compute_usage_cost(snapshot: UsageSnapshot, pricing: BillingConfig) -> Usage
         (snapshot.audio_seconds / SECONDS_PER_MINUTE) * pricing.stt_cogs_usd_per_min
     ).quantize(SIX_DP, rounding=ROUND_HALF_UP)
     mt_usd = (
-        (Decimal(snapshot.mt_chars) / CHARS_PER_THOUSAND) * pricing.mt_cogs_usd_per_1k_chars
+        (Decimal(snapshot.mt_chars + snapshot.mt_partial_chars) / CHARS_PER_THOUSAND)
+        * pricing.mt_cogs_usd_per_1k_chars
     ).quantize(SIX_DP, rounding=ROUND_HALF_UP)
     tts_usd = (
         (Decimal(snapshot.tts_chars) / CHARS_PER_THOUSAND) * pricing.tts_cogs_usd_per_1k_chars
@@ -241,6 +244,7 @@ class RoomUsageAccumulator:
         # Unflushed DB window counters
         self._win_audio_seconds = Decimal("0.00")
         self._win_mt_chars = 0
+        self._win_mt_partial_chars = 0
         self._win_tts_chars = 0
         self._win_listener_seconds = 0
         self._win_fanout_events = 0
@@ -281,6 +285,12 @@ class RoomUsageAccumulator:
             return
         self._win_mt_chars += chars
         self._tick_mt_chars += chars
+
+    def record_mt_partial_chars(self, chars: int) -> None:
+        """Record partial re-translation characters: counted as COGS only, never billed."""
+        if chars <= 0:
+            return
+        self._win_mt_partial_chars += chars
 
     def record_tts_chars(self, chars: int) -> None:
         """Record synthesized TTS characters (only called for successful TTS + S3 upload)."""
@@ -379,6 +389,7 @@ class RoomUsageAccumulator:
         has_usage = (
             self._win_audio_seconds > Decimal("0")
             or self._win_mt_chars > 0
+            or self._win_mt_partial_chars > 0
             or self._win_tts_chars > 0
             or self._win_listener_seconds > 0
             or credits_to_flush > ZERO_CREDITS
@@ -395,11 +406,13 @@ class RoomUsageAccumulator:
             tts_chars=self._win_tts_chars,
             listener_seconds=self._win_listener_seconds,
             fanout_events=self._win_fanout_events,
+            mt_partial_chars=self._win_mt_partial_chars,
         )
         self._window_started_at = end_dt
         self._window_started_mono = mono
         self._win_audio_seconds = Decimal("0.00")
         self._win_mt_chars = 0
+        self._win_mt_partial_chars = 0
         self._win_tts_chars = 0
         self._win_listener_seconds = 0
         self._win_fanout_events = 0
@@ -423,6 +436,7 @@ class RoomUsageAccumulator:
         self._window_started_mono -= float(snapshot.duration_seconds)
         self._win_audio_seconds += snapshot.audio_seconds
         self._win_mt_chars += snapshot.mt_chars
+        self._win_mt_partial_chars += snapshot.mt_partial_chars
         self._win_tts_chars += snapshot.tts_chars
         self._win_listener_seconds += snapshot.listener_seconds
         self._win_fanout_events += snapshot.fanout_events
@@ -879,6 +893,10 @@ class RoomBillingSession:
     def record_mt_chars(self, chars: int) -> None:
         """Record translated character count after MT succeeds."""
         self._accumulator.record_mt_chars(chars)
+
+    def record_mt_partial_chars(self, chars: int) -> None:
+        """Record unbilled partial re-translation characters (COGS only) after MT succeeds."""
+        self._accumulator.record_mt_partial_chars(chars)
 
     def record_tts_chars(self, chars: int) -> None:
         """Record synthesized TTS character count after TTS + S3 upload succeeds."""

@@ -83,7 +83,7 @@ voicebridgeai/
 
 ### 4.3. Cost Protection & Atomic Billing
 - **Demand-Driven TTS (`FR-305`)**: Only invoke Amazon Polly for language `lang` if `HGET room:{roomId}:tts_count {lang} > 0`.
-- **Partial Debounce (`FR-304`)**: Throttle `Partial` translations to at most once every `300ms` (or when $\ge 3$ new words are added).
+- **Partial Debounce (`FR-304`)**: Re-translate a `Partial` only when BOTH `>= 1s` passed AND $\ge 3$ new words were added, and only while the segment's total partial MT characters stay `<= 3x` its current length (keeps MT spend linear in sentence length). Bill the Host only for `Final` MT characters; partial characters are platform COGS (`usage_ledger.mt_cost`), never credits.
 - **Idempotent Billing, 3-Bucket Credit Deduction & Webhooks (`FR-502`, `FR-506`)**:
   - Meter usage **per second** on Redis (1s tick) and flush atomically to PostgreSQL (`wallets` deducting strictly in order `promo_credits -> plan_credits -> topup_credits` with `INSERT INTO usage_ledger` every 15s and immediately on `PAUSE`/`END_ROOM`/`QUOTA_EXHAUSTED`, plus a session summary row in `credit_ledger`).
   - Enforce feature gates via `EntitlementGuard` backed by `plans.entitlements` (Redis-cached).

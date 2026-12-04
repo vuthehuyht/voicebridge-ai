@@ -709,11 +709,12 @@
       - `IsPartial = false`: Diễn giả dứt câu hoặc ngắt nghỉ. Đánh dấu mốc `Final`, chốt `seq_start`, `seq_end`, `startTimeMs`, `endTimeMs`, `sourceText`.
 - **Tiêu chí nghiệm thu (AC)**: Nhận kết quả Partial trong $< 350ms$ từ lúc dứt âm; chốt câu Final chính xác.
 
-### `TASK-AI-03`: Bộ đệm Debounce 300ms cho Bản dịch Câu dở dang (Partial MT Debounce)
+### `TASK-AI-03`: Bộ đệm Debounce cho Bản dịch Câu dở dang (Partial MT Debounce)
 - **Mã chức năng**: `FR-304.1` | **Scope**: `Backend Services`
 - **Nghiệp vụ chi tiết**:
   - Với các câu `Partial`:
-    - Chỉ kích hoạt dịch nếu: Đã cách lần dịch partial trước $\ge 300ms$ HOẶC câu nói có thêm $\ge 3$ từ mới.
+    - Chỉ kích hoạt dịch nếu: Đã cách lần dịch partial trước $\ge 1s$ **VÀ** câu nói có thêm $\ge 3$ từ mới (bản partial đầu tiên luôn dịch), và tổng ký tự dịch tạm của câu $\le 3\times$ độ dài hiện tại.
+    - Chỉ tính Credit cho ký tự của bản `Final`; ký tự dịch tạm chỉ ghi vào giá vốn (`usage_ledger.mt_cost`).
     - Chỉ dịch sang các ngôn ngữ đích hiện đang có ít nhất 1 người nghe online xem phụ đề (`active_languages`).
     - Giúp giảm tới $60\%$ số lượng request gọi Amazon Translate không cần thiết.
 - **Tiêu chí nghiệm thu (AC)**: Giảm chi phí dịch Partial rõ rệt, phụ đề chạy mượt không bị giật cục.

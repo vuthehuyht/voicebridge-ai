@@ -17,14 +17,30 @@ logger = logging.getLogger(__name__)
 class _SegmentDebounceState:
     last_translated_ms: int
     last_word_count: int
+    partial_chars_sent: int
 
 
 class PartialTranslationDebouncer:
-    """Throttle partial MT calls to >=300ms or >=3 new words while always allowing Final."""
+    """Throttle partial MT calls per segment while always allowing Final.
 
-    def __init__(self, *, min_interval_ms: int = 300, min_word_delta: int = 3) -> None:
+    Every partial carries the whole sentence spoken so far, so re-translating it on a fixed
+    cadence costs O(length^2) characters per sentence. A partial is translated only when
+    BOTH `min_interval_ms` passed and `min_word_delta` new words arrived, and only while the
+    segment's total partial characters stay within `partial_char_budget_ratio` x its current
+    length. The budget keeps MT spend linear in sentence length: short sentences still update
+    every interval, long ones update progressively less often until their Final arrives.
+    """
+
+    def __init__(
+        self,
+        *,
+        min_interval_ms: int = 1000,
+        min_word_delta: int = 3,
+        partial_char_budget_ratio: int = 3,
+    ) -> None:
         self._min_interval_ms = max(0, min_interval_ms)
         self._min_word_delta = max(1, min_word_delta)
+        self._partial_char_budget_ratio = max(1, partial_char_budget_ratio)
         self._states: dict[str, _SegmentDebounceState] = {}
 
     def should_translate(
@@ -44,21 +60,30 @@ class PartialTranslationDebouncer:
         word_count = len(text.split())
         prev = self._states.get(segment_id)
         if prev is None:
+            # The first partial is a few words at most: translate it so subtitles appear at once.
             self._states[segment_id] = _SegmentDebounceState(
                 last_translated_ms=current_ms,
                 last_word_count=word_count,
+                partial_chars_sent=len(text),
             )
             return True
 
+        if not self._partial_is_due(prev, current_ms=current_ms, word_count=word_count):
+            return False
+        if prev.partial_chars_sent + len(text) > self._partial_char_budget_ratio * len(text):
+            return False
+
+        prev.last_translated_ms = current_ms
+        prev.last_word_count = word_count
+        prev.partial_chars_sent += len(text)
+        return True
+
+    def _partial_is_due(
+        self, prev: _SegmentDebounceState, *, current_ms: int, word_count: int
+    ) -> bool:
         elapsed_ms = current_ms - prev.last_translated_ms
         word_delta = word_count - prev.last_word_count
-        if elapsed_ms >= self._min_interval_ms or word_delta >= self._min_word_delta:
-            self._states[segment_id] = _SegmentDebounceState(
-                last_translated_ms=current_ms,
-                last_word_count=word_count,
-            )
-            return True
-        return False
+        return elapsed_ms >= self._min_interval_ms and word_delta >= self._min_word_delta
 
 
 class RealtimeTranslationPipeline:
@@ -71,11 +96,15 @@ class RealtimeTranslationPipeline:
         debouncer: PartialTranslationDebouncer | None = None,
         terminology_names: list[str] | None = None,
         on_billed_chars: Callable[[int], None] | None = None,
+        on_unbilled_chars: Callable[[int], None] | None = None,
     ) -> None:
         self._translate_client = translate_client
         self._debouncer = debouncer or PartialTranslationDebouncer()
         self._terminology_names = terminology_names
+        # Only Final characters are billed to the Host; partial re-translations are a
+        # platform cost (still reported as COGS) so long sentences never inflate the bill.
         self._on_billed_chars = on_billed_chars
+        self._on_unbilled_chars = on_unbilled_chars
 
     async def translate_segment(
         self,
@@ -125,7 +154,7 @@ class RealtimeTranslationPipeline:
 
         if pending_tasks:
             outcomes = await asyncio.gather(*pending_tasks, return_exceptions=True)
-            billed_chars = 0
+            sent_chars = 0
             for lang, outcome in zip(pending_langs, outcomes, strict=True):
                 if isinstance(outcome, BaseException):
                     logger.warning(
@@ -137,8 +166,10 @@ class RealtimeTranslationPipeline:
                     continue
                 if outcome:
                     results[lang] = outcome
-                    billed_chars += len(cleaned)
-            if billed_chars > 0 and self._on_billed_chars is not None:
-                self._on_billed_chars(billed_chars)
+                    sent_chars += len(cleaned)
+            if sent_chars > 0:
+                callback = self._on_billed_chars if is_final else self._on_unbilled_chars
+                if callback is not None:
+                    callback(sent_chars)
 
         return results

@@ -121,7 +121,8 @@ sequenceDiagram
    - Dù Host mở phòng cho phép 10 ngôn ngữ đích, hệ thống theo dõi theo thời gian thực xem ngôn ngữ nào đang có ít nhất `1` người nghe bật chế độ phát âm thanh (`TTS ON`).
    - Nếu ngôn ngữ `Pháp (fr-FR)` không có ai trong phòng chọn nghe giọng đọc (hoặc tất cả chỉ xem phụ đề chữ), hệ thống **không gọi dịch vụ tổng hợp giọng nói (Amazon Polly)** cho tiếng Pháp ở câu đó -> Giảm trực tiếp chi phí ký tự TTS cho Host.
 3. **Quy tắc Gộp cụm dịch tạm thời (Partial Translation Throttling)**:
-   - Khi người nói đang nói giữa câu, thay vì dịch lại toàn bộ câu sau mỗi 50ms, hệ thống gom cụm mỗi `300ms` (hoặc khi có thêm từ mới) mới gọi dịch tạm thời (`Partial`), giảm ~70% lượng ký tự thừa phát sinh trên dịch vụ dịch máy.
+   - Mỗi bản `Partial` chứa **toàn bộ câu đang nói**, nên dịch lại theo nhịp cố định làm số ký tự tăng theo bình phương độ dài câu (đo thực tế: câu 15s tốn ~25 lần độ dài câu). Hệ thống chỉ dịch lại `Partial` khi **đồng thời** đã qua `>= 1 giây` **và** có thêm `>= 3` từ mới, và chỉ khi tổng ký tự đã dịch tạm của câu `<= 3 lần` độ dài hiện tại của câu (câu càng dài, phụ đề tạm cập nhật càng thưa; bản `Final` luôn được dịch). Chi phí dịch tạm giữ ở mức tuyến tính (~2-3 lần độ dài câu).
+   - **Host chỉ bị tính Credit cho ký tự của bản `Final`**; ký tự dịch tạm (`Partial`) là chi phí nền tảng tự chịu, vẫn được ghi vào giá vốn `usage_ledger.mt_cost` để theo dõi biên lợi nhuận.
 
 ---
 
@@ -165,7 +166,7 @@ $$\text{Credits} = \left(\frac{S_{\text{audio}}}{60} \times R_{\text{stt}}\right
 | Ký hiệu | Ý nghĩa | AWS COGS tham khảo | Đơn giá bán lẻ mặc định (Credits) |
 | :--- | :--- | :--- | :--- |
 | $S_{\text{audio}}$ | Số **giây thực tế** có tiếng nói (`vad_flag = 1`, bước `0.1s`) | `$0.024 / phút` | **`5.5 Cr / phút`** (Khoảng lặng = `0 Cr`, Margin ~56%) |
-| $C_{\text{mt}}$ | Số ký tự dịch máy phát sinh | `$0.015 / 1k ký tự` | **`3.5 Cr / 1.000 ký tự`** (Margin ~57%) |
+| $C_{\text{mt}}$ | Số ký tự dịch máy của bản **`Final`** (ký tự dịch tạm `Partial` không tính phí) | `$0.015 / 1k ký tự` | **`3.5 Cr / 1.000 ký tự`** (Margin ~57%) |
 | $C_{\text{tts}}$ | Số ký tự tổng hợp giọng đọc Neural (`tts_count > 0`) | `$0.016 / 1k ký tự` | **`4.0 Cr / 1.000 ký tự`** (Margin ~60%) |
 | $S_{\text{listener}}$ | Tổng **người-giây** kết nối thực tế | `~$0.002 / 100 người / phút` | **`0.5 Cr / 100 người / phút`** |
 | $C_{\text{summary}}$ | Phí **AI Tóm tắt Nội dung** (On-Demand 1 lần/phòng) | `~$0.01 - $0.02 / phòng` | **`15 Cr`** (`PRO`) / **`25 Cr`** (`BUSINESS+`); xem lại từ cache = **`0 Cr`** |
