@@ -8,6 +8,8 @@ offline mock for local development and pytest runs. Any provider error degrades 
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import logging
 from abc import ABC, abstractmethod
 from typing import Any
@@ -19,7 +21,7 @@ from botocore.config import Config
 
 from app.core.config import get_settings
 
-_POLLY_BOTO_CONFIG = Config(connect_timeout=5, read_timeout=8)
+_POLLY_BOTO_CONFIG = Config(connect_timeout=5, read_timeout=8, max_pool_connections=50)
 # Amazon Polly rejects a SynthesizeSpeech request whose Text exceeds 3000 characters.
 _POLLY_MAX_TEXT_LENGTH = 3000
 
@@ -58,6 +60,14 @@ class TTSClient(ABC):
     @abstractmethod
     async def synthesize(self, *, text: str, lang: str) -> bytes | None: ...
 
+    async def startup(self) -> None:
+        """Warm up persistent HTTP/TLS client resources."""
+        return None
+
+    async def aclose(self) -> None:
+        """Release persistent HTTP/TLS client resources."""
+        return None
+
 
 class PollyTTSClient(TTSClient):
     """Amazon Polly Neural client powered by `aioboto3`."""
@@ -74,6 +84,42 @@ class PollyTTSClient(TTSClient):
             session_kwargs["aws_access_key_id"] = aws_access_key_id
             session_kwargs["aws_secret_access_key"] = aws_secret_access_key
         self._session = aioboto3.Session(**session_kwargs)
+        self._client_lock = asyncio.Lock()
+        self._exit_stack: contextlib.AsyncExitStack | None = None
+        self._client: Any | None = None
+
+    async def _ensure_client(self) -> Any:
+        if self._client is not None:
+            return self._client
+        async with self._client_lock:
+            if self._client is not None:
+                return self._client
+            stack = contextlib.AsyncExitStack()
+            try:
+                client = await stack.enter_async_context(
+                    self._session.client(
+                        "polly", region_name=self._region, config=_POLLY_BOTO_CONFIG
+                    )
+                )
+            except BaseException:
+                await stack.aclose()
+                raise
+            self._exit_stack = stack
+            self._client = client
+            return client
+
+    async def startup(self) -> None:
+        """Open the long-lived Amazon Polly client and connection pool."""
+        await self._ensure_client()
+
+    async def aclose(self) -> None:
+        """Close the long-lived Amazon Polly client and connection pool."""
+        async with self._client_lock:
+            stack = self._exit_stack
+            self._exit_stack = None
+            self._client = None
+        if stack is not None:
+            await stack.aclose()
 
     async def synthesize(self, *, text: str, lang: str) -> bytes | None:
         voice = _POLLY_VOICE_MAP.get(lang)
@@ -89,17 +135,15 @@ class PollyTTSClient(TTSClient):
             )
             text = text[:_POLLY_MAX_TEXT_LENGTH]
         try:
-            async with self._session.client(
-                "polly", region_name=self._region, config=_POLLY_BOTO_CONFIG
-            ) as client:
-                response = await client.synthesize_speech(
-                    Text=text,
-                    VoiceId=voice_id,
-                    Engine=engine,
-                    OutputFormat="mp3",
-                    SampleRate="24000",
-                )
-                return bytes(await response["AudioStream"].read())
+            client = await self._ensure_client()
+            response = await client.synthesize_speech(
+                Text=text,
+                VoiceId=voice_id,
+                Engine=engine,
+                OutputFormat="mp3",
+                SampleRate="24000",
+            )
+            return bytes(await response["AudioStream"].read())
         except Exception:
             logger.warning("Polly synthesis failed for lang=%s", lang, exc_info=True)
             return None
@@ -108,10 +152,38 @@ class PollyTTSClient(TTSClient):
 class AzureSpeechTTSClient(TTSClient):
     """Azure AI Speech Neural client via REST (`httpx.AsyncClient`)."""
 
-    def __init__(self, api_key: str, region: str, endpoint: str) -> None:
+    def __init__(
+        self,
+        api_key: str,
+        region: str,
+        endpoint: str,
+        *,
+        timeout_seconds: float = 10.0,
+        http_client: httpx.AsyncClient | None = None,
+    ) -> None:
         self._api_key = api_key
         self._region = region
         self._endpoint = endpoint.rstrip("/")
+        self._timeout_seconds = timeout_seconds
+        self._owns_client = http_client is None
+        self._client: httpx.AsyncClient | None = http_client
+
+    def _ensure_client(self) -> httpx.AsyncClient:
+        if self._client is None:
+            self._client = httpx.AsyncClient(timeout=self._timeout_seconds)
+        return self._client
+
+    async def startup(self) -> None:
+        """Warm up the pooled httpx.AsyncClient when Azure Speech is configured."""
+        if self._api_key and self._endpoint:
+            self._ensure_client()
+
+    async def aclose(self) -> None:
+        """Close the owned pooled httpx.AsyncClient."""
+        if self._owns_client and self._client is not None:
+            client = self._client
+            self._client = None
+            await client.aclose()
 
     async def synthesize(self, *, text: str, lang: str) -> bytes | None:
         if not self._api_key or not self._endpoint:
@@ -130,16 +202,16 @@ class AzureSpeechTTSClient(TTSClient):
             "</speak>"
         )
         try:
-            async with httpx.AsyncClient(timeout=10.0) as client:
-                response = await client.post(
-                    f"{self._endpoint}/cognitiveservices/v1",
-                    content=ssml.encode("utf-8"),
-                    headers={
-                        "Ocp-Apim-Subscription-Key": self._api_key,
-                        "Content-Type": "application/ssml+xml",
-                        "X-Microsoft-OutputFormat": "audio-24khz-48kbitrate-mono-mp3",
-                    },
-                )
+            client = self._ensure_client()
+            response = await client.post(
+                f"{self._endpoint}/cognitiveservices/v1",
+                content=ssml.encode("utf-8"),
+                headers={
+                    "Ocp-Apim-Subscription-Key": self._api_key,
+                    "Content-Type": "application/ssml+xml",
+                    "X-Microsoft-OutputFormat": "audio-24khz-48kbitrate-mono-mp3",
+                },
+            )
             if response.status_code != 200:
                 logger.warning(
                     "Azure Speech synthesis failed for lang=%s: status=%d",
@@ -163,6 +235,22 @@ class MultiProviderTTSClient(TTSClient):
     async def synthesize(self, *, text: str, lang: str) -> bytes | None:
         client = self._azure_client if lang in _AZURE_LANGUAGES else self._polly_client
         return await client.synthesize(text=text, lang=lang)
+
+    async def startup(self) -> None:
+        """Warm up both Polly and Azure TTS clients."""
+        await self._polly_client.startup()
+        await self._azure_client.startup()
+
+    async def aclose(self) -> None:
+        """Close both Polly and Azure TTS clients."""
+        outcomes = await asyncio.gather(
+            self._polly_client.aclose(),
+            self._azure_client.aclose(),
+            return_exceptions=True,
+        )
+        for outcome in outcomes:
+            if isinstance(outcome, BaseException):
+                logger.warning("Failed to close TTS provider client: %s", outcome)
 
 
 class MockTTSClient(TTSClient):
@@ -205,7 +293,21 @@ def get_tts_client() -> TTSClient:
     return _tts_instance
 
 
-def set_tts_client(client: TTSClient) -> None:
-    """Explicitly override TTSClient for test dependency injection."""
+def set_tts_client(client: TTSClient | None) -> None:
+    """Explicitly override or reset TTSClient for test dependency injection."""
     global _tts_instance
     _tts_instance = client
+
+
+async def init_tts_client() -> None:
+    """Warm up singleton TTSClient during FastAPI startup."""
+    await get_tts_client().startup()
+
+
+async def close_tts_client() -> None:
+    """Close singleton TTSClient during FastAPI shutdown."""
+    global _tts_instance
+    client = _tts_instance
+    _tts_instance = None
+    if client is not None:
+        await client.aclose()
