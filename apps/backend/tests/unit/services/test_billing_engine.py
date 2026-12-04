@@ -1538,3 +1538,64 @@ async def test_billing_session_initialize_hydrates_tts_degraded_and_recovers_aft
     assert await redis_client.hget(f"room:{room_id}:state", "ttsDegraded") == "0"
     assert await redis_client.hget(f"room:{room_id}:tts_count", "en-US") == "1"
     await redis_client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_release_reads_pg_room_status_when_redis_state_key_expired() -> None:
+    from sqlalchemy import select
+
+    from app.models.plan import CreditLedger
+    from app.models.room import Room
+
+    host_id = "host-pg-release"
+    room_id = f"rm-{host_id}"
+    await _seed_host_and_room(
+        host_id=host_id,
+        room_id=room_id,
+        promo=Decimal("0.00"),
+        plan=Decimal("0.00"),
+        topup=Decimal("50.00"),
+    )
+    redis_client = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    session = RoomBillingSession(
+        room_id=room_id,
+        host_id=host_id,
+        redis_client=redis_client,
+        session_factory=TestSessionFactory,
+        baseline_burn_rate_per_min=Decimal("6.90"),
+    )
+    await session.initialize(
+        promo_credits=Decimal("0.00"),
+        plan_credits=Decimal("0.00"),
+        topup_credits=Decimal("50.00"),
+        version=0,
+    )
+    session.record_audio_seconds(10)
+    await session.tick_once()
+
+    async with TestSessionFactory() as db:
+        room = await db.get(Room, room_id)
+        assert room is not None
+        room.status = "ENDED"
+        await db.commit()
+
+    await redis_client.delete(f"room:{room_id}:state")
+    await session.release()
+
+    async with TestSessionFactory() as db:
+        rows = (
+            (
+                await db.execute(
+                    select(CreditLedger).where(
+                        CreditLedger.host_id == host_id,
+                        CreditLedger.event_type == "ROOM_USAGE",
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        assert len(rows) == 1
+
+    assert await redis_client.sismember(wallet_active_rooms_key(host_id), room_id) == 0
+    await redis_client.aclose()

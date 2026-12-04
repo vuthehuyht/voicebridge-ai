@@ -44,6 +44,7 @@ from app.ws.subtitle_hub import RoomSubtitleHub
 logger = logging.getLogger(__name__)
 
 MAX_CONSECUTIVE_INVALID_FRAMES = 20
+MAX_CONSECUTIVE_BILLING_FLUSH_FAILURES = 3
 OWNER_LOCK_TTL_SECONDS = 15
 APPSYNC_MAX_CONCURRENT_PUBLISHES = 16
 SHUTDOWN_BG_DRAIN_TIMEOUT_SECONDS = 2.5
@@ -547,6 +548,11 @@ class AudioIngestSession:
         async with self._send_lock:
             await websocket.send_json(payload)
 
+    async def _close_ws(self, websocket: WebSocket, *, code: int, reason: str) -> None:
+        async with self._send_lock:
+            with contextlib.suppress(RuntimeError, WebSocketDisconnect):
+                await websocket.close(code=code, reason=reason)
+
     async def _send_error(self, websocket: WebSocket, code: str, message: str) -> None:
         await self._send_json(websocket, {"event": "ERROR", "code": code, "message": message})
 
@@ -609,7 +615,8 @@ class AudioIngestSession:
                     "AUDIO_BUFFER_UNAVAILABLE",
                     "Audio ring buffer temporarily unavailable",
                 )
-                await websocket.close(
+                await self._close_ws(
+                    websocket,
                     code=WS_CLOSE_SERVICE_UNAVAILABLE,
                     reason="Audio buffer unavailable",
                 )
@@ -635,7 +642,11 @@ class AudioIngestSession:
         await self._send_error(websocket, code, message)
         if self._invalid_frames < MAX_CONSECUTIVE_INVALID_FRAMES:
             return True
-        await websocket.close(code=WS_CLOSE_INVALID_PROTOCOL, reason="Too many invalid frames")
+        await self._close_ws(
+            websocket,
+            code=WS_CLOSE_INVALID_PROTOCOL,
+            reason="Too many invalid frames",
+        )
         return False
 
     async def _start_uncommitted_replay(self, websocket: WebSocket) -> None:
@@ -851,11 +862,11 @@ class AudioIngestSession:
                 logger.info("Ingest for room %s taken over by a newer connection", self._room_id)
                 self._superseded = True
                 self._accepting_audio = False
-                with contextlib.suppress(Exception):
-                    await websocket.close(
-                        code=WS_CLOSE_SUPERSEDED,
-                        reason="Audio ingest taken over by a newer connection",
-                    )
+                await self._close_ws(
+                    websocket,
+                    code=WS_CLOSE_SUPERSEDED,
+                    reason="Audio ingest taken over by a newer connection",
+                )
                 return
             await self._send_ack(websocket)
 
@@ -871,11 +882,11 @@ class AudioIngestSession:
                 await asyncio.Event().wait()
             if cached_status is not None and cached_status != "ACTIVE":
                 await self._flush_and_wait_final_utterance()
-                with contextlib.suppress(Exception):
-                    await websocket.close(
-                        code=WS_CLOSE_ROOM_NOT_ACTIVE,
-                        reason=f"Room status changed to {cached_status}",
-                    )
+                await self._close_ws(
+                    websocket,
+                    code=WS_CLOSE_ROOM_NOT_ACTIVE,
+                    reason=f"Room status changed to {cached_status}",
+                )
                 return
 
             elapsed = time.monotonic() - self._last_speech_monotonic
@@ -897,7 +908,8 @@ class AudioIngestSession:
                             "message": SILENCE_AUTO_PAUSE_MESSAGE,
                         },
                     )
-                    await websocket.close(
+                    await self._close_ws(
+                        websocket,
                         code=WS_CLOSE_SILENCE_TIMEOUT,
                         reason="Silence timeout auto-pause",
                     )
@@ -1201,7 +1213,9 @@ class AudioIngestSession:
         if self._billing_session is None:
             return
         try:
-            await asyncio.shield(self._billing_session.release())
+            await asyncio.shield(
+                self._billing_session.release(check_room_lifecycle=not self._superseded)
+            )
         except asyncio.CancelledError:
             logger.debug(
                 "WS outer scope cancelled during billing release for room %s",
@@ -1230,11 +1244,31 @@ class AudioIngestSession:
                     payload=payload,
                 )
 
+    async def _flush_periodic_billing(self, consecutive_failures: int) -> int:
+        if self._billing_session is None:
+            return 0
+        try:
+            await self._billing_session.flush_to_db(cap_to_balance=True)
+            return 0
+        except Exception as exc:
+            consecutive_failures += 1
+            logger.warning(
+                "Periodic billing flush failed for room %s (attempt %d/%d): %s",
+                self._room_id,
+                consecutive_failures,
+                MAX_CONSECUTIVE_BILLING_FLUSH_FAILURES,
+                exc,
+            )
+            if consecutive_failures >= MAX_CONSECUTIVE_BILLING_FLUSH_FAILURES:
+                raise
+            return consecutive_failures
+
     async def _billing_loop(self, websocket: WebSocket) -> None:
         if self._billing_session is None:
             return
         last_flush = time.monotonic()
         prev_degraded = False
+        consecutive_flush_failures = 0
         while True:
             await asyncio.sleep(self._billing_tick_interval_seconds)
             cached_status = await self._ingest_service.read_cached_room_status(self._room_id)
@@ -1270,7 +1304,9 @@ class AudioIngestSession:
 
             now_mono = time.monotonic()
             if now_mono - last_flush >= self._billing_flush_interval_seconds:
-                await self._billing_session.flush_to_db(cap_to_balance=True)
+                consecutive_flush_failures = await self._flush_periodic_billing(
+                    consecutive_flush_failures
+                )
                 last_flush = now_mono
 
     async def _flush_and_wait_final_utterance(self) -> None:
@@ -1315,5 +1351,4 @@ class AudioIngestSession:
                 "message": message,
             },
         )
-        with contextlib.suppress(Exception):
-            await websocket.close(code=WS_CLOSE_QUOTA_EXHAUSTED, reason=message[:120])
+        await self._close_ws(websocket, code=WS_CLOSE_QUOTA_EXHAUSTED, reason=message[:120])
