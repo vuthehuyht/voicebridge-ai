@@ -376,7 +376,7 @@ async def test_delete_me_validation_and_active_room_guard(
         json={"confirmation": "DELETE"},
     )
     assert conflict.status_code == 409
-    assert conflict.json()["error"]["code"] == "RESOURCE_CONFLICT"
+    assert conflict.json()["error"]["code"] == "ACCOUNT_HAS_ACTIVE_ROOMS"
 
 
 async def test_delete_me_gdpr_anonymization_cooldown_and_no_welcome_bonus_on_reregister(
@@ -581,7 +581,7 @@ async def test_delete_me_cancels_paid_stripe_subscription_and_fails_closed_on_st
         "DELETE", "/api/v1/users/me", headers=headers, json={"confirmation": "DELETE"}
     )
     assert failed.status_code == 503
-    assert failed.json()["error"]["code"] == "SERVICE_UNAVAILABLE"
+    assert failed.json()["error"]["code"] == "ACCOUNT_DELETION_SUBSCRIPTION_CANCEL_FAILED"
     still_here = await async_client.get("/api/v1/users/me", headers=headers)
     assert still_here.status_code == 200
     assert still_here.json()["subscription"]["planCode"] == "PRO"

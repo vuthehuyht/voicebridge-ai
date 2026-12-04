@@ -34,12 +34,15 @@ class NotFoundException(AppException):
     """Resource not found (HTTP 404)."""
 
     def __init__(
-        self, message: str = "Resource not found", details: dict[str, Any] | None = None
+        self,
+        message: str = "Resource not found",
+        details: dict[str, Any] | None = None,
+        error_code: str = "NOT_FOUND",
     ) -> None:
         super().__init__(
             message=message,
             status_code=status.HTTP_404_NOT_FOUND,
-            error_code="NOT_FOUND",
+            error_code=error_code,
             details=details,
         )
 
@@ -65,12 +68,15 @@ class ConflictException(AppException):
     """Resource conflict or duplicate key (HTTP 409)."""
 
     def __init__(
-        self, message: str = "Resource conflict", details: dict[str, Any] | None = None
+        self,
+        message: str = "Resource conflict",
+        details: dict[str, Any] | None = None,
+        error_code: str = "RESOURCE_CONFLICT",
     ) -> None:
         super().__init__(
             message=message,
             status_code=status.HTTP_409_CONFLICT,
-            error_code="RESOURCE_CONFLICT",
+            error_code=error_code,
             details=details,
         )
 
@@ -79,12 +85,15 @@ class UnauthorizedException(AppException):
     """Authentication failed or token invalid (HTTP 401)."""
 
     def __init__(
-        self, message: str = "Unauthorized", details: dict[str, Any] | None = None
+        self,
+        message: str = "Unauthorized",
+        details: dict[str, Any] | None = None,
+        error_code: str = "UNAUTHORIZED",
     ) -> None:
         super().__init__(
             message=message,
             status_code=status.HTTP_401_UNAUTHORIZED,
-            error_code="UNAUTHORIZED",
+            error_code=error_code,
             details=details,
         )
 
@@ -110,12 +119,15 @@ class BadRequestException(AppException):
     """Malformed or invalid client request (HTTP 400)."""
 
     def __init__(
-        self, message: str = "Bad request", details: dict[str, Any] | list[Any] | None = None
+        self,
+        message: str = "Bad request",
+        details: dict[str, Any] | list[Any] | None = None,
+        error_code: str = "BAD_REQUEST",
     ) -> None:
         super().__init__(
             message=message,
             status_code=status.HTTP_400_BAD_REQUEST,
-            error_code="BAD_REQUEST",
+            error_code=error_code,
             details=details,
         )
 
@@ -141,12 +153,15 @@ class BadGatewayException(AppException):
     """Downstream cloud service failure (HTTP 502)."""
 
     def __init__(
-        self, message: str = "Downstream service error", details: dict[str, Any] | None = None
+        self,
+        message: str = "Downstream service error",
+        details: dict[str, Any] | None = None,
+        error_code: str = "BAD_GATEWAY",
     ) -> None:
         super().__init__(
             message=message,
             status_code=status.HTTP_502_BAD_GATEWAY,
-            error_code="BAD_GATEWAY",
+            error_code=error_code,
             details=details,
         )
 
@@ -158,11 +173,12 @@ class ServiceUnavailableException(AppException):
         self,
         message: str = "Service temporarily unavailable",
         details: dict[str, Any] | None = None,
+        error_code: str = "SERVICE_UNAVAILABLE",
     ) -> None:
         super().__init__(
             message=message,
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            error_code="SERVICE_UNAVAILABLE",
+            error_code=error_code,
             details=details,
         )
 
@@ -171,12 +187,15 @@ class TooManyRequestsException(AppException):
     """Rate limit exceeded (HTTP 429)."""
 
     def __init__(
-        self, message: str = "Too many requests", details: dict[str, Any] | None = None
+        self,
+        message: str = "Too many requests",
+        details: dict[str, Any] | None = None,
+        error_code: str = "RATE_LIMIT_EXCEEDED",
     ) -> None:
         super().__init__(
             message=message,
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            error_code="RATE_LIMIT_EXCEEDED",
+            error_code=error_code,
             details=details,
         )
 

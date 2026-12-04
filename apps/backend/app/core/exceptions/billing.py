@@ -46,12 +46,15 @@ class PaymentRequiredException(AppException):
     """Insufficient wallet balance to proceed (HTTP 402)."""
 
     def __init__(
-        self, message: str = "Insufficient wallet balance", details: dict[str, Any] | None = None
+        self,
+        message: str = "Insufficient wallet balance",
+        details: dict[str, Any] | None = None,
+        error_code: str = "INSUFFICIENT_FUNDS",
     ) -> None:
         super().__init__(
             message=message,
             status_code=status.HTTP_402_PAYMENT_REQUIRED,
-            error_code="INSUFFICIENT_FUNDS",
+            error_code=error_code,
             details=details,
         )
 
@@ -60,14 +63,14 @@ class WalletNotFoundException(NotFoundException):
     """No wallet row exists for the given host (HTTP 404)."""
 
     def __init__(self, message: str = "Host wallet not found") -> None:
-        super().__init__(message=message)
+        super().__init__(message=message, error_code="WALLET_NOT_FOUND")
 
 
 class DuplicateTransactionException(ConflictException):
     """A payment transaction with this provider id was already processed (HTTP 409)."""
 
     def __init__(self, message: str) -> None:
-        super().__init__(message=message)
+        super().__init__(message=message, error_code="DUPLICATE_TRANSACTION")
 
 
 class InvalidTopupAmountException(ValidationException):
@@ -76,21 +79,21 @@ class InvalidTopupAmountException(ValidationException):
     def __init__(
         self, message: str = "Top-up amount must be strictly greater than 0"
     ) -> None:
-        super().__init__(message=message)
+        super().__init__(message=message, error_code="INVALID_TOPUP_AMOUNT")
 
 
 class NegativeUsageCostException(ValidationException):
     """A negative usage cost was passed to wallet deduction (HTTP 422)."""
 
     def __init__(self, message: str = "Usage cost cannot be negative") -> None:
-        super().__init__(message=message)
+        super().__init__(message=message, error_code="NEGATIVE_USAGE_COST")
 
 
 class InvalidOrExpiredPromoCodeException(NotFoundException):
     """The promo code does not exist, is inactive, or has expired (HTTP 404)."""
 
     def __init__(self, message: str = "Promo code is invalid or expired") -> None:
-        super().__init__(message=message)
+        super().__init__(message=message, error_code="INVALID_OR_EXPIRED_PROMO_CODE")
 
 
 class PromoCodeRedemptionLimitReachedException(ValidationException):
@@ -99,21 +102,21 @@ class PromoCodeRedemptionLimitReachedException(ValidationException):
     def __init__(
         self, message: str = "Promo code has reached its maximum redemptions limit"
     ) -> None:
-        super().__init__(message=message)
+        super().__init__(message=message, error_code="PROMO_CODE_REDEMPTION_LIMIT_REACHED")
 
 
 class PromoCodeAlreadyRedeemedException(ConflictException):
     """This host already redeemed this promo code (HTTP 409, unique-constraint race)."""
 
     def __init__(self, message: str = "Promo code has already been redeemed") -> None:
-        super().__init__(message=message)
+        super().__init__(message=message, error_code="PROMO_CODE_ALREADY_REDEEMED")
 
 
 class PaymentTransactionNotFoundException(NotFoundException):
     """No payment transaction exists for the given id (HTTP 404)."""
 
     def __init__(self, message: str = "Payment transaction not found") -> None:
-        super().__init__(message=message)
+        super().__init__(message=message, error_code="PAYMENT_TRANSACTION_NOT_FOUND")
 
 
 class ReceiptNotAvailableException(BadRequestException):
@@ -122,21 +125,21 @@ class ReceiptNotAvailableException(BadRequestException):
     def __init__(
         self, message: str = "Receipt is only available for succeeded transactions"
     ) -> None:
-        super().__init__(message=message)
+        super().__init__(message=message, error_code="RECEIPT_NOT_AVAILABLE")
 
 
 class InvalidRedirectUrlException(BadRequestException):
     """The checkout success/cancel redirect URL failed basic validation (HTTP 400)."""
 
     def __init__(self, message: str = "Invalid redirect URL") -> None:
-        super().__init__(message=message)
+        super().__init__(message=message, error_code="INVALID_REDIRECT_URL")
 
 
 class RedirectUrlOriginNotAllowedException(BadRequestException):
     """The checkout redirect URL's origin is not on the allowed-origins list (HTTP 400)."""
 
     def __init__(self, message: str = "Redirect URL origin is not allowed") -> None:
-        super().__init__(message=message)
+        super().__init__(message=message, error_code="REDIRECT_URL_ORIGIN_NOT_ALLOWED")
 
 
 class FreePlanCheckoutNotAllowedException(BadRequestException):
@@ -145,21 +148,21 @@ class FreePlanCheckoutNotAllowedException(BadRequestException):
     def __init__(
         self, message: str = "Cannot create a paid checkout session for the FREE plan"
     ) -> None:
-        super().__init__(message=message)
+        super().__init__(message=message, error_code="FREE_PLAN_CHECKOUT_NOT_ALLOWED")
 
 
 class PlanNotFoundException(NotFoundException):
     """No plan exists for the given plan code (HTTP 404)."""
 
     def __init__(self, message: str) -> None:
-        super().__init__(message=message)
+        super().__init__(message=message, error_code="PLAN_NOT_FOUND")
 
 
 class AlreadySubscribedToPlanException(BadRequestException):
     """The host is already subscribed to the requested plan (HTTP 400)."""
 
     def __init__(self, message: str) -> None:
-        super().__init__(message=message)
+        super().__init__(message=message, error_code="ALREADY_SUBSCRIBED_TO_PLAN")
 
 
 class PlanDowngradeRequiresScheduleException(BadRequestException):
@@ -172,31 +175,31 @@ class PlanDowngradeRequiresScheduleException(BadRequestException):
             "schedule it with POST /api/v1/subscriptions/downgrade"
         ),
     ) -> None:
-        super().__init__(message=message)
-        self.error_code = "PLAN_DOWNGRADE_REQUIRES_SCHEDULE"
+        super().__init__(message=message, error_code="PLAN_DOWNGRADE_REQUIRES_SCHEDULE")
 
 
 class PlanDowngradeNotAvailableException(BadRequestException):
     """The requested plan change cannot be scheduled as a downgrade (HTTP 400)."""
 
     def __init__(self, message: str) -> None:
-        super().__init__(message=message)
-        self.error_code = "PLAN_DOWNGRADE_NOT_AVAILABLE"
+        super().__init__(message=message, error_code="PLAN_DOWNGRADE_NOT_AVAILABLE")
 
 
 class PlanStripePriceNotConfiguredException(ServiceUnavailableException):
     """A scheduled plan change needs the plan's Stripe Price, which is not configured (503)."""
 
     def __init__(self, plan_code: str) -> None:
-        super().__init__(message=f"Plan {plan_code} has no Stripe price configured")
-        self.error_code = "PLAN_STRIPE_PRICE_NOT_CONFIGURED"
+        super().__init__(
+            message=f"Plan {plan_code} has no Stripe price configured",
+            error_code="PLAN_STRIPE_PRICE_NOT_CONFIGURED",
+        )
 
 
 class CreditPackNotFoundException(NotFoundException):
     """No credit pack exists for the given pack code (HTTP 404)."""
 
     def __init__(self, message: str) -> None:
-        super().__init__(message=message)
+        super().__init__(message=message, error_code="CREDIT_PACK_NOT_FOUND")
 
 
 class WebhookSigningSecretNotConfiguredException(BadRequestException):
@@ -205,14 +208,14 @@ class WebhookSigningSecretNotConfiguredException(BadRequestException):
     def __init__(
         self, message: str = "Stripe webhook signing secret is not configured"
     ) -> None:
-        super().__init__(message=message)
+        super().__init__(message=message, error_code="WEBHOOK_SIGNING_SECRET_NOT_CONFIGURED")
 
 
 class InvalidWebhookPayloadException(BadRequestException):
     """The Stripe webhook body is not valid JSON (HTTP 400)."""
 
     def __init__(self, message: str = "Invalid Stripe webhook JSON payload") -> None:
-        super().__init__(message=message)
+        super().__init__(message=message, error_code="INVALID_WEBHOOK_PAYLOAD")
 
 
 class MalformedWebhookEventException(BadRequestException):
@@ -221,7 +224,7 @@ class MalformedWebhookEventException(BadRequestException):
     def __init__(
         self, message: str = "Malformed Stripe webhook event structure"
     ) -> None:
-        super().__init__(message=message)
+        super().__init__(message=message, error_code="MALFORMED_WEBHOOK_EVENT")
 
 
 class StripeCustomerProfileMissingException(BadRequestException):
@@ -231,7 +234,7 @@ class StripeCustomerProfileMissingException(BadRequestException):
         self,
         message: str = "No Stripe customer profile found. Create a SetupIntent first.",
     ) -> None:
-        super().__init__(message=message)
+        super().__init__(message=message, error_code="STRIPE_CUSTOMER_PROFILE_MISSING")
 
 
 class PaymentMethodNotOwnedException(ForbiddenException):
@@ -240,14 +243,14 @@ class PaymentMethodNotOwnedException(ForbiddenException):
     def __init__(
         self, message: str = "Payment method does not belong to your account"
     ) -> None:
-        super().__init__(message=message)
+        super().__init__(message=message, error_code="PAYMENT_METHOD_NOT_OWNED")
 
 
 class PaymentMethodNotFoundException(NotFoundException):
     """No payment method exists for the given id (HTTP 404)."""
 
     def __init__(self, message: str = "Payment method not found") -> None:
-        super().__init__(message=message)
+        super().__init__(message=message, error_code="PAYMENT_METHOD_NOT_FOUND")
 
 
 class AutoTopupPaymentMethodRequiredException(BadRequestException):
@@ -256,7 +259,7 @@ class AutoTopupPaymentMethodRequiredException(BadRequestException):
     def __init__(
         self, message: str = "Please save a payment card before enabling Auto Top-up."
     ) -> None:
-        super().__init__(message=message)
+        super().__init__(message=message, error_code="AUTO_TOPUP_PAYMENT_METHOD_REQUIRED")
 
 
 class AutoTopupThresholdRequiredException(BadRequestException):
@@ -265,7 +268,7 @@ class AutoTopupThresholdRequiredException(BadRequestException):
     def __init__(
         self, message: str = "thresholdCredits is required when enabling Auto Top-up"
     ) -> None:
-        super().__init__(message=message)
+        super().__init__(message=message, error_code="AUTO_TOPUP_THRESHOLD_REQUIRED")
 
 
 class AutoTopupPackCodeRequiredException(BadRequestException):
@@ -274,35 +277,39 @@ class AutoTopupPackCodeRequiredException(BadRequestException):
     def __init__(
         self, message: str = "packCode is required when enabling Auto Top-up"
     ) -> None:
-        super().__init__(message=message)
+        super().__init__(message=message, error_code="AUTO_TOPUP_PACK_CODE_REQUIRED")
 
 
 class FreePlanCancellationNotAllowedException(BadRequestException):
     """The FREE plan has no subscription to cancel (HTTP 400)."""
 
     def __init__(self, message: str = "Cannot cancel the FREE plan") -> None:
-        super().__init__(message=message)
+        super().__init__(message=message, error_code="FREE_PLAN_CANCELLATION_NOT_ALLOWED")
 
 
 class SubscriptionAlreadyCancelledException(BadRequestException):
     """The subscription is already scheduled for or has completed cancellation (HTTP 400)."""
 
     def __init__(self, message: str = "Subscription is already cancelled") -> None:
-        super().__init__(message=message)
+        super().__init__(message=message, error_code="SUBSCRIPTION_ALREADY_CANCELLED")
 
 
 class DefaultPlanNotConfiguredException(NotFoundException):
     """The FREE plan catalog row is missing, so no default plan can be assigned (HTTP 404)."""
 
     def __init__(self, message: str = "Default FREE plan is not configured") -> None:
-        super().__init__(message=message)
+        super().__init__(message=message, error_code="DEFAULT_PLAN_NOT_CONFIGURED")
 
 
 class InsufficientWalletBalanceException(PaymentRequiredException):
     """The wallet's 3-bucket balance cannot cover the requested deduction (HTTP 402)."""
 
     def __init__(self, message: str, details: dict[str, Any] | None = None) -> None:
-        super().__init__(message=message, details=details)
+        super().__init__(
+            message=message,
+            details=details,
+            error_code="INSUFFICIENT_WALLET_BALANCE",
+        )
 
 
 class DeletedHostSubscriptionCancelFailedException(ServiceUnavailableException):
@@ -311,4 +318,7 @@ class DeletedHostSubscriptionCancelFailedException(ServiceUnavailableException):
     def __init__(
         self, message: str = "Could not cancel the Stripe subscription of a deleted account"
     ) -> None:
-        super().__init__(message=message)
+        super().__init__(
+            message=message,
+            error_code="DELETED_HOST_SUBSCRIPTION_CANCEL_FAILED",
+        )

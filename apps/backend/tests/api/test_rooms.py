@@ -203,7 +203,7 @@ async def test_rooms_api_entitlement_and_balance_guards(
         headers=low_headers,
     )
     assert res_402.status_code == 402
-    assert res_402.json()["error"]["code"] == "INSUFFICIENT_FUNDS"
+    assert res_402.json()["error"]["code"] == "INSUFFICIENT_CREDITS_TO_OPEN_ROOM"
 
 
 async def test_rooms_api_idor_token_isolation_passcode_rate_limit_and_410_gone(
