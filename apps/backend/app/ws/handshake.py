@@ -14,6 +14,7 @@ from app.core.exceptions import (
     ServiceUnavailableException,
     UnauthorizedException,
 )
+from app.core.security import extract_bearer_token as parse_bearer_header
 from app.models.room import Room
 from app.models.user import User
 from app.repositories.room_repository import RoomRepository
@@ -42,10 +43,7 @@ def extract_bearer_token(websocket: WebSocket, query_token: str | None) -> str |
     """Prefer the ``?token=`` query param (browsers cannot set WS headers), then the header."""
     if query_token and query_token.strip():
         return query_token.strip()
-    auth_header = websocket.headers.get("authorization")
-    if auth_header and auth_header.startswith("Bearer "):
-        return auth_header.split(" ", 1)[1].strip()
-    return None
+    return parse_bearer_header(websocket.headers.get("authorization"))
 
 
 async def reject_with_close_code(websocket: WebSocket, code: int, reason: str) -> None:

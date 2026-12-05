@@ -77,6 +77,8 @@ export type ProfileMessageKey =
   | "delete.modalPara2Highlight"
   | "delete.confirmLabelPrefix"
   | "delete.confirmLabelSuffix"
+  | "delete.passwordLabel"
+  | "delete.passwordPlaceholder"
   | "delete.cancelBtn"
   | "delete.deletingBtn"
   | "delete.confirmBtn"
@@ -203,6 +205,8 @@ export const profileMessages: LocaleMessages<ProfileMessageKey> = {
     "delete.modalPara2Highlight": "không nhận quyền lợi/khuyến mãi tài khoản mới",
     "delete.confirmLabelPrefix": "Nhập",
     "delete.confirmLabelSuffix": "để xác nhận xóa tài khoản",
+    "delete.passwordLabel": "Mật khẩu hiện tại",
+    "delete.passwordPlaceholder": "Nhập mật khẩu hiện tại để xác thực",
     "delete.cancelBtn": "Hủy",
     "delete.deletingBtn": "Đang xóa tài khoản...",
     "delete.confirmBtn": "Xóa vĩnh viễn tài khoản",
@@ -332,6 +336,8 @@ export const profileMessages: LocaleMessages<ProfileMessageKey> = {
     "delete.modalPara2Highlight": "not receive new-account perks or promos",
     "delete.confirmLabelPrefix": "Type",
     "delete.confirmLabelSuffix": "to confirm account deletion",
+    "delete.passwordLabel": "Current password",
+    "delete.passwordPlaceholder": "Enter your current password",
     "delete.cancelBtn": "Cancel",
     "delete.deletingBtn": "Deleting account...",
     "delete.confirmBtn": "Permanently delete account",

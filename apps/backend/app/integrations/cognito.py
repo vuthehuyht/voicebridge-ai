@@ -391,7 +391,13 @@ class AwsCognitoClient(CognitoClient):
                 if error_code == "UsernameExistsException":
                     raise EmailAlreadyRegisteredException("User account already exists") from e
                 if error_code in ("InvalidPasswordException", "InvalidParameterException"):
-                    raise ValidationException(error_msg) from e
+                    logger.warning("Cognito sign_up rejected (%s): %s", error_code, error_msg)
+                    msg = (
+                        "Password does not meet security policy requirements."
+                        if error_code == "InvalidPasswordException"
+                        else "Invalid registration parameters."
+                    )
+                    raise ValidationException(msg) from e
                 logger.error("Cognito sign_up ClientError: %s - %s", error_code, error_msg)
                 raise BadGatewayException("Authentication provider error") from e
 
@@ -592,13 +598,14 @@ class AwsCognitoClient(CognitoClient):
                 if error_code == "PasswordResetRequiredException":
                     raise PasswordResetRequiredException() from e
                 if error_code == "InvalidParameterException":
-                    raise ValidationException(error_msg) from e
+                    logger.warning("Cognito authenticate rejected (%s): %s", error_code, error_msg)
+                    raise ValidationException("Invalid authentication request.") from e
                 if error_code in ("LimitExceededException", "TooManyRequestsException"):
                     raise TooManyRequestsException(
                         "Too many login attempts. Please try again later."
                     ) from e
                 logger.error("Cognito authenticate ClientError: %s - %s", error_code, error_msg)
-                raise BadGatewayException(f"Authentication provider error: {error_msg}") from e
+                raise BadGatewayException("Authentication provider error") from e
 
     async def refresh_tokens(self, refresh_token: str) -> dict[str, Any]:
         """Exchange a Cognito refresh token for fresh AccessToken and IdToken."""
@@ -616,13 +623,16 @@ class AwsCognitoClient(CognitoClient):
                 if error_code in ("NotAuthorizedException", "UserNotFoundException"):
                     raise InvalidRefreshTokenException() from e
                 if error_code == "InvalidParameterException":
-                    raise ValidationException(error_msg) from e
+                    logger.warning(
+                        "Cognito refresh_tokens rejected (%s): %s", error_code, error_msg
+                    )
+                    raise ValidationException("Invalid token refresh request.") from e
                 if error_code in ("LimitExceededException", "TooManyRequestsException"):
                     raise TooManyRequestsException(
                         "Too many token refresh requests. Please try again later."
                     ) from e
                 logger.error("Cognito refresh_tokens ClientError: %s - %s", error_code, error_msg)
-                raise BadGatewayException(f"Authentication provider error: {error_msg}") from e
+                raise BadGatewayException("Authentication provider error") from e
 
     async def revoke_token(self, refresh_token: str) -> None:
         """Call Cognito RevokeToken for the given refresh token."""
@@ -686,7 +696,12 @@ class AwsCognitoClient(CognitoClient):
                         raise IncorrectCurrentPasswordException() from e
                     raise InvalidAccessTokenException() from e
                 if error_code == "InvalidPasswordException":
-                    raise ValidationException(f"Password does not meet policy: {error_msg}") from e
+                    logger.warning(
+                        "Cognito change_password rejected (%s): %s", error_code, error_msg
+                    )
+                    raise ValidationException(
+                        "New password does not meet security policy requirements."
+                    ) from e
                 if error_code in ("LimitExceededException", "TooManyRequestsException"):
                     raise TooManyRequestsException(
                         "Too many password change attempts. Please try again later."

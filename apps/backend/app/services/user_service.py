@@ -1,5 +1,6 @@
 """User Profile, Preferences, Billing Info, Avatar, and Security Service."""
 
+import contextlib
 import logging
 import uuid
 from datetime import UTC, datetime, timedelta
@@ -16,6 +17,8 @@ from app.core.exceptions import (
     AvatarFileTypeInvalidException,
     AvatarKeyNotOwnedException,
     AvatarObjectMissingException,
+    IncorrectCurrentPasswordException,
+    InvalidCredentialsException,
     ServiceUnavailableException,
     UserNotFoundException,
     UserProfileNotFoundException,
@@ -345,10 +348,24 @@ class UserService:
 
         return ChangePasswordResponse()
 
+    async def _reauthenticate_for_deletion(self, *, email: str, password: str) -> None:
+        """Verify current password before locking rows or staging irreversible deletion."""
+        cognito = get_cognito_client()
+        try:
+            auth_tokens = await cognito.authenticate(email=email, password=password)
+        except InvalidCredentialsException as exc:
+            raise IncorrectCurrentPasswordException() from exc
+        if isinstance(auth_tokens, dict):
+            minted_refresh = auth_tokens.get("refreshToken")
+            if isinstance(minted_refresh, str) and minted_refresh:
+                with contextlib.suppress(Exception):
+                    await cognito.revoke_token(minted_refresh)
+
     async def delete_account(
         self,
         *,
         user_id: str,
+        password: str,
         access_token: str,
         expires_at: int | None,
     ) -> None:
@@ -361,6 +378,12 @@ class UserService:
         # must never bypass active-session protection.
         if self.room_repo is None:
             raise ServiceUnavailableException("Room state store is temporarily unavailable")
+
+        existing_user = await self.user_repo.get_by_id(user_id)
+        if not existing_user:
+            raise UserNotFoundException()
+
+        await self._reauthenticate_for_deletion(email=existing_user.email, password=password)
 
         user = await self.user_repo.get_by_id(
             user_id,

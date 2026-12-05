@@ -72,8 +72,21 @@ class MockSesClient(SesClient):
                 text_body=text_body,
             )
         )
-        logger.info("Mock SES sent email '%s' to %s (id=%s)", subject, to_email, message_id)
+        logger.info(
+            "Mock SES sent email '%s' to %s (id=%s)",
+            subject,
+            _mask_email(to_email),
+            message_id,
+        )
         return message_id
+
+
+def _mask_email(email: str) -> str:
+    """Mask email local-part so PII is not written in plaintext to application logs."""
+    local, sep, domain = email.partition("@")
+    if not sep or not local or not domain:
+        return "***"
+    return f"{local[0]}***@{domain}"
 
 
 class AwsSesClient(SesClient):
@@ -126,7 +139,9 @@ class AwsSesClient(SesClient):
                     },
                 )
             except (ClientError, BotoCoreError) as exc:
-                logger.error("Amazon SES send_email failed for %s: %s", to_email, exc)
+                masked = _mask_email(to_email)
+                redacted_exc = str(exc).replace(to_email, masked)
+                logger.error("Amazon SES send_email failed for %s: %s", masked, redacted_exc)
                 raise BadGatewayException("Email delivery service error") from exc
 
         return str(response.get("MessageId", ""))

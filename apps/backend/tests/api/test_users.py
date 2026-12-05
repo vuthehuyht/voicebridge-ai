@@ -373,7 +373,7 @@ async def test_delete_me_validation_and_active_room_guard(
         "DELETE",
         "/api/v1/users/me",
         headers=headers,
-        json={"confirmation": "DELETE"},
+        json={"confirmation": "DELETE", "password": "ValidPass123!"},
     )
     assert conflict.status_code == 409
     assert conflict.json()["error"]["code"] == "ACCOUNT_HAS_ACTIVE_ROOMS"
@@ -427,12 +427,22 @@ async def test_delete_me_gdpr_anonymization_cooldown_and_no_welcome_bonus_on_rer
     )
     assert await get_s3_client().object_exists(s3_key) is True
 
+    # 0. Wrong password re-auth fails with 400 and leaves account intact
+    wrong_pw = await async_client.request(
+        "DELETE",
+        "/api/v1/users/me",
+        headers=headers,
+        json={"confirmation": "DELETE", "password": "WrongPassword123!"},
+    )
+    assert wrong_pw.status_code == 400
+    assert wrong_pw.json()["error"]["code"] == "INCORRECT_CURRENT_PASSWORD"
+
     # 1. Delete account -> 204, no-store headers, cookies cleared
     delete_resp = await async_client.request(
         "DELETE",
         "/api/v1/users/me",
         headers=headers,
-        json={"confirmation": "DELETE"},
+        json={"confirmation": "DELETE", "password": password},
     )
     assert delete_resp.status_code == 204
     assert delete_resp.headers.get("cache-control") == "no-store"
@@ -536,7 +546,7 @@ async def test_delete_me_gdpr_anonymization_cooldown_and_no_welcome_bonus_on_rer
         "DELETE",
         "/api/v1/users/me",
         headers=returning_headers,
-        json={"confirmation": "DELETE"},
+        json={"confirmation": "DELETE", "password": password},
     )
     assert second_delete.status_code == 204
     db_session.expire_all()
@@ -578,7 +588,10 @@ async def test_delete_me_cancels_paid_stripe_subscription_and_fails_closed_on_st
 
     # Stripe outage -> 503 and the account stays fully usable (Cognito untouched).
     failed = await async_client.request(
-        "DELETE", "/api/v1/users/me", headers=headers, json={"confirmation": "DELETE"}
+        "DELETE",
+        "/api/v1/users/me",
+        headers=headers,
+        json={"confirmation": "DELETE", "password": "ValidPass123!"},
     )
     assert failed.status_code == 503
     assert failed.json()["error"]["code"] == "ACCOUNT_DELETION_SUBSCRIPTION_CANCEL_FAILED"
@@ -589,7 +602,10 @@ async def test_delete_me_cancels_paid_stripe_subscription_and_fails_closed_on_st
     # Stripe back -> deletion cancels the recurring subscription before removing the account.
     monkeypatch.setattr(stripe, "cancel_subscription", real_cancel)
     deleted = await async_client.request(
-        "DELETE", "/api/v1/users/me", headers=headers, json={"confirmation": "DELETE"}
+        "DELETE",
+        "/api/v1/users/me",
+        headers=headers,
+        json={"confirmation": "DELETE", "password": "ValidPass123!"},
     )
     assert deleted.status_code == 204
     assert stripe.cancelled_subscriptions == ["sub_api_pro"]

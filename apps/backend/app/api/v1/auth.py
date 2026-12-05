@@ -170,12 +170,13 @@ async def reset_password(
     summary="Authenticate user and issue JWT tokens",
 )
 async def login(
+    request: Request,
     payload: LoginRequest,
     response: Response,
     auth_service: Annotated[AuthService, Depends(get_auth_service)],
 ) -> LoginResponse:
     """Authenticate email and password against Cognito and set HttpOnly refresh cookie."""
-    result = await auth_service.login(payload)
+    result = await auth_service.login(payload, client_ip=_extract_client_ip(request))
     set_no_store_headers(response)
     set_refresh_cookies(
         response=response,

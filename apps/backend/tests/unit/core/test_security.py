@@ -9,6 +9,7 @@ from app.core.security import (
     create_ephemeral_listener_token,
     decode_access_token,
     decode_ephemeral_listener_token,
+    extract_bearer_token,
     hash_password,
     verify_password,
 )
@@ -75,3 +76,14 @@ def test_ephemeral_listener_token_roundtrip_and_isolation() -> None:
     host_token = create_access_token(subject="host-1", claims={"role": "HOST"})
     with pytest.raises(ValueError, match="ephemeral listener token"):
         decode_ephemeral_listener_token(host_token)
+
+
+def test_extract_bearer_token_is_case_insensitive_and_rejects_empty() -> None:
+    assert extract_bearer_token("Bearer abc.def") == "abc.def"
+    assert extract_bearer_token("bearer abc.def") == "abc.def"
+    assert extract_bearer_token("BEARER   abc.def  ") == "abc.def"
+    assert extract_bearer_token("BeArEr tok") == "tok"
+    assert extract_bearer_token("Bearer a b") is None
+    assert extract_bearer_token("Bearer   ") is None
+    assert extract_bearer_token("Basic abc") is None
+    assert extract_bearer_token(None) is None

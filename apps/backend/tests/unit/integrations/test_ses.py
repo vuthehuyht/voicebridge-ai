@@ -47,7 +47,7 @@ async def test_aws_ses_client_send_email_success_and_error() -> None:
     assert msg_id == "ses-msg-999"
 
     mock_boto.send_email.side_effect = ClientError(
-        {"Error": {"Code": "MessageRejected", "Message": "Rejected"}},
+        {"Error": {"Code": "MessageRejected", "Message": "Rejected bob@example.com"}},
         "SendEmail",
     )
     with pytest.raises(BadGatewayException):
@@ -72,3 +72,49 @@ def test_sesclient_is_abstract_and_implemented_by_every_client() -> None:
     for impl in (MockSesClient, AwsSesClient):
         assert issubclass(impl, SesClient)
         assert not inspect.isabstract(impl)
+
+
+async def test_ses_clients_mask_recipient_email_in_logs(caplog: object) -> None:
+    import logging
+    from unittest.mock import AsyncMock, MagicMock
+
+    import pytest
+    from botocore.exceptions import ClientError
+
+    from app.core.exceptions import BadGatewayException
+    from app.integrations.ses import AwsSesClient
+
+    assert isinstance(caplog, pytest.LogCaptureFixture)
+    caplog.set_level(logging.INFO)
+
+    mock_client = MockSesClient(sender_email="noreply@example.com")
+    await mock_client.send_email(
+        to_email="alice@example.com",
+        subject="Welcome",
+        html_body="<p>Hi</p>",
+        text_body="Hi",
+    )
+    assert "alice@example.com" not in caplog.text
+    assert "a***@example.com" in caplog.text
+
+    caplog.clear()
+    aws_client = AwsSesClient(sender_email="noreply@example.com", region="ap-southeast-1")
+    mock_boto = AsyncMock()
+    mock_boto.send_email.side_effect = ClientError(
+        {"Error": {"Code": "MessageRejected", "Message": "Rejected bob@example.com"}},
+        "SendEmail",
+    )
+    cm = MagicMock()
+    cm.__aenter__.return_value = mock_boto
+    cm.__aexit__.return_value = None
+    aws_client.session.client = MagicMock(return_value=cm)
+
+    with pytest.raises(BadGatewayException):
+        await aws_client.send_email(
+            to_email="bob@example.com",
+            subject="Hello",
+            html_body="<p>Hi</p>",
+            text_body="Hi",
+        )
+    assert "bob@example.com" not in caplog.text
+    assert "b***@example.com" in caplog.text

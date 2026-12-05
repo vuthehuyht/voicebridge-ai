@@ -22,7 +22,11 @@ from app.core.exceptions import (
     UnauthorizedException,
     UserAccountMissingException,
 )
-from app.core.security import EPHEMERAL_LISTENER_TOKEN_TYPE, decode_ephemeral_listener_token
+from app.core.security import (
+    EPHEMERAL_LISTENER_TOKEN_TYPE,
+    decode_ephemeral_listener_token,
+    extract_bearer_token,
+)
 from app.integrations.cognito import get_cognito_client
 from app.models.user import User
 from app.repositories.plan_repository import PlanRepository
@@ -259,10 +263,9 @@ async def _build_token_context(
     verify_exp: bool,
 ) -> AccessTokenContext:
     """Validate the Bearer JWT signature and reject tokens revoked by logout."""
-    if not authorization or not authorization.startswith("Bearer "):
+    token = extract_bearer_token(authorization)
+    if token is None:
         raise MissingBearerTokenException()
-
-    token = authorization.split(" ", 1)[1]
     try:
         # Real Cognito tokens are RS256 (verified via JWKS); offline mode uses local HS256.
         payload = await get_cognito_client().verify_access_token(token, verify_exp=verify_exp)
@@ -361,9 +364,9 @@ async def get_current_listener(
     authorization: Annotated[str | None, Header()] = None,
 ) -> ListenerTokenContext:
     """Authenticate a guest listener using a 4-hour subscribe-only Ephemeral JWT."""
-    if not authorization or not authorization.startswith("Bearer "):
+    token = extract_bearer_token(authorization)
+    if token is None:
         raise MissingBearerTokenException()
-    token = authorization.split(" ", 1)[1]
     try:
         payload = decode_ephemeral_listener_token(token)
     except ValueError as exc:
@@ -382,9 +385,9 @@ async def get_room_actor(
     authorization: Annotated[str | None, Header()] = None,
 ) -> RoomActorContext:
     """Accept either an authenticated Host Bearer token or a guest Ephemeral Listener JWT."""
-    if not authorization or not authorization.startswith("Bearer "):
+    token = extract_bearer_token(authorization)
+    if token is None:
         raise MissingBearerTokenException()
-    token = authorization.split(" ", 1)[1]
     try:
         listener_payload = decode_ephemeral_listener_token(token)
         return RoomActorContext(listener_room_id=str(listener_payload["room_id"]))

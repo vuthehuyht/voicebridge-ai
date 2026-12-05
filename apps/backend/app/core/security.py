@@ -118,3 +118,16 @@ def decode_ephemeral_listener_token(token: str) -> dict[str, Any]:
     if not payload.get("room_id") or not payload.get("sub"):
         raise ValueError("Ephemeral token missing required room or subject claims")
     return payload
+
+
+def extract_bearer_token(authorization: str | None) -> str | None:
+    """Extract Bearer token from an Authorization header (case-insensitive scheme per RFC 9110)."""
+    if not authorization:
+        return None
+    parts = authorization.strip().split(None, 1)
+    if len(parts) != 2 or parts[0].lower() != "bearer":
+        return None
+    token = parts[1].strip()
+    if not token or any(ch.isspace() for ch in token):
+        return None
+    return token

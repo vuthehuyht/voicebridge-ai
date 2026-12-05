@@ -72,6 +72,11 @@ FORGOT_PASSWORD_MAX_ATTEMPTS = 3
 FORGOT_PASSWORD_WINDOW_SECONDS = 900
 RESET_PASSWORD_MAX_FAILED_ATTEMPTS = 5
 RESET_PASSWORD_WINDOW_SECONDS = 900
+CONFIRM_OTP_MAX_FAILED_ATTEMPTS = 5
+CONFIRM_OTP_WINDOW_SECONDS = 900
+LOGIN_EMAIL_MAX_FAILED_ATTEMPTS = 10
+LOGIN_IP_MAX_FAILED_ATTEMPTS = 20
+LOGIN_WINDOW_SECONDS = 900
 logger = logging.getLogger(__name__)
 
 
@@ -202,7 +207,7 @@ class AuthService:
     async def _ensure_active_user(
         self, user_sub: str, normalized_email: str, full_name: str
     ) -> User:
-        """Create the HOST user + default profile, or reactivate an existing non-ACTIVE row."""
+        """Create the HOST user + default profile, or activate an existing PENDING row."""
         user = await self.user_repo.get_by_id(user_sub)
         if not user:
             try:
@@ -223,9 +228,11 @@ class AuthService:
                     await self.user_repo.create_user_with_profile(user=user, profile=profile)
             except IntegrityError:
                 user = await self.user_repo.get_by_id(user_sub)
-        elif user.status != "ACTIVE":
+        elif user.status in ("PENDING", "PENDING_VERIFICATION"):
             user.status = "ACTIVE"
             await self.user_repo.update(user)
+        elif user.status != "ACTIVE":
+            self._ensure_active(user)
 
         if user is None:
             raise RuntimeError(f"Failed to initialize or retrieve user {user_sub}")
@@ -337,6 +344,13 @@ class AuthService:
     async def confirm_sign_up(self, request: ConfirmRequest) -> ConfirmResponse:
         """Confirm user registration with verification code and initialize PostgreSQL records."""
         normalized_email = request.email.strip().lower()
+        failure_key = f"email:{normalized_email}:confirm_otp_failures"
+        await self._check_failure_rate_limit(
+            failure_key,
+            max_attempts=CONFIRM_OTP_MAX_FAILED_ATTEMPTS,
+            window_seconds=CONFIRM_OTP_WINDOW_SECONDS,
+            message="Too many failed confirmation attempts.",
+        )
         try:
             result = await self.cognito.confirm_sign_up(
                 email=normalized_email,
@@ -349,8 +363,13 @@ class AuthService:
             # are fully initialized keep the uniform error (no account-status probing).
             healed = await self._get_confirmed_user_without_local_account(normalized_email)
             if healed is None:
+                await self._record_failure_attempt(
+                    failure_key, window_seconds=CONFIRM_OTP_WINDOW_SECONDS
+                )
                 raise
             result = {"status": "CONFIRMED", "sub": healed["sub"], "name": healed["name"]}
+
+        await self._clear_failure_attempts(failure_key)
         user_sub = result.get("sub")
         full_name = result.get("name")
         if not user_sub or full_name is None:
@@ -532,10 +551,7 @@ class AuthService:
             await self._record_reset_failure(failure_key)
             raise
 
-        try:
-            await self.redis.delete(failure_key)
-        except RedisError as exc:
-            logger.warning("Failed to clear reset_password failure counter: %s", exc)
+        await self._clear_failure_attempts(failure_key)
 
         # Password is now updated in Cognito; revoke old sessions best-effort so a transient
         # revocation failure never misleads the caller into thinking the reset failed.
@@ -557,17 +573,27 @@ class AuthService:
 
         return ResetPasswordResponse()
 
-    async def _ensure_reset_attempts_allowed(self, failure_key: str) -> None:
-        """Reject further OTP guesses once the per-email failure budget is exhausted."""
-        assert self.redis is not None
+    async def _check_failure_rate_limit(
+        self,
+        failure_key: str,
+        *,
+        max_attempts: int,
+        window_seconds: int,
+        message: str,
+    ) -> None:
+        """Reject requests once the Redis failure budget for `failure_key` is exhausted."""
+        if self.redis is None:
+            return
         try:
             raw_count = await self.redis.get(failure_key)
-            if raw_count is not None and int(raw_count) >= RESET_PASSWORD_MAX_FAILED_ATTEMPTS:
+            if raw_count is not None and int(raw_count) >= max_attempts:
                 ttl = await self.redis.ttl(failure_key)
-                retry_after = ttl if ttl > 0 else RESET_PASSWORD_WINDOW_SECONDS
+                if ttl == -1:
+                    # Self-heal keys missing a TTL (e.g. crash between INCR and EXPIRE).
+                    await self.redis.expire(failure_key, window_seconds)
+                retry_after = ttl if ttl > 0 else window_seconds
                 raise TooManyRequestsException(
-                    "Too many failed password reset attempts. "
-                    f"Please wait {retry_after} seconds before trying again.",
+                    f"{message} Please wait {retry_after} seconds before trying again.",
                     details={"retryAfter": retry_after},
                 )
         except RedisError as exc:
@@ -575,16 +601,45 @@ class AuthService:
                 "Rate limit store is temporarily unavailable"
             ) from exc
 
-    async def _record_reset_failure(self, failure_key: str) -> None:
-        """Count a failed OTP confirmation; window starts at the first failure."""
-        assert self.redis is not None
+    async def _record_failure_attempt(
+        self, failure_key: str, *, window_seconds: int
+    ) -> None:
+        """Increment a Redis failure counter; window starts at the first failure."""
+        if self.redis is None:
+            return
         try:
             count = await self.redis.incr(failure_key)
-            if int(count) == 1:
-                await self.redis.expire(failure_key, RESET_PASSWORD_WINDOW_SECONDS)
+            if int(count) == 1 or await self.redis.ttl(failure_key) == -1:
+                await self.redis.expire(failure_key, window_seconds)
         except RedisError as exc:
-            # Never mask the original validation error when Redis is down; log only.
-            logger.warning("Failed to record reset_password failure: %s", exc)
+            # Never mask the original validation/auth error when Redis is down; log only.
+            logger.warning("Failed to record rate-limit failure: %s", exc)
+
+    async def _clear_failure_attempts(self, *failure_keys: str) -> None:
+        """Best-effort clear of failure counters after a successful attempt."""
+        if self.redis is None or not failure_keys:
+            return
+        try:
+            # Delete one key at a time to avoid Valkey Cluster CROSSSLOT errors.
+            for key in failure_keys:
+                await self.redis.delete(key)
+        except RedisError as exc:
+            logger.warning("Failed to clear failure counters: %s", exc)
+
+    async def _ensure_reset_attempts_allowed(self, failure_key: str) -> None:
+        """Reject further OTP guesses once the per-email failure budget is exhausted."""
+        await self._check_failure_rate_limit(
+            failure_key,
+            max_attempts=RESET_PASSWORD_MAX_FAILED_ATTEMPTS,
+            window_seconds=RESET_PASSWORD_WINDOW_SECONDS,
+            message="Too many failed password reset attempts.",
+        )
+
+    async def _record_reset_failure(self, failure_key: str) -> None:
+        """Count a failed OTP confirmation; window starts at the first failure."""
+        await self._record_failure_attempt(
+            failure_key, window_seconds=RESET_PASSWORD_WINDOW_SECONDS
+        )
 
     @staticmethod
     def _ensure_active(user: User) -> None:
@@ -594,15 +649,48 @@ class AuthService:
         if user.status != "ACTIVE":
             raise AccountNotActiveException()
 
-    async def login(self, request: LoginRequest) -> LoginResult:
+    async def _check_login_rate_limits(
+        self, *, normalized_email: str, client_ip: str | None
+    ) -> tuple[str, str | None]:
+        email_key = f"email:{normalized_email}:login_failures"
+        ip_key = f"ip:{client_ip}:login_failures" if client_ip else None
+        await self._check_failure_rate_limit(
+            email_key,
+            max_attempts=LOGIN_EMAIL_MAX_FAILED_ATTEMPTS,
+            window_seconds=LOGIN_WINDOW_SECONDS,
+            message="Too many failed login attempts.",
+        )
+        if ip_key is not None:
+            await self._check_failure_rate_limit(
+                ip_key,
+                max_attempts=LOGIN_IP_MAX_FAILED_ATTEMPTS,
+                window_seconds=LOGIN_WINDOW_SECONDS,
+                message="Too many failed login attempts from this IP.",
+            )
+        return email_key, ip_key
+
+    async def login(
+        self, request: LoginRequest, *, client_ip: str | None = None
+    ) -> LoginResult:
         """Authenticate user against Cognito and retrieve profile details from database."""
         normalized_email = request.email.strip().lower()
+        email_key, ip_key = await self._check_login_rate_limits(
+            normalized_email=normalized_email, client_ip=client_ip
+        )
 
         # Authenticate via Cognito
-        auth_tokens = await self.cognito.authenticate(
-            email=normalized_email,
-            password=request.password,
-        )
+        try:
+            auth_tokens = await self.cognito.authenticate(
+                email=normalized_email,
+                password=request.password,
+            )
+        except InvalidCredentialsException:
+            await self._record_failure_attempt(email_key, window_seconds=LOGIN_WINDOW_SECONDS)
+            if ip_key is not None:
+                await self._record_failure_attempt(ip_key, window_seconds=LOGIN_WINDOW_SECONDS)
+            raise
+
+        await self._clear_failure_attempts(email_key)
 
         # Retrieve user and profile from database; self-heal if the user was confirmed
         # in Cognito out-of-band (e.g., admin confirmation or crash after Cognito confirm).

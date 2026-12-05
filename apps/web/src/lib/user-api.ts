@@ -90,6 +90,7 @@ export interface ChangePasswordResponse {
 
 export interface DeleteAccountPayload {
   confirmation: "DELETE";
+  password: string;
 }
 
 export const SUPPORTED_LANGUAGE_OPTIONS = [

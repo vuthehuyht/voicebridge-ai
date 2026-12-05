@@ -24,6 +24,7 @@ export function DeleteAccountSection({
   const t = useDomainTranslator(profileMessages);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [confirmationText, setConfirmationText] = useState("");
+  const [password, setPassword] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // A ref closes the same-tick double-submit window that React state alone leaves open.
@@ -39,6 +40,7 @@ export function DeleteAccountSection({
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape" && !submittingRef.current) {
         setIsModalOpen(false);
+        setPassword("");
         setError(null);
         triggerButtonRef.current?.focus();
       }
@@ -49,6 +51,7 @@ export function DeleteAccountSection({
 
   const openModal = () => {
     setConfirmationText("");
+    setPassword("");
     setError(null);
     setIsModalOpen(true);
   };
@@ -58,11 +61,13 @@ export function DeleteAccountSection({
       return;
     }
     setIsModalOpen(false);
+    setPassword("");
     setError(null);
     triggerButtonRef.current?.focus();
   };
 
-  const isConfirmed = confirmationText.trim() === REQUIRED_CONFIRMATION;
+  const isConfirmed =
+    confirmationText.trim() === REQUIRED_CONFIRMATION && password.length > 0;
 
   const handleConfirmDelete = async (
     event: React.FormEvent<HTMLFormElement>
@@ -78,7 +83,7 @@ export function DeleteAccountSection({
     // Cancel any in-flight proactive refresh so it cannot race and overwrite the post-delete redirect.
     cancelPendingRefreshes();
     try {
-      await deleteAccount({ confirmation: REQUIRED_CONFIRMATION });
+      await deleteAccount({ confirmation: REQUIRED_CONFIRMATION, password });
       setIsModalOpen(false);
       onAccountDeleted();
     } catch (err) {
@@ -226,6 +231,25 @@ export function DeleteAccountSection({
                   placeholder={REQUIRED_CONFIRMATION}
                   value={confirmationText}
                   onChange={(e) => setConfirmationText(e.target.value)}
+                  disabled={isSubmitting}
+                  className="w-full rounded-xl border border-border bg-background px-3.5 py-2.5 text-sm text-foreground outline-none transition-colors focus:border-destructive focus:ring-2 focus:ring-destructive/15"
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="delete-account-password"
+                  className="block text-xs font-semibold text-foreground"
+                >
+                  {t("delete.passwordLabel")}
+                </label>
+                <input
+                  id="delete-account-password"
+                  type="password"
+                  autoComplete="current-password"
+                  placeholder={t("delete.passwordPlaceholder")}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
                   disabled={isSubmitting}
                   className="w-full rounded-xl border border-border bg-background px-3.5 py-2.5 text-sm text-foreground outline-none transition-colors focus:border-destructive focus:ring-2 focus:ring-destructive/15"
                 />

@@ -69,6 +69,11 @@ describe("DeleteAccountSection", () => {
     expect(confirmButton).toBeDisabled();
 
     fireEvent.change(input, { target: { value: "DELETE" } });
+    expect(confirmButton).toBeDisabled();
+
+    fireEvent.change(screen.getByLabelText(/Mật khẩu hiện tại/i), {
+      target: { value: "ValidPassword123@" },
+    });
     expect(confirmButton).toBeEnabled();
 
     fireEvent.click(confirmButton);
@@ -80,7 +85,7 @@ describe("DeleteAccountSection", () => {
       "http://localhost:8000/api/v1/users/me",
       expect.objectContaining({
         method: "DELETE",
-        body: JSON.stringify({ confirmation: "DELETE" }),
+        body: JSON.stringify({ confirmation: "DELETE", password: "ValidPassword123@" }),
       })
     );
   });
@@ -109,6 +114,9 @@ describe("DeleteAccountSection", () => {
     fireEvent.click(screen.getByRole("button", { name: /^Xóa tài khoản$/i }));
     fireEvent.change(screen.getByLabelText(/Nhập.*DELETE.*để xác nhận/i), {
       target: { value: "DELETE" },
+    });
+    fireEvent.change(screen.getByLabelText(/Mật khẩu hiện tại/i), {
+      target: { value: "ValidPassword123@" },
     });
     fireEvent.click(
       screen.getByRole("button", { name: /Xóa vĩnh viễn tài khoản/i })
@@ -149,6 +157,9 @@ describe("DeleteAccountSection", () => {
     fireEvent.click(trigger);
     fireEvent.change(screen.getByLabelText(/Nhập.*DELETE.*để xác nhận/i), {
       target: { value: "DELETE" },
+    });
+    fireEvent.change(screen.getByLabelText(/Mật khẩu hiện tại/i), {
+      target: { value: "ValidPassword123@" },
     });
     fireEvent.click(
       screen.getByRole("button", { name: /Xóa vĩnh viễn tài khoản/i })

@@ -87,6 +87,7 @@ async def test_delete_account_raises_not_found_for_unknown_user(
     with pytest.raises(NotFoundException):
         await service.delete_account(
             user_id="missing-user",
+            password="ValidPassword123!",
             access_token="token",
             expires_at=None,
         )
@@ -94,6 +95,7 @@ async def test_delete_account_raises_not_found_for_unknown_user(
 
 async def test_delete_account_blocks_when_user_has_active_room(
     db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     user_repo = UserRepository(session=db_session)
     room_repo = RoomRepository(session=db_session)
@@ -111,13 +113,21 @@ async def test_delete_account_blocks_when_user_has_active_room(
     )
     await db_session.commit()
 
+    cognito = get_cognito_client()
+    monkeypatch.setattr(
+        cognito, "authenticate", AsyncMock(return_value={"refreshToken": "rt-ephemeral"})
+    )
+    revoke_mock = AsyncMock()
+    monkeypatch.setattr(cognito, "revoke_token", revoke_mock)
     service = UserService(user_repo=user_repo, room_repo=room_repo)
     with pytest.raises(ConflictException, match="active translation rooms"):
         await service.delete_account(
             user_id="user-3",
+            password="ValidPassword123!",
             access_token="token",
             expires_at=None,
         )
+    revoke_mock.assert_awaited_once_with("rt-ephemeral")
 
 
 async def test_delete_account_fails_closed_when_room_repo_missing(
@@ -127,6 +137,7 @@ async def test_delete_account_fails_closed_when_room_repo_missing(
     with pytest.raises(ServiceUnavailableException):
         await service.delete_account(
             user_id="any-user",
+            password="ValidPassword123!",
             access_token="token",
             expires_at=None,
         )
@@ -144,6 +155,7 @@ async def test_delete_account_rolls_back_db_when_cognito_fails(
     await db_session.commit()
 
     cognito = get_cognito_client()
+    monkeypatch.setattr(cognito, "authenticate", AsyncMock())
     monkeypatch.setattr(
         cognito,
         "delete_user",
@@ -154,6 +166,7 @@ async def test_delete_account_rolls_back_db_when_cognito_fails(
     with pytest.raises(BadGatewayException, match="Cognito outage"):
         await service.delete_account(
             user_id="user-rollback",
+            password="ValidPassword123!",
             access_token="token",
             expires_at=None,
         )
@@ -197,6 +210,7 @@ async def test_delete_account_happy_path_and_tolerates_redis_and_s3_errors(
     service = UserService(user_repo=user_repo, room_repo=room_repo, redis_client=fake_redis)
     await service.delete_account(
         user_id=user_id,
+        password=password,
         access_token=tokens["accessToken"],
         expires_at=None,
     )
@@ -234,6 +248,7 @@ async def test_delete_account_happy_path_and_tolerates_redis_and_s3_errors(
     service2 = UserService(user_repo=user_repo, room_repo=room_repo, redis_client=broken_redis)
     await service2.delete_account(
         user_id=user_id2,
+        password=password,
         access_token=tokens2["accessToken"],
         expires_at=None,
     )
@@ -342,10 +357,14 @@ async def test_delete_account_cancels_stripe_subscription_before_cognito_delete(
         del access_token
         cancelled_before_cognito.append(list(stripe.cancelled_subscriptions))
 
+    monkeypatch.setattr(get_cognito_client(), "authenticate", AsyncMock())
     monkeypatch.setattr(get_cognito_client(), "delete_user", record_delete_user)
 
     await _delete_service(db_session).delete_account(
-        user_id="paid-host", access_token="token", expires_at=None
+        user_id="paid-host",
+        password="ValidPassword123!",
+        access_token="token",
+        expires_at=None,
     )
 
     assert cancelled_before_cognito == [["sub_pro_1"]]
@@ -364,10 +383,14 @@ async def test_delete_account_cancels_past_due_stripe_subscription(
     await _create_paid_host(
         db_session, user_id="past-due-host", external_sub_id="sub_past_due", status="PAST_DUE"
     )
+    monkeypatch.setattr(get_cognito_client(), "authenticate", AsyncMock())
     monkeypatch.setattr(get_cognito_client(), "delete_user", AsyncMock())
 
     await _delete_service(db_session).delete_account(
-        user_id="past-due-host", access_token="token", expires_at=None
+        user_id="past-due-host",
+        password="ValidPassword123!",
+        access_token="token",
+        expires_at=None,
     )
 
     stripe = get_stripe_client()
@@ -386,12 +409,16 @@ async def test_delete_account_aborts_without_touching_cognito_when_stripe_cancel
         "cancel_subscription",
         AsyncMock(side_effect=ServiceUnavailableException("Stripe outage")),
     )
+    monkeypatch.setattr(get_cognito_client(), "authenticate", AsyncMock())
     cognito_delete = AsyncMock()
     monkeypatch.setattr(get_cognito_client(), "delete_user", cognito_delete)
 
     with pytest.raises(AccountDeletionSubscriptionCancelFailedException):
         await _delete_service(db_session).delete_account(
-            user_id="stripe-down-host", access_token="token", expires_at=None
+            user_id="stripe-down-host",
+            password="ValidPassword123!",
+            access_token="token",
+            expires_at=None,
         )
 
     cognito_delete.assert_not_awaited()
@@ -418,10 +445,14 @@ async def test_delete_account_treats_missing_stripe_subscription_as_already_canc
         "cancel_subscription",
         AsyncMock(side_effect=StripeResourceMissingError("No such subscription: sub_gone")),
     )
+    monkeypatch.setattr(get_cognito_client(), "authenticate", AsyncMock())
     monkeypatch.setattr(get_cognito_client(), "delete_user", AsyncMock())
 
     await _delete_service(db_session).delete_account(
-        user_id="gone-sub-host", access_token="token", expires_at=None
+        user_id="gone-sub-host",
+        password="ValidPassword123!",
+        access_token="token",
+        expires_at=None,
     )
 
     db_session.expire_all()
@@ -440,10 +471,14 @@ async def test_delete_account_skips_stripe_for_free_system_subscription(
     )
     stripe_cancel = AsyncMock()
     monkeypatch.setattr(get_stripe_client(), "cancel_subscription", stripe_cancel)
+    monkeypatch.setattr(get_cognito_client(), "authenticate", AsyncMock())
     monkeypatch.setattr(get_cognito_client(), "delete_user", AsyncMock())
 
     await _delete_service(db_session).delete_account(
-        user_id="free-host", access_token="token", expires_at=None
+        user_id="free-host",
+        password="ValidPassword123!",
+        access_token="token",
+        expires_at=None,
     )
 
     stripe_cancel.assert_not_awaited()
@@ -459,10 +494,14 @@ async def test_delete_account_does_not_recancel_already_cancelled_subscription(
     )
     stripe_cancel = AsyncMock()
     monkeypatch.setattr(get_stripe_client(), "cancel_subscription", stripe_cancel)
+    monkeypatch.setattr(get_cognito_client(), "authenticate", AsyncMock())
     monkeypatch.setattr(get_cognito_client(), "delete_user", AsyncMock())
 
     await _delete_service(db_session).delete_account(
-        user_id="cancelled-host", access_token="token", expires_at=None
+        user_id="cancelled-host",
+        password="ValidPassword123!",
+        access_token="token",
+        expires_at=None,
     )
 
     stripe_cancel.assert_not_awaited()
@@ -623,6 +662,7 @@ async def test_delete_account_cleans_up_idle_rooms_vocabularies_transcripts_and_
     await s3.upload_bytes("tts/rm-gdpr-ended/seg1_en-US.mp3", b"mp3", content_type="audio/mpeg")
     await fake_redis.rpush("room:{rm-gdpr-ended}:live_transcripts", '{"text":"secret"}')
 
+    monkeypatch.setattr(get_cognito_client(), "authenticate", AsyncMock())
     monkeypatch.setattr(get_cognito_client(), "delete_user", AsyncMock())
     service = UserService(
         user_repo=user_repo,
@@ -631,6 +671,7 @@ async def test_delete_account_cleans_up_idle_rooms_vocabularies_transcripts_and_
     )
     await service.delete_account(
         user_id="user-gdpr-all",
+        password="ValidPassword123!",
         access_token="tok-gdpr",
         expires_at=None,
     )
@@ -663,3 +704,39 @@ async def test_delete_account_cleans_up_idle_rooms_vocabularies_transcripts_and_
     assert await s3.object_exists("tts/rm-gdpr-ended/seg1_en-US.mp3") is False
     assert await fake_redis.exists("room:{rm-gdpr-ended}:live_transcripts") == 0
     await fake_redis.aclose()
+
+
+async def test_delete_account_rejects_wrong_password_without_modifying_account(
+    db_session: AsyncSession,
+) -> None:
+    from app.core.exceptions import IncorrectCurrentPasswordException
+
+    cognito = get_cognito_client()
+    email = "svc.wrongpw@example.com"
+    password = "ValidPassword123!"  # noqa: S105
+    signup = await cognito.sign_up(email=email, password=password, full_name="Wrong PW Host")
+    await cognito.confirm_sign_up(email=email, confirmation_code="123456")
+    tokens = await cognito.authenticate(email=email, password=password)
+    user_id = signup["userSub"]
+
+    user_repo = UserRepository(session=db_session)
+    room_repo = RoomRepository(session=db_session)
+    await user_repo.create_user_with_profile(
+        User(id=user_id, email=email, role="HOST", status="ACTIVE"),
+        UserProfile(user_id=user_id, full_name="Wrong PW Host"),
+    )
+    await db_session.commit()
+
+    service = UserService(user_repo=user_repo, room_repo=room_repo)
+    with pytest.raises(IncorrectCurrentPasswordException):
+        await service.delete_account(
+            user_id=user_id,
+            password="WrongPassword999!",
+            access_token=tokens["accessToken"],
+            expires_at=None,
+        )
+
+    persisted = await user_repo.get_by_id(user_id)
+    assert persisted is not None
+    assert persisted.status == "ACTIVE"
+    assert persisted.email == email
