@@ -1,32 +1,32 @@
 {#- PAYMENT_SUCCEEDED fallback when the caller does not provide purchaseType -#}
 {% extends "base.html.j2" %}
 {% import "_macros.html.j2" as ui with context %}
-{% set badge = "Thanh toán thành công" %}
+{% set badge = "Payment Successful" %}
 {% set tone = "success" %}
-{% set item = itemName or "giao dịch" %}
+{% set item = itemName or "your purchase" %}
 {% set rows = [
-  ("Sản phẩm", itemName),
-  ("Số tiền", amountUsd),
-  ("Thời gian", paidAt),
-  ("Mã giao dịch", transactionId),
+  ("Item", itemName),
+  ("Amount", amountUsd),
+  ("Date", paidAt),
+  ("Transaction ID", transactionId),
 ] %}
 
-{% block subject %}Thanh toán thành công: {{ item }}{% endblock %}
-{% block preheader %}Thanh toán {{ item }} đã được xác nhận.{% endblock %}
-{% block heading %}Thanh toán của bạn đã được xác nhận{% endblock %}
+{% block subject %}Payment successful: {{ item }}{% endblock %}
+{% block preheader %}Your payment for {{ item }} has been confirmed.{% endblock %}
+{% block heading %}Your payment has been confirmed{% endblock %}
 
 {% block body %}
-{% call ui.paragraph() %}Thanh toán cho {{ item }} đã thành công.{% endcall %}
-{{ ui.highlight("Credit đã cộng", "+" ~ creditsGranted if creditsGranted) }}
+{% call ui.paragraph() %}Your payment for {{ item }} was successful.{% endcall %}
+{{ ui.highlight("Credits added", "+" ~ creditsGranted if creditsGranted) }}
 {{ ui.details(rows) }}
-{{ ui.button("Xem lịch sử thanh toán", billing_url) }}
+{{ ui.button("View billing history", billing_url) }}
 {% endblock %}
 
 {% block text %}{% autoescape false %}
-Thanh toán của bạn đã được xác nhận
+Your payment has been confirmed
 
-Thanh toán cho {{ item }} đã thành công.{% if creditsGranted %} Credit đã cộng: +{{ creditsGranted }}{% endif %}
+Your payment for {{ item }} was successful.{% if creditsGranted %} Credits added: +{{ creditsGranted }}{% endif %}
 
 {{ ui.text_details(rows) }}
-Xem lịch sử thanh toán: {{ billing_url }}
+View billing history: {{ billing_url }}
 {% endautoescape %}{% endblock %}

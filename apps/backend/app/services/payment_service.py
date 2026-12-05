@@ -546,9 +546,9 @@ class PaymentService:
                 tx,
                 purchase_type="TOPUP",
                 item_name=(
-                    f"Gói credit {pack.name} ({pack.code})"
+                    f"Credit pack {pack.name} ({pack.code})"
                     if pack is not None
-                    else f"Gói credit {pack_code or 'PACK'}"
+                    else f"Credit pack {pack_code or 'PACK'}"
                 ),
                 balance_after=wallet.total_credits,
             ),
@@ -613,7 +613,7 @@ class PaymentService:
             context=payment_email_context(
                 tx,
                 purchase_type="PLAN",
-                item_name=f"Gói {plan.name}",
+                item_name=f"{plan.name} plan",
                 plan_name=plan.name,
                 credits_granted=Decimal(plan.monthly_credits),
                 balance_after=wallet.total_credits,
@@ -1116,7 +1116,7 @@ class PaymentService:
             context=payment_email_context(
                 tx,
                 purchase_type="AUTO_TOPUP",
-                item_name=f"Gói credit {pack_name} ({pack_code or 'PACK'})",
+                item_name=f"Credit pack {pack_name} ({pack_code or 'PACK'})",
                 balance_after=wallet.total_credits,
             ),
         )

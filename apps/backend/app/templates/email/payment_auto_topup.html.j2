@@ -1,37 +1,37 @@
 {#- PAYMENT_SUCCEEDED · purchaseType=AUTO_TOPUP (off-session charge with saved card) -#}
 {% extends "base.html.j2" %}
 {% import "_macros.html.j2" as ui with context %}
-{% set badge = "Tự động nạp credit" %}
+{% set badge = "Credit Auto Top-up" %}
 {% set tone = "info" %}
-{% set item = itemName or "gói credit" %}
+{% set item = itemName or "credit pack" %}
 {% set rows = [
-  ("Sản phẩm", itemName),
-  ("Số tiền", amountUsd),
-  ("Credit thưởng", bonusCredits),
-  ("Số dư ví hiện tại", balanceAfter),
-  ("Thời gian", paidAt),
-  ("Mã giao dịch", transactionId),
+  ("Item", itemName),
+  ("Amount", amountUsd),
+  ("Bonus credits", bonusCredits),
+  ("Current wallet balance", balanceAfter),
+  ("Date", paidAt),
+  ("Transaction ID", transactionId),
 ] %}
 
-{% block subject %}Tự động nạp thành công: +{{ creditsGranted }}{% endblock %}
-{% block preheader %}Ví của bạn vừa được tự động nạp {{ creditsGranted }} để không gián đoạn phiên dịch.{% endblock %}
-{% block heading %}Ví của bạn vừa được tự động nạp thêm credit{% endblock %}
+{% block subject %}Auto top-up successful: +{{ creditsGranted }}{% endblock %}
+{% block preheader %}Your wallet was automatically topped up with {{ creditsGranted }} to keep your sessions uninterrupted.{% endblock %}
+{% block heading %}Your wallet was automatically topped up{% endblock %}
 
 {% block body %}
-{% call ui.paragraph() %}Số dư ví đã xuống dưới ngưỡng bạn cài đặt, nên hệ thống đã tự động mua {{ item }} bằng thẻ đã lưu.{% endcall %}
-{% call ui.paragraph() %}Bạn có thể thay đổi ngưỡng hoặc tắt Tự động nạp trong mục Thanh toán.{% endcall %}
-{{ ui.highlight("Credit đã cộng", "+" ~ creditsGranted if creditsGranted, "Credit nạp thêm không bao giờ hết hạn.") }}
+{% call ui.paragraph() %}Your wallet balance dropped below your configured threshold, so we automatically purchased {{ item }} using your saved card.{% endcall %}
+{% call ui.paragraph() %}You can adjust your threshold or disable Auto Top-up in Billing.{% endcall %}
+{{ ui.highlight("Credits added", "+" ~ creditsGranted if creditsGranted, "Top-up credits never expire.") }}
 {{ ui.details(rows) }}
-{{ ui.button("Quản lý Tự động nạp", billing_url) }}
-{% call ui.footnote() %}Biên nhận PDF có thể tải trong mục Thanh toán &rsaquo; Lịch sử giao dịch.{% endcall %}
+{{ ui.button("Manage Auto Top-up", billing_url) }}
+{% call ui.footnote() %}Download your PDF receipt in Billing &rsaquo; Transaction History.{% endcall %}
 {% endblock %}
 
 {% block text %}{% autoescape false %}
-Ví của bạn vừa được tự động nạp thêm credit
+Your wallet was automatically topped up
 
-Số dư ví đã xuống dưới ngưỡng bạn cài đặt, nên hệ thống đã tự động mua {{ item }} bằng thẻ đã lưu.
-Credit đã cộng: +{{ creditsGranted }}
+Your wallet balance dropped below your configured threshold, so we automatically purchased {{ item }} using your saved card.
+Credits added: +{{ creditsGranted }}
 
 {{ ui.text_details(rows) }}
-Quản lý Tự động nạp: {{ billing_url }}
+Manage Auto Top-up: {{ billing_url }}
 {% endautoescape %}{% endblock %}

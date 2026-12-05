@@ -1,23 +1,23 @@
 {#- TRANSCRIPT_READY -#}
 {% extends "base.html.j2" %}
 {% import "_macros.html.j2" as ui with context %}
-{% set badge = "Biên bản sẵn sàng" %}
+{% set badge = "Transcript Ready" %}
 {% set tone = "info" %}
-{% set room = roomTitle or "Phiên dịch" %}
+{% set room = roomTitle or "Translation session" %}
 
-{% block subject %}Biên bản đã sẵn sàng: {{ room }}{% endblock %}
-{% block preheader %}Biên bản đa ngôn ngữ của '{{ room }}' đã có thể tải xuống.{% endblock %}
-{% block heading %}Biên bản đa ngôn ngữ đã sẵn sàng{% endblock %}
+{% block subject %}Transcript is ready: {{ room }}{% endblock %}
+{% block preheader %}The multilingual transcript for '{{ room }}' is ready to download.{% endblock %}
+{% block heading %}Your multilingual transcript is ready{% endblock %}
 
 {% block body %}
-{% call ui.paragraph() %}Biên bản của phiên '{{ room }}' đã được tổng hợp và sẵn sàng để tải xuống.{% endcall %}
-{{ ui.button("Xem biên bản", dashboard_url) }}
+{% call ui.paragraph() %}The transcript for '{{ room }}' has been compiled and is ready to download.{% endcall %}
+{{ ui.button("View transcript", dashboard_url) }}
 {% endblock %}
 
 {% block text %}{% autoescape false %}
-Biên bản đa ngôn ngữ đã sẵn sàng
+Your multilingual transcript is ready
 
-Biên bản của phiên '{{ room }}' đã được tổng hợp và sẵn sàng để tải xuống.
+The transcript for '{{ room }}' has been compiled and is ready to download.
 
-Xem biên bản: {{ dashboard_url }}
+View transcript: {{ dashboard_url }}
 {% endautoescape %}{% endblock %}

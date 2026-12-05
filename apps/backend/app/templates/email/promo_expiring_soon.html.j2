@@ -1,24 +1,24 @@
 {#- PROMO_EXPIRING_SOON (T-3) -#}
 {% extends "base.html.j2" %}
 {% import "_macros.html.j2" as ui with context %}
-{% set badge = "Sắp hết hạn" %}
+{% set badge = "Expiring Soon" %}
 {% set tone = "warning" %}
 {% set promo = promoCredits or "0" %}
 
-{% block subject %}{{ promo }} Credit khuyến mãi sắp hết hạn{% endblock %}
-{% block preheader %}Dùng credit khuyến mãi trước khi hết hạn.{% endblock %}
-{% block heading %}Credit khuyến mãi của bạn sắp hết hạn{% endblock %}
+{% block subject %}{{ promo }} promotional credits expiring soon{% endblock %}
+{% block preheader %}Use your promotional credits before they expire.{% endblock %}
+{% block heading %}Your promotional credits are expiring soon{% endblock %}
 
 {% block body %}
-{% call ui.paragraph() %}Hãy sử dụng credit khuyến mãi trước khi hết hạn. Credit nạp thêm bạn đã mua thì không bao giờ hết hạn.{% endcall %}
-{{ ui.highlight("Credit khuyến mãi", promo, "Hết hạn vào " ~ expiresAt if expiresAt) }}
-{{ ui.button("Tạo phòng dịch", dashboard_url) }}
+{% call ui.paragraph() %}Use your promotional credits before they expire. Top-up credits you purchased never expire.{% endcall %}
+{{ ui.highlight("Promotional credits", promo, "Expires on " ~ expiresAt if expiresAt) }}
+{{ ui.button("Create a translation room", dashboard_url) }}
 {% endblock %}
 
 {% block text %}{% autoescape false %}
-Credit khuyến mãi của bạn sắp hết hạn
+Your promotional credits are expiring soon
 
-Bạn có {{ promo }} Credit khuyến mãi{% if expiresAt %} hết hạn vào {{ expiresAt }}{% endif %}. Hãy sử dụng trước khi hết hạn; credit nạp thêm bạn đã mua thì không bao giờ hết hạn.
+You have {{ promo }} promotional credits{% if expiresAt %} expiring on {{ expiresAt }}{% endif %}. Use them before they expire; top-up credits you purchased never expire.
 
-Tạo phòng dịch: {{ dashboard_url }}
+Create a translation room: {{ dashboard_url }}
 {% endautoescape %}{% endblock %}

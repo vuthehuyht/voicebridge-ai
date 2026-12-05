@@ -1,23 +1,23 @@
 {#- AI_SUMMARY_READY -#}
 {% extends "base.html.j2" %}
 {% import "_macros.html.j2" as ui with context %}
-{% set badge = "Tóm tắt AI" %}
+{% set badge = "AI Summary" %}
 {% set tone = "info" %}
-{% set room = roomTitle or "Phiên dịch" %}
+{% set room = roomTitle or "Translation session" %}
 
-{% block subject %}Tóm tắt AI đã sẵn sàng: {{ room }}{% endblock %}
-{% block preheader %}Tóm tắt cuộc họp '{{ room }}' đã được tạo.{% endblock %}
-{% block heading %}Tóm tắt cuộc họp bằng AI đã sẵn sàng{% endblock %}
+{% block subject %}AI summary is ready: {{ room }}{% endblock %}
+{% block preheader %}The AI summary for '{{ room }}' has been generated.{% endblock %}
+{% block heading %}Your AI meeting summary is ready{% endblock %}
 
 {% block body %}
-{% call ui.paragraph() %}Tóm tắt AI cho phiên '{{ room }}' đã được tạo và sẵn sàng để xem.{% endcall %}
-{{ ui.button("Xem tóm tắt", dashboard_url) }}
+{% call ui.paragraph() %}The AI summary for '{{ room }}' has been generated and is ready to view.{% endcall %}
+{{ ui.button("View summary", dashboard_url) }}
 {% endblock %}
 
 {% block text %}{% autoescape false %}
-Tóm tắt cuộc họp bằng AI đã sẵn sàng
+Your AI meeting summary is ready
 
-Tóm tắt AI cho phiên '{{ room }}' đã được tạo và sẵn sàng để xem.
+The AI summary for '{{ room }}' has been generated and is ready to view.
 
-Xem tóm tắt: {{ dashboard_url }}
+View summary: {{ dashboard_url }}
 {% endautoescape %}{% endblock %}

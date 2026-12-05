@@ -118,6 +118,6 @@ async def test_notification_service_renders_branded_payment_email_with_app_links
     )
 
     sent = ses.sent_emails[0]
-    assert sent.subject == "Nâng cấp thành công: gói Pro đã được kích hoạt"
+    assert sent.subject == "Upgrade successful: Pro plan is now active"
     assert 'href="https://app.example.com/dashboard/billing"' in sent.html_body
     assert "+1.800 Cr" in sent.text_body

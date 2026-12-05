@@ -1,21 +1,21 @@
 {#- AUTH_OTP_OR_RESET -#}
 {% extends "base.html.j2" %}
 {% import "_macros.html.j2" as ui with context %}
-{% set badge = "Xác thực tài khoản" %}
+{% set badge = "Account Verification" %}
 {% set tone = "info" %}
 
-{% block subject %}Mã xác thực của bạn{% endblock %}
-{% block preheader %}Mã xác thực {{ brand_name }} của bạn là {{ otpCode }}.{% endblock %}
-{% block heading %}Mã xác thực của bạn{% endblock %}
+{% block subject %}Your verification code{% endblock %}
+{% block preheader %}Your {{ brand_name }} verification code is {{ otpCode }}.{% endblock %}
+{% block heading %}Your verification code{% endblock %}
 
 {% block body %}
-{% call ui.paragraph() %}Nhập mã dưới đây để tiếp tục. Mã chỉ có hiệu lực trong thời gian ngắn.{% endcall %}
-{{ ui.highlight("Mã OTP", otpCode) }}
-{% call ui.footnote() %}Không chia sẻ mã này với bất kỳ ai, kể cả nhân viên hỗ trợ.{% endcall %}
+{% call ui.paragraph() %}Enter the code below to continue. This code is only valid for a short time.{% endcall %}
+{{ ui.highlight("OTP Code", otpCode) }}
+{% call ui.footnote() %}Never share this code with anyone, including support staff.{% endcall %}
 {% endblock %}
 
 {% block text %}{% autoescape false %}
-Mã xác thực của bạn: {{ otpCode }}
+Your verification code: {{ otpCode }}
 
-Nhập mã này để tiếp tục. Không chia sẻ mã với bất kỳ ai, kể cả nhân viên hỗ trợ.
+Enter this code to continue. Never share this code with anyone, including support staff.
 {% endautoescape %}{% endblock %}
