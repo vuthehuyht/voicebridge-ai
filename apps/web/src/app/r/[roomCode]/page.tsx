@@ -68,6 +68,10 @@ export default function GuestRoomJoinPage() {
   const audioQueueRef = useRef<AdaptiveAudioQueue | null>(null);
   const historyReqIdRef = useRef(0);
   const ephemeralTokenRef = useRef("");
+
+  useEffect(() => {
+    ephemeralTokenRef.current = joinedSession?.ephemeralToken ?? "";
+  }, [joinedSession]);
   // Kept in sync every render so the long-lived onSubtitleSegment callback (defined inside an
   // effect that does not re-run on every ttsEnabled/preferredLang change) always reads current values.
   const ttsEnabledRef = useRef(ttsEnabled);
@@ -134,16 +138,23 @@ export default function GuestRoomJoinPage() {
   }, [rawRoomCode]);
 
   const hydrateHistory = useCallback(
-    async (targetLang: string, tokenOverride?: string) => {
+    async (
+      targetLang: string,
+      options?: { tokenOverride?: string; afterSeq?: number }
+    ) => {
       if (!joinedSession) {
         return;
       }
-      const token = tokenOverride || ephemeralTokenRef.current || joinedSession.ephemeralToken;
+      const token =
+        options?.tokenOverride || ephemeralTokenRef.current || joinedSession.ephemeralToken;
       const reqId = ++historyReqIdRef.current;
       try {
         const history = await getRoomTranscripts(
           joinedSession.roomId,
-          { lang: targetLang },
+          {
+            lang: targetLang,
+            ...(options?.afterSeq && options.afterSeq > 0 ? { afterSeq: options.afterSeq } : {}),
+          },
           token
         );
         if (!isMountedRef.current || reqId !== historyReqIdRef.current) {
@@ -165,12 +176,11 @@ export default function GuestRoomJoinPage() {
       return;
     }
     const initialLang = preferredLang || joinedSession.preferredLang;
-    ephemeralTokenRef.current = joinedSession.ephemeralToken;
     setSubscriberState("CONNECTING");
     setSubscriberError(null);
     let cancelled = false;
 
-    void hydrateHistory(initialLang, joinedSession.ephemeralToken);
+    void hydrateHistory(initialLang, { tokenOverride: ephemeralTokenRef.current || joinedSession.ephemeralToken });
 
     const subscriber = new SubtitleSubscriber({
       roomId: joinedSession.roomId,
@@ -188,6 +198,12 @@ export default function GuestRoomJoinPage() {
           if (!cancelled && isMountedRef.current) {
             ephemeralTokenRef.current = refreshed.ephemeralToken;
             setActiveListeners(refreshed.room.activeListeners);
+            if (ttsEnabledRef.current) {
+              void sendListenerHeartbeat(refreshed.roomId, refreshed.ephemeralToken, {
+                preferredLang: preferredLangRef.current || refreshed.preferredLang,
+                ttsEnabled: true,
+              }).catch(() => undefined);
+            }
           }
           return refreshed.ephemeralToken;
         } catch {
@@ -198,13 +214,15 @@ export default function GuestRoomJoinPage() {
       callbacks: {
         onStateChange: (nextState) => {
           setSubscriberState(nextState);
-          if (nextState === "CONNECTED") {
+          if (nextState === "CONNECTED" || nextState === "RECONNECTING") {
             setSubscriberError(null);
           }
         },
         onSubscribed: (_lang, info) => {
           if (info?.isReconnect) {
-            void hydrateHistory(preferredLangRef.current || initialLang);
+            void hydrateHistory(preferredLangRef.current || initialLang, {
+              afterSeq: info.afterSeq,
+            });
           }
         },
         onSubtitleSegment: (payload) => {
@@ -224,6 +242,11 @@ export default function GuestRoomJoinPage() {
           setDegradationNotice(message);
         },
         onQuotaExhausted: (message) => {
+          setTtsEnabled(false);
+          audioQueueRef.current?.clear();
+          setRoomEndedNotice(message);
+        },
+        onRoomEnded: (message) => {
           setTtsEnabled(false);
           audioQueueRef.current?.clear();
           setRoomEndedNotice(message);
@@ -400,6 +423,10 @@ export default function GuestRoomJoinPage() {
                   <p role="status" className="text-[11px] font-medium text-amber-700">
                     {t("guest.statusReconnecting", { roomCode: joinedSession.roomCode })}
                   </p>
+                ) : subscriberState === "CONNECTING" ? (
+                  <p role="status" className="text-[11px] font-medium text-muted-foreground">
+                    {t("guest.statusConnecting", { roomCode: joinedSession.roomCode })}
+                  </p>
                 ) : (
                   <p role="status" className="text-[11px] text-emerald-700">
                     {t("guest.connectedStatusPrefix", { roomCode: joinedSession.roomCode })}{" "}
@@ -472,8 +499,29 @@ export default function GuestRoomJoinPage() {
                   <button
                     type="button"
                     onClick={() => {
-                      setSubscriberError(null);
-                      setReconnectNonce((n) => n + 1);
+                      void (async () => {
+                        try {
+                          // Re-admit listener presence in Redis before opening a new subscribe WS (4403).
+                          const hb = await sendListenerHeartbeat(
+                            joinedSession.roomId,
+                            ephemeralTokenRef.current || joinedSession.ephemeralToken,
+                            {
+                              preferredLang: preferredLangRef.current || joinedSession.preferredLang,
+                              ttsEnabled: ttsEnabledRef.current,
+                            }
+                          );
+                          setActiveListeners(hb.activeListeners);
+                        } catch (error) {
+                          if (isRoomGoneError(error)) {
+                            setTtsEnabled(false);
+                            audioQueueRef.current?.clear();
+                            setRoomEndedNotice(t("guest.roomEndedByHost"));
+                            return;
+                          }
+                        }
+                        setSubscriberError(null);
+                        setReconnectNonce((n) => n + 1);
+                      })();
                     }}
                     className="shrink-0 rounded-md border border-destructive/40 bg-background px-2.5 py-1 text-[11px] font-semibold text-destructive hover:bg-destructive/10"
                   >

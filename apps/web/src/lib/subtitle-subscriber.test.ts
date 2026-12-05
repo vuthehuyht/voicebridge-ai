@@ -97,11 +97,12 @@ describe("SubtitleSubscriber", () => {
     subscriber.disconnect();
   });
 
-  it("syncs pending switchLanguage on SUBSCRIBED, reconnects on 1006, and surfaces error on 4409", () => {
+  it("syncs pending switchLanguage on SUBSCRIBED, reconnects on 1006, and distinguishes 4409 reasons", () => {
     vi.useFakeTimers();
     const sockets: FakeWebSocket[] = [];
     const states: string[] = [];
     const onError = vi.fn();
+    const onRoomEnded = vi.fn();
 
     const subscriber = new SubtitleSubscriber({
       roomId: "rm_sub_2",
@@ -116,6 +117,7 @@ describe("SubtitleSubscriber", () => {
       },
       callbacks: {
         onStateChange: (s) => states.push(s),
+        onRoomEnded,
         onError,
       },
     });
@@ -133,14 +135,14 @@ describe("SubtitleSubscriber", () => {
     vi.advanceTimersByTime(100);
     expect(sockets).toHaveLength(2);
 
-    // Non-retryable 4409 (room ENDED) -> ERROR + onError without reconnect
+    // Non-retryable 4409 (room ENDED) -> DISCONNECTED + onRoomEnded without reconnect
     sockets[1].emitOpen();
-    sockets[1].close(4409, "Room ended");
-    expect(subscriber.connectionState).toBe("ERROR");
-    expect(onError).toHaveBeenCalledWith("Phòng dịch đã kết thúc.");
+    sockets[1].close(4409, "Room has already ended");
+    expect(subscriber.connectionState).toBe("DISCONNECTED");
+    expect(onRoomEnded).toHaveBeenCalledWith("Phòng dịch đã kết thúc.");
     vi.advanceTimersByTime(500);
     expect(sockets).toHaveLength(2);
-    expect(states).toContain("ERROR");
+    expect(states).toContain("DISCONNECTED");
 
     vi.useRealTimers();
   });
@@ -234,7 +236,7 @@ describe("SubtitleSubscriber", () => {
     resetLocaleStoreForTests();
   });
 
-  it("sends periodic PING, closes silent socket on 45s watchdog, and includes afterSeq on reconnect", () => {
+  it("sends 20s PING, closes silent socket on 45s watchdog, and tracks Final-only seqStart for afterSeq", () => {
     vi.useFakeTimers();
     const sockets: FakeWebSocket[] = [];
     const onSubscribed = vi.fn();
@@ -258,6 +260,22 @@ describe("SubtitleSubscriber", () => {
     sockets[0].emitJson({ event: "SUBSCRIBED", roomId: "rm_wd", lang: "en-US" });
     expect(onSubscribed).toHaveBeenLastCalledWith("en-US", { isReconnect: false, afterSeq: 0 });
 
+    // Partial segment (seqStart=20, seqEnd=25) must NOT advance the afterSeq cursor
+    sockets[0].emitJson({
+      event: "SUBTITLE_SEGMENT",
+      roomId: "rm_wd",
+      segmentId: "seg-partial",
+      seqStart: 20,
+      seqEnd: 25,
+      isFinal: false,
+      sourceLang: "vi-VN",
+      sourceText: "Đang nói",
+      targetLang: "en-US",
+      translatedText: "Speaking",
+    });
+    expect(subscriber.lastReceivedSeq).toBe(0);
+
+    // Final segment (seqStart=10, seqEnd=15) sets afterSeq to seqStart (10)
     sockets[0].emitJson({
       event: "SUBTITLE_SEGMENT",
       roomId: "rm_wd",
@@ -270,9 +288,10 @@ describe("SubtitleSubscriber", () => {
       targetLang: "en-US",
       translatedText: "Hello",
     });
+    expect(subscriber.lastReceivedSeq).toBe(10);
 
-    // At 25s, PING is sent; PONG resets the 45s watchdog
-    vi.advanceTimersByTime(25_000);
+    // At 20s, PING is sent; PONG resets the 45s watchdog
+    vi.advanceTimersByTime(20_000);
     expect(sockets[0].sent).toContain(JSON.stringify({ type: "PING" }));
     sockets[0].emitJson({ event: "PONG", ts: Date.now() });
 
@@ -284,16 +303,16 @@ describe("SubtitleSubscriber", () => {
 
     vi.advanceTimersByTime(100);
     expect(sockets).toHaveLength(2);
-    expect(sockets[1].url).toContain("afterSeq=15");
+    expect(sockets[1].url).toContain("afterSeq=10");
     sockets[1].emitOpen();
     sockets[1].emitJson({ event: "SUBSCRIBED", roomId: "rm_wd", lang: "en-US" });
-    expect(onSubscribed).toHaveBeenLastCalledWith("en-US", { isReconnect: true, afterSeq: 15 });
+    expect(onSubscribed).toHaveBeenLastCalledWith("en-US", { isReconnect: true, afterSeq: 10 });
 
     subscriber.disconnect();
     vi.useRealTimers();
   });
 
-  it("transitions to OFFLINE after 5 retries, keeps retrying every 15s, and supports retryNow()", () => {
+  it("transitions to OFFLINE after 5 retries, keeps retrying every 15s, and handles online/visibilitychange", () => {
     vi.useFakeTimers();
     const sockets: FakeWebSocket[] = [];
 
@@ -328,24 +347,29 @@ describe("SubtitleSubscriber", () => {
     vi.advanceTimersByTime(1);
     expect(sockets).toHaveLength(7);
 
-    // retryNow() skips the remaining 15s wait
+    // online & visibilitychange skip the 15s wait
     sockets[6].close(1006, "Drop");
-    expect(subscriber.connectionState).toBe("OFFLINE");
-    subscriber.retryNow();
+    window.dispatchEvent(new Event("online"));
     expect(sockets).toHaveLength(8);
+
+    sockets[7].close(1006, "Drop");
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(sockets).toHaveLength(9);
 
     subscriber.disconnect();
     vi.useRealTimers();
   });
 
-  it("refreshes listener token once on 4401 and surfaces ERROR on repeated 4401 or 4403/4404", async () => {
+  it("refreshes listener token once on 4401 even after onopen, stops if 4401 repeats, and resets on SUBSCRIBED", async () => {
     vi.useFakeTimers();
     const sockets: FakeWebSocket[] = [];
     const onError = vi.fn();
     const getToken = vi
       .fn<(options?: { forceRefresh?: boolean }) => Promise<string | null>>()
       .mockResolvedValueOnce("eph-1")
-      .mockResolvedValueOnce("eph-2");
+      .mockResolvedValueOnce("eph-2")
+      .mockResolvedValueOnce("eph-3")
+      .mockResolvedValueOnce("eph-4");
 
     const subscriber = new SubtitleSubscriber({
       roomId: "rm_4401",
@@ -364,17 +388,67 @@ describe("SubtitleSubscriber", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(sockets).toHaveLength(1);
 
-    // First 4401 refreshes token once
+    // Real backend calls accept() before close(4401), so onopen fires before onclose(4401)
+    sockets[0].emitOpen();
     sockets[0].close(4401, "Expired");
     await vi.advanceTimersByTimeAsync(0);
     expect(getToken).toHaveBeenLastCalledWith({ forceRefresh: true });
     expect(sockets).toHaveLength(2);
     expect(sockets[1].url).toContain("token=eph-2");
 
-    // Second consecutive 4401 stops cleanly in ERROR
+    // Second consecutive 4401 (with onopen!) stops cleanly in ERROR instead of looping
+    sockets[1].emitOpen();
     sockets[1].close(4401, "Expired");
     expect(subscriber.connectionState).toBe("ERROR");
     expect(onError).toHaveBeenCalledWith("Phiên nghe đã hết hạn. Vui lòng tham gia lại phòng.");
+    expect(getToken).toHaveBeenCalledTimes(2);
+
+    // Reconnecting and receiving SUBSCRIBED resets the 4401 guard
+    subscriber.connect();
+    await vi.advanceTimersByTimeAsync(0);
+    sockets[2].emitOpen();
+    sockets[2].emitJson({ event: "SUBSCRIBED", roomId: "rm_4401", lang: "en-US" });
+    sockets[2].close(4401, "Expired later");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sockets).toHaveLength(4);
+
+    subscriber.disconnect();
     vi.useRealTimers();
+  });
+
+  it("localizes 4403, 4404, and 4409 too-many-connections errors in vi and en", () => {
+    const sockets: FakeWebSocket[] = [];
+    const onError = vi.fn();
+    const subscriber = new SubtitleSubscriber({
+      roomId: "rm_codes",
+      token: "tok",
+      lang: "en-US",
+      wsBaseUrl: "ws://localhost:8000",
+      webSocketFactory: (url) => {
+        const ws = new FakeWebSocket(url);
+        sockets.push(ws);
+        return ws as unknown as WebSocket;
+      },
+      callbacks: { onError },
+    });
+
+    subscriber.connect();
+    sockets[0].emitOpen();
+    sockets[0].close(4403, "Listener session expired");
+    expect(onError).toHaveBeenLastCalledWith("Phiên nghe đã hết hạn hoặc không hợp lệ.");
+
+    setCurrentLocale("en");
+    subscriber.connect();
+    sockets[1].emitOpen();
+    sockets[1].close(4404, "Not found");
+    expect(onError).toHaveBeenLastCalledWith("Translation room not found.");
+
+    subscriber.connect();
+    sockets[2].emitOpen();
+    sockets[2].close(4409, "Too many connections for listener");
+    expect(onError).toHaveBeenLastCalledWith(
+      "Too many open listener tabs. Please close another tab and try again."
+    );
+    resetLocaleStoreForTests();
   });
 });

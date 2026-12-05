@@ -117,7 +117,7 @@ Mọi phản hồi lỗi REST trả về cấu trúc JSON thống nhất:
 | `POST` | `/api/v1/rooms/join` | Public (Guest) | `DONE` | **Người nghe vào phòng** (`FR-106`, `FR-202`). Verify passcode (rate-limit 5 lần/5p), kiểm tra `maxListeners` nguyên tử (`429` khi đầy), cấp Ephemeral JWT 4h chỉ `SUBSCRIBE`.<br>- **Body**: `{"roomCode": "849-201", "passcode": null, "displayName": "Minh", "preferredLang": "ja-JP"}`<br>- **Response (`200`)**: `{"roomId": "rm_...", "listenerId": "lst_...", "ephemeralToken": "eyJ...", "appSyncEndpoint": "wss://...", "channelPrefix": "rooms/rm_.../lang/"}` |
 | `GET` | `/api/v1/rooms/{roomId}` | Host / Listener | `DONE` | Lấy chi tiết cấu hình phòng, trạng thái hiện tại, sĩ số online và trạng thái biên bản (`transcriptStatus`, `summaryStatus`). |
 | `GET` | `/api/v1/rooms/{roomId}/qr` | Host | `DONE` | Sinh mã QR chia sẻ phòng (`?format=svg\|png` qua `segno`). |
-| `POST` | `/api/v1/rooms/{roomId}/heartbeat` | Listener | `DONE` | Duy trì hiện diện (TTL 45s trên Redis ZSET), đồng bộ `tts_count` nguyên tử theo `entitlements.allowTts`. |
+| `POST` | `/api/v1/rooms/{roomId}/heartbeat` | Listener | `DONE` | Duy trì hiện diện (TTL `90s` trên Redis ZSET để chịu được browser throttle ở tab nền), đồng bộ `tts_count` nguyên tử theo `entitlements.allowTts`. |
 | `PATCH` | `/api/v1/rooms/{roomId}/languages` | Host | `DONE` | Cập nhật danh sách `targetLangs` (`<= maxTargetLangs`) **chỉ khi phòng `IDLE`** (`409 Conflict` sau `START`), đồng bộ Redis & bắn `CONFIG_UPDATED` (`FR-203`). |
 | `PATCH` | `/api/v1/rooms/{roomId}/permissions` | Host | `DONE` | Cập nhật quyền `allowListenerDownload` (`BUSINESS+`) **chỉ khi phòng `IDLE`** (`409 Conflict` sau `START`) & bắn `CONFIG_UPDATED`. |
 | `POST` | `/api/v1/rooms/{roomId}/state` | Host | `DONE` | Điều khiển trạng thái phòng (`FR-205`): `{"action": "START" \| "PAUSE" \| "RESUME" \| "END_ROOM"}` (giới hạn 15p gói `FREE`, kiểm tra ví $\ge 5$ phút khi `RESUME`). |
@@ -281,7 +281,7 @@ Tất cả các endpoint ghi/sửa/xóa dưới đây bắt buộc gửi trườ
 ```
 
 ### 3.2. Luồng 2: Listener Fan-out qua Backend WebSocket & AWS AppSync Events
-- **Backend Subscribe Endpoint (`EP06-S4`)**: `WS /ws/v1/rooms/{roomId}/subscribe?token={jwt}&lang={langCode}[&afterSeq={seq}]` (hỗ trợ Ephemeral Listener JWT hoặc Host JWT; từ chối `4409` nếu phòng đã `ENDED` hoặc `listener_id` vượt giới hạn `2` kết nối đồng thời; Listener JWT bắt buộc phải còn active trong Redis `room:{roomId}:listeners` với TTL `45s` — từ chối `4403` nếu chưa active/hết hạn, `4503` nếu Redis lỗi lúc handshake, và re-check mỗi `30s` khi đang kết nối để tự đóng `4403` nếu ngừng heartbeat; mỗi lần gửi JSON qua socket có timeout `10s` để socket bị treo fail-fast và nhả `send_lock`/slot hub thay vì chặn vòng re-check; validate `lang` theo `room.target_languages`). Endpoint chạy được trên **mọi** ECS Task nhờ Room Subtitle Bus (Redis Pub/Sub + `room:{roomId}:transcript_log`, xem `03-system-architecture-and-techstack.md` mục 2.4).
+- **Backend Subscribe Endpoint (`EP06-S4`)**: `WS /ws/v1/rooms/{roomId}/subscribe?token={jwt}&lang={langCode}[&afterSeq={seq}]` (hỗ trợ Ephemeral Listener JWT hoặc Host JWT; từ chối `4409` nếu phòng đã `ENDED` hoặc `listener_id` vượt giới hạn `2` kết nối đồng thời; Listener JWT bắt buộc phải còn active trong Redis `room:{roomId}:listeners` với TTL `90s` — từ chối `4403` nếu chưa active/hết hạn, `4503` nếu Redis lỗi lúc handshake, và re-check mỗi `30s` khi đang kết nối để tự đóng `4403` nếu ngừng heartbeat; mỗi lần gửi JSON qua socket có timeout `10s` để socket bị treo fail-fast và nhả `send_lock`/slot hub thay vì chặn vòng re-check; validate `lang` theo `room.target_languages`). Endpoint chạy được trên **mọi** ECS Task nhờ Room Subtitle Bus (Redis Pub/Sub + `room:{roomId}:transcript_log`, xem `03-system-architecture-and-techstack.md` mục 2.4).
   - `afterSeq` (tuỳ chọn): `seqStart` lớn nhất của câu `Final` client đã có. Khi có, server lấy bù các câu `Final` có `seqStart > afterSeq` (tối đa `500`) trước khi vào luồng realtime. Bỏ trống khi vào phòng lần đầu (client hydrate lịch sử qua REST `GET /transcripts`).
   - Server -> Client:
     - `{"event": "SUBSCRIBED", "roomId": "...", "lang": "...", "lastSeq": 1400, "catchUpCount": 12, "backfillVersion": 2}` — `backfillVersion` *(Planned, `03` mục 2.6.5)*: lớn hơn giá trị client đã biết → hydrate lại toàn bộ lịch sử qua REST để lấy các câu bù đã lỡ.
@@ -297,7 +297,7 @@ Tất cả các endpoint ghi/sửa/xóa dưới đây bắt buộc gửi trườ
 | :---: | :--- | :--- |
 | `1013` | Listener quá chậm, hàng đợi đầy câu `Final` | Reconnect ngay kèm `afterSeq` |
 | `4401` | Token không hợp lệ / hết hạn | Làm mới token một lần rồi nối lại; vẫn lỗi → yêu cầu tham gia lại |
-| `4403` | Không có quyền với phòng hoặc phiên Listener chưa active / đã hết hạn heartbeat (`> 45s`) | Dừng, báo lỗi |
+| `4403` | Không có quyền với phòng hoặc phiên Listener chưa active / đã hết hạn heartbeat (`> 90s`) | Dừng, báo lỗi |
 | `4404` | Không tìm thấy phòng | Dừng, báo lỗi |
 | `4409` | Phòng đã `ENDED` hoặc `listener_id` vượt giới hạn `2` kết nối đồng thời | Dừng, tải bản chốt qua REST/S3 (khi phòng đã kết thúc) |
 | Khác (`1001`, `1006`, `4503`…) | Sự cố tạm thời (deploy, Task chết, mạng, Redis presence tạm thời không khả dụng lúc handshake) | Reconnect kèm `afterSeq` |

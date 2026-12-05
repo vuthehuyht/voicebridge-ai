@@ -131,7 +131,7 @@ describe("GuestRoomJoinPage (/r/[roomCode])", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: "Tham gia phòng ngay" }));
 
-    expect(await screen.findByRole("status")).toHaveTextContent(/Đã kết nối vào phòng #849-201/i);
+    expect(await screen.findByRole("status")).toHaveTextContent(/Đang kết nối vào phòng #849-201/i);
     expect(screen.getByTestId("live-transcript-feed")).toBeInTheDocument();
     expect(await screen.findByText("Welcome to the seminar")).toBeInTheDocument();
     // History rows show time since the session started, not the wall clock.
@@ -410,6 +410,19 @@ describe("GuestRoomJoinPage (/r/[roomCode])", () => {
           })
         );
       }
+      if (url.endsWith("/heartbeat")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              roomId: "rm_guest_err",
+              listenerId: "lst_err",
+              activeListeners: 1,
+              ttlSeconds: 90,
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          )
+        );
+      }
       return Promise.reject(new Error(`Unexpected fetch ${url}`));
     });
 
@@ -433,8 +446,21 @@ describe("GuestRoomJoinPage (/r/[roomCode])", () => {
       const alert = screen.getByRole("alert");
       expect(alert).toHaveTextContent(/Phiên nghe đã hết hạn/i);
 
+      // Clicking Reconnect sends heartbeat to re-admit presence before opening socket #2
       fireEvent.click(screen.getByRole("button", { name: "Kết nối lại" }));
       await waitFor(() => expect(wsCreatedCount).toBe(2));
+
+      // 4409 room ended transitions cleanly into roomEndedNotice without Reconnect button
+      act(() => {
+        if (!latestSocket) {
+          return;
+        }
+        latestSocket.readyState = 1;
+        latestSocket.onopen?.();
+        latestSocket.onclose?.({ code: 4409, reason: "Room has already ended" } as CloseEvent);
+      });
+      expect(screen.getByRole("alert")).toHaveTextContent("Phòng dịch đã kết thúc.");
+      expect(screen.queryByRole("button", { name: "Kết nối lại" })).not.toBeInTheDocument();
     } finally {
       globalThis.WebSocket = originalWebSocket;
     }
