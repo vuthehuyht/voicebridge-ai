@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useEffect, useRef, useState } from "react";
-import { useRouter } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import { DashboardHeader } from "@/components/dashboard/dashboard-header";
 import { DashboardSessionProvider } from "@/components/dashboard/dashboard-session-context";
 import { DashboardSkeleton } from "@/components/dashboard/dashboard-skeleton";
@@ -21,6 +21,8 @@ export default function DashboardLayout({
   children: React.ReactNode;
 }) {
   const router = useRouter();
+  const pathname = usePathname();
+  const isStudioRoom = Boolean(pathname?.startsWith("/dashboard/rooms/"));
   const routerRef = useRef(router);
   routerRef.current = router;
 
@@ -162,8 +164,15 @@ export default function DashboardLayout({
           userEmail={session?.user.email}
           avatarUrl={session?.user.avatarUrl}
           planCode={planCode}
+          fullWidth={isStudioRoom}
         />
-        <main className="mx-auto max-w-7xl px-4 py-6 sm:px-6 sm:py-8 lg:px-8">
+        <main
+          className={
+            isStudioRoom
+              ? "w-full px-4 py-3 sm:px-6"
+              : "mx-auto max-w-7xl px-4 py-6 sm:px-6 sm:py-8 lg:px-8"
+          }
+        >
           {children}
         </main>
       </div>

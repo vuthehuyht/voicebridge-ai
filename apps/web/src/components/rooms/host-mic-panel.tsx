@@ -28,7 +28,7 @@ interface HostMicPanelProps {
   ref?: React.Ref<HostMicPanelHandle>;
   roomId: string;
   roomStatus: string;
-  variant?: "card" | "toolbar";
+  variant?: "card" | "toolbar" | "sidebar";
   onAutoPaused?: (message: string) => void;
   onSourceTranscript?: (payload: SourceTranscriptPayload) => void;
   onSubtitleSegment?: (payload: SubtitleSegmentPayload) => void;
@@ -446,6 +446,16 @@ export function HostMicPanel({
   const isEnded = roomStatus === "ENDED" || roomStatus === "CLOSED";
   const levelPercent = Math.min(100, Math.round(rmsLevel * 300));
 
+  const toolbarToggleLabel = (): string => {
+    if (isMicActive) {
+      return inputSource === "tab" ? t("mic.toolbarStopTab") : t("mic.toolbarStopMic");
+    }
+    if (inputSource === "tab") {
+      return roomStatus === "IDLE" ? t("mic.toolbarCheckTabIdle") : t("mic.toolbarStartTab");
+    }
+    return roomStatus === "IDLE" ? t("mic.toolbarCheckMicIdle") : t("mic.toolbarStartMic");
+  };
+
   if (variant === "toolbar") {
     return (
       <div data-testid="host-mic-panel" className="flex flex-wrap items-center gap-2">
@@ -505,19 +515,7 @@ export function HostMicPanel({
             ) : (
               <Mic className="h-3.5 w-3.5" />
             )}
-            <span>
-              {isMicActive
-                ? inputSource === "tab"
-                  ? t("mic.toolbarStopTab")
-                  : t("mic.toolbarStopMic")
-                : inputSource === "tab"
-                  ? roomStatus === "IDLE"
-                    ? t("mic.toolbarCheckTabIdle")
-                    : t("mic.toolbarStartTab")
-                  : roomStatus === "IDLE"
-                    ? t("mic.toolbarCheckMicIdle")
-                    : t("mic.toolbarStartMic")}
-            </span>
+            <span>{toolbarToggleLabel()}</span>
           </button>
 
           <span
@@ -581,6 +579,136 @@ export function HostMicPanel({
           onRetryNow={retryIngestNow}
           onReconnect={reconnectIngest}
         />
+        )}
+
+        {micError && (
+          <span
+            role="alert"
+            className="rounded-lg border border-destructive/30 bg-destructive/10 px-2.5 py-1 text-[11px] font-medium text-destructive"
+          >
+            {micError}
+          </span>
+        )}
+      </div>
+    );
+  }
+
+  if (variant === "sidebar") {
+    return (
+      <div data-testid="host-mic-panel" className="flex flex-col gap-2.5">
+        <div
+          role="group"
+          aria-label={t("mic.sourceGroupAria")}
+          className="grid grid-cols-2 gap-1.5"
+        >
+          <button
+            type="button"
+            disabled={isMicActive || isEnded}
+            aria-pressed={inputSource === "mic"}
+            onClick={() => setInputSource("mic")}
+            className={cn(
+              "inline-flex h-9 items-center justify-center gap-1.5 rounded-lg text-xs font-semibold transition-colors disabled:opacity-50",
+              inputSource === "mic"
+                ? "bg-indigo-600 text-white"
+                : "border border-border bg-background text-muted-foreground hover:text-foreground"
+            )}
+          >
+            <Mic className="h-3.5 w-3.5" />
+            <span>{t("mic.sourceMic")}</span>
+          </button>
+          <button
+            type="button"
+            disabled={isMicActive || isEnded}
+            aria-pressed={inputSource === "tab"}
+            onClick={() => setInputSource("tab")}
+            className={cn(
+              "inline-flex h-9 items-center justify-center gap-1.5 rounded-lg text-xs font-semibold transition-colors disabled:opacity-50",
+              inputSource === "tab"
+                ? "bg-indigo-600 text-white"
+                : "border border-border bg-background text-muted-foreground hover:text-foreground"
+            )}
+          >
+            <Monitor className="h-3.5 w-3.5" />
+            <span>{t("mic.sourceTab")}</span>
+          </button>
+        </div>
+
+        <button
+          type="button"
+          disabled={isEnded}
+          onClick={() => (isMicActive ? stopMicrophone() : void startMicrophone())}
+          className={cn(
+            "inline-flex h-10 w-full items-center justify-center gap-1.5 rounded-lg text-xs font-semibold transition-colors disabled:opacity-50",
+            isMicActive
+              ? "bg-destructive text-white hover:opacity-90"
+              : "bg-indigo-600 text-white hover:bg-indigo-700"
+          )}
+        >
+          {isMicActive ? (
+            <MicOff className="h-4 w-4" />
+          ) : inputSource === "tab" ? (
+            <Monitor className="h-4 w-4" />
+          ) : (
+            <Mic className="h-4 w-4" />
+          )}
+          <span>{toolbarToggleLabel()}</span>
+        </button>
+
+        <div className="flex items-center justify-between gap-2">
+          <span
+            data-testid="vad-indicator"
+            className={cn(
+              "inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-bold",
+              !isMicActive
+                ? "bg-slate-200 text-slate-600"
+                : isSpeech
+                  ? "bg-emerald-100 text-emerald-700"
+                  : "bg-slate-200 text-slate-700"
+            )}
+          >
+            <span
+              className={cn(
+                "h-1.5 w-1.5 rounded-full",
+                isMicActive && isSpeech ? "animate-pulse bg-emerald-500" : "bg-slate-400"
+              )}
+            />
+            {!isMicActive ? t("mic.vadOffShort") : isSpeech ? "VAD=1" : "VAD=0"}
+          </span>
+
+          <div
+            className="h-2 flex-1 overflow-hidden rounded-full bg-slate-200"
+            title={t("mic.levelTitle")}
+          >
+            <div
+              data-testid="mic-level-bar"
+              className={cn(
+                "h-full transition-all duration-75",
+                isSpeech ? "bg-emerald-500" : "bg-indigo-400"
+              )}
+              style={{ width: `${isMicActive ? levelPercent : 0}%` }}
+            />
+          </div>
+
+          <span
+            data-testid="ws-ingest-state"
+            className="inline-flex items-center gap-1 text-[11px] font-semibold text-muted-foreground"
+          >
+            {wsState === "CONNECTED" ? (
+              <Wifi className="h-3.5 w-3.5 text-emerald-600" />
+            ) : (
+              <WifiOff className="h-3.5 w-3.5 text-slate-400" />
+            )}
+            <span>{wsState}</span>
+          </span>
+        </div>
+
+        {roomStatus === "ACTIVE" && (
+          <IngestConnectionNotice
+            wsState={wsState}
+            compact={true}
+            onRetryNow={retryIngestNow}
+            onReconnect={reconnectIngest}
+          />
         )}
 
         {micError && (

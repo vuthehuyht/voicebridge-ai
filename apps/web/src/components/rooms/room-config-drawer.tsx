@@ -50,7 +50,7 @@ export function RoomConfigDrawer({
     code === "vi-VN" ? t("config.langVi") : targetLangLabel(code);
 
   return (
-    <div className="mt-3 flex flex-col gap-3 border-t border-border pt-3 lg:flex-row lg:items-center lg:justify-between">
+    <div className="flex flex-col gap-3">
       <div className="flex flex-wrap items-center gap-2">
         <span className="inline-flex items-center gap-1 text-xs font-semibold text-foreground">
           <Globe2 className="h-3.5 w-3.5 text-indigo-600" />
@@ -97,7 +97,7 @@ export function RoomConfigDrawer({
         )}
       </div>
 
-      <div className="flex items-center gap-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-2.5">
         <span className="text-xs text-muted-foreground">{t("config.downloadLabel")}</span>
         <button
           type="button"

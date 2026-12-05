@@ -92,6 +92,15 @@ describe("HostMicPanel", () => {
     expect(screen.getByTestId("ring-buffer-count")).toHaveTextContent("0/50");
   });
 
+  it("renders compact sidebar variant without the full card chrome", () => {
+    render(<HostMicPanel roomId="rm_1" roomStatus="IDLE" variant="sidebar" />);
+    expect(screen.getByTestId("host-mic-panel")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Kiểm tra Micro \(0 Cr\)/i })).toBeEnabled();
+    expect(screen.getByRole("button", { name: /Tab trình duyệt/i })).toBeEnabled();
+    expect(screen.getByTestId("vad-indicator")).toBeInTheDocument();
+    expect(screen.queryByText(/Thu âm Microphone & Luồng WebSocket/i)).not.toBeInTheDocument();
+  });
+
   it("shows error when tab source has no audio track from getDisplayMedia", async () => {
     const originalMediaDevices = navigator.mediaDevices;
     const originalAudioContext = globalThis.AudioContext;
