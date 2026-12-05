@@ -514,4 +514,145 @@ describe("HostRoomControlPage (/dashboard/rooms/[roomId])", () => {
     });
     expect(screen.getByTestId("room-elapsed-timer")).toHaveTextContent("00:03");
   });
+
+  it("never lets a late partial SOURCE_TRANSCRIPT or SUBTITLE_SEGMENT overwrite a Final segment", async () => {
+    const originalWs = globalThis.WebSocket;
+    let activeSocket: {
+      readyState: number;
+      binaryType: string;
+      onopen: (() => void) | null;
+      onmessage: ((event: MessageEvent) => void) | null;
+      onerror: (() => void) | null;
+      onclose: ((event: CloseEvent) => void) | null;
+      send: ReturnType<typeof vi.fn>;
+      close: ReturnType<typeof vi.fn>;
+    } | null = null;
+
+    const sock = {
+      readyState: 0,
+      binaryType: "arraybuffer",
+      onopen: null as (() => void) | null,
+      onmessage: null as ((event: MessageEvent) => void) | null,
+      onerror: null as (() => void) | null,
+      onclose: null as ((event: CloseEvent) => void) | null,
+      send: vi.fn(),
+      close: vi.fn(),
+    };
+    activeSocket = sock;
+    globalThis.WebSocket = vi.fn(() => sock) as unknown as typeof WebSocket;
+
+    vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/rooms/rm_ctrl_1")) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ ...BASE_ROOM, status: "ACTIVE", targetLangs: ["en-US", "ja-JP"] }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          })
+        );
+      }
+      if (url.endsWith("/api/v1/wallets/me")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              totalCredits: "100.00",
+              promoCredits: "0.00",
+              planCredits: "100.00",
+              topupCredits: "0.00",
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          )
+        );
+      }
+      if (url.includes("/transcripts")) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ roomId: "rm_ctrl_1", segments: [] }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          })
+        );
+      }
+      return Promise.reject(new Error(`Unexpected fetch ${url}`));
+    });
+
+    try {
+      render(<HostRoomControlPage />);
+      expect(await screen.findByText("Product Launch")).toBeInTheDocument();
+      await waitFor(() => expect(activeSocket).not.toBeNull());
+
+      act(() => {
+        if (!activeSocket) {
+          return;
+        }
+        activeSocket.readyState = 1;
+        activeSocket.onopen?.();
+        activeSocket.onmessage?.({
+          data: JSON.stringify({
+            event: "SUBTITLE_SEGMENT",
+            roomId: "rm_ctrl_1",
+            segmentId: "seg-1",
+            seqStart: 1,
+            seqEnd: 10,
+            isFinal: true,
+            sourceLang: "vi-VN",
+            sourceText: "Xin chao tat ca",
+            targetLang: "en-US",
+            translatedText: "Hello everyone",
+            ttsAudioUrl: null,
+          }),
+        } as MessageEvent);
+        // Second language row is still Partial while en-US is already Final
+        activeSocket.onmessage?.({
+          data: JSON.stringify({
+            event: "SUBTITLE_SEGMENT",
+            roomId: "rm_ctrl_1",
+            segmentId: "seg-1",
+            seqStart: 1,
+            seqEnd: 5,
+            isFinal: false,
+            sourceLang: "vi-VN",
+            sourceText: "Xin chao tat ca",
+            targetLang: "ja-JP",
+            translatedText: "Konnichiwa",
+            ttsAudioUrl: null,
+          }),
+        } as MessageEvent);
+        // Late partial translation arrives after Final -> must be ignored
+        activeSocket.onmessage?.({
+          data: JSON.stringify({
+            event: "SUBTITLE_SEGMENT",
+            roomId: "rm_ctrl_1",
+            segmentId: "seg-1",
+            seqStart: 1,
+            seqEnd: 5,
+            isFinal: false,
+            sourceLang: "vi-VN",
+            sourceText: "Xin chao",
+            targetLang: "en-US",
+            translatedText: "Hello",
+            ttsAudioUrl: null,
+          }),
+        } as MessageEvent);
+        // Late partial source transcript arrives after Final -> must not overwrite en-US or ja-JP
+        activeSocket.onmessage?.({
+          data: JSON.stringify({
+            event: "SOURCE_TRANSCRIPT",
+            segmentId: "seg-1",
+            seqStart: 1,
+            seqEnd: 5,
+            isFinal: false,
+            sourceLang: "vi-VN",
+            text: "Xin chao cu",
+          }),
+        } as MessageEvent);
+      });
+
+      expect(screen.getByText("Hello everyone")).toBeInTheDocument();
+      expect(screen.getByText("Xin chao tat ca")).toBeInTheDocument();
+      expect(screen.queryByText("Hello")).not.toBeInTheDocument();
+      expect(screen.queryByText("Xin chao cu")).not.toBeInTheDocument();
+    } finally {
+      globalThis.WebSocket = originalWs;
+    }
+  });
 });

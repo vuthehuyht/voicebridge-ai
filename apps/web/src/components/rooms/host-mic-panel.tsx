@@ -170,11 +170,13 @@ export function HostMicPanel({
         workletNodeRef.current = null;
       }
       if (audioContextRef.current) {
+        audioContextRef.current.onstatechange = null;
         void audioContextRef.current.close();
         audioContextRef.current = null;
       }
       if (streamRef.current) {
         for (const track of streamRef.current.getTracks()) {
+          track.onended = null;
           track.stop();
         }
         streamRef.current = null;
@@ -190,13 +192,20 @@ export function HostMicPanel({
     [disconnectIngest]
   );
 
-  const resolveFreshToken = useCallback(async (): Promise<string | null> => {
-    let session = getAuthSession();
-    if (!session?.tokens.accessToken) {
-      session = await silentRefreshSession();
-    }
-    return session?.tokens.accessToken ?? null;
-  }, []);
+  const resolveFreshToken = useCallback(
+    async (options?: { forceRefresh?: boolean }): Promise<string | null> => {
+      if (options?.forceRefresh) {
+        const refreshed = await silentRefreshSession();
+        return refreshed?.tokens.accessToken ?? null;
+      }
+      let session = getAuthSession();
+      if (!session?.tokens.accessToken) {
+        session = await silentRefreshSession();
+      }
+      return session?.tokens.accessToken ?? null;
+    },
+    []
+  );
 
   const connectIngest = useCallback(() => {
     if (ingestClientRef.current) {
@@ -285,17 +294,20 @@ export function HostMicPanel({
 
     const cleanupLocal = () => {
       if (audioContext) {
+        audioContext.onstatechange = null;
         void audioContext.close();
         audioContext = null;
       }
       if (stream) {
         for (const track of stream.getTracks()) {
+          track.onended = null;
           track.stop();
         }
         stream = null;
       }
       if (rawDisplayStream) {
         for (const track of rawDisplayStream.getTracks()) {
+          track.onended = null;
           track.stop();
         }
         rawDisplayStream = null;
@@ -318,9 +330,6 @@ export function HostMicPanel({
           return;
         }
         stream = new MediaStream(audioTracks);
-        audioTracks[0].onended = () => {
-          stopMicrophone();
-        };
       } else {
         stream = await navigator.mediaDevices.getUserMedia({
           audio: {
@@ -336,6 +345,16 @@ export function HostMicPanel({
         return;
       }
 
+      for (const track of stream.getTracks()) {
+        track.onended = () => {
+          if (generation !== captureGenerationRef.current) {
+            return;
+          }
+          stopMicrophone();
+          setMicError(t("mic.captureEnded"));
+        };
+      }
+
       audioContext = new AudioContext();
       if (audioContext.state === "suspended") {
         await audioContext.resume();
@@ -344,6 +363,18 @@ export function HostMicPanel({
         cleanupLocal();
         return;
       }
+
+      const activeContext = audioContext;
+      activeContext.onstatechange = () => {
+        if (generation !== captureGenerationRef.current) {
+          return;
+        }
+        const ctxState = activeContext.state as string;
+        if (ctxState === "suspended" || ctxState === "interrupted") {
+          stopMicrophone();
+          setMicError(t("mic.audioContextInterrupted"));
+        }
+      };
 
       if (!audioContext.audioWorklet) {
         cleanupLocal();

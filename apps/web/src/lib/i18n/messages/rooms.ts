@@ -65,6 +65,9 @@ export type RoomsMessageKey =
   | "mic.labelMic"
   | "mic.accessErrorWithReason"
   | "mic.accessErrorGeneric"
+  | "mic.captureEnded"
+  | "mic.audioContextInterrupted"
+  | "mic.sessionExpired"
   | "mic.sourceGroupAria"
   | "mic.sourceMic"
   | "mic.sourceTab"
@@ -220,6 +223,9 @@ export const roomsMessages: LocaleMessages<RoomsMessageKey> = {
     "mic.labelMic": "Microphone",
     "mic.accessErrorWithReason": "Không thể truy cập {label}: {reason}",
     "mic.accessErrorGeneric": "Không thể truy cập {label}. Vui lòng kiểm tra quyền trình duyệt.",
+    "mic.captureEnded": "Nguồn âm thanh đã ngắt kết nối hoặc bị thu hồi quyền. Vui lòng kiểm tra và bật lại.",
+    "mic.audioContextInterrupted": "Trình duyệt đã tạm dừng luồng thu âm. Vui lòng bật lại nguồn thu âm.",
+    "mic.sessionExpired": "Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.",
     "mic.sourceGroupAria": "Nguồn âm thanh đầu vào",
     "mic.sourceMic": "Micro",
     "mic.sourceTab": "Tab trình duyệt",
@@ -380,6 +386,9 @@ export const roomsMessages: LocaleMessages<RoomsMessageKey> = {
     "mic.labelMic": "Microphone",
     "mic.accessErrorWithReason": "Unable to access {label}: {reason}",
     "mic.accessErrorGeneric": "Unable to access {label}. Please check browser permissions.",
+    "mic.captureEnded": "Audio source was disconnected or permission was revoked. Please check and restart capture.",
+    "mic.audioContextInterrupted": "Browser suspended audio capture. Please restart audio capture.",
+    "mic.sessionExpired": "Your session has expired. Please sign in again.",
     "mic.sourceGroupAria": "Audio input source",
     "mic.sourceMic": "Mic",
     "mic.sourceTab": "Browser Tab",
