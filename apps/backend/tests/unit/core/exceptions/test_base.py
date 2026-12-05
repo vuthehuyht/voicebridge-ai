@@ -295,3 +295,57 @@ def test_all_exported_domain_exceptions_define_unique_non_generic_error_codes() 
             f"on {name} and {seen_codes[instance.error_code]}"
         )
         seen_codes[instance.error_code] = name
+
+
+async def test_429_response_includes_retry_after_header() -> None:
+    from httpx import ASGITransport
+
+    from app.core.exceptions.base import build_app_error_response
+
+    resp_with_detail = build_app_error_response(
+        TooManyRequestsException("Too fast", details={"retryAfter": 42})
+    )
+    assert resp_with_detail.status_code == 429
+    assert resp_with_detail.headers["Retry-After"] == "42"
+
+    resp_default = build_app_error_response(TooManyRequestsException("Too fast"))
+    assert resp_default.status_code == 429
+    assert resp_default.headers["Retry-After"] == "60"
+
+    resp_bool = build_app_error_response(
+        TooManyRequestsException("Too fast", details={"retryAfter": True})
+    )
+    assert resp_bool.headers["Retry-After"] == "60"
+
+    # Also verify end-to-end through FastAPI app exception handler
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        api_resp = await client.get("/test-exceptions/too-many-requests")
+    assert api_resp.status_code == 429
+    assert api_resp.headers["Retry-After"] == "60"
+
+
+async def test_unhandled_exception_returns_rfc7807_json_500() -> None:
+    from fastapi import FastAPI
+    from httpx import ASGITransport
+
+    from app.core.exceptions.base import register_exception_handlers
+
+    isolated_app = FastAPI()
+    register_exception_handlers(isolated_app)
+
+    @isolated_app.get("/boom")
+    async def boom() -> None:
+        raise RuntimeError("sensitive internal DB traceback")
+
+    async with AsyncClient(
+        transport=ASGITransport(app=isolated_app, raise_app_exceptions=False),
+        base_url="http://test",
+    ) as client:
+        response = await client.get("/boom", headers={"Origin": "http://localhost:3000"})
+
+    assert response.status_code == 500
+    assert response.headers["content-type"].startswith("application/json")
+    assert response.headers.get("access-control-allow-origin") == "http://localhost:3000"
+    body = response.json()
+    assert body["error"]["code"] == "INTERNAL_SERVER_ERROR"
+    assert "sensitive internal DB traceback" not in body["error"]["message"]

@@ -39,11 +39,17 @@ class ChangePasswordRequest(BaseModel):
 
 
 class DeleteAccountRequest(BaseModel):
-    """Payload requiring explicit confirmation before irreversible GDPR account deletion."""
+    """Payload requiring confirmation and password re-auth before GDPR account deletion."""
 
     confirmation: Literal["DELETE"] = Field(
         ...,
         description="Must equal 'DELETE' to confirm irreversible account deletion",
+    )
+    password: str = Field(
+        ...,
+        min_length=1,
+        max_length=128,
+        description="Current account password for re-authentication",
     )
 
     model_config = ConfigDict(populate_by_name=True)

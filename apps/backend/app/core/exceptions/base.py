@@ -4,6 +4,7 @@ Defines standardized, RFC 7807 compliant error schemas and FastAPI
 middleware exception handlers for consistent API error responses.
 """
 
+import logging
 from collections.abc import Sequence
 from typing import Any
 
@@ -11,6 +12,10 @@ from fastapi import FastAPI, Request, status
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+
+from app.core.config import get_settings
+
+logger = logging.getLogger(__name__)
 
 
 class AppException(Exception):
@@ -22,12 +27,14 @@ class AppException(Exception):
         status_code: int = status.HTTP_500_INTERNAL_SERVER_ERROR,
         error_code: str = "INTERNAL_SERVER_ERROR",
         details: dict[str, Any] | list[Any] | None = None,
+        headers: dict[str, str] | None = None,
     ) -> None:
         super().__init__(message)
         self.message = message
         self.status_code = status_code
         self.error_code = error_code
         self.details = details or {}
+        self.headers = dict(headers) if headers else None
 
 
 class NotFoundException(AppException):
@@ -202,6 +209,20 @@ class TooManyRequestsException(AppException):
 
 def build_app_error_response(exc: AppException) -> JSONResponse:
     """Build a standardized RFC 7807 JSONResponse from an AppException."""
+    headers = dict(exc.headers) if exc.headers else {}
+    if exc.status_code == status.HTTP_429_TOO_MANY_REQUESTS and "retry-after" not in {
+        k.lower() for k in headers
+    }:
+        retry_after = exc.details.get("retryAfter") if isinstance(exc.details, dict) else None
+        if (
+            not isinstance(retry_after, bool)
+            and isinstance(retry_after, (int, float))
+            and retry_after > 0
+        ):
+            headers["Retry-After"] = str(max(1, int(retry_after)))
+        else:
+            headers["Retry-After"] = "60"
+
     return JSONResponse(
         status_code=exc.status_code,
         content={
@@ -211,6 +232,7 @@ def build_app_error_response(exc: AppException) -> JSONResponse:
                 "details": exc.details,
             }
         },
+        headers=headers or None,
     )
 
 
@@ -245,4 +267,32 @@ def register_exception_handlers(app: FastAPI) -> None:
                     "details": jsonable_encoder(_sanitize_validation_errors(exc.errors())),
                 }
             },
+        )
+
+    @app.exception_handler(Exception)
+    async def unhandled_exception_handler(request: Request, exc: Exception) -> JSONResponse:
+        logger.exception(
+            "Unhandled exception on %s %s: %s",
+            request.method,
+            request.url.path,
+            exc,
+        )
+        headers: dict[str, str] = {}
+        origin = request.headers.get("origin")
+        if origin:
+            allowed_origins = get_settings().app.cors_origins
+            if "*" in allowed_origins or origin in allowed_origins:
+                headers["Access-Control-Allow-Origin"] = origin
+                headers["Access-Control-Allow-Credentials"] = "true"
+                headers["Vary"] = "Origin"
+        return JSONResponse(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            content={
+                "error": {
+                    "code": "INTERNAL_SERVER_ERROR",
+                    "message": "An unexpected error occurred. Please try again later.",
+                    "details": {},
+                }
+            },
+            headers=headers or None,
         )

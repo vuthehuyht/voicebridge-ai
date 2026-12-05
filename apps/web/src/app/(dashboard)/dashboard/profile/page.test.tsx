@@ -220,6 +220,12 @@ describe("Profile Page (/dashboard/profile)", () => {
     fireEvent.change(screen.getByLabelText(/Nhập.*DELETE.*để xác nhận/i), {
       target: { value: "DELETE" },
     });
+    fireEvent.change(
+      screen.getByPlaceholderText(/Nhập mật khẩu hiện tại để xác thực/i),
+      {
+        target: { value: "ValidPassword123@" },
+      }
+    );
     fireEvent.click(
       screen.getByRole("button", { name: /Xóa vĩnh viễn tài khoản/i })
     );

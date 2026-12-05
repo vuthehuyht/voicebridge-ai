@@ -230,9 +230,9 @@ async def delete_me(
     user_service: Annotated[UserService, Depends(get_user_service)],
 ) -> None:
     """Delete Cognito identity, revoke all sessions, anonymize PII, and clear auth cookies."""
-    _ = payload
     await user_service.delete_account(
         user_id=current_user.id,
+        password=payload.password,
         access_token=token_context.token,
         expires_at=token_context.expires_at,
     )

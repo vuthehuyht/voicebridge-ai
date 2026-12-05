@@ -109,7 +109,7 @@ async def test_aws_cognito_sign_up_success_and_error_mappings() -> None:
         await cognito.sign_up("host@example.com", "ValidPassword123@", "Host User")
 
     mock_boto.sign_up.side_effect = _make_client_error("InvalidPasswordException", "Weak")
-    with pytest.raises(ValidationException, match="Weak"):
+    with pytest.raises(ValidationException, match="security policy"):
         await cognito.sign_up("host@example.com", "weak", "Host User")
 
     mock_boto.sign_up.side_effect = _make_client_error("InternalErrorException", "Boom")
@@ -176,7 +176,7 @@ async def test_aws_cognito_get_user_info_and_confirm_errors() -> None:
     mock_boto.initiate_auth.side_effect = _make_client_error(
         "InvalidParameterException", "Invalid auth parameter"
     )
-    with pytest.raises(ValidationException, match="Invalid auth parameter"):
+    with pytest.raises(ValidationException, match="Invalid authentication request"):
         await cognito.authenticate("host@example.com", "")
 
     mock_boto.initiate_auth.side_effect = _make_client_error(
@@ -364,7 +364,7 @@ async def test_aws_cognito_refresh_tokens_success_and_errors() -> None:
         await cognito.refresh_tokens("rt-abc")
 
     mock_boto.initiate_auth.side_effect = _make_client_error("InternalErrorException", "Down")
-    with pytest.raises(BadGatewayException, match="Down"):
+    with pytest.raises(BadGatewayException, match="Authentication provider error"):
         await cognito.refresh_tokens("rt-abc")
 
 
@@ -641,3 +641,46 @@ def test_cognitoclient_is_abstract_and_implemented_by_every_client() -> None:
     for impl in (MockCognitoClient, AwsCognitoClient):
         assert issubclass(impl, CognitoClient)
         assert not inspect.isabstract(impl)
+
+
+async def test_aws_cognito_sanitizes_raw_client_error_messages() -> None:
+    mock_boto = AsyncMock()
+    cognito = _make_aws_cognito_with_mock_client(mock_boto)
+    secret_detail = "INTERNAL_POOL_DETAIL_XYZ"
+
+    mock_boto.sign_up.side_effect = _make_client_error("InvalidPasswordException", secret_detail)
+    with pytest.raises(ValidationException) as exc1:
+        await cognito.sign_up("u@example.com", "weak", "User")
+    assert secret_detail not in exc1.value.message
+
+    mock_boto.initiate_auth.side_effect = _make_client_error(
+        "InvalidParameterException", secret_detail
+    )
+    with pytest.raises(ValidationException) as exc2:
+        await cognito.authenticate("u@example.com", "pass")
+    assert secret_detail not in exc2.value.message
+
+    mock_boto.initiate_auth.side_effect = _make_client_error(
+        "InternalErrorException", secret_detail
+    )
+    with pytest.raises(BadGatewayException) as exc3:
+        await cognito.authenticate("u@example.com", "pass")
+    assert secret_detail not in exc3.value.message
+
+    with pytest.raises(BadGatewayException) as exc4:
+        await cognito.refresh_tokens("rt")
+    assert secret_detail not in exc4.value.message
+
+    mock_boto.initiate_auth.side_effect = _make_client_error(
+        "InvalidParameterException", secret_detail
+    )
+    with pytest.raises(ValidationException) as exc5:
+        await cognito.refresh_tokens("rt")
+    assert secret_detail not in exc5.value.message
+
+    mock_boto.change_password.side_effect = _make_client_error(
+        "InvalidPasswordException", secret_detail
+    )
+    with pytest.raises(ValidationException) as exc6:
+        await cognito.change_password("tok", "old", "new")
+    assert secret_detail not in exc6.value.message

@@ -977,3 +977,165 @@ async def test_ensure_host_account_initialized_is_idempotent_and_reactivates_use
     assert sub.plan.code == "FREE"
     ledger = await plan_repo.list_credit_ledger("sub-idempotent")
     assert [row.event_type for row in ledger] == ["GRANT_PROMO"]
+
+
+async def test_ensure_host_account_initialized_does_not_reactivate_suspended_or_deleted(
+    db_session: AsyncSession,
+) -> None:
+    from app.core.exceptions import AccountNotActiveException, AccountSuspendedException
+    from app.repositories.plan_repository import PlanRepository
+
+    user_repo = UserRepository(session=db_session)
+    wallet_repo = WalletRepository(session=db_session)
+    plan_repo = PlanRepository(session=db_session)
+    service = AuthService(user_repo=user_repo, wallet_repo=wallet_repo, plan_repo=plan_repo)
+
+    user = await service._ensure_host_account_initialized(
+        user_sub="sub-suspended", normalized_email="susp@example.com", full_name="Susp Host"
+    )
+    user.status = "SUSPENDED"
+    await user_repo.update(user)
+
+    with pytest.raises(AccountSuspendedException):
+        await service._ensure_host_account_initialized(
+            user_sub="sub-suspended", normalized_email="susp@example.com", full_name="Susp Host"
+        )
+
+    user.status = "DELETED"
+    await user_repo.update(user)
+    with pytest.raises(AccountNotActiveException):
+        await service._ensure_host_account_initialized(
+            user_sub="sub-suspended", normalized_email="susp@example.com", full_name="Susp Host"
+        )
+
+
+async def test_confirm_sign_up_and_login_enforce_app_level_rate_limits(
+    db_session: AsyncSession,
+) -> None:
+    import fakeredis.aioredis
+
+    from app.core.exceptions import InvalidCredentialsException, TooManyRequestsException
+    from app.integrations.cognito import MockCognitoClient
+    from app.repositories.plan_repository import PlanRepository
+    from app.schemas.requests.auth import ConfirmRequest, LoginRequest, RegisterRequest
+    from app.services.auth_service import (
+        CONFIRM_OTP_MAX_FAILED_ATTEMPTS,
+        LOGIN_EMAIL_MAX_FAILED_ATTEMPTS,
+    )
+
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    cognito = MockCognitoClient()
+    service = AuthService(
+        user_repo=UserRepository(session=db_session),
+        wallet_repo=WalletRepository(session=db_session),
+        plan_repo=PlanRepository(session=db_session),
+        cognito_client=cognito,
+        redis_client=redis,
+    )
+    email = "ratelimit@example.com"
+    await service.register(
+        RegisterRequest(email=email, password="ValidPassword123@", fullName="Rate Host")
+    )
+
+    for _ in range(CONFIRM_OTP_MAX_FAILED_ATTEMPTS):
+        with pytest.raises(ValidationException):
+            await service.confirm_sign_up(ConfirmRequest(email=email, otpCode="999999"))
+
+    with pytest.raises(TooManyRequestsException) as otp_exc:
+        await service.confirm_sign_up(ConfirmRequest(email=email, otpCode="123456"))
+    assert otp_exc.value.details["retryAfter"] > 0
+
+    await redis.flushall()
+    await service.confirm_sign_up(ConfirmRequest(email=email, otpCode="123456"))
+
+    for _ in range(LOGIN_EMAIL_MAX_FAILED_ATTEMPTS):
+        with pytest.raises(InvalidCredentialsException):
+            await service.login(
+                LoginRequest(email=email, password="WrongPassword!"), client_ip="203.0.113.10"
+            )
+
+    with pytest.raises(TooManyRequestsException) as login_exc:
+        await service.login(
+            LoginRequest(email=email, password="ValidPassword123@"), client_ip="203.0.113.10"
+        )
+    assert login_exc.value.details["retryAfter"] > 0
+
+    await redis.aclose()
+
+
+async def test_rate_limit_skips_502_self_heals_missing_ttl_and_enforces_ip_limit(
+    db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from unittest.mock import AsyncMock
+
+    import fakeredis.aioredis
+
+    from app.core.exceptions import (
+        BadGatewayException,
+        InvalidCredentialsException,
+        TooManyRequestsException,
+    )
+    from app.integrations.cognito import MockCognitoClient
+    from app.repositories.plan_repository import PlanRepository
+    from app.schemas.requests.auth import ConfirmRequest, LoginRequest, RegisterRequest
+    from app.services.auth_service import LOGIN_IP_MAX_FAILED_ATTEMPTS
+
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    cognito = MockCognitoClient()
+    service = AuthService(
+        user_repo=UserRepository(session=db_session),
+        wallet_repo=WalletRepository(session=db_session),
+        plan_repo=PlanRepository(session=db_session),
+        cognito_client=cognito,
+        redis_client=redis,
+    )
+
+    # 1. Cognito 502 on confirm_sign_up must NOT increment OTP failure counter.
+    monkeypatch.setattr(
+        cognito, "confirm_sign_up", AsyncMock(side_effect=BadGatewayException("Cognito 502"))
+    )
+    with pytest.raises(BadGatewayException):
+        await service.confirm_sign_up(ConfirmRequest(email="outage@example.com", otpCode="123456"))
+    assert await redis.get("email:outage@example.com:confirm_otp_failures") is None
+    monkeypatch.undo()
+
+    # 2. Key with TTL == -1 self-heals with a finite TTL instead of permanent lockout.
+    await redis.set("email:heal@example.com:login_failures", "10")
+    assert await redis.ttl("email:heal@example.com:login_failures") == -1
+    with pytest.raises(TooManyRequestsException):
+        await service.login(
+            LoginRequest(email="heal@example.com", password="ValidPassword123@"),
+            client_ip="198.51.100.1",
+        )
+    assert await redis.ttl("email:heal@example.com:login_failures") > 0
+
+    # 3. Successful login clears email counter while preserving IP counter; IP limit still blocks.
+    email = "ipcheck@example.com"
+    await service.register(
+        RegisterRequest(email=email, password="ValidPassword123@", fullName="IP Host")
+    )
+    await service.confirm_sign_up(ConfirmRequest(email=email, otpCode="123456"))
+    ip_addr = "198.51.100.50"
+    for i in range(LOGIN_IP_MAX_FAILED_ATTEMPTS):
+        with pytest.raises(InvalidCredentialsException):
+            await service.login(
+                LoginRequest(email=f"other{i}@example.com", password="WrongPassword!"),
+                client_ip=ip_addr,
+            )
+
+    # Another email from the same IP is blocked by the IP limit.
+    with pytest.raises(TooManyRequestsException):
+        await service.login(
+            LoginRequest(email=email, password="ValidPassword123@"), client_ip=ip_addr
+        )
+
+    # Logging in from a clean IP clears email counter while IP counter stays intact.
+    await redis.set(f"email:{email}:login_failures", "2", ex=60)
+    await service.login(
+        LoginRequest(email=email, password="ValidPassword123@"), client_ip="198.51.100.99"
+    )
+    assert await redis.get(f"email:{email}:login_failures") is None
+    assert int(await redis.get(f"ip:{ip_addr}:login_failures") or 0) == LOGIN_IP_MAX_FAILED_ATTEMPTS
+
+    await redis.aclose()

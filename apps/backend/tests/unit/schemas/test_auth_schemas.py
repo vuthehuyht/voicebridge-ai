@@ -198,3 +198,39 @@ def test_logout_request_accepts_global_sign_out_and_legacy_global() -> None:
     assert LogoutRequest.model_validate({"global": True}).global_sign_out is True
     assert LogoutRequest.model_validate({"global_sign_out": True}).global_sign_out is True
     assert LogoutRequest.model_validate({}).global_sign_out is False
+
+
+def test_register_request_rejects_whitespace_only_full_name() -> None:
+    with pytest.raises(ValidationError):
+        RegisterRequest(
+            email="host@example.com",
+            password="ValidPassword123@",
+            fullName="   \t\n  ",
+        )
+
+
+def test_auth_email_fields_reject_over_254_chars() -> None:
+    from app.schemas.requests.auth import (
+        ForgotPasswordRequest,
+        LoginRequest,
+        ResendOtpRequest,
+        ResetPasswordRequest,
+    )
+
+    long_email = ("a" * 243) + "@example.com"  # 255 chars
+    assert len(long_email) == 255
+
+    with pytest.raises(ValidationError):
+        RegisterRequest(email=long_email, password="ValidPassword123@", fullName="Host")
+    with pytest.raises(ValidationError):
+        ConfirmRequest(email=long_email, confirmation_code="123456")
+    with pytest.raises(ValidationError):
+        LoginRequest(email=long_email, password="ValidPassword123@")
+    with pytest.raises(ValidationError):
+        ResendOtpRequest(email=long_email)
+    with pytest.raises(ValidationError):
+        ForgotPasswordRequest(email=long_email)
+    with pytest.raises(ValidationError):
+        ResetPasswordRequest(
+            email=long_email, otp_code="123456", new_password="ValidPassword123@"
+        )

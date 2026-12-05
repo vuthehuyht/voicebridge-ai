@@ -194,13 +194,15 @@ describe("user-api", () => {
       .spyOn(globalThis, "fetch")
       .mockResolvedValueOnce(new Response(null, { status: 204 }));
 
-    await deleteAccount({ confirmation: "DELETE" });
+    await deleteAccount({ confirmation: "DELETE", password: "ValidPassword123@" });
 
     expect(fetchSpy).toHaveBeenCalledTimes(1);
     const [url, init] = fetchSpy.mock.calls[0];
     expect(String(url)).toContain("/api/v1/users/me");
     expect(init?.method).toBe("DELETE");
     expect(init?.credentials).toBe("include");
-    expect(init?.body).toBe(JSON.stringify({ confirmation: "DELETE" }));
+    expect(init?.body).toBe(
+      JSON.stringify({ confirmation: "DELETE", password: "ValidPassword123@" })
+    );
   });
 });

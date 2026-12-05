@@ -40,7 +40,9 @@ class _EmailRequestBase(BaseModel):
 class RegisterRequest(_EmailRequestBase):
     """Payload for host or user registration."""
 
-    email: str = Field(..., pattern=EMAIL_REGEX, description="Valid email address")
+    email: str = Field(
+        ..., max_length=254, pattern=EMAIL_REGEX, description="Valid email address"
+    )
     password: str = Field(
         ..., min_length=8, max_length=128, description="Password 8-128 characters"
     )
@@ -48,6 +50,12 @@ class RegisterRequest(_EmailRequestBase):
     role: str = Field(default="HOST", pattern="^(HOST|LISTENER)$")
 
     model_config = ConfigDict(populate_by_name=True)
+
+    @field_validator("full_name", mode="before")
+    @classmethod
+    def strip_full_name(cls, v: object) -> object:
+        """Strip leading/trailing whitespace so whitespace-only names fail min_length."""
+        return v.strip() if isinstance(v, str) else v
 
     @field_validator("password")
     @classmethod
@@ -59,7 +67,7 @@ class RegisterRequest(_EmailRequestBase):
 class ConfirmRequest(_EmailRequestBase):
     """Payload to confirm registration with OTP code."""
 
-    email: str = Field(..., pattern=EMAIL_REGEX)
+    email: str = Field(..., max_length=254, pattern=EMAIL_REGEX)
     confirmation_code: str = Field(
         ...,
         min_length=6,
@@ -74,7 +82,7 @@ class ConfirmRequest(_EmailRequestBase):
 class LoginRequest(_EmailRequestBase):
     """Payload for user authentication."""
 
-    email: str = Field(..., pattern=EMAIL_REGEX)
+    email: str = Field(..., max_length=254, pattern=EMAIL_REGEX)
     password: str = Field(..., min_length=1, max_length=128)
     remember_me: bool = Field(default=False, alias="rememberMe")
 
@@ -96,19 +104,19 @@ class LogoutRequest(BaseModel):
 class ResendOtpRequest(_EmailRequestBase):
     """Payload to request resending the 6-digit registration OTP."""
 
-    email: str = Field(..., pattern=EMAIL_REGEX)
+    email: str = Field(..., max_length=254, pattern=EMAIL_REGEX)
 
 
 class ForgotPasswordRequest(_EmailRequestBase):
     """Payload to request a 6-digit password reset OTP."""
 
-    email: str = Field(..., pattern=EMAIL_REGEX)
+    email: str = Field(..., max_length=254, pattern=EMAIL_REGEX)
 
 
 class ResetPasswordRequest(_EmailRequestBase):
     """Payload to confirm a password reset using a 6-digit OTP and new password."""
 
-    email: str = Field(..., pattern=EMAIL_REGEX)
+    email: str = Field(..., max_length=254, pattern=EMAIL_REGEX)
     otp_code: str = Field(
         ...,
         min_length=6,
