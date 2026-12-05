@@ -6,7 +6,11 @@ import { Headphones, Info, Loader2, Lock, Users, Volume2, VolumeX } from "lucide
 import { apiErrorMessage } from "@/lib/api-base";
 import type { SubtitleSegmentPayload } from "@/lib/audio-ingest-client";
 import { mergeTranscriptSegments, toLiveTranscriptSegment } from "@/lib/live-transcript-segments";
-import { AdaptiveAudioQueue, resolveTtsSegmentAudioUrl } from "@/lib/adaptive-audio-queue";
+import {
+  AdaptiveAudioQueue,
+  prefetchAudioAsObjectUrl,
+  resolveTtsSegmentAudioUrl,
+} from "@/lib/adaptive-audio-queue";
 import { LanguageSwitcher } from "@/components/layout/language-switcher";
 import {
   LiveTranscriptFeed,
@@ -66,6 +70,19 @@ export default function GuestRoomJoinPage() {
   const [liveSegments, setLiveSegments] = useState<LiveTranscriptSegment[]>([]);
   const subscriberRef = useRef<SubtitleSubscriber | null>(null);
   const audioQueueRef = useRef<AdaptiveAudioQueue | null>(null);
+  const ensureAudioQueue = useCallback((): AdaptiveAudioQueue => {
+    audioQueueRef.current ??= new AdaptiveAudioQueue(undefined, {
+      prefetch: prefetchAudioAsObjectUrl,
+    });
+    return audioQueueRef.current;
+  }, []);
+  useEffect(
+    () => () => {
+      audioQueueRef.current?.destroy();
+      audioQueueRef.current = null;
+    },
+    []
+  );
   const historyReqIdRef = useRef(0);
   const ephemeralTokenRef = useRef("");
 
@@ -232,8 +249,7 @@ export default function GuestRoomJoinPage() {
             preferredLang: preferredLangRef.current,
           });
           if (audioUrl) {
-            audioQueueRef.current ??= new AdaptiveAudioQueue();
-            audioQueueRef.current.enqueue(audioUrl);
+            ensureAudioQueue().enqueue(audioUrl);
           }
         },
         onGracefulDegradation: (message) => {
@@ -265,8 +281,8 @@ export default function GuestRoomJoinPage() {
       if (subscriberRef.current === subscriber) {
         subscriberRef.current = null;
       }
-      audioQueueRef.current?.destroy();
-      audioQueueRef.current = null;
+      // Keep the queue (and its iOS-unlocked audio element) across reconnects; only drop clips.
+      audioQueueRef.current?.clear();
     };
     // Intentionally keyed on joinedSession, roomEndedNotice & reconnectNonce so language switches reuse the open WS.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -304,6 +320,8 @@ export default function GuestRoomJoinPage() {
 
   const handleJoinSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    // Synchronous, inside the submit gesture: unlocks audio playback on iOS Safari.
+    ensureAudioQueue().unlock();
     if (!roomInfo || isJoining) {
       return;
     }
@@ -369,7 +387,10 @@ export default function GuestRoomJoinPage() {
     }
     const nextValue = !ttsEnabled;
     setTtsEnabled(nextValue);
-    if (!nextValue) {
+    if (nextValue) {
+      // Synchronous, inside the click gesture: unlocks audio playback on iOS Safari.
+      ensureAudioQueue().unlock();
+    } else {
       audioQueueRef.current?.clear();
     }
     try {

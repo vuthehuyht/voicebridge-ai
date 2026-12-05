@@ -63,6 +63,9 @@ describe("resolveTtsSegmentAudioUrl", () => {
   });
 });
 
+// Prefetch resolves through a few chained promises; a macrotask tick drains them all.
+const flushPromises = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
+
 function makeFakeAudio() {
   const listeners: Record<string, Array<() => void>> = {};
   const audio = {
@@ -169,5 +172,88 @@ describe("AdaptiveAudioQueue", () => {
     // Only "b" should follow "a" - the duplicate "seg-a" must not have been queued.
     expect(audio.src).toBe("https://cdn.example.com/b.mp3");
     expect(audio.play).toHaveBeenCalledTimes(2);
+  });
+
+  it("prefetches clips on enqueue, plays the blob URL and revokes it after playback", async () => {
+    const audio = makeFakeAudio();
+    const revoke = vi.fn();
+    vi.stubGlobal("URL", { ...URL, revokeObjectURL: revoke, createObjectURL: vi.fn() });
+    const prefetch = vi.fn(async (url: string) => `blob:${url}`);
+    const queue = new AdaptiveAudioQueue(() => audio, { prefetch });
+
+    queue.enqueue("https://cdn.example.com/a.mp3");
+    queue.enqueue("https://cdn.example.com/b.mp3");
+    // Both clips are requested immediately, before either one plays.
+    expect(prefetch).toHaveBeenCalledTimes(2);
+
+    await flushPromises();
+    expect(audio.src).toBe("blob:https://cdn.example.com/a.mp3");
+
+    audio.emit("ended");
+    expect(revoke).toHaveBeenCalledWith("blob:https://cdn.example.com/a.mp3");
+    // b was prefetched while a played, so it starts synchronously.
+    expect(audio.src).toBe("blob:https://cdn.example.com/b.mp3");
+
+    queue.clear();
+    expect(revoke).toHaveBeenCalledWith("blob:https://cdn.example.com/b.mp3");
+    vi.unstubAllGlobals();
+  });
+
+  it("falls back to the original URL when prefetch fails", async () => {
+    const audio = makeFakeAudio();
+    const queue = new AdaptiveAudioQueue(() => audio, {
+      prefetch: async () => {
+        throw new Error("network");
+      },
+    });
+
+    queue.enqueue("https://cdn.example.com/a.mp3");
+    await flushPromises();
+
+    expect(audio.src).toBe("https://cdn.example.com/a.mp3");
+  });
+
+  it("caps the backlog and revokes the evicted, still-unplayed clips", async () => {
+    const audio = makeFakeAudio();
+    const revoke = vi.fn();
+    vi.stubGlobal("URL", { ...URL, revokeObjectURL: revoke, createObjectURL: vi.fn() });
+    const queue = new AdaptiveAudioQueue(() => audio, {
+      maxQueueSize: 2,
+      prefetch: async (url) => `blob:${url}`,
+    });
+
+    queue.enqueue("https://cdn.example.com/1.mp3"); // starts playing immediately
+    queue.enqueue("https://cdn.example.com/2.mp3");
+    queue.enqueue("https://cdn.example.com/3.mp3");
+    queue.enqueue("https://cdn.example.com/4.mp3"); // evicts 2 (oldest waiting)
+    await flushPromises();
+
+    expect(revoke).toHaveBeenCalledWith("blob:https://cdn.example.com/2.mp3");
+    audio.emit("ended");
+    expect(audio.src).toBe("blob:https://cdn.example.com/3.mp3");
+    audio.emit("ended");
+    expect(audio.src).toBe("blob:https://cdn.example.com/4.mp3");
+    vi.unstubAllGlobals();
+  });
+
+  it("unlock() primes the shared audio element synchronously for later async playback", async () => {
+    const audio = makeFakeAudio();
+    const factory = vi.fn(() => audio);
+    const queue = new AdaptiveAudioQueue(factory);
+
+    queue.unlock();
+    expect(audio.play).toHaveBeenCalledTimes(1);
+    expect(audio.muted).toBe(true);
+    expect(audio.src).toContain("data:audio/wav");
+
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(audio.muted).toBe(false);
+    expect(audio.pause).toHaveBeenCalled();
+
+    // The unlocked element is reused for real clips instead of creating a fresh (locked) one.
+    queue.enqueue("https://cdn.example.com/a.mp3");
+    expect(factory).toHaveBeenCalledTimes(1);
+    expect(audio.src).toBe("https://cdn.example.com/a.mp3");
   });
 });

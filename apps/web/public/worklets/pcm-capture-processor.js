@@ -23,8 +23,56 @@ class PcmCaptureProcessor extends AudioWorkletProcessor {
     this.remainingHangover = 0;
     this.resampleCarry = 0;
     this.prevSample = 0;
+    this.biquadStages = this._designLowPassCascade(sampleRate, this.targetSampleRate);
+    this.biquadState = this.biquadStages.map(() => ({ z1: 0, z2: 0 }));
     this.frameBuffer = new Int16Array(SAMPLES_PER_FRAME);
     this.frameOffset = 0;
+  }
+
+  // 4th-order Butterworth low-pass as two cascaded biquads (Q values of the 4th-order poles).
+  // A single 2nd-order section only gives ~12 dB at 12 kHz, which still aliases into speech.
+  _designLowPassCascade(inputRate, targetRate) {
+    if (!(inputRate > targetRate * 1.0001)) {
+      return [];
+    }
+    const cutoff = Math.min(7200, targetRate * 0.45, inputRate * 0.45);
+    const omega = (2 * Math.PI * cutoff) / inputRate;
+    const sinW = Math.sin(omega);
+    const cosW = Math.cos(omega);
+    return [0.5411961, 1.3065630].map((q) => {
+      const alpha = sinW / (2 * q);
+      const a0 = 1 + alpha;
+      return {
+        b0: (1 - cosW) / 2 / a0,
+        b1: (1 - cosW) / a0,
+        b2: (1 - cosW) / 2 / a0,
+        a1: (-2 * cosW) / a0,
+        a2: (1 - alpha) / a0,
+      };
+    });
+  }
+
+  _applyAntiAliasFilter(samples) {
+    if (this.biquadStages.length === 0) {
+      return samples;
+    }
+    const out = new Float32Array(samples);
+    for (let s = 0; s < this.biquadStages.length; s += 1) {
+      const { b0, b1, b2, a1, a2 } = this.biquadStages[s];
+      const state = this.biquadState[s];
+      let z1 = state.z1;
+      let z2 = state.z2;
+      for (let i = 0; i < out.length; i += 1) {
+        const x = out[i];
+        const y = b0 * x + z1;
+        z1 = b1 * x - a1 * y + z2;
+        z2 = b2 * x - a2 * y;
+        out[i] = y;
+      }
+      state.z1 = z1;
+      state.z2 = z2;
+    }
+    return out;
   }
 
   _floatToInt16(sample) {
@@ -84,12 +132,16 @@ class PcmCaptureProcessor extends AudioWorkletProcessor {
       return true;
     }
 
+    const filtered = this._applyAntiAliasFilter(channelData);
     let pos = this.resampleCarry;
-    while (pos < channelData.length) {
+    // Stop at filtered.length - 1 so idx + 1 is always in bounds; when pos lands in
+    // [filtered.length - 1, filtered.length), resampleCarry becomes negative [-1, 0)
+    // and the next quantum smoothly interpolates between this.prevSample and filtered[0].
+    while (pos < filtered.length - 1) {
       const idx = Math.floor(pos);
       const frac = pos - idx;
-      const s0 = idx < 0 ? this.prevSample : channelData[idx];
-      const s1 = idx + 1 < channelData.length ? channelData[idx + 1] : channelData[channelData.length - 1];
+      const s0 = idx < 0 ? this.prevSample : filtered[idx];
+      const s1 = filtered[idx + 1];
       const interpolated = s0 * (1 - frac) + s1 * frac;
       this.frameBuffer[this.frameOffset] = this._floatToInt16(interpolated);
       this.frameOffset += 1;
@@ -98,8 +150,8 @@ class PcmCaptureProcessor extends AudioWorkletProcessor {
       }
       pos += ratio;
     }
-    this.prevSample = channelData[channelData.length - 1];
-    this.resampleCarry = pos - channelData.length;
+    this.prevSample = filtered[filtered.length - 1];
+    this.resampleCarry = pos - filtered.length;
     return true;
   }
 }
