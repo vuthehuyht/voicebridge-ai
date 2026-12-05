@@ -1,3 +1,12 @@
+terraform {
+  required_providers {
+    time = {
+      source  = "hashicorp/time"
+      version = "~> 0.12"
+    }
+  }
+}
+
 # AppSync Realtime WebSocket API for 1,000-listener subtitle fan-out
 resource "aws_appsync_graphql_api" "events" {
   name                = "${var.project_name}-${var.environment}-events"
@@ -27,7 +36,7 @@ type SubtitleEvent @aws_api_key @aws_iam {
   timestampMs: Float!
 }
 
-type Mutation {
+type Mutation @aws_iam {
   publishSubtitleEvent(
     roomId: ID!
     lang: String!
@@ -53,13 +62,20 @@ EOF
 }
 
 # Default API Key for Listeners Web Client
+# Rotate the listener key every 180 days: the time_rotating trigger replaces the key (new value,
+# created before the old one is destroyed) so it never silently expires after ~364 days.
+resource "time_rotating" "listener_key" {
+  rotation_days = 180
+}
+
 resource "aws_appsync_api_key" "listener_key" {
   api_id      = aws_appsync_graphql_api.events.id
   description = "Default public read key for listener subscription"
-  expires     = timeadd(timestamp(), "8736h") # 364 days (AWS limit < 365 days)
+  expires     = timeadd(time_rotating.listener_key.rfc3339, "8736h") # 364 days (AWS limit < 365 days)
 
   lifecycle {
-    ignore_changes = [expires]
+    create_before_destroy = true
+    replace_triggered_by  = [time_rotating.listener_key]
   }
 }
 

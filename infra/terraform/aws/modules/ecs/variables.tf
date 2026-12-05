@@ -148,3 +148,9 @@ variable "use_fargate_spot" {
   type        = bool
   default     = false
 }
+
+variable "extra_secrets" {
+  description = "Standalone Secrets Manager secrets (plain-string value) injected as env vars; kept out of Terraform state because their value is written outside Terraform"
+  type        = list(object({ name = string, valueFrom = string }))
+  default     = []
+}

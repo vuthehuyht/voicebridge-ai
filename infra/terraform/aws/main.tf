@@ -10,6 +10,10 @@ terraform {
       source  = "hashicorp/random"
       version = "~> 3.6"
     }
+    time = {
+      source  = "hashicorp/time"
+      version = "~> 0.12"
+    }
   }
 }
 
@@ -77,6 +81,7 @@ module "s3_cloudfront" {
 
   project_name = var.project_name
   environment  = var.environment
+  cors_origins = [local.default_origin]
 }
 
 # 7. Amazon Cognito User Pool for Host Auth

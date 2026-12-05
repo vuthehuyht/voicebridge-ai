@@ -20,3 +20,14 @@ variable "acm_certificate_arn" {
   type        = string
   default     = ""
 }
+
+variable "cors_origins" {
+  description = "Browser origins allowed to read CDN objects and upload via presigned URLs (S3 CORS). Never use \"*\"."
+  type        = list(string)
+  default     = ["http://localhost:3000"]
+
+  validation {
+    condition     = !contains(var.cors_origins, "*")
+    error_message = "cors_origins must list explicit origins; a wildcard would let any site use presigned uploads."
+  }
+}

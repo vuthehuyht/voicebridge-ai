@@ -36,9 +36,10 @@ locals {
 
   # All runtime secrets live in ONE JSON secret per env (Secrets Manager bills per secret);
   # ECS injects each key at task start via the "<arn>:<json-key>::" valueFrom syntax.
-  backend_secrets = [
-    for key in var.app_secret_keys : { name = key, valueFrom = "${var.app_secrets_arn}:${key}::" }
-  ]
+  backend_secrets = concat(
+    [for key in var.app_secret_keys : { name = key, valueFrom = "${var.app_secrets_arn}:${key}::" }],
+    var.extra_secrets
+  )
 
   azure_env = concat(
     var.azure_speech_region != "" ? [{ name = "AZURE_SPEECH_REGION", value = var.azure_speech_region }] : [],

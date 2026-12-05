@@ -63,11 +63,10 @@ variable "cors_origins" {
   default     = []
 }
 
-variable "azure_speech_key" {
-  description = "Azure AI Speech primary key passed from azure/environments/<env> output"
+variable "azure_speech_secret_name" {
+  description = "Name of the Secrets Manager secret holding the Azure AI Speech key (written by make deploy-<env> outside Terraform); empty disables Azure TTS"
   type        = string
   default     = ""
-  sensitive   = true
 }
 
 variable "azure_speech_region" {

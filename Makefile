@@ -173,6 +173,12 @@ destroy-local: ## Destroy AWS Local first, then Azure Local environment resource
 	@echo "$(RED)==> Destroying Azure Local Environment...$(RESET)"
 	terraform -chdir=infra/terraform/azure/environments/local destroy -auto-approve
 
+# Writes the Azure Speech key to Secrets Manager outside Terraform so it never lands in the AWS state.
+define put_azure_secret
+KMS_ARGS=""; if [ -n "$(2)" ] && AWS_PROFILE=$(AWS_PROFILE) aws kms describe-key --key-id $(2) >/dev/null 2>&1; then KMS_ARGS="--kms-key-id $(2)"; elif [ -n "$(2)" ]; then echo "WARNING: KMS alias $(2) not found yet; secret uses the default aws/secretsmanager key"; fi; \
+if AWS_PROFILE=$(AWS_PROFILE) aws secretsmanager describe-secret --secret-id $(1) >/dev/null 2>&1; then printf '%s' "$$AZURE_KEY" | AWS_PROFILE=$(AWS_PROFILE) aws secretsmanager put-secret-value --secret-id $(1) --secret-string file:///dev/stdin >/dev/null; else printf '%s' "$$AZURE_KEY" | AWS_PROFILE=$(AWS_PROFILE) aws secretsmanager create-secret --name $(1) $$KMS_ARGS --secret-string file:///dev/stdin >/dev/null; fi
+endef
+
 # =============================================================================
 # Deployment: Dev Environment (Azure AI Speech F0 first, then AWS VPC, RDS, ECS, ALB)
 # =============================================================================
@@ -185,7 +191,9 @@ plan-dev: ## Plan Dev environment (Azure AI Speech first, then AWS)
 	@AZURE_KEY=$$(terraform -chdir=infra/terraform/azure/environments/dev output -raw speech_primary_key 2>/dev/null || true); \
 	AZURE_REGION=$$(terraform -chdir=infra/terraform/azure/environments/dev output -raw speech_region 2>/dev/null || true); \
 	AZURE_ENDPOINT=$$(terraform -chdir=infra/terraform/azure/environments/dev output -raw speech_endpoint 2>/dev/null || true); \
-	AWS_PROFILE=$(AWS_PROFILE) TF_VAR_azure_speech_key="$$AZURE_KEY" TF_VAR_azure_speech_region="$$AZURE_REGION" TF_VAR_azure_speech_endpoint="$$AZURE_ENDPOINT" terraform -chdir=infra/terraform/aws/environments/dev plan
+	SECRET_NAME=$$(AWS_PROFILE=$(AWS_PROFILE) aws secretsmanager describe-secret --secret-id voicebridgeai-dev-azure-speech-key --query Name --output text 2>/dev/null || true); \
+	[ -n "$$SECRET_NAME" ] || echo "WARNING: secret voicebridgeai-dev-azure-speech-key not found; plan omits AZURE_SPEECH_KEY (run make deploy-dev to create it)"; \
+	AWS_PROFILE=$(AWS_PROFILE) TF_VAR_azure_speech_secret_name="$$SECRET_NAME" TF_VAR_azure_speech_region="$$AZURE_REGION" TF_VAR_azure_speech_endpoint="$$AZURE_ENDPOINT" terraform -chdir=infra/terraform/aws/environments/dev plan
 
 deploy-dev: ## Deploy Azure AI Speech first, then deploy AWS Dev with Azure key in Secrets Manager
 	@echo "$(GREEN)==> Deploying Azure Dev Environment (Speech F0 + Budget)...$(RESET)"
@@ -194,11 +202,13 @@ deploy-dev: ## Deploy Azure AI Speech first, then deploy AWS Dev with Azure key 
 	@set -e; AZURE_KEY=$$(terraform -chdir=infra/terraform/azure/environments/dev output -raw speech_primary_key); \
 	AZURE_REGION=$$(terraform -chdir=infra/terraform/azure/environments/dev output -raw speech_region); \
 	AZURE_ENDPOINT=$$(terraform -chdir=infra/terraform/azure/environments/dev output -raw speech_endpoint); \
-	AWS_PROFILE=$(AWS_PROFILE) TF_VAR_azure_speech_key="$$AZURE_KEY" TF_VAR_azure_speech_region="$$AZURE_REGION" TF_VAR_azure_speech_endpoint="$$AZURE_ENDPOINT" terraform -chdir=infra/terraform/aws/environments/dev apply -auto-approve
+	$(call put_azure_secret,voicebridgeai-dev-azure-speech-key); \
+	AWS_PROFILE=$(AWS_PROFILE) TF_VAR_azure_speech_secret_name="voicebridgeai-dev-azure-speech-key" TF_VAR_azure_speech_region="$$AZURE_REGION" TF_VAR_azure_speech_endpoint="$$AZURE_ENDPOINT" terraform -chdir=infra/terraform/aws/environments/dev apply -auto-approve
 
 destroy-dev: ## Destroy AWS Dev first, then Azure Dev environment resources
 	@echo "$(RED)==> Destroying AWS Dev Environment (Profile: $(AWS_PROFILE))...$(RESET)"
 	AWS_PROFILE=$(AWS_PROFILE) terraform -chdir=infra/terraform/aws/environments/dev destroy -auto-approve
+	-AWS_PROFILE=$(AWS_PROFILE) aws secretsmanager delete-secret --secret-id voicebridgeai-dev-azure-speech-key --force-delete-without-recovery >/dev/null
 	@echo "$(RED)==> Destroying Azure Dev Environment...$(RESET)"
 	terraform -chdir=infra/terraform/azure/environments/dev destroy -auto-approve
 
@@ -214,7 +224,9 @@ plan-prod: ## Plan Production environment (Azure AI Speech first, then AWS)
 	@AZURE_KEY=$$(terraform -chdir=infra/terraform/azure/environments/prod output -raw speech_primary_key 2>/dev/null || true); \
 	AZURE_REGION=$$(terraform -chdir=infra/terraform/azure/environments/prod output -raw speech_region 2>/dev/null || true); \
 	AZURE_ENDPOINT=$$(terraform -chdir=infra/terraform/azure/environments/prod output -raw speech_endpoint 2>/dev/null || true); \
-	AWS_PROFILE=$(AWS_PROFILE) TF_VAR_azure_speech_key="$$AZURE_KEY" TF_VAR_azure_speech_region="$$AZURE_REGION" TF_VAR_azure_speech_endpoint="$$AZURE_ENDPOINT" terraform -chdir=infra/terraform/aws/environments/prod plan
+	SECRET_NAME=$$(AWS_PROFILE=$(AWS_PROFILE) aws secretsmanager describe-secret --secret-id voicebridgeai-prod-azure-speech-key --query Name --output text 2>/dev/null || true); \
+	[ -n "$$SECRET_NAME" ] || echo "WARNING: secret voicebridgeai-prod-azure-speech-key not found; plan omits AZURE_SPEECH_KEY (run make deploy-prod to create it)"; \
+	AWS_PROFILE=$(AWS_PROFILE) TF_VAR_azure_speech_secret_name="$$SECRET_NAME" TF_VAR_azure_speech_region="$$AZURE_REGION" TF_VAR_azure_speech_endpoint="$$AZURE_ENDPOINT" terraform -chdir=infra/terraform/aws/environments/prod plan
 
 deploy-prod: ## Deploy Azure AI Speech first, then AWS Production (interactive confirmation required)
 	@echo "$(GREEN)==> Deploying Azure Production Environment (Speech S0)...$(RESET)"
@@ -223,11 +235,13 @@ deploy-prod: ## Deploy Azure AI Speech first, then AWS Production (interactive c
 	@set -e; AZURE_KEY=$$(terraform -chdir=infra/terraform/azure/environments/prod output -raw speech_primary_key); \
 	AZURE_REGION=$$(terraform -chdir=infra/terraform/azure/environments/prod output -raw speech_region); \
 	AZURE_ENDPOINT=$$(terraform -chdir=infra/terraform/azure/environments/prod output -raw speech_endpoint); \
-	AWS_PROFILE=$(AWS_PROFILE) TF_VAR_azure_speech_key="$$AZURE_KEY" TF_VAR_azure_speech_region="$$AZURE_REGION" TF_VAR_azure_speech_endpoint="$$AZURE_ENDPOINT" terraform -chdir=infra/terraform/aws/environments/prod apply
+	$(call put_azure_secret,voicebridgeai-prod-azure-speech-key,alias/voicebridgeai-prod); \
+	AWS_PROFILE=$(AWS_PROFILE) TF_VAR_azure_speech_secret_name="voicebridgeai-prod-azure-speech-key" TF_VAR_azure_speech_region="$$AZURE_REGION" TF_VAR_azure_speech_endpoint="$$AZURE_ENDPOINT" terraform -chdir=infra/terraform/aws/environments/prod apply
 
 destroy-prod: ## Destroy AWS Production first, then Azure Production (interactive confirmation required)
 	@echo "$(RED)==> Destroying AWS Production Environment (Profile: $(AWS_PROFILE))...$(RESET)"
 	AWS_PROFILE=$(AWS_PROFILE) terraform -chdir=infra/terraform/aws/environments/prod destroy
+	-AWS_PROFILE=$(AWS_PROFILE) aws secretsmanager delete-secret --secret-id voicebridgeai-prod-azure-speech-key --recovery-window-in-days 7 >/dev/null
 	@echo "$(RED)==> Destroying Azure Production Environment...$(RESET)"
 	terraform -chdir=infra/terraform/azure/environments/prod destroy
 # =============================================================================

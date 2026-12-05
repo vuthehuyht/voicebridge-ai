@@ -16,6 +16,48 @@ locals {
       { source = "${prefix}/<id>", target = "${prefix}/_/index.html" },
     ]
   ])
+
+  # The browser talks to the backend over HTTPS (REST) and WSS (/ws/v1/*), to Stripe for card
+  # entry and to the CDN for TTS audio (prefetched via fetch) and avatars.
+  api_ws_url     = replace(replace(var.api_base_url, "https://", "wss://"), "http://", "ws://")
+  cdn_sources    = compact([var.cdn_base_url])
+  upload_sources = compact([var.media_upload_origin])
+  stripe_js      = "https://js.stripe.com"
+  stripe_api     = "https://api.stripe.com"
+  stripe_hooks   = "https://hooks.stripe.com"
+  stripe_net     = "https://m.stripe.network"
+  stripe_r       = "https://r.stripe.com"
+
+  content_security_policy = join("; ", [
+    "default-src 'self'",
+    # Next.js static export inlines hydration/bootstrap scripts, so 'unsafe-inline' is required
+    # until nonces/hashes are wired into the export.
+    "script-src 'self' 'unsafe-inline' ${local.stripe_js}",
+    "style-src 'self' 'unsafe-inline'",
+    "img-src ${join(" ", concat(["'self'", "data:", "blob:"], local.cdn_sources))}",
+    "media-src ${join(" ", concat(["'self'", "blob:", "data:"], local.cdn_sources))}",
+    "font-src 'self' data:",
+    "connect-src ${join(" ", concat(["'self'", var.api_base_url, local.api_ws_url, local.stripe_api, local.stripe_r], local.cdn_sources, local.upload_sources))}",
+    "frame-src ${local.stripe_js} ${local.stripe_hooks} ${local.stripe_net}",
+    "worker-src 'self' blob:",
+    "object-src 'none'",
+    "base-uri 'self'",
+    "form-action 'self'",
+    "frame-ancestors 'none'",
+  ])
+
+  security_headers = [
+    { key = "Content-Security-Policy", value = local.content_security_policy },
+    { key = "X-Frame-Options", value = "DENY" },
+    { key = "X-Content-Type-Options", value = "nosniff" },
+    { key = "Referrer-Policy", value = "strict-origin-when-cross-origin" },
+    { key = "Permissions-Policy", value = "camera=(), geolocation=(), microphone=(self), display-capture=(self)" },
+    { key = "Strict-Transport-Security", value = "max-age=31536000; includeSubDomains" },
+  ]
+
+  custom_headers = yamlencode({
+    customHeaders = [{ pattern = "**", headers = local.security_headers }]
+  })
 }
 
 resource "aws_amplify_app" "web" {
@@ -25,6 +67,9 @@ resource "aws_amplify_app" "web" {
   enable_branch_auto_build    = false
   enable_branch_auto_deletion = false
   enable_auto_branch_creation = false
+
+  # Applied by Amplify Hosting itself, so it also covers the Git-less static export.
+  custom_headers = local.custom_headers
 
   # NEXT_PUBLIC_* values are baked in at build time; CI reads them from this app before `pnpm build`,
   # so Terraform stays the single source of truth. Empty values are omitted: Amplify rejects them.

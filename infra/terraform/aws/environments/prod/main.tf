@@ -10,6 +10,10 @@ terraform {
       source  = "hashicorp/random"
       version = "~> 3.6"
     }
+    time = {
+      source  = "hashicorp/time"
+      version = "~> 0.12"
+    }
   }
 }
 
@@ -148,6 +152,7 @@ module "s3_cloudfront" {
   environment         = var.environment
   custom_domain       = local.cdn_domain
   acm_certificate_arn = local.cdn_acm_arn
+  cors_origins        = local.effective_cors_origins
 }
 
 # 9. Amazon Cognito User Pool for Host Auth (after ALB/domain locals above)
@@ -183,14 +188,12 @@ resource "random_password" "email_hash_pepper" {
 # Single JSON secret per env: Secrets Manager bills $0.40/secret/month, so all runtime
 # secrets share one secret and ECS injects each key individually.
 locals {
-  has_azure_speech_key      = nonsensitive(var.azure_speech_key != "")
   has_stripe_secret_key     = nonsensitive(var.stripe_secret_key != "")
   has_stripe_webhook_secret = nonsensitive(var.stripe_webhook_secret != "")
 
   # Optional keys are only added when set so ECS never injects an empty value.
   app_secret_keys = concat(
     ["DATABASE_URL", "JWT_SECRET_KEY", "EMAIL_HASH_PEPPER"],
-    local.has_azure_speech_key ? ["AZURE_SPEECH_KEY"] : [],
     local.has_stripe_secret_key ? ["STRIPE_SECRET_KEY"] : [],
     local.has_stripe_webhook_secret ? ["STRIPE_WEBHOOK_SECRET"] : []
   )
@@ -201,10 +204,20 @@ locals {
       JWT_SECRET_KEY    = random_password.jwt_secret.result
       EMAIL_HASH_PEPPER = random_password.email_hash_pepper.result
     },
-    local.has_azure_speech_key ? { AZURE_SPEECH_KEY = var.azure_speech_key } : {},
     local.has_stripe_secret_key ? { STRIPE_SECRET_KEY = var.stripe_secret_key } : {},
     local.has_stripe_webhook_secret ? { STRIPE_WEBHOOK_SECRET = var.stripe_webhook_secret } : {}
   )
+}
+
+# The Azure Speech key is written to this secret by `make deploy-<env>` (aws secretsmanager
+# put-secret-value), never by Terraform, so it stays out of the AWS state file. Only metadata is read.
+data "aws_secretsmanager_secret" "azure_speech" {
+  count = var.azure_speech_secret_name != "" ? 1 : 0
+  name  = var.azure_speech_secret_name
+}
+
+locals {
+  azure_speech_secret_arns = data.aws_secretsmanager_secret.azure_speech[*].arn
 }
 
 resource "aws_secretsmanager_secret" "app" {
@@ -226,7 +239,7 @@ module "iam" {
   environment           = var.environment
   s3_bucket_arn         = module.s3_cloudfront.bucket_arn
   appsync_api_arn       = module.appsync.api_arn
-  secret_arns           = [aws_secretsmanager_secret.app.arn]
+  secret_arns           = concat([aws_secretsmanager_secret.app.arn], local.azure_speech_secret_arns)
   kms_key_arn           = aws_kms_key.prod.arn
   cognito_user_pool_arn = module.cognito.user_pool_arn
   ses_sender_email      = local.ses_sender_email
@@ -269,6 +282,8 @@ module "amplify" {
   environment            = var.environment
   api_base_url           = local.api_domain != "" ? "https://${local.api_domain}" : "${local.has_https ? "https" : "http"}://${module.alb.alb_dns_name}"
   stripe_publishable_key = var.stripe_publishable_key
+  cdn_base_url           = "https://${local.cdn_domain != "" ? local.cdn_domain : module.s3_cloudfront.cloudfront_domain_name}"
+  media_upload_origin    = "https://${module.s3_cloudfront.bucket_name}.s3.${var.aws_region}.amazonaws.com"
   custom_domain          = local.app_domain
   sub_domain_prefixes    = ["", "www"]
   support_email          = var.root_domain != "" ? "support@${local.app_domain}" : ""
@@ -362,6 +377,7 @@ module "ecs" {
   app_secrets_arn          = aws_secretsmanager_secret.app.arn
   frontend_base_url        = local.default_app_origin
   app_secret_keys          = local.app_secret_keys
+  extra_secrets            = [for arn in local.azure_speech_secret_arns : { name = "AZURE_SPEECH_KEY", valueFrom = arn }]
   backend_desired_count    = var.backend_desired_count
   backend_cpu              = "1024"
   backend_memory           = "2048"
