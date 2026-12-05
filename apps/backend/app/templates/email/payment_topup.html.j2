@@ -1,37 +1,37 @@
 {#- PAYMENT_SUCCEEDED · purchaseType=TOPUP (one-time credit pack) -#}
 {% extends "base.html.j2" %}
 {% import "_macros.html.j2" as ui with context %}
-{% set badge = "Thanh toán thành công" %}
+{% set badge = "Payment Successful" %}
 {% set tone = "success" %}
-{% set item = itemName or "gói credit" %}
+{% set item = itemName or "credit pack" %}
 {% set rows = [
-  ("Sản phẩm", itemName),
-  ("Số tiền", amountUsd),
-  ("Credit thưởng", bonusCredits),
-  ("Số dư ví hiện tại", balanceAfter),
-  ("Thời gian", paidAt),
-  ("Mã giao dịch", transactionId),
+  ("Item", itemName),
+  ("Amount", amountUsd),
+  ("Bonus credits", bonusCredits),
+  ("Current wallet balance", balanceAfter),
+  ("Date", paidAt),
+  ("Transaction ID", transactionId),
 ] %}
 
-{% block subject %}Đã cộng {{ creditsGranted }} vào ví của bạn{% endblock %}
-{% block preheader %}Thanh toán {{ item }} thành công. Credit đã sẵn sàng để sử dụng.{% endblock %}
-{% block heading %}Mua credit thành công{% endblock %}
+{% block subject %}{{ creditsGranted }} added to your wallet{% endblock %}
+{% block preheader %}Your payment for {{ item }} succeeded. Credits are ready to use.{% endblock %}
+{% block heading %}Credit purchase successful{% endblock %}
 
 {% block body %}
-{% call ui.paragraph() %}Cảm ơn bạn! Thanh toán cho {{ item }} đã được xác nhận.{% endcall %}
-{% call ui.paragraph() %}Credit đã được cộng vào ví và có thể dùng ngay cho các phòng dịch.{% endcall %}
-{{ ui.highlight("Credit đã cộng", "+" ~ creditsGranted if creditsGranted, "Credit nạp thêm không bao giờ hết hạn.") }}
+{% call ui.paragraph() %}Thank you! Your payment for {{ item }} has been confirmed.{% endcall %}
+{% call ui.paragraph() %}Credits have been added to your wallet and are ready to use in your translation rooms.{% endcall %}
+{{ ui.highlight("Credits added", "+" ~ creditsGranted if creditsGranted, "Top-up credits never expire.") }}
 {{ ui.details(rows) }}
-{{ ui.button("Xem ví và biên nhận", billing_url) }}
-{% call ui.footnote() %}Biên nhận PDF có thể tải trong mục Thanh toán &rsaquo; Lịch sử giao dịch.{% endcall %}
+{{ ui.button("View wallet & receipt", billing_url) }}
+{% call ui.footnote() %}Download your PDF receipt in Billing &rsaquo; Transaction History.{% endcall %}
 {% endblock %}
 
 {% block text %}{% autoescape false %}
-Mua credit thành công
+Credit purchase successful
 
-Cảm ơn bạn! Thanh toán cho {{ item }} đã được xác nhận.
-Credit đã cộng: +{{ creditsGranted }} (không bao giờ hết hạn)
+Thank you! Your payment for {{ item }} has been confirmed.
+Credits added: +{{ creditsGranted }} (never expire)
 
 {{ ui.text_details(rows) }}
-Xem ví và biên nhận: {{ billing_url }}
+View wallet & receipt: {{ billing_url }}
 {% endautoescape %}{% endblock %}

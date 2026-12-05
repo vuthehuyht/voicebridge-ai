@@ -1,26 +1,27 @@
 {#- VIETQR_RENEWAL_REMINDER (T-7 / T-3 / T-1) -#}
 {% extends "base.html.j2" %}
 {% import "_macros.html.j2" as ui with context %}
-{% set badge = "Sắp hết hạn" %}
+{% set badge = "Expiring Soon" %}
 {% set tone = "warning" %}
-{% set plan = planName or "của bạn" %}
+{% set plan_label = (planName ~ " plan") if planName else "Your plan" %}
 {% set days = daysLeft or "1" %}
+{% set day_unit = "day" if days | string == "1" else "days" %}
 
-{% block subject %}Nhắc gia hạn: gói {{ plan }} hết hạn sau {{ days }} ngày{% endblock %}
-{% block preheader %}Gia hạn gói {{ plan }} để giữ quyền lợi và credit hằng tháng.{% endblock %}
-{% block heading %}Gói {{ plan }} sẽ hết hạn sau {{ days }} ngày{% endblock %}
+{% block subject %}Renewal reminder: {{ plan_label }} expires in {{ days }} {{ day_unit }}{% endblock %}
+{% block preheader %}Renew {{ plan_label }} to keep your benefits and monthly credits.{% endblock %}
+{% block heading %}{{ plan_label }} expires in {{ days }} {{ day_unit }}{% endblock %}
 
 {% block body %}
-{% call ui.paragraph() %}Gói thanh toán qua VietQR không tự động gia hạn.{% endcall %}
-{% call ui.paragraph() %}Hãy gia hạn trước ngày hết hạn để giữ nguyên quyền lợi và credit hằng tháng.{% endcall %}
-{{ ui.details([("Hết hạn vào", periodEnd)]) }}
-{{ ui.button("Gia hạn ngay", billing_url) }}
+{% call ui.paragraph() %}Plans paid via VietQR do not renew automatically.{% endcall %}
+{% call ui.paragraph() %}Please renew before the expiration date to keep your entitlements and monthly credits.{% endcall %}
+{{ ui.details([("Expires on", periodEnd)]) }}
+{{ ui.button("Renew now", billing_url) }}
 {% endblock %}
 
 {% block text %}{% autoescape false %}
-Gói {{ plan }} sẽ hết hạn sau {{ days }} ngày{% if periodEnd %} ({{ periodEnd }}){% endif %}.
+{{ plan_label }} expires in {{ days }} {{ day_unit }}{% if periodEnd %} ({{ periodEnd }}){% endif %}.
 
-Gói thanh toán qua VietQR không tự động gia hạn. Hãy gia hạn trước ngày hết hạn để giữ nguyên quyền lợi và credit hằng tháng.
+Plans paid via VietQR do not renew automatically. Please renew before the expiration date to keep your entitlements and monthly credits.
 
-Gia hạn ngay: {{ billing_url }}
+Renew now: {{ billing_url }}
 {% endautoescape %}{% endblock %}

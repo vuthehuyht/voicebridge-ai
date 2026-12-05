@@ -433,8 +433,8 @@ async def test_topup_webhook_sends_branded_credit_purchase_email(
     assert result.processed is True
     assert len(ses.sent_emails) == 1
     email = ses.sent_emails[0]
-    assert email.subject.startswith("Đã cộng ")
-    assert "Mua credit thành công" in email.html_body
+    assert email.subject.endswith(" added to your wallet")
+    assert "Credit purchase successful" in email.html_body
     assert checkout.transaction_id in email.text_body
     assert "https://app.test/dashboard/billing" in email.text_body
     await redis.aclose()

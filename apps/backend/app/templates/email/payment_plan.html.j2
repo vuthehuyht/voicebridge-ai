@@ -1,38 +1,38 @@
 {#- PAYMENT_SUCCEEDED · purchaseType=PLAN (subscription upgrade / renewal) -#}
 {% extends "base.html.j2" %}
 {% import "_macros.html.j2" as ui with context %}
-{% set badge = "Nâng cấp thành công" %}
+{% set badge = "Upgrade Successful" %}
 {% set tone = "success" %}
-{% set plan = planName or itemName or "mới" %}
+{% set plan = planName or itemName or "new" %}
 {% set rows = [
-  ("Gói", itemName),
-  ("Số tiền", amountUsd),
-  ("Số dư ví hiện tại", balanceAfter),
-  ("Hiệu lực đến", periodEnd),
-  ("Thời gian", paidAt),
-  ("Mã giao dịch", transactionId),
+  ("Plan", itemName),
+  ("Amount", amountUsd),
+  ("Current wallet balance", balanceAfter),
+  ("Valid until", periodEnd),
+  ("Date", paidAt),
+  ("Transaction ID", transactionId),
 ] %}
 
-{% block subject %}Nâng cấp thành công: gói {{ plan }} đã được kích hoạt{% endblock %}
-{% block preheader %}Gói {{ plan }} đã sẵn sàng, {{ creditsGranted }} đã được cộng vào ví của bạn.{% endblock %}
-{% block heading %}Chào mừng bạn đến với gói {{ plan }}!{% endblock %}
+{% block subject %}Upgrade successful: {{ plan }} plan is now active{% endblock %}
+{% block preheader %}Your {{ plan }} plan is ready, and {{ creditsGranted }} has been added to your wallet.{% endblock %}
+{% block heading %}Welcome to the {{ plan }} plan!{% endblock %}
 
 {% block body %}
-{% call ui.paragraph() %}Thanh toán của bạn đã được xác nhận và gói {{ plan }} đã được kích hoạt ngay.{% endcall %}
-{% call ui.paragraph() %}Toàn bộ quyền lợi mới của gói đã được áp dụng cho các phòng dịch tiếp theo.{% endcall %}
-{{ ui.highlight("Credit của gói", "+" ~ creditsGranted if creditsGranted, "Credit gói được cấp mỗi chu kỳ 30 ngày.") }}
+{% call ui.paragraph() %}Your payment has been confirmed and your {{ plan }} plan is now active.{% endcall %}
+{% call ui.paragraph() %}All new plan entitlements are immediately available for your upcoming translation rooms.{% endcall %}
+{{ ui.highlight("Plan credits", "+" ~ creditsGranted if creditsGranted, "Plan credits are granted every 30-day billing cycle.") }}
 {{ ui.details(rows) }}
-{{ ui.button("Xem gói và lịch sử thanh toán", billing_url) }}
-{% call ui.footnote() %}Biên nhận PDF có thể tải trong mục Thanh toán &rsaquo; Lịch sử giao dịch.{% endcall %}
+{{ ui.button("View plan & billing history", billing_url) }}
+{% call ui.footnote() %}Download your PDF receipt in Billing &rsaquo; Transaction History.{% endcall %}
 {% endblock %}
 
 {% block text %}{% autoescape false %}
-Chào mừng bạn đến với gói {{ plan }}!
+Welcome to the {{ plan }} plan!
 
-Thanh toán của bạn đã được xác nhận và gói {{ plan }} đã được kích hoạt ngay.
-Credit của gói: +{{ creditsGranted }} (cấp mỗi chu kỳ 30 ngày)
+Your payment has been confirmed and your {{ plan }} plan is now active.
+Plan credits: +{{ creditsGranted }} (granted every 30-day billing cycle)
 
 {{ ui.text_details(rows) }}
-Xem gói và lịch sử thanh toán: {{ billing_url }}
-Biên nhận PDF có thể tải trong mục Thanh toán > Lịch sử giao dịch.
+View plan & billing history: {{ billing_url }}
+Download your PDF receipt in Billing > Transaction History.
 {% endautoescape %}{% endblock %}

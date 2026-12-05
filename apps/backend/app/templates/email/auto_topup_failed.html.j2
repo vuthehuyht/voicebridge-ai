@@ -1,24 +1,24 @@
 {#- AUTO_TOPUP_FAILED -#}
 {% extends "base.html.j2" %}
 {% import "_macros.html.j2" as ui with context %}
-{% set badge = "Tự động nạp thất bại" %}
+{% set badge = "Auto Top-up Failed" %}
 {% set tone = "danger" %}
-{% set pack = packCode or "gói credit" %}
+{% set pack = packCode or "your credit pack" %}
 
-{% block subject %}Tự động nạp {{ pack }} không thành công{% endblock %}
-{% block preheader %}Tự động nạp đã tạm dừng. Vui lòng kiểm tra thẻ đã lưu.{% endblock %}
-{% block heading %}Tự động nạp credit không thành công{% endblock %}
+{% block subject %}Auto top-up failed for {{ pack }}{% endblock %}
+{% block preheader %}Auto top-up has been paused. Please check your saved card.{% endblock %}
+{% block heading %}Credit auto top-up failed{% endblock %}
 
 {% block body %}
-{% call ui.paragraph() %}Giao dịch tự động mua {{ pack }} bị từ chối nên Tự động nạp đã được tạm dừng.{% endcall %}
-{% call ui.paragraph() %}Vui lòng kiểm tra hoặc thay thẻ đã lưu, sau đó bật lại Tự động nạp.{% endcall %}
-{{ ui.button("Kiểm tra phương thức thanh toán", billing_url) }}
+{% call ui.paragraph() %}The automatic purchase of {{ pack }} was declined, so Auto Top-up has been paused.{% endcall %}
+{% call ui.paragraph() %}Please check or replace your saved card, then re-enable Auto Top-up.{% endcall %}
+{{ ui.button("Check payment method", billing_url) }}
 {% endblock %}
 
 {% block text %}{% autoescape false %}
-Tự động nạp credit không thành công
+Credit auto top-up failed
 
-Giao dịch tự động mua {{ pack }} bị từ chối nên Tự động nạp đã được tạm dừng. Vui lòng kiểm tra hoặc thay thẻ đã lưu, sau đó bật lại Tự động nạp.
+The automatic purchase of {{ pack }} was declined, so Auto Top-up has been paused. Please check or replace your saved card, then re-enable Auto Top-up.
 
-Kiểm tra phương thức thanh toán: {{ billing_url }}
+Check payment method: {{ billing_url }}
 {% endautoescape %}{% endblock %}
