@@ -1,5 +1,6 @@
 """Unit tests for 3-bucket WalletService (app.services.wallet_service)."""
 
+import asyncio
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
@@ -13,6 +14,7 @@ from tests.conftest import TestSessionFactory
 from app.core.exceptions import (
     ConflictException,
     NotFoundException,
+    PromoCodeRedemptionLimitReachedException,
     ValidationException,
 )
 from app.models.plan import CreditLedger
@@ -20,7 +22,7 @@ from app.models.user import User
 from app.models.wallet import PromoCode, Wallet
 from app.repositories.plan_repository import PlanRepository
 from app.repositories.wallet_repository import CreditBucket, WalletRepository
-from app.services.wallet_service import WalletService, wallet_seed_floor_key
+from app.services.wallet_service import WalletService, wallet_redis_key, wallet_seed_floor_key
 from app.utils.time import ensure_utc
 
 
@@ -514,3 +516,134 @@ async def test_stacked_promos_keep_independent_expirations_and_fefo_order(
     assert wallet.promo_credits == Decimal("200.00")
     assert wallet.promo_expires_at is not None
     assert abs((ensure_utc(wallet.promo_expires_at) - exp_late).total_seconds()) < 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("lua", [True, False], ids=["lua", "watch-fallback"])
+async def test_apply_bucket_deltas_out_of_order_versions_preserves_total(
+    db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+    lua: bool,
+) -> None:
+    redis = await _live_wallet_redis(monkeypatch, lua=lua)
+    host_id = f"host-ooo-{lua}"
+    key = wallet_redis_key(host_id)
+    await redis.hset(
+        key,
+        mapping={
+            "promo": "0.00",
+            "plan": "10.00",
+            "topup": "0.00",
+            "total": "10.00",
+            "version": "0",
+        },
+    )
+    svc = WalletService(wallet_repo=WalletRepository(session=db_session), redis_client=redis)
+
+    # Grant v2 arrives at Redis before grant v1 (both already committed in PG).
+    pg_v2 = _pg_wallet(host_id, promo="5.00", plan="10.00", topup="20.00", version=2)
+    await svc.apply_bucket_deltas_to_redis(pg_v2, topup=Decimal("20.00"))
+    pg_v1 = _pg_wallet(host_id, promo="5.00", plan="10.00", topup="0.00", version=1)
+    await svc.apply_bucket_deltas_to_redis(pg_v1, promo=Decimal("5.00"))
+
+    buckets = await _live_buckets(redis, key)
+    assert Decimal(buckets["total"]) == Decimal("35.00")
+    await redis.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("lua", [True, False], ids=["lua", "watch-fallback"])
+async def test_apply_bucket_deltas_after_redis_clamped_to_zero(
+    db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+    lua: bool,
+) -> None:
+    redis = await _live_wallet_redis(monkeypatch, lua=lua)
+    host_id = f"host-clamp0-{lua}"
+    key = wallet_redis_key(host_id)
+    await redis.hset(
+        key,
+        mapping={"promo": "0.00", "plan": "0.00", "topup": "0.00", "total": "0.00", "version": "0"},
+    )
+    svc = WalletService(wallet_repo=WalletRepository(session=db_session), redis_client=redis)
+
+    pg_wallet = _pg_wallet(host_id, promo="0.00", plan="0.00", topup="50.00", version=1)
+    await svc.apply_bucket_deltas_to_redis(pg_wallet, topup=Decimal("50.00"))
+
+    buckets = await _live_buckets(redis, key)
+    assert Decimal(buckets["total"]) == Decimal("50.00")
+    assert Decimal(buckets["topup"]) == Decimal("50.00")
+    await redis.aclose()
+
+
+@pytest.mark.asyncio
+async def test_promo_redeem_concurrent_at_max_redemptions_minus_one() -> None:
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    code = "LASTSLOT50"
+    async with TestSessionFactory() as db:
+        await PlanRepository(db).seed_default_catalog()
+        for uid in ("u-promo-1", "u-promo-2"):
+            db.add(User(id=uid, email=f"{uid}@example.com", role="HOST", status="ACTIVE"))
+            db.add(
+                Wallet(
+                    host_id=uid,
+                    promo_credits=Decimal("0.00"),
+                    plan_credits=Decimal("0.00"),
+                    topup_credits=Decimal("0.00"),
+                )
+            )
+        db.add(
+            PromoCode(
+                code=code,
+                credit_amount=Decimal("50.0000"),
+                max_redemptions=2,
+                redemptions_count=1,
+                is_active=True,
+                expires_at=datetime.now(UTC) + timedelta(days=7),
+            )
+        )
+        await db.commit()
+
+    async def _attempt(uid: str) -> str:
+        async with TestSessionFactory() as session:
+            wallet_repo = WalletRepository(session)
+            plan_repo = PlanRepository(session)
+            svc = WalletService(
+                wallet_repo=wallet_repo,
+                plan_repo=plan_repo,
+                redis_client=redis,
+            )
+            try:
+                await svc.redeem_promo(uid, code)
+                return "ok"
+            except PromoCodeRedemptionLimitReachedException:
+                return "limit"
+
+    r1, r2 = await asyncio.gather(_attempt("u-promo-1"), _attempt("u-promo-2"))
+    assert sorted([r1, r2]) == ["limit", "ok"]
+
+    async with TestSessionFactory() as db:
+        promo = await WalletRepository(db).get_promo_code_by_code(code, active_only=False)
+        assert promo is not None
+        assert promo.redemptions_count == 2
+    await redis.aclose()
+
+
+@pytest.mark.asyncio
+async def test_promo_redeem_exact_expiry_boundary_is_rejected(db_session: AsyncSession) -> None:
+    exact_now = datetime(2026, 12, 5, 12, 0, 0, tzinfo=UTC)
+    db_session.add(
+        PromoCode(
+            code="EXACTNOW10",
+            credit_amount=Decimal("10.0000"),
+            max_redemptions=5,
+            redemptions_count=0,
+            is_active=True,
+            expires_at=exact_now,
+        )
+    )
+    await db_session.flush()
+
+    wallet_repo = WalletRepository(db_session)
+    claimed = await wallet_repo.claim_promo_code_atomic("EXACTNOW10", now=exact_now)
+    assert claimed is None

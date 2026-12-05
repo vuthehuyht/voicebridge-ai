@@ -671,10 +671,16 @@ class PaymentService:
         if existing is not None:
             return False
 
+        invoice_period = invoice_billing_period(invoice_obj)
+        if (
+            invoice_period is not None
+            and subscription.current_period_start is not None
+            and invoice_period[0] <= ensure_utc(subscription.current_period_start)
+        ):
+            return False
+
         now = datetime.now(UTC)
-        period_start, period_end = _billing_period_or_default(
-            invoice_billing_period(invoice_obj), now
-        )
+        period_start, period_end = _billing_period_or_default(invoice_period, now)
         plan, pending_plan_id = _renewal_plan(
             subscription.plan, subscription.scheduled_plan, invoice_cycle_price_id(invoice_obj)
         )

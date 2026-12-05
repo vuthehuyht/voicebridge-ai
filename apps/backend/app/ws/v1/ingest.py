@@ -328,6 +328,9 @@ async def websocket_audio_ingest(
             with contextlib.suppress(Exception):
                 await billing_session.release()
         await ingest_service.release_owner_lock(room_id, owner_id)
+        if billing_session is not None:
+            with contextlib.suppress(Exception):
+                await billing_session.release_redis_if_inactive()
         if session is not None:
             logger.info(
                 "Audio ingest WS closed for room %s (frames=%d, lastSeq=%d)",

@@ -670,12 +670,107 @@ async def test_end_room_skips_redis_wallet_release_while_ws_owner_lock_is_held(
             targetLangs=["en-US"],
         ),
     )
-    await service.transition_state(
-        host, room_no_ws.room_id, RoomStateActionRequest(action="START")
-    )
+    await service.transition_state(host, room_no_ws.room_id, RoomStateActionRequest(action="START"))
     await redis.srem(f"wallet:{{{host.id}}}:active_rooms", room_with_ws.room_id)
     await service.transition_state(
         host, room_no_ws.room_id, RoomStateActionRequest(action="END_ROOM")
     )
     assert await redis.exists(f"wallet:{{{host.id}}}:credits") == 0
+    await redis.aclose()
+
+
+@pytest.mark.asyncio
+async def test_free_plan_15min_cap_across_multiple_pause_resume_cycles(
+    db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """FREE 15-min (900s) cap accumulates only active segments across PAUSE -> RESUME cycles."""
+    from datetime import UTC, datetime, timedelta
+
+    from tests.conftest import TestSessionFactory
+
+    from app.core.exceptions import RoomDurationLimitReachedException
+    from app.services.billing_engine import RoomBillingSession
+
+    host = await _seed_host(
+        db_session, host_id="host-free-cap", plan_code="FREE", credits=Decimal("500.00")
+    )
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    appsync = MockAppSyncClient()
+    plan_repo = PlanRepository(db_session)
+    service = RoomService(
+        room_repo=RoomRepository(db_session),
+        wallet_repo=WalletRepository(db_session),
+        entitlement_guard=EntitlementGuard(plan_repo=plan_repo, redis_client=redis),
+        redis_client=redis,
+        appsync_client=appsync,
+    )
+
+    created = await service.create_room(
+        host,
+        CreateRoomRequest(
+            title="Free Cap Test",
+            mode="1_ON_1",
+            sourceLang="en-US",
+            targetLangs=["vi-VN"],
+        ),
+    )
+    assert created.max_duration_minutes == 15
+
+    clock = {"now": datetime(2026, 12, 5, 10, 0, 0, tzinfo=UTC), "mono": 1000.0}
+
+    class _FakeDatetime(datetime):
+        @classmethod
+        def now(cls, tz: object = None) -> datetime:  # type: ignore[override]
+            return clock["now"]
+
+    monkeypatch.setattr("app.services.room_service.datetime", _FakeDatetime)
+    monkeypatch.setattr("app.services.billing_engine.time.monotonic", lambda: clock["mono"])
+
+    # Segment 1: 400s active -> PAUSE -> 600s paused gap -> RESUME allowed (400 < 900).
+    await service.transition_state(host, created.room_id, RoomStateActionRequest(action="START"))
+    clock["now"] += timedelta(seconds=400)
+    await service.transition_state(host, created.room_id, RoomStateActionRequest(action="PAUSE"))
+    clock["now"] += timedelta(seconds=600)  # Paused time must NOT count toward 900s cap.
+    await service.transition_state(host, created.room_id, RoomStateActionRequest(action="RESUME"))
+
+    # Segment 2: +400s active (total 800s) -> PAUSE -> RESUME allowed (800 < 900).
+    clock["now"] += timedelta(seconds=400)
+    await service.transition_state(host, created.room_id, RoomStateActionRequest(action="PAUSE"))
+    clock["now"] += timedelta(seconds=600)
+    await service.transition_state(host, created.room_id, RoomStateActionRequest(action="RESUME"))
+
+    # Mid-segment WS billing tick starting at prior=800s hits DURATION_LIMIT at active second 100.
+    billing = RoomBillingSession(
+        room_id=created.room_id,
+        host_id=host.id,
+        redis_client=redis,
+        session_factory=TestSessionFactory,
+        baseline_burn_rate_per_min=Decimal("1.00"),
+        max_duration_seconds=15 * 60,
+        prior_duration_seconds=800,
+    )
+    await billing.initialize(
+        promo_credits=Decimal("100.00"),
+        plan_credits=Decimal("0.00"),
+        topup_credits=Decimal("0.00"),
+        version=0,
+    )
+    clock["mono"] += 99.0
+    tick_before = await billing.tick_once()
+    assert tick_before["warningLevel"] != "QUOTA_EXHAUSTED"
+
+    clock["mono"] += 1.0
+    final_tick = await billing.tick_once()
+    assert final_tick["warningLevel"] == "QUOTA_EXHAUSTED"
+    assert billing.exhausted_reason == "DURATION_LIMIT"
+
+    # Segment 3: +100s active (total 900s) -> PAUSE -> RESUME blocked at 900s.
+    clock["now"] += timedelta(seconds=100)
+    await service.transition_state(host, created.room_id, RoomStateActionRequest(action="PAUSE"))
+    with pytest.raises(RoomDurationLimitReachedException):
+        await service.transition_state(
+            host, created.room_id, RoomStateActionRequest(action="RESUME")
+        )
+
     await redis.aclose()
