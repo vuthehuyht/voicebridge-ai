@@ -26,6 +26,15 @@ from app.core.exceptions import BadRequestException, ServiceUnavailableException
 
 logger = logging.getLogger(__name__)
 
+# Stripe refuses `expires_at` earlier than 30 minutes after it creates the session, counted
+# on its own clock. The margin absorbs request latency and clock skew so the shortest
+# window Stripe allows (FR-501) is never rejected as too early.
+CHECKOUT_SESSION_MIN_TTL_SECONDS = 30 * 60
+CHECKOUT_SESSION_CLOCK_MARGIN_SECONDS = 2 * 60
+CHECKOUT_SESSION_TTL_SECONDS = (
+    CHECKOUT_SESSION_MIN_TTL_SECONDS + CHECKOUT_SESSION_CLOCK_MARGIN_SECONDS
+)
+
 
 @dataclass(frozen=True, slots=True)
 class StripeCheckoutSession:
@@ -366,6 +375,9 @@ class StripeClient(BaseStripeClient):
             "cancel_url": cancel_url,
             "client_reference_id": client_reference_id,
             "line_items[0][quantity]": "1",
+            # FR-501 bounds each tx_id's validity; an expired session then settles the
+            # PENDING transaction via `checkout.session.expired` instead of lingering 24h.
+            "expires_at": str(int(time.time()) + CHECKOUT_SESSION_TTL_SECONDS),
         }
         if price_id:
             form["line_items[0][price]"] = price_id
