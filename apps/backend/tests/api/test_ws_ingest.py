@@ -812,3 +812,112 @@ async def test_subscribe_send_timeout_unregisters_stalled_subscriber(
         redis_client=text_redis,
         listener_id=None,
     )
+
+
+async def test_ws_subscribe_rejects_expired_listener_and_host_tokens_with_4401(
+    ws_test_env: WsTestEnv,
+) -> None:
+    import jwt
+
+    from app.core.config import get_settings
+
+    client, _text_redis, _bin_redis = ws_test_env
+    await _seed_host_and_room(
+        host_id="host_sub_exp_tok",
+        room_id="rm_sub_exp_tok",
+        room_code="SUB-EXP",
+        target_languages=["en-US"],
+    )
+    settings = get_settings().security
+    past = int(time.time()) - 120
+    expired_listener = jwt.encode(
+        {
+            "sub": "lst_exp_1",
+            "role": "LISTENER",
+            "type": "EPHEMERAL_LISTENER",
+            "room_id": "rm_sub_exp_tok",
+            "permissions": ["SUBSCRIBE"],
+            "allowed_channels": ["rooms/rm_sub_exp_tok/lang/*"],
+            "iat": past - 300,
+            "exp": past,
+        },
+        settings.jwt_secret_key,
+        algorithm=settings.jwt_algorithm,
+    )
+    expired_host = create_access_token(
+        subject="host_sub_exp_tok",
+        expires_delta=timedelta(seconds=-60),
+    )
+
+    for bad_token in (expired_listener, expired_host):
+        with pytest.raises(WebSocketDisconnect) as exc_info:
+            with client.websocket_connect(
+                f"/ws/v1/rooms/rm_sub_exp_tok/subscribe?token={bad_token}"
+            ) as ws:
+                ws.receive_json()
+        assert exc_info.value.code == WS_CLOSE_UNAUTHORIZED
+
+
+async def test_ws_ingest_reconnect_with_last_committed_lt_last_received_replays_frames(
+    ws_test_env: WsTestEnv,
+) -> None:
+    client, _text_redis, _bin_redis = ws_test_env
+    # Disable auto-emit so seq=1,2 stay uncommitted in the Redis Stream buffer.
+    set_transcribe_client(MockTranscribeClient(auto_emit_on_audio=False))
+    token = await _seed_host_and_room(
+        host_id="host_reconn_1",
+        room_id="rm_reconn_1",
+        room_code="RCN-001",
+    )
+
+    # 1. Connect and send 2 speech frames without any Final segment commit.
+    with client.websocket_connect(f"/ws/v1/rooms/rm_reconn_1/ingest?token={token}") as ws:
+        ack1 = ws.receive_json()
+        assert ack1["event"] == "STREAM_ACK"
+        for seq in (1, 2):
+            frame = BinaryAudioFrame(
+                seq_id=seq,
+                timestamp_ms=seq * 100,
+                codec=CODEC_PCM_16KHZ,
+                flags=FLAG_VAD_SPEECH,
+                audio_payload=b"\x01\x02" * 160,
+            ).to_bytes()
+            ws.send_bytes(frame)
+        ws.send_json({"type": "PING"})
+        assert ws.receive_json()["event"] == "PONG"
+
+    # 2. Reconnect with lastCommittedSeq=0 < lastReceivedSeq=2 -> server replays buffered frames.
+    replayed_seqs: list[int] = []
+    replay_client = MockTranscribeClient(auto_emit_on_audio=True)
+    orig_start_stream = replay_client.start_stream
+
+    async def _spy_start_stream(*args: object, **kwargs: object) -> object:
+        stt_sess = await orig_start_stream(*args, **kwargs)  # type: ignore[arg-type]
+        orig_send = stt_sess.send_audio
+
+        async def _spy_send(pcm: bytes, *, seq_id: int, timestamp_ms: int) -> None:
+            replayed_seqs.append(seq_id)
+            await orig_send(pcm, seq_id=seq_id, timestamp_ms=timestamp_ms)
+
+        stt_sess.send_audio = _spy_send  # type: ignore[method-assign]
+        return stt_sess
+
+    replay_client.start_stream = _spy_start_stream  # type: ignore[method-assign]
+    set_transcribe_client(replay_client)
+
+    with client.websocket_connect(
+        f"/ws/v1/rooms/rm_reconn_1/ingest?token={token}&lastCommittedSeq=0"
+    ) as ws2:
+        ack2 = ws2.receive_json()
+        assert ack2["event"] == "STREAM_ACK"
+        assert ack2["lastCommittedSeq"] == 0
+        assert ack2["lastReceivedSeq"] == 2
+        # Drain events until replay finishes sending both frames and emits SOURCE_TRANSCRIPT.
+        seen_events: list[str] = []
+        for _ in range(10):
+            msg = ws2.receive_json()
+            seen_events.append(str(msg.get("event")))
+            if len(replayed_seqs) == 2 and "SOURCE_TRANSCRIPT" in seen_events:
+                break
+        assert "SOURCE_TRANSCRIPT" in seen_events
+        assert replayed_seqs == [1, 2]

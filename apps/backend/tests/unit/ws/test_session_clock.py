@@ -191,3 +191,40 @@ def test_delayed_initial_frame_and_legitimate_ntp_step_reanchor() -> None:
             server_received_ms=server_ms,
         )
     assert ntp_clock.skew_ms == -120_000
+
+
+def test_mid_session_backward_timestamp_outlier_is_anchored_not_clamped_to_zero() -> None:
+    clock = SessionClock(STARTED_AT)
+    clock.observe_frame(
+        seq_id=1, host_ts_ms=STARTED_AT_MS + 10_000, server_received_ms=STARTED_AT_MS + 10_000
+    )
+    assert clock.skew_ms == 0
+
+    # Single frame jumping backward by 5 minutes (sample = +300_000 > 60_000 jump) must be anchored.
+    clock.observe_frame(
+        seq_id=2,
+        host_ts_ms=STARTED_AT_MS + 11_000 - 300_000,
+        server_received_ms=STARTED_AT_MS + 11_000,
+    )
+    assert clock.skew_ms == 0
+    start_ms, end_ms = clock.segment_timing(
+        seq_start=1, seq_end=2, fallback_ts_ms=STARTED_AT_MS + 11_000
+    )
+    assert start_ms == 10_000
+    assert end_ms == 11_100
+
+
+def test_offset_exceeding_one_hour_remains_accurate() -> None:
+    clock = SessionClock(STARTED_AT)
+    two_hours_ms = 2 * 3_600_000
+    clock.observe_frame(
+        seq_id=1,
+        host_ts_ms=STARTED_AT_MS + two_hours_ms,
+        server_received_ms=STARTED_AT_MS + two_hours_ms,
+    )
+    assert clock.offset_ms(STARTED_AT_MS + two_hours_ms + 5_000) == two_hours_ms + 5_000
+    start_ms, end_ms = clock.segment_timing(
+        seq_start=1, seq_end=1, fallback_ts_ms=STARTED_AT_MS + two_hours_ms
+    )
+    assert start_ms == two_hours_ms
+    assert end_ms == two_hours_ms + 100

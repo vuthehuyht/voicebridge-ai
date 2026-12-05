@@ -388,3 +388,38 @@ async def test_pipeline_final_retry_exhaustion_and_zero_retries() -> None:
         == {}
     )
     assert calls == 1
+
+
+@pytest.mark.asyncio
+async def test_translate_segment_when_all_targets_fail_in_gather_returns_empty_and_zero_chars() -> (
+    None
+):
+    billed: list[int] = []
+
+    class _AllFailingTranslateClient(MockTranslateClient):
+        async def translate_text(
+            self,
+            *,
+            text: str,
+            source_lang: str,
+            target_lang: str,
+            terminology_names: list[str] | None = None,
+        ) -> str:
+            raise RuntimeError(f"mt down for {target_lang}")
+
+    pipeline = RealtimeTranslationPipeline(
+        translate_client=_AllFailingTranslateClient(),
+        on_billed_chars=billed.append,
+        final_max_retries=0,
+    )
+
+    translations = await pipeline.translate_segment(
+        segment_id="seg-all-fail",
+        text="Xin chào",
+        is_final=True,
+        source_lang="vi-VN",
+        target_langs=["en-US", "ja-JP"],
+        now_ms=300,
+    )
+    assert translations == {}
+    assert billed == []

@@ -354,3 +354,20 @@ async def test_aws_transcribe_client_falls_back_when_partial_stabilization_rejec
     assert captured_calls[0]["partial_results_stability"] == "medium"
     assert "enable_partial_results_stabilization" not in captured_calls[1]
     assert "partial_results_stability" not in captured_calls[1]
+
+
+def test_stream_audio_timeline_handles_equal_start_and_end_time() -> None:
+    from app.integrations.transcribe import _StreamAudioTimeline
+
+    timeline = _StreamAudioTimeline(sample_rate_hz=16000)
+    timeline.record_frame(3200, seq_id=1, timestamp_ms=100)  # 0.0 -> 0.1s
+    timeline.record_frame(3200, seq_id=2, timestamp_ms=200)  # 0.1 -> 0.2s
+
+    # Equal boundary start == end deterministically maps to the overlapping frame.
+    span0 = timeline.frames_between(0.0, 0.0)
+    assert span0 is not None
+    assert (span0[0].seq_id, span0[1].seq_id) == (1, 1)
+
+    span = timeline.frames_between(0.1, 0.1)
+    assert span is not None
+    assert (span[0].seq_id, span[1].seq_id) == (2, 2)

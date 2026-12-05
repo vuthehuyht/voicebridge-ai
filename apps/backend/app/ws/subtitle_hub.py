@@ -7,6 +7,7 @@ on `/ws/v1/rooms/{roomId}/subscribe` and supports instant language switching.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from dataclasses import dataclass, field
 
 DEFAULT_MAX_CONNECTIONS_PER_LISTENER = 2
@@ -108,17 +109,37 @@ class RoomSubtitleHub:
         return delivered
 
     @staticmethod
-    def _enqueue(sub: SubtitleSubscriber, payload: dict[str, object]) -> bool:
+    def _is_droppable_partial(payload: dict[str, object]) -> bool:
+        return payload.get("isFinal") is False
+
+    @classmethod
+    def _enqueue(cls, sub: SubtitleSubscriber, payload: dict[str, object]) -> bool:
         if sub.queue.full():
-            try:
-                sub.queue.get_nowait()
-            except asyncio.QueueEmpty:
-                pass
+            if not cls._evict_oldest_partial(sub.queue):
+                if cls._is_droppable_partial(payload):
+                    return False
+                with contextlib.suppress(asyncio.QueueEmpty):
+                    sub.queue.get_nowait()
         try:
             sub.queue.put_nowait(payload)
             return True
         except asyncio.QueueFull:
             return False
+
+    @classmethod
+    def _evict_oldest_partial(cls, queue: asyncio.Queue[dict[str, object]]) -> bool:
+        """Remove the oldest droppable Partial from a full queue, preserving Finals/controls."""
+        buffered: list[dict[str, object]] = []
+        evicted = False
+        while not queue.empty():
+            item = queue.get_nowait()
+            if not evicted and cls._is_droppable_partial(item):
+                evicted = True
+                continue
+            buffered.append(item)
+        for item in buffered:
+            queue.put_nowait(item)
+        return evicted
 
 
 _subtitle_hub: RoomSubtitleHub | None = None
