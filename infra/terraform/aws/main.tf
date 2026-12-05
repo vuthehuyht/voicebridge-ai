@@ -129,6 +129,11 @@ resource "random_password" "jwt_secret" {
   special = false
 }
 
+resource "random_password" "email_hash_pepper" {
+  length  = 48
+  special = false
+}
+
 # Single JSON secret per env (Secrets Manager bills per secret); ECS injects each key.
 resource "aws_secretsmanager_secret" "app" {
   name                    = "${var.project_name}-${var.environment}-app-secrets"
@@ -136,8 +141,11 @@ resource "aws_secretsmanager_secret" "app" {
 }
 
 resource "aws_secretsmanager_secret_version" "app" {
-  secret_id     = aws_secretsmanager_secret.app.id
-  secret_string = jsonencode({ JWT_SECRET_KEY = random_password.jwt_secret.result })
+  secret_id = aws_secretsmanager_secret.app.id
+  secret_string = jsonencode({
+    JWT_SECRET_KEY    = random_password.jwt_secret.result
+    EMAIL_HASH_PEPPER = random_password.email_hash_pepper.result
+  })
 }
 
 module "ecs" {
@@ -164,7 +172,7 @@ module "ecs" {
   cors_origins         = [local.default_origin]
   cookie_secure        = false
   app_secrets_arn      = aws_secretsmanager_secret.app.arn
-  app_secret_keys      = ["JWT_SECRET_KEY"]
+  app_secret_keys      = ["JWT_SECRET_KEY", "EMAIL_HASH_PEPPER"]
   frontend_base_url    = local.default_origin
   trusted_proxy_cidrs  = module.vpc.vpc_cidr_block
 }

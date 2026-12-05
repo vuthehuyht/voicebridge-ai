@@ -155,6 +155,11 @@ resource "random_password" "jwt_secret" {
   special = false
 }
 
+resource "random_password" "email_hash_pepper" {
+  length  = 48
+  special = false
+}
+
 # Single JSON secret per env: Secrets Manager bills $0.40/secret/month, so all runtime
 # secrets share one secret and ECS injects each key individually.
 locals {
@@ -164,7 +169,7 @@ locals {
 
   # Optional keys are only added when set so ECS never injects an empty value.
   app_secret_keys = concat(
-    ["DATABASE_URL", "JWT_SECRET_KEY"],
+    ["DATABASE_URL", "JWT_SECRET_KEY", "EMAIL_HASH_PEPPER"],
     local.has_azure_speech_key ? ["AZURE_SPEECH_KEY"] : [],
     local.has_stripe_secret_key ? ["STRIPE_SECRET_KEY"] : [],
     local.has_stripe_webhook_secret ? ["STRIPE_WEBHOOK_SECRET"] : []
@@ -172,8 +177,9 @@ locals {
 
   app_secrets = merge(
     {
-      DATABASE_URL   = module.rds.database_url
-      JWT_SECRET_KEY = random_password.jwt_secret.result
+      DATABASE_URL      = module.rds.database_url
+      JWT_SECRET_KEY    = random_password.jwt_secret.result
+      EMAIL_HASH_PEPPER = random_password.email_hash_pepper.result
     },
     local.has_azure_speech_key ? { AZURE_SPEECH_KEY = var.azure_speech_key } : {},
     local.has_stripe_secret_key ? { STRIPE_SECRET_KEY = var.stripe_secret_key } : {},

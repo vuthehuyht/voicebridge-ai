@@ -120,7 +120,7 @@ class SecurityConfig(BaseModel):
     @property
     def effective_email_hash_pepper(self) -> str:
         """Return explicit email hash pepper if configured, otherwise fall back to JWT secret."""
-        return self.email_hash_pepper or self.jwt_secret_key
+        return (self.email_hash_pepper or "").strip() or self.jwt_secret_key
 
 
 class SesConfig(BaseModel):
@@ -309,9 +309,14 @@ class Settings(BaseSettings):
         if self.env == "production" and self.cookie_secure is False:
             raise ValueError("cookie_secure cannot be False in production")
 
-        if self.email_hash_pepper is not None and len(self.email_hash_pepper.strip()) < 32:
+        pepper = (self.email_hash_pepper or "").strip()
+        if len(pepper) < 32:
             raise ValueError(
-                "email_hash_pepper must be at least 32 characters outside local/test"
+                "email_hash_pepper must be an explicit >=32-char secret outside local/test"
+            )
+        if pepper == secret:
+            raise ValueError(
+                "email_hash_pepper must be distinct from jwt_secret_key outside local/test"
             )
 
         return self

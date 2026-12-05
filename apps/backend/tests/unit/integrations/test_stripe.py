@@ -241,6 +241,7 @@ async def test_get_stripe_client_never_mocks_in_deployed_envs(
     deployed = {
         "env": env,
         "jwt_secret_key": "x" * 48,
+        "email_hash_pepper": "p" * 48,
         "cognito_user_pool_id": "ap-southeast-1_Abc123",
         "cognito_client_id": "abc123clientid",
         "cors_origins": ["https://app.example.com"],

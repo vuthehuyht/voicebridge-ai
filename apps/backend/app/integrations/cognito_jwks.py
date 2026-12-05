@@ -26,6 +26,9 @@ JWKS_FETCH_TIMEOUT_SECONDS = 5.0
 # Only RS256 is accepted: allowing the algorithm named in the token header would enable
 # algorithm-confusion attacks (e.g. HS256 signed with the public key, or "none").
 ALLOWED_ALGORITHMS = ["RS256"]
+# Tolerate minor clock skew between Cognito and backend containers so freshly minted tokens
+# with a slightly ahead `iat` do not raise ImmatureSignatureError immediately after login.
+JWT_CLOCK_SKEW_LEEWAY_SECONDS = 30
 
 
 class CognitoJwtVerifier:
@@ -75,6 +78,7 @@ class CognitoJwtVerifier:
                 jwt.PyJWK(jwk).key,
                 algorithms=ALLOWED_ALGORITHMS,
                 issuer=self.issuer,
+                leeway=JWT_CLOCK_SKEW_LEEWAY_SECONDS,
                 # Access tokens carry `client_id` instead of `aud`, which is checked below.
                 options={
                     "verify_exp": verify_exp,

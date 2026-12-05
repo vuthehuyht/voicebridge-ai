@@ -80,6 +80,7 @@ def test_custom_environment_variable_override() -> None:
             "COGNITO_USER_POOL_ID": "ap-southeast-1_LivePool123",
             "COGNITO_CLIENT_ID": "liveclientid123",
             "JWT_SECRET_KEY": "explicit-staging-jwt-secret-key-at-least-32-chars",
+            "EMAIL_HASH_PEPPER": "explicit-staging-email-hash-pepper-32-chars-min!",
         },
     ):
         custom_settings = Settings()
@@ -97,6 +98,7 @@ def test_non_local_settings_reject_insecure_defaults() -> None:
         "COGNITO_USER_POOL_ID": "ap-southeast-1_LivePool123",
         "COGNITO_CLIENT_ID": "liveclientid123",
         "JWT_SECRET_KEY": "explicit-prod-jwt-secret-key-at-least-32-chars!!",
+        "EMAIL_HASH_PEPPER": "explicit-prod-email-hash-pepper-at-least-32-chars!!",
         "CORS_ORIGINS": '["https://app.example.com"]',
     }
 
@@ -136,6 +138,28 @@ def test_non_local_settings_reject_insecure_defaults() -> None:
         with pytest.raises(ValidationError, match="cookie_secure"):
             Settings()
 
+    without_pepper = {k: v for k, v in valid_base.items() if k != "EMAIL_HASH_PEPPER"}
+    with mock.patch.dict(os.environ, without_pepper, clear=False):
+        os.environ.pop("EMAIL_HASH_PEPPER", None)
+        with pytest.raises(ValidationError, match="email_hash_pepper"):
+            Settings()
+
+    with mock.patch.dict(
+        os.environ,
+        {**valid_base, "EMAIL_HASH_PEPPER": ""},
+        clear=False,
+    ):
+        with pytest.raises(ValidationError, match="email_hash_pepper"):
+            Settings()
+
+    with mock.patch.dict(
+        os.environ,
+        {**valid_base, "EMAIL_HASH_PEPPER": valid_base["JWT_SECRET_KEY"]},
+        clear=False,
+    ):
+        with pytest.raises(ValidationError, match="email_hash_pepper"):
+            Settings()
+
     with mock.patch.dict(
         os.environ,
         {**valid_base, "EMAIL_HASH_PEPPER": "too-short"},
@@ -144,19 +168,18 @@ def test_non_local_settings_reject_insecure_defaults() -> None:
         with pytest.raises(ValidationError, match="email_hash_pepper"):
             Settings()
 
-    with mock.patch.dict(
-        os.environ,
-        {
-            **valid_base,
-            "EMAIL_HASH_PEPPER": "explicit-prod-email-hash-pepper-at-least-32-chars!!",
-        },
-        clear=False,
-    ):
-        prod_settings = Settings()
-        assert (
-            prod_settings.security.effective_email_hash_pepper
-            == "explicit-prod-email-hash-pepper-at-least-32-chars!!"
-        )
+    prod_settings = Settings(
+        env="production",
+        cognito_user_pool_id=valid_base["COGNITO_USER_POOL_ID"],
+        cognito_client_id=valid_base["COGNITO_CLIENT_ID"],
+        jwt_secret_key=valid_base["JWT_SECRET_KEY"],
+        email_hash_pepper=valid_base["EMAIL_HASH_PEPPER"],
+        cors_origins=["https://app.example.com"],
+    )
+    assert (
+        prod_settings.security.effective_email_hash_pepper
+        == "explicit-prod-email-hash-pepper-at-least-32-chars!!"
+    )
 
 
 def test_ses_anti_abuse_and_credit_sweep_config_properties() -> None:
