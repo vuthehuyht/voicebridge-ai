@@ -24,10 +24,7 @@ from sqlalchemy.exc import IntegrityError
 
 from app.core.config import get_settings
 from app.core.exceptions import (
-    DuplicateTransactionException,
     InvalidOrExpiredPromoCodeException,
-    InvalidTopupAmountException,
-    NegativeUsageCostException,
     PaymentTransactionNotFoundException,
     PromoCodeAlreadyRedeemedException,
     PromoCodeRedemptionLimitReachedException,
@@ -400,6 +397,7 @@ class WalletService:
             bucket=bucket,
             amount=amount,
             expires_at=expires_at,
+            source_reference=reference_id if bucket == "PROMO" else None,
         )
         bucket_delta = {bucket.lower(): amount}
         await self.plan_repo.record_credit_ledger(
@@ -413,93 +411,6 @@ class WalletService:
                 balance_after=wallet.total_credits,
             )
         )
-        return wallet
-
-    async def top_up(
-        self,
-        host_id: str,
-        amount: Decimal,
-        provider: str,
-        transaction_id: str,
-        metadata: dict[str, Any] | None = None,
-    ) -> Wallet:
-        """Credit host wallet TOPUP bucket atomically from Stripe or VietQR payment webhook."""
-        credit_amount = amount.quantize(TWO_DP, rounding=ROUND_HALF_UP)
-        if credit_amount <= ZERO_CREDITS:
-            raise InvalidTopupAmountException()
-
-        # Idempotency check: prevent double-crediting
-        existing_tx = await self.wallet_repo.get_transaction_by_provider_id(transaction_id)
-        if existing_tx:
-            raise DuplicateTransactionException(
-                f"Transaction '{transaction_id}' has already been processed"
-            )
-
-        wallet = await self.grant_bucket_credits(
-            host_id=host_id,
-            bucket="TOPUP",
-            amount=credit_amount,
-            event_type="GRANT_TOPUP",
-            reference_id=transaction_id,
-            description=f"Top-up via {provider}",
-        )
-
-        tx = PaymentTransaction(
-            host_id=host_id,
-            transaction_id=transaction_id,
-            type="TOP_UP",
-            provider=provider,
-            amount=credit_amount,
-            credits_granted=credit_amount,
-            bonus_credits=ZERO_CREDITS,
-            bucket="TOPUP",
-            status="SUCCEEDED",
-            metadata_json=metadata or {},
-            completed_at=datetime.now(UTC),
-        )
-        await self.wallet_repo.create_transaction(tx)
-        await self.credit_redis_wallet_delta_if_active(wallet, "TOPUP", credit_amount)
-        return wallet
-
-    async def deduct_usage(
-        self,
-        host_id: str,
-        cost: Decimal,
-        room_id: str,
-        interval_index: int,
-    ) -> Wallet:
-        """Atomically deduct session usage cost in strict bucket order (Promo -> Plan -> Top-up)."""
-        if cost < ZERO_CREDITS:
-            raise NegativeUsageCostException()
-
-        credit_cost = cost.quantize(TWO_DP, rounding=ROUND_HALF_UP)
-        if credit_cost == ZERO_CREDITS:
-            return await self.get_wallet(host_id)
-
-        wallet, breakdown = await self.wallet_repo.deduct_credits_atomic(
-            host_id=host_id,
-            amount=credit_cost,
-        )
-
-        tx_id = f"micro_{room_id}_{interval_index}"
-        tx = PaymentTransaction(
-            host_id=host_id,
-            transaction_id=tx_id,
-            type="USAGE_DEDUCTION",
-            provider="INTERNAL",
-            amount=-credit_cost,
-            credits_granted=-credit_cost,
-            bonus_credits=ZERO_CREDITS,
-            status="SUCCEEDED",
-            metadata_json={
-                "roomId": room_id,
-                "intervalIndex": interval_index,
-                "deductedBreakdown": {k: f"{v:.2f}" for k, v in breakdown.items()},
-            },
-            completed_at=datetime.now(UTC),
-        )
-        await self.wallet_repo.create_transaction(tx)
-
         return wallet
 
     async def redeem_promo(self, host_id: str, code: str) -> Decimal:

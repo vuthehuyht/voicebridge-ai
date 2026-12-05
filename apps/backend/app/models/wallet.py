@@ -1,6 +1,6 @@
 """Wallet, Payment Transactions, and Promo Codes SQLAlchemy 2.0 ORM Models.
 
-Maps to PostgreSQL tables 'wallets', 'payment_transactions', 'promo_codes',
+Maps to PostgreSQL tables 'wallets', 'wallet_promo_grants', 'payment_transactions', 'promo_codes',
 and 'promo_redemptions'.
 """
 
@@ -16,6 +16,7 @@ from sqlalchemy import (
     CheckConstraint,
     DateTime,
     ForeignKey,
+    Index,
     Integer,
     Numeric,
     String,
@@ -258,3 +259,36 @@ class PromoRedemption(Base):
         "PromoCode", back_populates="redemptions", lazy="selectin"
     )
     user: Mapped["User"] = relationship("User", back_populates="promo_redemptions", lazy="selectin")
+
+
+class WalletPromoGrant(Base):
+    """Per-grant promotional credit tranche tracking independent expiration (FEFO)."""
+
+    __tablename__ = "wallet_promo_grants"
+    __table_args__ = (
+        CheckConstraint("remaining_credits >= 0", name="ck_wallet_promo_grants_non_negative"),
+        Index("ix_wallet_promo_grants_host_expires", "host_id", "expires_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        PG_UUID(as_uuid=True),
+        primary_key=True,
+        default=uuid.uuid4,
+    )
+    host_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        index=True,
+        nullable=False,
+    )
+    initial_credits: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
+    remaining_credits: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), index=True, nullable=False
+    )
+    source_reference: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(UTC),
+        nullable=False,
+    )

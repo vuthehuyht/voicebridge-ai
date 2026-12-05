@@ -177,13 +177,16 @@ async def _collect_promo_reminders(
         if wallet.host.status != "ACTIVE":
             continue
         expires_at = ensure_utc(wallet.promo_expires_at)
+        expiring_credits = await wallet_repo.sum_expiring_promo_credits(
+            wallet, cutoff=now + timedelta(days=3)
+        )
         pending.append(
             _PendingNotification(
                 host_id=wallet.host_id,
                 to_email=wallet.host.email,
                 event=NotificationEvent.PROMO_EXPIRING_SOON,
                 context={
-                    "promoCredits": f"{wallet.promo_credits:.2f}",
+                    "promoCredits": f"{expiring_credits:.2f}",
                     "expiresAt": expires_at.date().isoformat(),
                 },
                 dedup_key=f"promo_exp:{wallet.host_id}:{expires_at.date().isoformat()}",
@@ -429,9 +432,10 @@ class CreditSweepWorker:
         ):
             await deps.session.rollback()
             return False
-        expired_amount: Decimal = locked.promo_credits
-        locked.promo_credits = ZERO_CREDITS
-        locked.promo_expires_at = None
+        expired_amount = await deps.wallet_repo.expire_due_promo_grants(locked, current_time)
+        if expired_amount <= ZERO_CREDITS:
+            await deps.session.rollback()
+            return False
         await deps.plan_repo.record_credit_ledger(
             CreditLedger(
                 host_id=locked.host_id,

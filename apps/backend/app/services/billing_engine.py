@@ -930,10 +930,12 @@ class RoomBillingSession:
         total = wallet_state.total
 
         if burn_rate > ZERO_CREDITS:
-            rem_min = float((total / burn_rate).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP))
-            warning_rem = rem_min
+            warning_rem = float(
+                (total / burn_rate).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP)
+            )
+            rem_min: float | None = warning_rem
         else:
-            rem_min = 0.0
+            rem_min = None
             warning_rem = float("inf")
 
         warning_level = compute_warning_level(

@@ -1649,3 +1649,90 @@ async def test_payment_failed_without_a_line_period_starts_the_grace_period(
     assert result.processed is True
     assert (await _load_sub(db_session, "fail_np")).status == "PAST_DUE"
     await redis.aclose()
+
+
+async def test_invoice_paid_ignores_non_cycle_billing_reasons(
+    db_session: AsyncSession,
+) -> None:
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    svc = _make_service(db_session, MockStripeClient(), redis)
+    await _create_host(db_session, host_id="sub_upd", plan_code="PRO", external_sub_id="sub_upd_1")
+    wallet_before = await WalletRepository(session=db_session).get_by_host_id("sub_upd")
+    assert wallet_before is not None
+    initial_plan_credits = wallet_before.plan_credits
+
+    result = await svc.handle_stripe_webhook(
+        _event(
+            "invoice.paid",
+            {
+                "id": "in_upd_1",
+                "subscription": "sub_upd_1",
+                "billing_reason": "subscription_update",
+                "amount_paid": 500,
+            },
+        ),
+        None,
+    )
+
+    assert result.processed is False
+    db_session.expire_all()
+    wallet_after = await WalletRepository(session=db_session).get_by_host_id("sub_upd")
+    assert wallet_after is not None
+    assert wallet_after.plan_credits == initial_plan_credits
+    await redis.aclose()
+
+
+async def test_checkout_session_expired_cancels_pending_transaction_only(
+    db_session: AsyncSession,
+) -> None:
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    svc = _make_service(db_session, MockStripeClient(), redis)
+    host = await _create_host(db_session, host_id="chk_exp", stripe_customer_id="cus_chk_exp")
+
+    checkout = await svc.create_topup_checkout(host, WalletTopupRequest(packCode="PACK_S"))
+    expired_event = _event(
+        "checkout.session.expired",
+        {"id": checkout.session_id, "metadata": {"transaction_id": checkout.transaction_id}},
+    )
+    first = await svc.handle_stripe_webhook(expired_event, None)
+    second = await svc.handle_stripe_webhook(expired_event, None)
+
+    assert first.processed is True
+    assert second.processed is False
+    db_session.expire_all()
+    tx = await WalletRepository(session=db_session).get_transaction_by_provider_id(
+        checkout.transaction_id
+    )
+    assert tx is not None
+    assert tx.status == "CANCELLED"
+    assert tx.completed_at is not None
+    assert tx.metadata_json.get("expiredReason") == "checkout_session_expired"
+
+    # An already-SUCCEEDED transaction must never be downgraded by a late expired event.
+    succeeded_checkout = await svc.create_topup_checkout(
+        host, WalletTopupRequest(packCode="PACK_S")
+    )
+    succeeded_tx = await WalletRepository(session=db_session).get_transaction_by_provider_id(
+        succeeded_checkout.transaction_id
+    )
+    assert succeeded_tx is not None
+    succeeded_tx.status = "SUCCEEDED"
+    await db_session.commit()
+
+    ignored = await svc.handle_stripe_webhook(
+        _event(
+            "checkout.session.expired",
+            {
+                "id": succeeded_checkout.session_id,
+                "metadata": {"transaction_id": succeeded_checkout.transaction_id},
+            },
+        ),
+        None,
+    )
+    assert ignored.processed is False
+    db_session.expire_all()
+    refetched = await WalletRepository(session=db_session).get_transaction_by_provider_id(
+        succeeded_checkout.transaction_id
+    )
+    assert refetched is not None and refetched.status == "SUCCEEDED"
+    await redis.aclose()

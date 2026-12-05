@@ -437,6 +437,23 @@ describe("AudioIngestClient", () => {
       warningLevel: "LOW_BALANCE_WARNING",
     });
 
+    sockets[0].emitJson({
+      event: "BILLING_TICK",
+      totalCredits: 420.5,
+      buckets: { promo: 0, plan: 120.5, topup: 300 },
+      sessionCreditsUsed: 12.34,
+      burnRatePerMinCredits: 0,
+      estimatedRemainingMinutes: null,
+      warningLevel: "NONE",
+    });
+    expect(onBillingTick).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        burnRatePerMinCredits: 0,
+        estimatedRemainingMinutes: null,
+        warningLevel: "NONE",
+      })
+    );
+
     client.disconnect();
   });
 

@@ -13,7 +13,6 @@ from tests.conftest import TestSessionFactory
 from app.core.exceptions import (
     ConflictException,
     NotFoundException,
-    PaymentRequiredException,
     ValidationException,
 )
 from app.models.plan import CreditLedger
@@ -22,77 +21,13 @@ from app.models.wallet import PromoCode, Wallet
 from app.repositories.plan_repository import PlanRepository
 from app.repositories.wallet_repository import CreditBucket, WalletRepository
 from app.services.wallet_service import WalletService, wallet_seed_floor_key
+from app.utils.time import ensure_utc
 
 
 async def _live_buckets(redis: fakeredis.aioredis.FakeRedis, key: str) -> dict[str, str]:
     """Live wallet balances only, without the hash's version bookkeeping fields."""
     live = await redis.hgetall(key)
     return {field: live[field] for field in ("promo", "plan", "topup", "total")}
-
-
-async def test_wallet_service_top_up_and_deduct_usage(db_session: AsyncSession) -> None:
-    wallet_repo = WalletRepository(session=db_session)
-    plan_repo = PlanRepository(session=db_session)
-    service = WalletService(wallet_repo=wallet_repo, plan_repo=plan_repo)
-    host_id = "test-host-wallet-srv-1"
-
-    user = User(id=host_id, email="srv_wallet@example.com")
-    wallet = Wallet(
-        host_id=host_id,
-        promo_credits=Decimal("5.00"),
-        topup_credits=Decimal("5.00"),
-    )
-    db_session.add_all([user, wallet])
-    await db_session.flush()
-
-    # 1. Top-up credits TOPUP bucket and records credit_ledger
-    updated_wallet = await service.top_up(
-        host_id=host_id,
-        amount=Decimal("20.00"),
-        provider="STRIPE",
-        transaction_id="stripe_tx_101",
-        metadata={"pack": "PACK_S"},
-    )
-    assert updated_wallet.topup_credits == Decimal("25.00")
-    assert updated_wallet.total_credits == Decimal("30.00")
-
-    # 2. Duplicate transaction raises ConflictException (Idempotency)
-    with pytest.raises(ConflictException, match="already been processed"):
-        await service.top_up(
-            host_id=host_id,
-            amount=Decimal("20.00"),
-            provider="STRIPE",
-            transaction_id="stripe_tx_101",
-        )
-
-    # 3. Non-positive amount raises ValidationException
-    with pytest.raises(ValidationException, match="greater than 0"):
-        await service.top_up(
-            host_id=host_id,
-            amount=Decimal("0.00"),
-            provider="STRIPE",
-            transaction_id="stripe_tx_102",
-        )
-
-    # 4. Deduct usage drains Promo first (5.00) then Top-up (2.50)
-    post_deduct_wallet = await service.deduct_usage(
-        host_id=host_id,
-        cost=Decimal("7.50"),
-        room_id="room-test-1",
-        interval_index=1,
-    )
-    assert post_deduct_wallet.promo_credits == Decimal("0.00")
-    assert post_deduct_wallet.topup_credits == Decimal("22.50")
-    assert post_deduct_wallet.balance == Decimal("22.50")
-
-    # 5. Overdraft attempt raises PaymentRequiredException
-    with pytest.raises(PaymentRequiredException, match="Insufficient credits"):
-        await service.deduct_usage(
-            host_id=host_id,
-            cost=Decimal("50.00"),
-            room_id="room-test-1",
-            interval_index=2,
-        )
 
 
 async def test_wallet_service_promo_redemption(db_session: AsyncSession) -> None:
@@ -532,3 +467,50 @@ async def test_session_breakdown_uses_retail_credit_rates_not_internal_cogs() ->
     assert (
         bd.stt_credits + bd.mt_credits + bd.tts_credits + bd.listener_credits
     ) == bd.total_credits
+
+
+async def test_stacked_promos_keep_independent_expirations_and_fefo_order(
+    db_session: AsyncSession,
+) -> None:
+    wallet_repo = WalletRepository(session=db_session)
+    plan_repo = PlanRepository(session=db_session)
+    service = WalletService(wallet_repo=wallet_repo, plan_repo=plan_repo)
+    host_id = "promo_fefo_host"
+    now = datetime.now(UTC)
+    exp_early = now + timedelta(days=5)
+    exp_late = now + timedelta(days=30)
+
+    db_session.add_all([User(id=host_id, email="fefo@example.com"), Wallet(host_id=host_id)])
+    await db_session.flush()
+
+    await service.grant_bucket_credits(
+        host_id=host_id,
+        bucket="PROMO",
+        amount=Decimal("100.00"),
+        event_type="GRANT_PROMO",
+        reference_id="promo_1",
+        description="Early promo",
+        expires_at=exp_early,
+    )
+    wallet = await service.grant_bucket_credits(
+        host_id=host_id,
+        bucket="PROMO",
+        amount=Decimal("200.00"),
+        event_type="GRANT_PROMO",
+        reference_id="promo_2",
+        description="Late promo",
+        expires_at=exp_late,
+    )
+    assert wallet.promo_credits == Decimal("300.00")
+    # Stacking a later promo must NOT extend the earlier promo's expiration date.
+    assert wallet.promo_expires_at is not None
+    assert abs((ensure_utc(wallet.promo_expires_at) - exp_early).total_seconds()) < 1
+
+    # Deduct 40 Cr -> consumes from the earlier-expiring tranche first (60 left at exp_early).
+    await wallet_repo.deduct_credits_atomic(host_id, Decimal("40.00"))
+    # Expire at exp_early + 1s -> only the remaining 60 Cr from promo_1 expires; promo_2 stays!
+    expired = await wallet_repo.expire_due_promo_grants(wallet, exp_early + timedelta(seconds=1))
+    assert expired == Decimal("60.00")
+    assert wallet.promo_credits == Decimal("200.00")
+    assert wallet.promo_expires_at is not None
+    assert abs((ensure_utc(wallet.promo_expires_at) - exp_late).total_seconds()) < 1

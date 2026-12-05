@@ -37,7 +37,7 @@ from app.core.exceptions import (
 from app.integrations.cognito import CognitoClient, get_cognito_client
 from app.models.plan import CreditLedger, Subscription
 from app.models.user import User, UserProfile
-from app.models.wallet import PaymentTransaction, Wallet
+from app.models.wallet import PaymentTransaction, Wallet, WalletPromoGrant
 from app.repositories.plan_repository import PlanRepository
 from app.repositories.user_repository import UserRepository, hash_email
 from app.repositories.wallet_repository import WalletRepository
@@ -280,6 +280,17 @@ class AuthService:
                         auto_topup_enabled=False,
                     )
                     await self.wallet_repo.create(wallet)
+                    if initial_promo > Decimal("0.00") and promo_expires_at is not None:
+                        self.user_repo.session.add(
+                            WalletPromoGrant(
+                                host_id=user_sub,
+                                initial_credits=initial_promo,
+                                remaining_credits=initial_promo,
+                                expires_at=promo_expires_at,
+                                source_reference="welcome_bonus",
+                            )
+                        )
+                        await self.user_repo.session.flush()
             except IntegrityError:
                 wallet = await self.wallet_repo.get_by_host_id(user_sub)
 

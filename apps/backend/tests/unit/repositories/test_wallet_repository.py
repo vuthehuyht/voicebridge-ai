@@ -10,6 +10,7 @@ from app.core.exceptions import NotFoundException, PaymentRequiredException
 from app.models.user import User
 from app.models.wallet import PaymentTransaction, PromoCode, PromoRedemption, Wallet
 from app.repositories.wallet_repository import WalletRepository
+from app.utils.time import ensure_utc
 
 
 async def test_wallet_repository_three_bucket_deduction_order(db_session: AsyncSession) -> None:
@@ -323,3 +324,49 @@ async def test_get_latest_pending_auto_topup_ignores_other_types_states_and_stal
         "auto-pending-host", created_after=now
     )
     assert none_left is None
+
+
+async def test_wallet_repo_promo_grants_fefo_legacy_backfill_and_expiring_sum(
+    db_session: AsyncSession,
+) -> None:
+    repo = WalletRepository(session=db_session)
+    now = datetime.now(UTC)
+    exp_legacy = now + timedelta(days=2)
+    exp_new = now + timedelta(days=25)
+    host_id = "repo-fefo-host"
+
+    db_session.add(User(id=host_id, email="repofefo@example.com"))
+    db_session.add(
+        Wallet(
+            host_id=host_id,
+            promo_credits=Decimal("50.00"),
+            promo_expires_at=exp_legacy,
+        )
+    )
+    await db_session.flush()
+
+    # Stacking a new grant preserves the legacy 50 Cr tranche and keeps earliest promo_expires_at.
+    wallet = await repo.credit_bucket_atomic(
+        host_id=host_id,
+        bucket="PROMO",
+        amount=Decimal("100.00"),
+        expires_at=exp_new,
+        source_reference="promo_NEW_repo",
+    )
+    assert wallet.promo_credits == Decimal("150.00")
+    grants = await repo.list_active_promo_grants(host_id)
+    assert len(grants) == 2
+    assert grants[0].source_reference == "legacy_balance"
+    assert grants[1].source_reference == "promo_NEW_repo"
+
+    # T-3 reminder sum counts only the 50 Cr expiring within 3 days, not the 25-day grant.
+    expiring_soon = await repo.sum_expiring_promo_credits(wallet, cutoff=now + timedelta(days=3))
+    assert expiring_soon == Decimal("50.00")
+
+    # Deduct 70 Cr -> consumes all 50 Cr from legacy tranche + 20 Cr from new tranche (FEFO).
+    await repo.deduct_credits_atomic(host_id, Decimal("70.00"))
+    remaining_grants = await repo.list_active_promo_grants(host_id)
+    assert len(remaining_grants) == 1
+    assert remaining_grants[0].remaining_credits == Decimal("80.00")
+    assert wallet.promo_expires_at is not None
+    assert abs((ensure_utc(wallet.promo_expires_at) - exp_new).total_seconds()) < 1

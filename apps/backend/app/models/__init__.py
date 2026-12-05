@@ -5,7 +5,13 @@ from app.models.plan import CreditLedger, CreditPack, Plan, Subscription
 from app.models.room import Room, RoomTranscript, UsageLedger
 from app.models.user import DeletedAccountRecord, User, UserProfile
 from app.models.vocabulary import CustomVocabulary
-from app.models.wallet import PaymentTransaction, PromoCode, PromoRedemption, Wallet
+from app.models.wallet import (
+    PaymentTransaction,
+    PromoCode,
+    PromoRedemption,
+    Wallet,
+    WalletPromoGrant,
+)
 
 __all__ = [
     "Base",
@@ -25,4 +31,5 @@ __all__ = [
     "User",
     "UserProfile",
     "Wallet",
+    "WalletPromoGrant",
 ]

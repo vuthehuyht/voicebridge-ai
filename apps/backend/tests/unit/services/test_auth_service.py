@@ -302,6 +302,10 @@ async def test_auth_service_login_fails_when_user_missing_in_db(
     wallet = await wallet_repo.get_by_host_id(result.response.user.id)
     assert wallet is not None
     assert wallet.promo_credits == Decimal("200.00")
+    grants = await wallet_repo.list_active_promo_grants(result.response.user.id)
+    assert len(grants) == 1
+    assert grants[0].remaining_credits == Decimal("200.00")
+    assert grants[0].source_reference == "welcome_bonus"
 
 
 async def test_auth_service_refresh_session_success_and_guards(

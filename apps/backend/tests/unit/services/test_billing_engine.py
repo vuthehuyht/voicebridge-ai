@@ -1599,3 +1599,27 @@ async def test_release_reads_pg_room_status_when_redis_state_key_expired() -> No
 
     assert await redis_client.sismember(wallet_active_rooms_key(host_id), room_id) == 0
     await redis_client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_tick_once_returns_none_remaining_minutes_when_burn_rate_is_zero() -> None:
+    redis_client = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    session = RoomBillingSession(
+        room_id="rm-zero-burn",
+        host_id="host-zero-burn",
+        redis_client=redis_client,
+        session_factory=TestSessionFactory,
+        baseline_burn_rate_per_min=Decimal("0.00"),
+    )
+    await session.initialize(
+        promo_credits=Decimal("50.00"),
+        plan_credits=Decimal("0.00"),
+        topup_credits=Decimal("0.00"),
+        version=0,
+    )
+    # No audio, no MT/TTS, no listeners -> burn rate is 0.00 Cr/min while balance > 0.
+    tick = await session.tick_once()
+    assert tick["burnRatePerMinCredits"] == 0.0
+    assert tick["estimatedRemainingMinutes"] is None
+    assert tick["warningLevel"] == "NONE"
+    await redis_client.aclose()
