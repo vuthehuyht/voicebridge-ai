@@ -132,7 +132,7 @@ jobs:
             if echo "$changed_files" | grep -q '^apps/backend/'; then
               deploy_backend="true"
             fi
-            if echo "$changed_files" | grep -q '^apps/web/'; then
+            if echo "$changed_files" | grep -qE '^(apps/web/|amplify\.yml$)'; then
               deploy_frontend="true"
             fi
           fi
@@ -168,7 +168,7 @@ jobs:
             if [ "$deploy_backend" = "false" ] && [ "$deploy_frontend" = "false" ]; then
               echo ""
               echo "> [!WARNING]"
-              echo "> Nothing to deploy: the PR changed neither \`apps/backend/\` nor \`apps/web/\`."
+              echo "> Nothing to deploy: the PR changed none of \`apps/backend/\`, \`apps/web/\` or root \`amplify.yml\`."
               echo "> Infra changes (\`infra/\`) are applied via \`make deploy-dev|prod\`, not this workflow."
             fi
           } >> "$GITHUB_STEP_SUMMARY"
@@ -297,7 +297,25 @@ jobs:
           fi
           echo "Migration task: ${TASK_ARN}"
 
-          aws ecs wait tasks-stopped --cluster "$ECS_CLUSTER_NAME" --tasks "$TASK_ARN"
+          # `aws ecs wait tasks-stopped` gives up after ~10 min (100 polls x 6s) even while the task is
+          # still healthy, so long migrations poll with an explicit, larger deadline instead.
+          MIGRATION_TIMEOUT_SECONDS=${MIGRATION_TIMEOUT_SECONDS:-3600}
+          DEADLINE=$((SECONDS + MIGRATION_TIMEOUT_SECONDS))
+          while true; do
+            TASK_STATUS=$(aws ecs describe-tasks \
+              --cluster "$ECS_CLUSTER_NAME" \
+              --tasks "$TASK_ARN" \
+              --query 'tasks[0].lastStatus' \
+              --output text || echo UNKNOWN)
+            if [ "$TASK_STATUS" = "STOPPED" ]; then
+              break
+            fi
+            if [ "$SECONDS" -ge "$DEADLINE" ]; then
+              echo "::error::Migration task still ${TASK_STATUS} after ${MIGRATION_TIMEOUT_SECONDS}s; it keeps running, check ${TASK_ARN} before retrying."
+              exit 1
+            fi
+            sleep 10
+          done
 
           EXIT_CODE=$(aws ecs describe-tasks \
             --cluster "$ECS_CLUSTER_NAME" \
