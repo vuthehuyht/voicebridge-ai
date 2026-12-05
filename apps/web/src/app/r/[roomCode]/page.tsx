@@ -25,7 +25,10 @@ import {
   joinRoom,
   sendListenerHeartbeat,
 } from "@/lib/room-api";
-import { SubtitleSubscriber } from "@/lib/subtitle-subscriber";
+import {
+  SubtitleSubscriber,
+  type SubscriberConnectionState,
+} from "@/lib/subtitle-subscriber";
 import { pathSegmentAt } from "@/lib/route-segment";
 
 const HEARTBEAT_INTERVAL_MS = 15_000;
@@ -57,10 +60,18 @@ export default function GuestRoomJoinPage() {
   const [activeListeners, setActiveListeners] = useState<number>(0);
   const [degradationNotice, setDegradationNotice] = useState<string | null>(null);
   const [roomEndedNotice, setRoomEndedNotice] = useState<string | null>(null);
+  const [subscriberState, setSubscriberState] = useState<SubscriberConnectionState>("CONNECTING");
+  const [subscriberError, setSubscriberError] = useState<string | null>(null);
+  const [reconnectNonce, setReconnectNonce] = useState(0);
   const [liveSegments, setLiveSegments] = useState<LiveTranscriptSegment[]>([]);
   const subscriberRef = useRef<SubtitleSubscriber | null>(null);
   const audioQueueRef = useRef<AdaptiveAudioQueue | null>(null);
   const historyReqIdRef = useRef(0);
+  const ephemeralTokenRef = useRef("");
+
+  useEffect(() => {
+    ephemeralTokenRef.current = joinedSession?.ephemeralToken ?? "";
+  }, [joinedSession]);
   // Kept in sync every render so the long-lived onSubtitleSegment callback (defined inside an
   // effect that does not re-run on every ttsEnabled/preferredLang change) always reads current values.
   const ttsEnabledRef = useRef(ttsEnabled);
@@ -126,23 +137,27 @@ export default function GuestRoomJoinPage() {
     };
   }, [rawRoomCode]);
 
-  // Subscribe to realtime SUBTITLE_SEGMENT fan-out and hydrate prior Final segments on join/F5.
-  useEffect(() => {
-    if (!joinedSession || roomEndedNotice) {
-      return;
-    }
-    const initialLang = preferredLang || joinedSession.preferredLang;
-    let cancelled = false;
-
-    const hydrateHistory = async () => {
+  const hydrateHistory = useCallback(
+    async (
+      targetLang: string,
+      options?: { tokenOverride?: string; afterSeq?: number }
+    ) => {
+      if (!joinedSession) {
+        return;
+      }
+      const token =
+        options?.tokenOverride || ephemeralTokenRef.current || joinedSession.ephemeralToken;
       const reqId = ++historyReqIdRef.current;
       try {
         const history = await getRoomTranscripts(
           joinedSession.roomId,
-          { lang: initialLang },
-          joinedSession.ephemeralToken
+          {
+            lang: targetLang,
+            ...(options?.afterSeq && options.afterSeq > 0 ? { afterSeq: options.afterSeq } : {}),
+          },
+          token
         );
-        if (cancelled || !isMountedRef.current || reqId !== historyReqIdRef.current) {
+        if (!isMountedRef.current || reqId !== historyReqIdRef.current) {
           return;
         }
         setLiveSegments((prev) =>
@@ -151,14 +166,65 @@ export default function GuestRoomJoinPage() {
       } catch {
         // Non-fatal: live WebSocket subtitles continue even if history sync fails.
       }
-    };
-    void hydrateHistory();
+    },
+    [joinedSession]
+  );
+
+  // Subscribe to realtime SUBTITLE_SEGMENT fan-out and hydrate prior Final segments on join/F5.
+  useEffect(() => {
+    if (!joinedSession || roomEndedNotice) {
+      return;
+    }
+    const initialLang = preferredLang || joinedSession.preferredLang;
+    setSubscriberState("CONNECTING");
+    setSubscriberError(null);
+    let cancelled = false;
+
+    void hydrateHistory(initialLang, { tokenOverride: ephemeralTokenRef.current || joinedSession.ephemeralToken });
 
     const subscriber = new SubtitleSubscriber({
       roomId: joinedSession.roomId,
-      token: joinedSession.ephemeralToken,
+      getToken: async (options) => {
+        if (!options?.forceRefresh) {
+          return ephemeralTokenRef.current || joinedSession.ephemeralToken;
+        }
+        try {
+          const refreshed = await joinRoom({
+            roomCode: joinedSession.roomCode,
+            passcode: roomInfo?.requiresPasscode ? passcode.trim() : null,
+            displayName: joinedSession.displayName,
+            preferredLang: preferredLangRef.current || undefined,
+          });
+          if (!cancelled && isMountedRef.current) {
+            ephemeralTokenRef.current = refreshed.ephemeralToken;
+            setActiveListeners(refreshed.room.activeListeners);
+            if (ttsEnabledRef.current) {
+              void sendListenerHeartbeat(refreshed.roomId, refreshed.ephemeralToken, {
+                preferredLang: preferredLangRef.current || refreshed.preferredLang,
+                ttsEnabled: true,
+              }).catch(() => undefined);
+            }
+          }
+          return refreshed.ephemeralToken;
+        } catch {
+          return null;
+        }
+      },
       lang: initialLang,
       callbacks: {
+        onStateChange: (nextState) => {
+          setSubscriberState(nextState);
+          if (nextState === "CONNECTED" || nextState === "RECONNECTING") {
+            setSubscriberError(null);
+          }
+        },
+        onSubscribed: (_lang, info) => {
+          if (info?.isReconnect) {
+            void hydrateHistory(preferredLangRef.current || initialLang, {
+              afterSeq: info.afterSeq,
+            });
+          }
+        },
         onSubtitleSegment: (payload) => {
           upsertLiveSegment(payload);
           const audioUrl = resolveTtsSegmentAudioUrl(payload, {
@@ -180,6 +246,14 @@ export default function GuestRoomJoinPage() {
           audioQueueRef.current?.clear();
           setRoomEndedNotice(message);
         },
+        onRoomEnded: (message) => {
+          setTtsEnabled(false);
+          audioQueueRef.current?.clear();
+          setRoomEndedNotice(message);
+        },
+        onError: (message) => {
+          setSubscriberError(message);
+        },
       },
     });
     subscriberRef.current = subscriber;
@@ -194,9 +268,9 @@ export default function GuestRoomJoinPage() {
       audioQueueRef.current?.destroy();
       audioQueueRef.current = null;
     };
-    // Intentionally keyed on joinedSession & roomEndedNotice so language switches reuse the open WS.
+    // Intentionally keyed on joinedSession, roomEndedNotice & reconnectNonce so language switches reuse the open WS.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [joinedSession, roomEndedNotice, upsertLiveSegment]);
+  }, [joinedSession, roomEndedNotice, reconnectNonce, upsertLiveSegment, hydrateHistory]);
 
   // Keep presence alive every 15s while connected; stop immediately if the room ends.
   useEffect(() => {
@@ -207,7 +281,7 @@ export default function GuestRoomJoinPage() {
       try {
         const res = await sendListenerHeartbeat(
           joinedSession.roomId,
-          joinedSession.ephemeralToken,
+          ephemeralTokenRef.current || joinedSession.ephemeralToken,
           {
             preferredLang: preferredLang || joinedSession.preferredLang,
             ttsEnabled,
@@ -271,22 +345,16 @@ export default function GuestRoomJoinPage() {
       return;
     }
     subscriberRef.current?.switchLanguage(nextLang);
-    const reqId = ++historyReqIdRef.current;
-    void getRoomTranscripts(joinedSession.roomId, { lang: nextLang }, joinedSession.ephemeralToken)
-      .then((history) => {
-        if (!isMountedRef.current || reqId !== historyReqIdRef.current) {
-          return;
-        }
-        setLiveSegments((prev) =>
-          mergeTranscriptSegments(prev, history.segments.map(toLiveTranscriptSegment))
-        );
-      })
-      .catch(() => undefined);
+    void hydrateHistory(nextLang);
     try {
-      const res = await sendListenerHeartbeat(joinedSession.roomId, joinedSession.ephemeralToken, {
-        preferredLang: nextLang,
-        ttsEnabled: nextTts,
-      });
+      const res = await sendListenerHeartbeat(
+        joinedSession.roomId,
+        ephemeralTokenRef.current || joinedSession.ephemeralToken,
+        {
+          preferredLang: nextLang,
+          ttsEnabled: nextTts,
+        }
+      );
       setActiveListeners(res.activeListeners);
     } catch (error) {
       if (isRoomGoneError(error)) {
@@ -305,10 +373,14 @@ export default function GuestRoomJoinPage() {
       audioQueueRef.current?.clear();
     }
     try {
-      const res = await sendListenerHeartbeat(joinedSession.roomId, joinedSession.ephemeralToken, {
-        preferredLang: preferredLang || joinedSession.preferredLang,
-        ttsEnabled: nextValue,
-      });
+      const res = await sendListenerHeartbeat(
+        joinedSession.roomId,
+        ephemeralTokenRef.current || joinedSession.ephemeralToken,
+        {
+          preferredLang: preferredLang || joinedSession.preferredLang,
+          ttsEnabled: nextValue,
+        }
+      );
       setActiveListeners(res.activeListeners);
     } catch (error) {
       if (isRoomGoneError(error)) {
@@ -339,12 +411,31 @@ export default function GuestRoomJoinPage() {
                     #{joinedSession.roomCode}
                   </span>
                 </div>
-                <p role="status" className="text-[11px] text-emerald-700">
-                  {t("guest.connectedStatusPrefix", { roomCode: joinedSession.roomCode })}{" "}
-                  <strong>{joinedSession.displayName}</strong> · {t("guest.channelLabel")}{" "}
-                  <span className="font-mono font-semibold">{activeLang}</span> · {t("guest.listeningLabel")}{" "}
-                  <strong>{activeListeners}</strong> {t("guest.listenersUnit")}
-                </p>
+                {subscriberState === "ERROR" || subscriberState === "DISCONNECTED" ? (
+                  <p role="status" className="text-[11px] font-medium text-destructive">
+                    {t("guest.statusError", { roomCode: joinedSession.roomCode })}
+                  </p>
+                ) : subscriberState === "OFFLINE" ? (
+                  <p role="status" className="text-[11px] font-medium text-amber-700">
+                    {t("guest.statusOffline", { roomCode: joinedSession.roomCode })}
+                  </p>
+                ) : subscriberState === "RECONNECTING" ? (
+                  <p role="status" className="text-[11px] font-medium text-amber-700">
+                    {t("guest.statusReconnecting", { roomCode: joinedSession.roomCode })}
+                  </p>
+                ) : subscriberState === "CONNECTING" ? (
+                  <p role="status" className="text-[11px] font-medium text-muted-foreground">
+                    {t("guest.statusConnecting", { roomCode: joinedSession.roomCode })}
+                  </p>
+                ) : (
+                  <p role="status" className="text-[11px] text-emerald-700">
+                    {t("guest.connectedStatusPrefix", { roomCode: joinedSession.roomCode })}{" "}
+                    <strong>{joinedSession.displayName}</strong> · {t("guest.channelLabel")}{" "}
+                    <span className="font-mono font-semibold">{activeLang}</span> ·{" "}
+                    {t("guest.listeningLabel")} <strong>{activeListeners}</strong>{" "}
+                    {t("guest.listenersUnit")}
+                  </p>
+                )}
               </div>
             </div>
 
@@ -384,6 +475,61 @@ export default function GuestRoomJoinPage() {
             <Info className="h-3.5 w-3.5 shrink-0 text-indigo-600" />
             <span>{t("guest.consentBanner")}</span>
           </div>
+
+          {!roomEndedNotice &&
+            (subscriberState === "OFFLINE" || subscriberState === "ERROR" || subscriberError) && (
+              <div
+                role="alert"
+                className="mx-auto mt-2 flex max-w-[1600px] items-center justify-between gap-2 rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs font-medium text-destructive"
+              >
+                <span>
+                  {subscriberError ||
+                    t("guest.statusOffline", { roomCode: joinedSession.roomCode })}
+                </span>
+                {subscriberState === "OFFLINE" && (
+                  <button
+                    type="button"
+                    onClick={() => subscriberRef.current?.retryNow()}
+                    className="shrink-0 rounded-md border border-destructive/40 bg-background px-2.5 py-1 text-[11px] font-semibold text-destructive hover:bg-destructive/10"
+                  >
+                    {t("guest.retryNow")}
+                  </button>
+                )}
+                {subscriberState === "ERROR" && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void (async () => {
+                        try {
+                          // Re-admit listener presence in Redis before opening a new subscribe WS (4403).
+                          const hb = await sendListenerHeartbeat(
+                            joinedSession.roomId,
+                            ephemeralTokenRef.current || joinedSession.ephemeralToken,
+                            {
+                              preferredLang: preferredLangRef.current || joinedSession.preferredLang,
+                              ttsEnabled: ttsEnabledRef.current,
+                            }
+                          );
+                          setActiveListeners(hb.activeListeners);
+                        } catch (error) {
+                          if (isRoomGoneError(error)) {
+                            setTtsEnabled(false);
+                            audioQueueRef.current?.clear();
+                            setRoomEndedNotice(t("guest.roomEndedByHost"));
+                            return;
+                          }
+                        }
+                        setSubscriberError(null);
+                        setReconnectNonce((n) => n + 1);
+                      })();
+                    }}
+                    className="shrink-0 rounded-md border border-destructive/40 bg-background px-2.5 py-1 text-[11px] font-semibold text-destructive hover:bg-destructive/10"
+                  >
+                    {t("guest.reconnect")}
+                  </button>
+                )}
+              </div>
+            )}
 
           {degradationNotice && !roomEndedNotice && (
             <div

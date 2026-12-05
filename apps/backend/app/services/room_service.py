@@ -569,7 +569,7 @@ class RoomService:
         default_lang: str,
         payload: HeartbeatRequest,
     ) -> HeartbeatResponse:
-        """Refresh listener presence TTL (45s), enforce maxListeners & allowTts atomically."""
+        """Refresh listener presence TTL (90s), enforce maxListeners & allowTts atomically."""
         room = await self._require_room(room_id)
         if room.status in ENDED_STATUSES:
             raise RoomEndedException()
@@ -1013,7 +1013,7 @@ class RoomService:
         return await prune_and_count_listeners_fallback(self.redis, room_id, cutoff)
 
     async def _prune_and_count_listeners(self, room_id: str) -> int:
-        """Atomically evict stale listeners (>45s) and return active count."""
+        """Atomically evict stale listeners (>90s) and return active count."""
         return await prune_and_count_listeners(self.redis, room_id)
 
     async def _join_listener_atomic(

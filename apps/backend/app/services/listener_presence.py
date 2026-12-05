@@ -1,7 +1,7 @@
 """Shared atomic listener presence pruning and active-count helpers.
 
 Used by both RoomService (HTTP join/heartbeat/read paths) and RoomBillingSession
-(1-second billing tick) so stale listeners (>45s without heartbeat) are evicted and
+(1-second billing tick) so stale listeners (>90s without heartbeat) are evicted and
 `room:{roomId}:tts_count` drops to 0 even after all listeners leave.
 """
 
@@ -17,7 +17,8 @@ from redis.exceptions import RedisError, ResponseError
 
 logger = logging.getLogger(__name__)
 
-LISTENER_PRESENCE_TTL_SECONDS = 45
+# >60s so background browser tabs (which throttle setInterval to ~60s) are not pruned while active.
+LISTENER_PRESENCE_TTL_SECONDS = 90
 
 # Atomic Redis Lua scripts prevent TOCTOU races on maxListeners and tts_count drift.
 LUA_PRUNE_HELPER = """

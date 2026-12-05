@@ -101,6 +101,20 @@ export type RoomsMessageKey =
   | "guest.roomEndedByHost"
   | "guest.joinError"
   | "guest.connectedStatusPrefix"
+  | "guest.statusConnecting"
+  | "guest.statusReconnecting"
+  | "guest.statusOffline"
+  | "guest.statusError"
+  | "guest.retryNow"
+  | "guest.reconnect"
+  | "guest.wsTempError"
+  | "guest.wsErrorFallback"
+  | "guest.wsSessionExpired"
+  | "guest.wsForbidden"
+  | "guest.wsRoomNotFound"
+  | "guest.wsRoomEnded"
+  | "guest.wsTooManyConnections"
+  | "guest.wsClosedGeneric"
   | "guest.channelLabel"
   | "guest.listeningLabel"
   | "guest.listenersUnit"
@@ -262,6 +276,20 @@ export const roomsMessages: LocaleMessages<RoomsMessageKey> = {
     "guest.roomEndedByHost": "Phòng dịch đã kết thúc bởi Host.",
     "guest.joinError": "Không thể tham gia phòng lúc này.",
     "guest.connectedStatusPrefix": "Đã kết nối vào phòng #{roomCode} ·",
+    "guest.statusConnecting": "Đang kết nối vào phòng #{roomCode}…",
+    "guest.statusReconnecting": "Đang kết nối lại phòng #{roomCode}…",
+    "guest.statusOffline": "Mất kết nối phòng #{roomCode} · Tự thử lại mỗi 15 giây",
+    "guest.statusError": "Kết nối phụ đề đã dừng · Phòng #{roomCode}",
+    "guest.retryNow": "Thử lại ngay",
+    "guest.reconnect": "Kết nối lại",
+    "guest.wsTempError": "Kết nối phụ đề trực tiếp gặp sự cố tạm thời.",
+    "guest.wsErrorFallback": "Lỗi kết nối phụ đề trực tiếp.",
+    "guest.wsSessionExpired": "Phiên nghe đã hết hạn. Vui lòng tham gia lại phòng.",
+    "guest.wsForbidden": "Phiên nghe đã hết hạn hoặc không hợp lệ.",
+    "guest.wsRoomNotFound": "Không tìm thấy phòng dịch.",
+    "guest.wsRoomEnded": "Phòng dịch đã kết thúc.",
+    "guest.wsTooManyConnections": "Bạn đang mở quá nhiều tab nghe cùng lúc. Hãy đóng bớt tab khác và thử lại.",
+    "guest.wsClosedGeneric": "Kết nối phụ đề trực tiếp đã đóng ({code}).",
     "guest.channelLabel": "Kênh",
     "guest.listeningLabel": "Đang nghe:",
     "guest.listenersUnit": "người",
@@ -425,6 +453,20 @@ export const roomsMessages: LocaleMessages<RoomsMessageKey> = {
     "guest.roomEndedByHost": "The Host has ended this translation room.",
     "guest.joinError": "Unable to join this room right now.",
     "guest.connectedStatusPrefix": "Connected to room #{roomCode} ·",
+    "guest.statusConnecting": "Connecting to room #{roomCode}...",
+    "guest.statusReconnecting": "Reconnecting to room #{roomCode}...",
+    "guest.statusOffline": "Disconnected from room #{roomCode} · Retrying every 15s",
+    "guest.statusError": "Subtitle connection stopped · Room #{roomCode}",
+    "guest.retryNow": "Retry now",
+    "guest.reconnect": "Reconnect",
+    "guest.wsTempError": "Temporary live subtitle connection issue.",
+    "guest.wsErrorFallback": "Live subtitle connection error.",
+    "guest.wsSessionExpired": "Listener session expired. Please rejoin the room.",
+    "guest.wsForbidden": "Listener session expired or unauthorized.",
+    "guest.wsRoomNotFound": "Translation room not found.",
+    "guest.wsRoomEnded": "The translation room has ended.",
+    "guest.wsTooManyConnections": "Too many open listener tabs. Please close another tab and try again.",
+    "guest.wsClosedGeneric": "Live subtitle connection closed ({code}).",
     "guest.channelLabel": "Channel",
     "guest.listeningLabel": "Listening:",
     "guest.listenersUnit": "listeners",
