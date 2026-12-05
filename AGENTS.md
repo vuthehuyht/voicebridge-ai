@@ -19,13 +19,13 @@ DO NOT read all specification files at once. Read ONLY the document relevant to 
 
 ## 2. Tech Stack & Core Architecture
 
-- **Frontend (`apps/web`)**: Next.js 15 (App Router, TypeScript, `output: "export"` for Amplify, `"standalone"` for Docker), TailwindCSS, Shadcn UI, WebAudio (`AudioWorklet` + Silero VAD), AWS AppSync Events WebSocket Client.
+- **Frontend (`apps/web`)**: Next.js 15 (App Router, TypeScript, `output: "export"` for Amplify, `"standalone"` for Docker), TailwindCSS, Shadcn UI, WebAudio (`AudioWorklet` + energy-RMS VAD with hangover), listener subtitles over the backend `/ws/v1/rooms/{roomId}/subscribe` WebSocket (AWS AppSync Events is planned for large broadcasts, spec 03 §2.4 phase 5).
 - **Backend (`apps/backend`)**: Python 3.12+, **FastAPI**, **Uvicorn (`uvloop` + `httptools`)**, **Pydantic v2**, package management via **`uv`**. Consolidates REST API (`/api/v1/*`), WebSocket Audio Ingest (`/ws/v1/*`), and Async Background Workers in a single unified service.
 - **Database & State**:
   - **PostgreSQL 16 (Primary ACID Database)**: 16 relational tables (`users`, `user_profiles`, `deleted_account_records`, `plans`, `subscriptions`, `credit_packs`, `credit_ledger`, `wallets`, `wallet_promo_grants`, `payment_transactions`, `custom_vocabularies`, `promo_codes`, `promo_redemptions`, `rooms`, `room_transcripts` [metadata & S3 keys], `usage_ledger`). Handled via **SQLAlchemy 2.0 Async (`asyncpg`)** and **Alembic** migrations (`0001`..`0008`).
   - **ElastiCache for Valkey 8 Serverless (Cluster Mode, Multi-AZ HA)**: 10s Audio Ring Buffer (`STREAM`), active TTS listener counter (`tts_count`), ephemeral live session transcript buffer. All room (`room:{roomId}:*`) and wallet (`wallet:{hostId}:*`) keys use Cluster hash tags so multi-key Lua/pipeline operations share one slot.
   - **Amazon S3**: Permanent transcript package storage (`master.json`, `.txt`, `.srt`, `.vtt`, `.csv`), AI summaries (`summary.json`), and 24h TTS audio chunks (`.mp3`), served via CloudFront (`PriceClass_200`) and accessed from private ECS tasks via an S3 Gateway VPC Endpoint (`$0`).
-- **AWS AI & Fan-out Pipeline**: Amazon Transcribe Streaming (STT) -> Amazon Translate (MT) -> Multi-Provider Neural TTS (Amazon Polly primary + Azure AI Speech Neural `southeastasia` via `httpx.AsyncClient` for `vi-VN`, `th-TH`, `id-ID`) -> S3/CloudFront + AWS AppSync Events (Fan-out up to 1,000 listeners/room). On-demand meeting summaries use **Amazon Bedrock** (`Claude 3.5 Haiku` / `Nova Lite`).
+- **AWS AI & Fan-out Pipeline**: Amazon Transcribe Streaming (STT) -> Amazon Translate (MT) -> Multi-Provider Neural TTS (Amazon Polly primary + Azure AI Speech Neural `southeastasia` via `httpx.AsyncClient` for `vi-VN`, `th-TH`, `id-ID`) -> S3/CloudFront + in-process `RoomSubtitleHub` fan-out over `/subscribe` (the AppSync Events publisher is wired but no client consumes it yet; target is 1,000 listeners/room). On-demand meeting summaries use **Amazon Bedrock** (`Claude 3.5 Haiku` / `Nova Lite`).
 - **Deployment**: Frontend is hosted on **AWS Amplify Hosting** as a **static export** (`platform = WEB`, Terraform module `amplify`; the app is not connected to Git, so no GitHub token is needed and Amplify never builds on its own; CI builds `apps/web/out` with `NEXT_OUTPUT_EXPORT=true`, finds the app by name `voicebridgeai-<env>-web`, and uploads it via `aws amplify create-deployment`/`start-deployment`; dynamic routes are rewritten to a `_` placeholder page, so never add server-only Next.js features). Backend: GitHub Actions (`ubuntu-24.04-arm`, AWS OIDC) -> build ARM64 `backend` Docker image -> push to **Amazon ECR** -> rolling deploy to the **Amazon ECS Fargate** (`ARM64` Graviton, `FARGATE_SPOT` in `dev`, On-Demand `FARGATE` in `prod`) backend service behind an ALB (`idle_timeout = 300s`) in `ap-southeast-1a`. Deploys are **label-gated**: only a PR merged into `main` carrying label `deploy:dev` and/or `deploy:prod` (or a manual `workflow_dispatch`) runs `.github/workflows/deploy.yml` (`deploy-backend` / `deploy-frontend` jobs with an env matrix, dev before prod; backend runs `alembic upgrade head` as a one-off ECS task before rollout; Terraform ignores the ECS service `task_definition` so CI owns image rollouts). Transactional email via **Amazon SES** (Terraform module `ses`: per-env domain identity `dev.<domain>`/`<domain>` with DKIM + custom MAIL FROM + DMARC; sender injected as `SES_SENDER_EMAIL`). DNS/TLS via Route 53 + ACM (`api(-dev).<domain>` -> ALB, `cdn(-dev).<domain>` -> CloudFront, `dev.<domain>`/`<domain>` -> Amplify). `make deploy-dev|prod` applies Azure AI Speech first, then AWS (same as `deploy-local`).
 
 ---
@@ -38,8 +38,8 @@ voicebridgeai/
 ├── apps/
 │   ├── web/                          # Next.js 15 (hosted on AWS Amplify Hosting)
 │   │   ├── src/app/                  # UI Screens SCR-01..SCR-07
-│   │   ├── src/worklets/             # AudioWorklet PCM 16kHz + Local Ring Buffer (5s) + VAD
-│   │   └── src/lib/                  # API Clients, AppSync Subscriber, Adaptive Audio Queue, errors/ (VI/EN), i18n/ (vi/en)
+│   │   ├── public/worklets/          # AudioWorklet runtime JS: PCM 16kHz resampler (anti-aliased) + RMS VAD (tests in src/worklets/)
+│   │   └── src/lib/                  # API Clients, Subtitle Subscriber (/subscribe WS), Audio Ingest Client (ring buffer), Adaptive Audio Queue, errors/ (VI/EN), i18n/ (vi/en)
 │   └── backend/                      # FastAPI + asyncio/uvloop Docker (Port 8000)
 │       ├── alembic/                  # Database schema migrations (asyncpg)
 │       ├── app/
@@ -53,11 +53,11 @@ voicebridgeai/
 │       │   ├── assets/fonts/         # Be Vietnam Pro TTF (SIL OFL) for Vietnamese PDF receipts
 │       │   ├── utils/                # Pure helpers with no business logic or I/O (time, credits, billing_display)
 │       │   ├── integrations/         # AWS Clients (Cognito, S3, Transcribe, Translate, Polly, Bedrock, AppSync)
-│       │   ├── ws/                   # v1/ WS routers (ingest, subscribe) like api/v1; handshake, Binary Audio Ingest, 500ms ACK, SIGTERM Handover
+│       │   ├── ws/                   # v1/ WS routers (ingest, subscribe) like api/v1; handshake, Binary Audio Ingest, 500ms ACK, reconnect replay, subtitle hub (SIGTERM Handover planned, EP09-S1)
 │       │   └── workers/              # Asyncio tasks: Per-Second Credit Billing, Cron Sweep & S3 Transcript Compiler
 │       └── tests/                    # pytest + pytest-asyncio + mocks
-├── infra/                            # Terraform Multi-Environment Stacks (dev, staging, prod)
-└── docker-compose.yml                # Local dev: web + backend + postgres + redis
+├── infra/terraform/                  # Terraform stacks: aws/environments/{local,dev,prod} + Azure AI Speech
+└── Makefile                          # install, lint, test, dev-fe/dev-be, db-migrate, deploy-local|dev|prod
 ```
 
 ---
@@ -79,7 +79,7 @@ voicebridgeai/
   - Python unpack/pack: `seq_id, timestamp_ms, codec, flags, _ = struct.unpack(">IQBBH", frame[:16])` (4 + 8 + 1 + 1 + 2 = 16 bytes), followed by `audio_payload = frame[16:]`.
   - TypeScript `DataView`: `getUint32(0, false)`, `getBigUint64(4, false)`, `getUint8(12)`, `getUint8(13)`, `getUint16(14, false)`.
 - **Redis Ring Buffer & S3 Transcript Pipeline (`FR-302`, `FR-306`)**: Append every incoming audio frame to Redis Stream `room:{roomId}:audio_buffer` (`MAXLEN ~ 100`). When a `Final` segment completes, update `last_committed_seq`, trim older frames, and store live sentences in Redis List `room:{roomId}:live_transcripts`. When room ends, compile to S3 (`master.json`, `.txt`, `.srt`, `.csv`) and record S3 key in PostgreSQL `room_transcripts`.
-- **Graceful Handover (`FR-602`)**: On `SIGTERM`, mark the worker state as `DRAINING`, wait for the current utterance to reach `Final`, then send `{"event": "PREPARE_HANDOVER"}` before closing the WebSocket.
+- **Graceful Handover (`FR-602`, planned in `EP09-S1`, not implemented yet)**: On `SIGTERM`, mark the worker state as `DRAINING`, wait for the current utterance to reach `Final`, then send `{"event": "PREPARE_HANDOVER"}` before closing the WebSocket.
 
 ### 4.3. Cost Protection & Atomic Billing
 - **Demand-Driven TTS (`FR-305`)**: Only invoke Amazon Polly for language `lang` if `HGET room:{roomId}:tts_count {lang} > 0`.
