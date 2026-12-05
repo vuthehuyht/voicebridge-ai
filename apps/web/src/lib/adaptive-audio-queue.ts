@@ -157,6 +157,8 @@ export class AdaptiveAudioQueue {
     this.playing = true;
     this.currentObjectUrl = entry.objectUrl;
     audio.src = entry.objectUrl ?? entry.url;
+    // Apply playbackRate AFTER assigning src, since browsers reset playbackRate on src change.
+    this.updatePlaybackRate();
     audio.play().catch(() => {
       // Autoplay-policy rejection (or similar): this clip never fires "ended" either,
       // so move on instead of leaving the queue stuck forever.
@@ -168,8 +170,8 @@ export class AdaptiveAudioQueue {
   private playNext(): void {
     this.releaseCurrentObjectUrl();
     const entry = this.queue.shift();
-    this.updatePlaybackRate();
     if (entry === undefined) {
+      this.updatePlaybackRate();
       return;
     }
     if (entry.ready === null || entry.settled) {

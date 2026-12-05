@@ -87,6 +87,7 @@ function makeFakeAudio() {
 describe("AdaptiveAudioQueue", () => {
   afterEach(() => {
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
   });
 
   it("plays enqueued URLs in order, one at a time", () => {
@@ -255,5 +256,74 @@ describe("AdaptiveAudioQueue", () => {
     queue.enqueue("https://cdn.example.com/a.mp3");
     expect(factory).toHaveBeenCalledTimes(1);
     expect(audio.src).toBe("https://cdn.example.com/a.mp3");
+  });
+
+  it("preserves 1.2x playbackRate when browser resets playbackRate on audio.src assignment", async () => {
+    const base = makeFakeAudio();
+    let currentSrc = "";
+    const browserAudio = Object.defineProperties(base, {
+      src: {
+        get: () => currentSrc,
+        set: (value: string) => {
+          currentSrc = value;
+          // HTMLMediaElement spec resets playbackRate to defaultPlaybackRate on src change.
+          base.playbackRate = 1.0;
+        },
+        configurable: true,
+      },
+    }) as typeof base;
+
+    const queue = new AdaptiveAudioQueue(() => browserAudio, { prefetch: async () => null });
+    queue.enqueue("https://cdn.example.com/1.mp3");
+    queue.enqueue("https://cdn.example.com/2.mp3");
+    queue.enqueue("https://cdn.example.com/3.mp3");
+    await flushPromises();
+    expect(browserAudio.playbackRate).toBe(1.2);
+
+    browserAudio.emit("ended"); // now backlog = 2 (clip 2 playing + clip 3 waiting)
+    await flushPromises();
+    expect(browserAudio.src).toBe("https://cdn.example.com/2.mp3");
+    expect(browserAudio.playbackRate).toBe(1.2);
+  });
+
+  it("revokes objectUrl when a pending-prefetch entry is evicted or cleared, and destroy() cleans up", async () => {
+    const revoke = vi.fn();
+    vi.stubGlobal("URL", { revokeObjectURL: revoke });
+    const audio = makeFakeAudio();
+
+    let resolvePending!: (value: string | null) => void;
+    const pendingPromise = new Promise<string | null>((resolve) => {
+      resolvePending = resolve;
+    });
+    const queue = new AdaptiveAudioQueue(() => audio, {
+      maxQueueSize: 1,
+      prefetch: (url) => (url.endsWith("2.mp3") ? pendingPromise : Promise.resolve(`blob:${url}`)),
+    });
+
+    queue.enqueue("https://cdn.example.com/1.mp3");
+    queue.enqueue("https://cdn.example.com/2.mp3"); // pending prefetch
+    queue.enqueue("https://cdn.example.com/3.mp3"); // evicts 2 while still pending
+
+    resolvePending("blob:https://cdn.example.com/2.mp3");
+    await flushPromises();
+    expect(revoke).toHaveBeenCalledWith("blob:https://cdn.example.com/2.mp3");
+
+    // clear() while a prefetch is pending revokes its objectUrl and does not start playback
+    let resolveCleared!: (value: string | null) => void;
+    const clearedPromise = new Promise<string | null>((resolve) => {
+      resolveCleared = resolve;
+    });
+    const queue2 = new AdaptiveAudioQueue(() => makeFakeAudio(), {
+      prefetch: () => clearedPromise,
+    });
+    queue2.enqueue("https://cdn.example.com/p.mp3");
+    queue2.clear();
+    resolveCleared("blob:https://cdn.example.com/p.mp3");
+    await flushPromises();
+    expect(revoke).toHaveBeenCalledWith("blob:https://cdn.example.com/p.mp3");
+
+    queue.destroy();
+    expect(audio.removeEventListener).toHaveBeenCalledTimes(2);
+    vi.unstubAllGlobals();
   });
 });

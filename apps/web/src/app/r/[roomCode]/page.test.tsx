@@ -465,4 +465,203 @@ describe("GuestRoomJoinPage (/r/[roomCode])", () => {
       globalThis.WebSocket = originalWebSocket;
     }
   });
+
+  it("sends heartbeat on visibilitychange=visible, refreshes token on 4401, and handles 4404/4409-too-many & TTS unlock/enqueue", async () => {
+    const originalWebSocket = globalThis.WebSocket;
+    const originalAudio = globalThis.Audio;
+    let latestSocket: {
+      readyState: number;
+      onopen: (() => void) | null;
+      onmessage: ((event: MessageEvent) => void) | null;
+      onerror: (() => void) | null;
+      onclose: ((event: CloseEvent) => void) | null;
+      send: ReturnType<typeof vi.fn>;
+      close: ReturnType<typeof vi.fn>;
+    } | null = null;
+    const wsUrls: string[] = [];
+    let heartbeatCalls = 0;
+    let joinCalls = 0;
+    const audioPlaySpy = vi.fn().mockResolvedValue(undefined);
+    const audioPauseSpy = vi.fn();
+    const audioInstances: Array<{ src: string }> = [];
+
+    globalThis.Audio = vi.fn(() => {
+      const inst = {
+        src: "",
+        muted: false,
+        playbackRate: 1.0,
+        play: audioPlaySpy,
+        pause: audioPauseSpy,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      };
+      audioInstances.push(inst);
+      return inst;
+    }) as unknown as typeof Audio;
+
+    globalThis.WebSocket = vi.fn((url: string) => {
+      wsUrls.push(url);
+      const sock = {
+        readyState: 0,
+        onopen: null as (() => void) | null,
+        onmessage: null as ((event: MessageEvent) => void) | null,
+        onerror: null as (() => void) | null,
+        onclose: null as ((event: CloseEvent) => void) | null,
+        send: vi.fn(),
+        close: vi.fn(),
+      };
+      latestSocket = sock;
+      return sock;
+    }) as unknown as typeof WebSocket;
+
+    vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
+      const url = String(input);
+      if (url.includes("/api/v1/rooms/check/")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              roomId: "rm_guest_f6",
+              roomCode: "849-201",
+              title: "F6 Test Room",
+              mode: "BROADCAST",
+              status: "ACTIVE",
+              sourceLang: "vi-VN",
+              targetLangs: [{ code: "en-US", ttsSupported: true }],
+              requiresPasscode: false,
+              activeListeners: 1,
+              maxListeners: 100,
+              isFull: false,
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          )
+        );
+      }
+      if (url.endsWith("/api/v1/rooms/join")) {
+        joinCalls += 1;
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              roomId: "rm_guest_f6",
+              roomCode: "849-201",
+              listenerId: "lst_f6",
+              ephemeralToken: `tok-${joinCalls}`,
+              preferredLang: "en-US",
+              ttsEnabled: true,
+              activeListeners: 2,
+              room: {
+                roomId: "rm_guest_f6",
+                roomCode: "849-201",
+                title: "F6 Test Room",
+                mode: "BROADCAST",
+                status: "ACTIVE",
+                sourceLang: "vi-VN",
+                targetLangs: [{ code: "en-US", ttsSupported: true }],
+                activeListeners: 2,
+                maxListeners: 100,
+              },
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          )
+        );
+      }
+      if (url.includes("/heartbeat")) {
+        heartbeatCalls += 1;
+        return Promise.resolve(
+          new Response(JSON.stringify({ activeListeners: 2 }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          })
+        );
+      }
+      return Promise.reject(new Error(`Unexpected fetch: ${url}`));
+    });
+
+    try {
+      render(<GuestRoomJoinPage />);
+      await screen.findByText("F6 Test Room");
+      fireEvent.change(screen.getByLabelText("Tên hiển thị của bạn"), { target: { value: "Lan" } });
+      fireEvent.click(screen.getByRole("button", { name: "Tham gia phòng ngay" }));
+
+      await waitFor(() => expect(wsUrls).toHaveLength(1));
+      // Synchronous unlock() on join should have created & played the silent WAV
+      expect(audioPlaySpy).toHaveBeenCalledTimes(1);
+
+      // 1. visibilitychange=hidden must NOT send heartbeat; visible MUST send immediately
+      Object.defineProperty(document, "visibilityState", { value: "hidden", configurable: true });
+      document.dispatchEvent(new Event("visibilitychange"));
+      expect(heartbeatCalls).toBe(0);
+
+      Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
+      document.dispatchEvent(new Event("visibilitychange"));
+      await waitFor(() => expect(heartbeatCalls).toBe(1));
+
+      // 2. 4401 triggers token refresh via joinRoom and reconnects with tok-2
+      await act(async () => {
+        if (!latestSocket) {
+          return;
+        }
+        latestSocket.readyState = 1;
+        latestSocket.onopen?.();
+        latestSocket.onclose?.({ code: 4401, reason: "Token expired" } as CloseEvent);
+      });
+      await waitFor(() => expect(wsUrls).toHaveLength(2), { timeout: 2500 });
+      expect(wsUrls[1]).toContain("token=tok-2");
+
+      // 3. Enable TTS, then SUBSCRIBED + SUBTITLE_SEGMENT with ttsAudioUrl enqueues audio playback
+      fireEvent.click(screen.getByRole("button", { name: /đang tắt loa/i }));
+      await waitFor(() => {
+        expect(screen.getByRole("button", { name: /đang bật loa/i })).toBeInTheDocument();
+      });
+      act(() => {
+        if (!latestSocket) {
+          return;
+        }
+        latestSocket.readyState = 1;
+        latestSocket.onopen?.();
+        latestSocket.onmessage?.({
+          data: JSON.stringify({ event: "SUBSCRIBED", lang: "en-US" }),
+        } as MessageEvent);
+        latestSocket.onmessage?.({
+          data: JSON.stringify({
+            event: "SUBTITLE_SEGMENT",
+            roomId: "rm_guest_f6",
+            segmentId: "seg-tts-1",
+            seqStart: 1,
+            seqEnd: 2,
+            isFinal: true,
+            sourceLang: "vi-VN",
+            sourceText: "Xin chao",
+            targetLang: "en-US",
+            translatedText: "Hello",
+            ttsAudioUrl: "https://cdn.example.com/tts/seg-1.mp3",
+            ts: 1700000000000,
+          }),
+        } as MessageEvent);
+      });
+      await waitFor(() =>
+        expect(audioInstances[0]?.src).toBe("https://cdn.example.com/tts/seg-1.mp3")
+      );
+
+      // 4. 4409 too many connections shows connection error + Reconnect button
+      act(() => {
+        latestSocket?.onclose?.({
+          code: 4409,
+          reason: "Too many concurrent connections",
+        } as CloseEvent);
+      });
+      expect(screen.getByRole("button", { name: "Kết nối lại" })).toBeInTheDocument();
+
+      // 5. 4404 room not found also enters terminal error
+      fireEvent.click(screen.getByRole("button", { name: "Kết nối lại" }));
+      await waitFor(() => expect(wsUrls).toHaveLength(3));
+      act(() => {
+        latestSocket?.onclose?.({ code: 4404, reason: "Room not found" } as CloseEvent);
+      });
+      expect(screen.getByRole("button", { name: "Kết nối lại" })).toBeInTheDocument();
+    } finally {
+      Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
+      globalThis.WebSocket = originalWebSocket;
+      globalThis.Audio = originalAudio;
+    }
+  });
 });

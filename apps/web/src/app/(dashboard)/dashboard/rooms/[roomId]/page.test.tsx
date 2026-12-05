@@ -672,4 +672,93 @@ describe("HostRoomControlPage (/dashboard/rooms/[roomId])", () => {
       globalThis.WebSocket = originalWs;
     }
   });
+
+  it("does not downgrade Final SOURCE_TRANSCRIPT when late Partial arrives before SUBTITLE_SEGMENT", async () => {
+    const originalWs = globalThis.WebSocket;
+    const sock = {
+      readyState: 0,
+      binaryType: "arraybuffer",
+      onopen: null as (() => void) | null,
+      onmessage: null as ((event: MessageEvent) => void) | null,
+      onerror: null as (() => void) | null,
+      onclose: null as ((event: CloseEvent) => void) | null,
+      send: vi.fn(),
+      close: vi.fn(),
+    };
+    globalThis.WebSocket = vi.fn(() => sock) as unknown as typeof WebSocket;
+
+    vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/rooms/rm_ctrl_1")) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ ...BASE_ROOM, status: "ACTIVE", targetLangs: ["en-US"] }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          })
+        );
+      }
+      if (url.endsWith("/api/v1/wallets/me")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              totalCredits: "100.00",
+              promoCredits: "0.00",
+              planCredits: "100.00",
+              topupCredits: "0.00",
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          )
+        );
+      }
+      if (url.includes("/transcripts")) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ roomId: "rm_ctrl_1", segments: [] }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          })
+        );
+      }
+      return Promise.reject(new Error(`Unexpected fetch ${url}`));
+    });
+
+    try {
+      render(<HostRoomControlPage />);
+      expect(await screen.findByText("Product Launch")).toBeInTheDocument();
+      await waitFor(() => expect(sock.onopen).not.toBeNull());
+
+      act(() => {
+        sock.readyState = 1;
+        sock.onopen?.();
+        // Final SOURCE_TRANSCRIPT arrives BEFORE any SUBTITLE_SEGMENT for seg-src-first
+        sock.onmessage?.({
+          data: JSON.stringify({
+            event: "SOURCE_TRANSCRIPT",
+            segmentId: "seg-src-first",
+            seqStart: 1,
+            seqEnd: 4,
+            isFinal: true,
+            sourceLang: "vi-VN",
+            text: "Chào mừng quý vị",
+          }),
+        } as MessageEvent);
+        // Late partial SOURCE_TRANSCRIPT must not overwrite or downgrade it
+        sock.onmessage?.({
+          data: JSON.stringify({
+            event: "SOURCE_TRANSCRIPT",
+            segmentId: "seg-src-first",
+            seqStart: 1,
+            seqEnd: 2,
+            isFinal: false,
+            sourceLang: "vi-VN",
+            text: "Chào mừng",
+          }),
+        } as MessageEvent);
+      });
+
+      expect(screen.getByText("Chào mừng quý vị")).toBeInTheDocument();
+      expect(screen.queryByText("Chào mừng")).not.toBeInTheDocument();
+    } finally {
+      globalThis.WebSocket = originalWs;
+    }
+  });
 });

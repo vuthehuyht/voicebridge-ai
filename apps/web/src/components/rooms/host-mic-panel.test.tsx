@@ -653,4 +653,143 @@ describe("HostMicPanel", () => {
       globalThis.AudioWorkletNode = originalWorkletNode;
     }
   });
+
+  it("shows permission error and does not start capture when getUserMedia rejects with NotAllowedError", async () => {
+    const originalMediaDevices = navigator.mediaDevices;
+    const permissionError = Object.assign(new Error("Permission denied"), { name: "NotAllowedError" });
+    Object.defineProperty(navigator, "mediaDevices", {
+      configurable: true,
+      value: {
+        getUserMedia: vi.fn().mockRejectedValue(permissionError),
+      },
+    });
+
+    try {
+      render(<HostMicPanel roomId="rm_mic_denied" roomStatus="IDLE" variant="toolbar" />);
+      fireEvent.click(screen.getByRole("button", { name: /Kiểm tra Micro/i }));
+
+      expect(await screen.findByRole("alert")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: /Kiểm tra Micro/i })).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: /Tắt Micro/i })).not.toBeInTheDocument();
+    } finally {
+      Object.defineProperty(navigator, "mediaDevices", {
+        configurable: true,
+        value: originalMediaDevices,
+      });
+    }
+  });
+
+  it("resumes AudioContext when it starts in suspended state", async () => {
+    const originalMediaDevices = navigator.mediaDevices;
+    const originalAudioContext = globalThis.AudioContext;
+    const originalWorkletNode = globalThis.AudioWorkletNode;
+
+    const fakeMicStream = {
+      getTracks: () => [{ stop: vi.fn(), onended: null }],
+    } as unknown as MediaStream;
+    Object.defineProperty(navigator, "mediaDevices", {
+      configurable: true,
+      value: {
+        getUserMedia: vi.fn().mockResolvedValue(fakeMicStream),
+      },
+    });
+
+    const ctxMock = {
+      state: "suspended",
+      destination: {},
+      audioWorklet: { addModule: vi.fn().mockResolvedValue(undefined) },
+      onstatechange: null as (() => void) | null,
+      createMediaStreamSource: vi.fn(() => ({ connect: vi.fn() })),
+      createGain: vi.fn(() => ({ gain: { value: 0 }, connect: vi.fn() })),
+      resume: vi.fn(async () => {
+        ctxMock.state = "running";
+      }),
+      close: vi.fn().mockResolvedValue(undefined),
+    };
+    globalThis.AudioContext = vi.fn(() => ctxMock) as unknown as typeof AudioContext;
+    globalThis.AudioWorkletNode = class {
+      port = { onmessage: null };
+      connect = vi.fn();
+      disconnect = vi.fn();
+    } as unknown as typeof AudioWorkletNode;
+
+    try {
+      render(<HostMicPanel roomId="rm_mic_resume" roomStatus="IDLE" variant="toolbar" />);
+      fireEvent.click(screen.getByRole("button", { name: /Kiểm tra Micro/i }));
+
+      await waitFor(() => {
+        expect(ctxMock.resume).toHaveBeenCalledTimes(1);
+        expect(screen.getByRole("button", { name: /Tắt Micro/i })).toBeInTheDocument();
+      });
+    } finally {
+      Object.defineProperty(navigator, "mediaDevices", {
+        configurable: true,
+        value: originalMediaDevices,
+      });
+      globalThis.AudioContext = originalAudioContext;
+      globalThis.AudioWorkletNode = originalWorkletNode;
+    }
+  });
+
+  it("cleans up stream and AudioContext without creating AudioWorkletNode if unmounted during addModule", async () => {
+    const originalMediaDevices = navigator.mediaDevices;
+    const originalAudioContext = globalThis.AudioContext;
+    const originalWorkletNode = globalThis.AudioWorkletNode;
+
+    const micTrack = { stop: vi.fn(), onended: null };
+    const fakeMicStream = {
+      getTracks: () => [micTrack],
+    } as unknown as MediaStream;
+    Object.defineProperty(navigator, "mediaDevices", {
+      configurable: true,
+      value: {
+        getUserMedia: vi.fn().mockResolvedValue(fakeMicStream),
+      },
+    });
+
+    let resolveAddModule!: () => void;
+    const addModulePromise = new Promise<void>((resolve) => {
+      resolveAddModule = resolve;
+    });
+
+    const ctxMock = {
+      state: "running",
+      destination: {},
+      audioWorklet: { addModule: vi.fn(() => addModulePromise) },
+      onstatechange: null as (() => void) | null,
+      createMediaStreamSource: vi.fn(() => ({ connect: vi.fn() })),
+      createGain: vi.fn(() => ({ gain: { value: 0 }, connect: vi.fn() })),
+      resume: vi.fn().mockResolvedValue(undefined),
+      close: vi.fn().mockResolvedValue(undefined),
+    };
+    globalThis.AudioContext = vi.fn(() => ctxMock) as unknown as typeof AudioContext;
+    const workletNodeSpy = vi.fn();
+    globalThis.AudioWorkletNode = workletNodeSpy as unknown as typeof AudioWorkletNode;
+
+    try {
+      const { unmount } = render(
+        <HostMicPanel roomId="rm_mic_unmount" roomStatus="IDLE" variant="toolbar" />
+      );
+      fireEvent.click(screen.getByRole("button", { name: /Kiểm tra Micro/i }));
+
+      await waitFor(() => {
+        expect(ctxMock.audioWorklet.addModule).toHaveBeenCalledTimes(1);
+      });
+
+      unmount();
+      resolveAddModule();
+      await Promise.resolve();
+
+      expect(micTrack.stop).toHaveBeenCalled();
+      expect(ctxMock.close).toHaveBeenCalled();
+      expect(workletNodeSpy).not.toHaveBeenCalled();
+    } finally {
+      Object.defineProperty(navigator, "mediaDevices", {
+        configurable: true,
+        value: originalMediaDevices,
+      });
+      globalThis.AudioContext = originalAudioContext;
+      globalThis.AudioWorkletNode = originalWorkletNode;
+    }
+  });
 });
