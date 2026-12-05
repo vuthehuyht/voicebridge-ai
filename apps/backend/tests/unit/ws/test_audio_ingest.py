@@ -275,6 +275,16 @@ async def test_ingest_frame_rejects_unknown_codec_and_empty_payload() -> None:
     with pytest.raises(ValueError, match="Unsupported audio codec"):
         await service.ingest_frame("rm_1", bad_codec, last_received_seq=0)
 
+    opus_frame = BinaryAudioFrame(
+        seq_id=1,
+        timestamp_ms=1000,
+        codec=0x02,
+        flags=1,
+        audio_payload=b"\x01\x02",
+    )
+    with pytest.raises(ValueError, match="Unsupported audio codec"):
+        await service.ingest_frame("rm_1", opus_frame, last_received_seq=0)
+
     empty_payload = BinaryAudioFrame(
         seq_id=1,
         timestamp_ms=1000,
@@ -551,6 +561,103 @@ async def test_session_replays_uncommitted_speech_on_its_own_stt_stream() -> Non
     assert any(m["seqStart"] == 3 and m["seqEnd"] == 5 for m in finals)
     # Replayed audio was already metered by the previous connection: only seq 6 is billed.
     assert billing.audio_seconds == [0.1]
+
+    await text_redis.aclose()
+    await bin_redis.aclose()
+
+
+async def test_binary_end_of_turn_flag_flushes_stt_utterance() -> None:
+    from app.integrations.transcribe import MockTranscribeClient
+    from app.schemas.ws_protocol import FLAG_END_OF_TURN, FLAG_VAD_SPEECH
+
+    text_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    bin_redis = fakeredis.aioredis.FakeRedis(decode_responses=False)
+    service = AudioIngestService(redis_client=text_redis, binary_redis_client=bin_redis)
+    transcribe = MockTranscribeClient()
+
+    end_turn_frame = BinaryAudioFrame(
+        seq_id=1,
+        timestamp_ms=1764325200100,
+        codec=CODEC_PCM_16KHZ,
+        flags=FLAG_VAD_SPEECH | FLAG_END_OF_TURN,
+        audio_payload=b"\x01\x02" * 1600,
+    ).to_bytes()
+    ws = _StubWebSocket(
+        [
+            {"type": "websocket.receive", "bytes": end_turn_frame},
+            {"type": "websocket.disconnect"},
+        ]
+    )
+    session = AudioIngestSession(
+        room_id="rm_eot",
+        ingest_service=service,
+        ack_interval_seconds=5.0,
+        silence_timeout_seconds=60.0,
+        transcribe_client=transcribe,
+    )
+    await session.run(ws)  # type: ignore[arg-type]
+
+    assert session.end_of_speech_count == 1
+    assert len(transcribe.sessions) == 1
+    assert transcribe.sessions[0].flushed_count == 1
+
+    await text_redis.aclose()
+    await bin_redis.aclose()
+
+
+async def test_binary_end_of_turn_silence_duplicate_and_idle_guards() -> None:
+    from app.integrations.transcribe import MockTranscribeClient
+    from app.schemas.ws_protocol import FLAG_END_OF_TURN, FLAG_VAD_SPEECH
+
+    text_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    bin_redis = fakeredis.aioredis.FakeRedis(decode_responses=False)
+    service = AudioIngestService(redis_client=text_redis, binary_redis_client=bin_redis)
+    transcribe = MockTranscribeClient()
+
+    # 1. Silence frame with end_of_turn=True when no speech is pending must NOT flush STT.
+    idle_silence_eot = BinaryAudioFrame(
+        seq_id=1,
+        timestamp_ms=1764325200100,
+        codec=CODEC_PCM_16KHZ,
+        flags=FLAG_END_OF_TURN,
+        audio_payload=b"\x00\x00" * 1600,
+    ).to_bytes()
+    # 2. Speech frame followed by a silence frame with end_of_turn=True flushes once.
+    speech = BinaryAudioFrame(
+        seq_id=2,
+        timestamp_ms=1764325200200,
+        codec=CODEC_PCM_16KHZ,
+        flags=FLAG_VAD_SPEECH,
+        audio_payload=b"\x01\x02" * 1600,
+    ).to_bytes()
+    silence_after_speech = BinaryAudioFrame(
+        seq_id=3,
+        timestamp_ms=1764325200300,
+        codec=CODEC_PCM_16KHZ,
+        flags=FLAG_END_OF_TURN,
+        audio_payload=b"\x00\x00" * 1600,
+    ).to_bytes()
+    # 3. Duplicate of seq 3 with end_of_turn=True must be ignored (no double flush).
+    ws = _StubWebSocket(
+        [
+            {"type": "websocket.receive", "bytes": idle_silence_eot},
+            {"type": "websocket.receive", "bytes": speech},
+            {"type": "websocket.receive", "bytes": silence_after_speech},
+            {"type": "websocket.receive", "bytes": silence_after_speech},
+            {"type": "websocket.disconnect"},
+        ]
+    )
+    session = AudioIngestSession(
+        room_id="rm_eot_guards",
+        ingest_service=service,
+        ack_interval_seconds=5.0,
+        silence_timeout_seconds=60.0,
+        transcribe_client=transcribe,
+    )
+    await session.run(ws)  # type: ignore[arg-type]
+
+    assert len(transcribe.sessions) == 1
+    assert transcribe.sessions[0].flushed_count == 1
 
     await text_redis.aclose()
     await bin_redis.aclose()

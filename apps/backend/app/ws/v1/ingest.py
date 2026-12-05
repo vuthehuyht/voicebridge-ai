@@ -125,12 +125,20 @@ async def _start_billing_session(
         prior_duration_seconds=ctx.prior_duration_seconds,
         pricing=get_settings().billing,
     )
-    await billing_session.initialize(
-        promo_credits=wallet.promo_credits if wallet is not None else ZERO_CREDITS,
-        plan_credits=wallet.plan_credits if wallet is not None else ZERO_CREDITS,
-        topup_credits=wallet.topup_credits if wallet is not None else ZERO_CREDITS,
-        version=wallet.version if wallet is not None else 0,
-    )
+    try:
+        await billing_session.initialize(
+            promo_credits=wallet.promo_credits if wallet is not None else ZERO_CREDITS,
+            plan_credits=wallet.plan_credits if wallet is not None else ZERO_CREDITS,
+            topup_credits=wallet.topup_credits if wallet is not None else ZERO_CREDITS,
+            version=wallet.version if wallet is not None else 0,
+        )
+    except BaseException:
+        with contextlib.suppress(Exception):
+            await billing_session.release(
+                check_room_lifecycle=False,
+                force_release_room=True,
+            )
+        raise
     return billing_session
 
 

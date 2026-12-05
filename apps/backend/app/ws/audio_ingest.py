@@ -633,6 +633,8 @@ class AudioIngestSession:
         )
         if frame.is_speech:
             await self._forward_speech(websocket, frame)
+        if frame.end_of_turn:
+            await self._flush_stt_utterance()
         return True
 
     async def _reject_invalid_frame(self, websocket: WebSocket, code: str, message: str) -> bool:
@@ -762,16 +764,7 @@ class AudioIngestSession:
             return
 
         if control_type == "END_OF_SPEECH":
-            self.end_of_speech_count += 1
-            if self._stt_session is not None:
-                try:
-                    await self._stt_session.flush_utterance()
-                except Exception as exc:
-                    logger.warning(
-                        "STT flush_utterance failed for room %s: %s",
-                        self._room_id,
-                        exc,
-                    )
+            await self._flush_stt_utterance()
             await self._send_ack(websocket)
             return
 
@@ -780,6 +773,19 @@ class AudioIngestSession:
             "UNKNOWN_CONTROL_TYPE",
             f"Unsupported control frame type: {control_type or 'missing'}",
         )
+
+    async def _flush_stt_utterance(self) -> None:
+        """Finalize the current STT utterance on explicit END_OF_SPEECH or binary end_of_turn."""
+        self.end_of_speech_count += 1
+        if self._stt_session is not None and self._has_pending_speech:
+            try:
+                await self._stt_session.flush_utterance()
+            except Exception as exc:
+                logger.warning(
+                    "STT flush_utterance failed for room %s: %s",
+                    self._room_id,
+                    exc,
+                )
 
     async def _open_stt_session(self, websocket: WebSocket) -> None:
         """Open a Transcribe stream and start its consumer task; report failures to the Host."""

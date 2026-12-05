@@ -8,6 +8,7 @@ and converts Host capture times into milliseconds since the session started.
 
 from __future__ import annotations
 
+from collections import deque
 from datetime import datetime
 
 from app.utils.time import ensure_utc
@@ -16,6 +17,15 @@ FRAME_DURATION_MS = 100
 # Enough to cover the longest utterance Transcribe keeps open (~60s) with headroom; older
 # entries are pruned on every Final so memory stays bounded for multi-hour rooms.
 MAX_TRACKED_FRAMES = 1200
+# Sliding window for skew samples so a single transient outlier self-heals instead of
+# poisoning the session permanently.
+SKEW_WINDOW_SIZE = 60
+# Reject absurd future timestamps (e.g. forged >24h ahead of server clock) even on frame 1.
+MAX_FUTURE_SKEW_MS = 86_400_000
+# Reject sudden >60s forward jumps in host_ts_ms relative to the established skew.
+MAX_SKEW_JUMP_MS = 60_000
+# Re-anchor skew after this many consecutive forward jumps (delayed initial frame or NTP step).
+JUMP_REANCHOR_THRESHOLD = 3
 
 
 class SessionClock:
@@ -27,14 +37,15 @@ class SessionClock:
             if session_started_at is not None
             else None
         )
-        # server_clock - host_clock; the minimum over frames filters out network delay,
-        # which only ever makes a frame look later than it was captured.
-        self._skew_ms: int | None = None
+        # server_clock - host_clock; the minimum over recent valid frames filters out network
+        # delay, which only ever makes a frame look later than it was captured.
+        self._skew_samples: deque[int] = deque(maxlen=SKEW_WINDOW_SIZE)
+        self._pending_jump_samples: list[int] = []
         self._frame_ts: dict[int, int] = {}
 
     @property
     def skew_ms(self) -> int | None:
-        return self._skew_ms
+        return min(self._skew_samples) if self._skew_samples else None
 
     def observe_frame(
         self, *, seq_id: int, host_ts_ms: int, server_received_ms: int | None
@@ -44,11 +55,30 @@ class SessionClock:
         `server_received_ms=None` (a replayed frame whose arrival time is unknown) records
         the capture time only: guessing "now" would inflate the skew by the frame's age.
         """
+        rejected_outlier = False
         if server_received_ms is not None:
             sample = server_received_ms - host_ts_ms
-            if self._skew_ms is None or sample < self._skew_ms:
-                self._skew_ms = sample
-        self._frame_ts[seq_id] = host_ts_ms
+            current_skew = self.skew_ms
+            if sample < -MAX_FUTURE_SKEW_MS:
+                rejected_outlier = True
+            elif current_skew is not None and current_skew - sample > MAX_SKEW_JUMP_MS:
+                self._pending_jump_samples.append(sample)
+                if len(self._pending_jump_samples) >= JUMP_REANCHOR_THRESHOLD:
+                    self._skew_samples.clear()
+                    self._skew_samples.extend(self._pending_jump_samples)
+                    self._pending_jump_samples.clear()
+                else:
+                    rejected_outlier = True
+            else:
+                self._pending_jump_samples.clear()
+                self._skew_samples.append(sample)
+
+        if not rejected_outlier:
+            self._frame_ts[seq_id] = host_ts_ms
+        elif server_received_ms is not None and self.skew_ms is not None:
+            # Anchor rejected future frames to the server receive time so timing stays monotonic.
+            self._frame_ts[seq_id] = server_received_ms - self.skew_ms
+
         if len(self._frame_ts) > MAX_TRACKED_FRAMES:
             for stale in sorted(self._frame_ts)[: len(self._frame_ts) - MAX_TRACKED_FRAMES]:
                 del self._frame_ts[stale]
@@ -60,9 +90,10 @@ class SessionClock:
 
     def offset_ms(self, host_ts_ms: int) -> int | None:
         """Milliseconds since session start for a Host capture time, clamped at 0."""
-        if self._started_at_ms is None or self._skew_ms is None:
+        skew = self.skew_ms
+        if self._started_at_ms is None or skew is None:
             return None
-        return max(0, host_ts_ms + self._skew_ms - self._started_at_ms)
+        return max(0, host_ts_ms + skew - self._started_at_ms)
 
     def segment_timing(
         self, *, seq_start: int, seq_end: int, fallback_ts_ms: int

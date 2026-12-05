@@ -15,7 +15,9 @@ HEADER_SIZE_BYTES = 16
 
 CODEC_PCM_16KHZ = 0x01
 CODEC_OPUS = 0x02
-SUPPORTED_CODECS = frozenset({CODEC_PCM_16KHZ, CODEC_OPUS})
+# STT (amazon-transcribe) and per-second audio billing assume 16kHz PCM (32,000 B/s);
+# Opus frames must be rejected until a server-side decoder is implemented.
+SUPPORTED_CODECS = frozenset({CODEC_PCM_16KHZ})
 
 FLAG_VAD_SPEECH = 0b01
 FLAG_END_OF_TURN = 0b10

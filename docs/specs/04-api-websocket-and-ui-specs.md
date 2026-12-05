@@ -198,7 +198,7 @@ Tất cả các endpoint ghi/sửa/xóa dưới đây bắt buộc gửi trườ
 ### 3.1. Luồng 1: Speaker Ingest WebSocket (`FastAPI` trên ECS Fargate)
 - **Endpoint**: `wss://stream.domain.com/ws/v1/rooms/{roomId}/ingest?token={speakerJwt}&lastCommittedSeq={seq}`
 - **Chiều Client -> Server**:
-  - **Binary Frame**: Khung âm thanh 16-byte Header + PCM/Opus Payload (như đã định nghĩa tại mục 3.1 của `DOC-03-SAD`).
+  - **Binary Frame**: Khung âm thanh 16-byte Header + PCM/Opus Payload (như đã định nghĩa tại mục 3.1 của `DOC-03-SAD`; hiện tại server chỉ chấp nhận `codec = 1` PCM 16kHz và từ chối `codec = 2` Opus cho đến khi có Opus decoder phía server).
   - **Text Control Frame**: `{"type": "END_OF_SPEECH"}` hoặc `{"type": "PING"}`.
   - **Đánh số `seq_id`**: `seq` tăng đơn điệu theo phòng, liên tục qua Pause/Resume, reload và bật lại mic. Một client mới khởi tạo **chưa gửi frame nào** cho tới khi nhận `STREAM_ACK` đầu tiên: frame thu được trước đó được giữ lại chưa đánh số (tối đa bằng dung lượng ring buffer, đầy thì bỏ frame cũ nhất), rồi đánh số tiếp từ `lastReceivedSeq + 1` và gửi theo đúng thứ tự (kể cả `END_OF_SPEECH` nằm giữa). Server coi frame có `seq ≤ last_received_seq` là bản trùng và bỏ qua.
   - **Bù âm thanh tồn đọng sau khi kết nối lại** *(Planned — `03` mục 2.6)*: khi phần tồn đọng `> 2 giây`, client gửi `{"type": "BACKFILL_START", "backfillId": "bf_...", "fromSeq": 1421, "toSeq": 2260, "frameCount": 610}`, sau đó các Binary Frame tồn đọng mang cờ `backfill` (`flags` bit `2`) theo nhịp `1×` thời gian thực xen kẽ frame live, và kết thúc bằng `{"type": "BACKFILL_END", "backfillId": "bf_..."}`. Mỗi phiên ingest chỉ có 1 luồng bù tại một thời điểm.
