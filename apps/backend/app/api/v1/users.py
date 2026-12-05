@@ -15,6 +15,7 @@ from app.api.deps import (
 )
 from app.core.exceptions import (
     AvatarFileSizeInvalidException,
+    AvatarFileTypeInvalidException,
     InvalidMockUploadKeyException,
     MockStorageOnlyEndpointException,
 )
@@ -35,7 +36,7 @@ from app.schemas.responses.user import (
     ChangePasswordResponse,
     UserMeResponse,
 )
-from app.services.user_service import UserService
+from app.services.user_service import MIME_TO_EXTENSION, UserService
 
 router = APIRouter(prefix="/users", tags=["users"])
 
@@ -129,13 +130,9 @@ async def confirm_avatar(
     return await user_service.confirm_avatar(current_user.id, payload)
 
 
-def _parse_mock_multipart_upload(
-    raw_content_type: str, raw_body: bytes
-) -> tuple[bytes, str]:
+def _parse_mock_multipart_upload(raw_content_type: str, raw_body: bytes) -> tuple[bytes, str]:
     """Extract file bytes and declared Content-Type from a multipart/form-data body."""
-    header = (
-        f"Content-Type: {raw_content_type}\r\nMIME-Version: 1.0\r\n\r\n".encode("latin-1")
-    )
+    header = f"Content-Type: {raw_content_type}\r\nMIME-Version: 1.0\r\n\r\n".encode("latin-1")
     msg = BytesParser(policy=default_email_policy).parsebytes(header + raw_body)
     file_bytes = b""
     file_ct = "application/octet-stream"
@@ -187,8 +184,11 @@ async def mock_upload_avatar(
 
     if not body or len(body) > MAX_AVATAR_SIZE_BYTES:
         raise AvatarFileSizeInvalidException()
+    normalized_ct = content_type.split(";")[0].strip().lower()
+    if normalized_ct not in MIME_TO_EXTENSION:
+        raise AvatarFileTypeInvalidException()
 
-    await s3_client.upload_bytes(s3_key=s3_key, data=body, content_type=content_type)
+    await s3_client.upload_bytes(s3_key=s3_key, data=body, content_type=normalized_ct)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 

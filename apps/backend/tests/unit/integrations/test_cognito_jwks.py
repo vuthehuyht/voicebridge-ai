@@ -159,8 +159,11 @@ async def test_algorithm_confusion_attacks_are_rejected() -> None:
     verifier = _verifier(_Jwks(key))
     now = int(time.time())
     claims = {
-        "sub": "x", "iss": ISSUER, "client_id": CLIENT_ID,
-        "token_use": "access", "exp": now + 600,
+        "sub": "x",
+        "iss": ISSUER,
+        "client_id": CLIENT_ID,
+        "token_use": "access",
+        "exp": now + 600,
     }
 
     hs256 = jwt.encode(
@@ -280,3 +283,23 @@ async def test_token_with_future_iat_within_leeway_is_accepted_and_beyond_is_rej
 
     with pytest.raises(ValueError, match="Invalid token"):
         await verifier.verify_access_token(key.sign({"iat": now + 60}))
+
+
+async def test_token_missing_iat_claim_is_rejected() -> None:
+    key = _Key("kid-1")
+    verifier = _verifier(_Jwks(key))
+    now = int(time.time())
+    token_without_iat = jwt.encode(
+        {
+            "sub": "user-sub-1",
+            "iss": ISSUER,
+            "client_id": CLIENT_ID,
+            "token_use": "access",
+            "exp": now + 3600,
+        },
+        key.private_pem,
+        algorithm="RS256",
+        headers={"kid": key.kid},
+    )
+    with pytest.raises(ValueError, match="Invalid token signature or claims"):
+        await verifier.verify_access_token(token_without_iat)

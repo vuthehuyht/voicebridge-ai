@@ -466,9 +466,7 @@ async def test_delete_account_skips_stripe_for_free_system_subscription(
     db_session: AsyncSession,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    await _create_paid_host(
-        db_session, user_id="free-host", external_sub_id=None, plan_code="FREE"
-    )
+    await _create_paid_host(db_session, user_id="free-host", external_sub_id=None, plan_code="FREE")
     stripe_cancel = AsyncMock()
     monkeypatch.setattr(get_stripe_client(), "cancel_subscription", stripe_cancel)
     monkeypatch.setattr(get_cognito_client(), "authenticate", AsyncMock())
@@ -541,9 +539,7 @@ async def test_confirm_avatar_validates_existence_size_and_mime_type(
 
     # 3. Oversized object (> 2 MB)
     big_key = "avatars/user-av-1/big.png"
-    await s3.upload_bytes(
-        big_key, b"x" * (MAX_AVATAR_SIZE_BYTES + 1), content_type="image/png"
-    )
+    await s3.upload_bytes(big_key, b"x" * (MAX_AVATAR_SIZE_BYTES + 1), content_type="image/png")
     with pytest.raises(AvatarFileSizeInvalidException):
         await service.confirm_avatar("user-av-1", AvatarConfirmRequest(s3Key=big_key))
 
@@ -559,6 +555,18 @@ async def test_confirm_avatar_validates_existence_size_and_mime_type(
     res = await service.confirm_avatar("user-av-1", AvatarConfirmRequest(s3Key=ok_key))
     assert res.s3_key == ok_key
     assert res.avatar_url.endswith(ok_key)
+
+    # 6. MIME vs s3_key extension mismatch -> rejected, while .jpg and .jpeg both match image/jpeg
+    mismatch_key = "avatars/user-av-1/mismatch.png"
+    await s3.upload_bytes(mismatch_key, b"\xff\xd8\xff\xe0", content_type="image/jpeg")
+    with pytest.raises(AvatarFileTypeInvalidException):
+        await service.confirm_avatar("user-av-1", AvatarConfirmRequest(s3Key=mismatch_key))
+
+    for ext in ("jpg", "jpeg"):
+        jpeg_key = f"avatars/user-av-1/valid.{ext}"
+        await s3.upload_bytes(jpeg_key, b"\xff\xd8\xff\xe0", content_type="image/jpeg")
+        ok_jpeg = await service.confirm_avatar("user-av-1", AvatarConfirmRequest(s3Key=jpeg_key))
+        assert ok_jpeg.s3_key == jpeg_key
 
 
 async def test_change_password_revokes_sessions_in_cognito_and_redis(

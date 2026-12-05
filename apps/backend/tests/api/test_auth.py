@@ -94,9 +94,7 @@ async def test_auth_api_full_registration_and_login_flow(async_client: AsyncClie
     assert "idToken" in login_data["tokens"]
     # Refresh token must only travel in the HttpOnly cookie, never in the JSON body.
     assert "refreshToken" not in login_data["tokens"]
-    assert any(
-        h.startswith("ws_refresh_token=") for h in login_resp.headers.get_list("set-cookie")
-    )
+    assert any(h.startswith("ws_refresh_token=") for h in login_resp.headers.get_list("set-cookie"))
     assert login_data["user"]["email"] == "api.test@example.com"
     assert login_data["user"]["fullName"] == "API Tester"
     assert login_data["user"]["role"] == "HOST"
@@ -221,9 +219,7 @@ async def test_auth_api_login_rejects_unconfirmed_and_suspended_users(
     )
     assert confirm_resp.status_code == 200
 
-    await db_session.execute(
-        update(User).where(User.email == email).values(status="SUSPENDED")
-    )
+    await db_session.execute(update(User).where(User.email == email).values(status="SUSPENDED"))
     await db_session.commit()
 
     suspended_resp = await async_client.post(
@@ -306,9 +302,7 @@ async def test_auth_api_refresh_token_cookie_only(
     assert any(h.startswith('ws_refresh_token=""') and "Max-Age=0" in h for h in cleared_headers)
 
     # 6. Suspended user -> 403 and clears cookies
-    await db_session.execute(
-        update(User).where(User.id == user_id).values(status="SUSPENDED")
-    )
+    await db_session.execute(update(User).where(User.id == user_id).values(status="SUSPENDED"))
     await db_session.commit()
     async_client.cookies.set("ws_refresh_token", refresh_token, path="/api/v1/auth")
     suspended_resp = await async_client.post("/api/v1/auth/refresh")
@@ -351,10 +345,7 @@ async def test_auth_api_session_cookie_without_remember_me_and_token_rotation(
     refresh_cookie = next(h for h in set_cookie_headers if h.startswith("ws_refresh_token="))
     assert "HttpOnly" in refresh_cookie
     assert "Max-Age=" not in refresh_cookie
-    assert any(
-        h.startswith('ws_remember_me=""') and "Max-Age=0" in h
-        for h in set_cookie_headers
-    )
+    assert any(h.startswith('ws_remember_me=""') and "Max-Age=0" in h for h in set_cookie_headers)
 
     # 2. Refresh updates ws_refresh_token cookie when Cognito rotates RefreshToken
     cognito = get_cognito_client()
@@ -371,8 +362,7 @@ async def test_auth_api_session_cookie_without_remember_me_and_token_rotation(
     assert "refreshToken" not in rotated_resp.json()["tokens"]
     rotated_cookies = rotated_resp.headers.get_list("set-cookie")
     assert any(
-        h.startswith("ws_refresh_token=rotated_refresh_token_value")
-        for h in rotated_cookies
+        h.startswith("ws_refresh_token=rotated_refresh_token_value") for h in rotated_cookies
     )
 
 
@@ -968,3 +958,92 @@ async def test_auth_register_422_never_echoes_plaintext_password(
     for item in resp.json()["error"]["details"]:
         assert "input" not in item
         assert "ctx" not in item
+
+
+async def test_auth_login_and_reset_password_422_never_echo_plaintext_password(
+    async_client: AsyncClient,
+) -> None:
+    # 1. Login 422 (overly long password > 128 chars) must not echo plaintext password
+    long_pw = "SecretLoginPw!" + ("x" * 130)
+    login_resp = await async_client.post(
+        "/api/v1/auth/login",
+        json={"email": "login422@example.com", "password": long_pw},
+    )
+    assert login_resp.status_code == 422
+    assert long_pw not in login_resp.text
+    for item in login_resp.json()["error"]["details"]:
+        assert "input" not in item
+        assert "ctx" not in item
+
+    # 2. Reset-password 422 (weak newPassword) must not echo plaintext password
+    weak_pw = "weakresetpw1"
+    reset_resp = await async_client.post(
+        "/api/v1/auth/reset-password",
+        json={
+            "email": "reset422@example.com",
+            "otpCode": "123456",
+            "newPassword": weak_pw,
+        },
+    )
+    assert reset_resp.status_code == 422
+    assert weak_pw not in reset_resp.text
+    for item in reset_resp.json()["error"]["details"]:
+        assert "input" not in item
+        assert "ctx" not in item
+
+
+async def test_auth_register_rejects_over_254_char_email(
+    async_client: AsyncClient,
+) -> None:
+    long_email = ("a" * 245) + "@example.com"  # 257 chars > 254
+    resp = await async_client.post(
+        "/api/v1/auth/register",
+        json={
+            "email": long_email,
+            "password": "Password123!",
+            "confirmPassword": "Password123!",
+            "fullName": "Long Email",
+        },
+    )
+    assert resp.status_code == 422
+
+
+async def test_auth_refresh_rejects_suspended_and_deleted_users_and_clears_cookie(
+    async_client: AsyncClient,
+    db_session: AsyncSession,
+) -> None:
+    from sqlalchemy import select
+
+    from app.models.user import User
+
+    for idx, status_value in enumerate(("SUSPENDED", "DELETED")):
+        email = f"refresh.{status_value.lower()}.{idx}@example.com"
+        reg = await async_client.post(
+            "/api/v1/auth/register",
+            json={
+                "email": email,
+                "password": "Password123!",
+                "confirmPassword": "Password123!",
+                "fullName": f"User {status_value}",
+            },
+        )
+        assert reg.status_code == 201
+        conf = await async_client.post(
+            "/api/v1/auth/confirm",
+            json={"email": email, "otpCode": "123456"},
+        )
+        assert conf.status_code == 200
+        login_resp = await async_client.post(
+            "/api/v1/auth/login",
+            json={"email": email, "password": "Password123!"},
+        )
+        assert login_resp.status_code == 200
+
+        user = (await db_session.execute(select(User).where(User.email == email))).scalar_one()
+        user.status = status_value
+        await db_session.commit()
+
+        refresh_resp = await async_client.post("/api/v1/auth/refresh")
+        assert refresh_resp.status_code == 403
+        set_cookies = refresh_resp.headers.get_list("set-cookie")
+        assert any("ws_refresh_token=" in c and "Max-Age=0" in c for c in set_cookies)
