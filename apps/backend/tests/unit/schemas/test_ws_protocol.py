@@ -8,6 +8,7 @@ from app.schemas.ws_protocol import (
     FLAG_END_OF_TURN,
     FLAG_VAD_SPEECH,
     HEADER_SIZE_BYTES,
+    SUPPORTED_CODECS,
     BinaryAudioFrame,
 )
 
@@ -68,3 +69,8 @@ def test_field_range_validation() -> None:
         BinaryAudioFrame(seq_id=1, timestamp_ms=-5, codec=1, flags=0, audio_payload=b"")
     with pytest.raises(ValueError, match="codec"):
         BinaryAudioFrame(seq_id=1, timestamp_ms=0, codec=256, flags=0, audio_payload=b"")
+
+
+def test_supported_codecs_accepts_pcm_only_until_opus_decoding_is_added() -> None:
+    assert CODEC_PCM_16KHZ in SUPPORTED_CODECS
+    assert CODEC_OPUS not in SUPPORTED_CODECS

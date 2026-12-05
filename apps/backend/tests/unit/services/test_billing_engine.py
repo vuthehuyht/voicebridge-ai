@@ -1623,3 +1623,27 @@ async def test_tick_once_returns_none_remaining_minutes_when_burn_rate_is_zero()
     assert tick["estimatedRemainingMinutes"] is None
     assert tick["warningLevel"] == "NONE"
     await redis_client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_release_force_release_room_without_lifecycle_check_removes_active_room() -> None:
+    redis_client = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    session = RoomBillingSession(
+        room_id="rm-force-rel",
+        host_id="host-force-rel",
+        redis_client=redis_client,
+        session_factory=TestSessionFactory,
+        baseline_burn_rate_per_min=Decimal("0.00"),
+    )
+    await session.initialize(
+        promo_credits=Decimal("10.00"),
+        plan_credits=Decimal("0.00"),
+        topup_credits=Decimal("0.00"),
+        version=0,
+    )
+    active_key = wallet_active_rooms_key("host-force-rel")
+    assert await redis_client.sismember(active_key, "rm-force-rel") == 1
+
+    await session.release(check_room_lifecycle=False, force_release_room=True)
+    assert await redis_client.sismember(active_key, "rm-force-rel") == 0
+    await redis_client.aclose()

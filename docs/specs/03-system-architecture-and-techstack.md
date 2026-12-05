@@ -308,7 +308,7 @@ Speaker Client gửi các frame âm thanh mỗi `100ms` (PCM 16kHz, 16-bit, Mono
 |                         (PCM / Opus)                          |
 +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
 ```
-- `codec`: `1` = PCM 16kHz 16-bit Mono, `2` = Opus 16kHz.
+- `codec`: `1` = PCM 16kHz 16-bit Mono, `2` = Opus 16kHz *(hiện tại ingest chỉ chấp nhận `codec = 1` và từ chối `codec = 2` cho đến khi triển khai server-side Opus decoder để tránh sai lệch đơn giá tính cước PCM 32000 B/s)*.
 - `flags`: Bit `0` = `is_speech` (kết quả từ VAD tại client), Bit `1` = `end_of_turn`, Bit `2` = `backfill` *(Planned — frame âm thanh tồn đọng gửi bù sau khi kết nối lại, mục 2.6)*.
 
 ### 3.2. Thiết kế Cấu trúc Dữ liệu trên Amazon ElastiCache (Redis)

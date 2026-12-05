@@ -1138,7 +1138,12 @@ class RoomBillingSession:
 
         return saved_ledger
 
-    async def release(self, *, check_room_lifecycle: bool = True) -> None:
+    async def release(
+        self,
+        *,
+        check_room_lifecycle: bool = True,
+        force_release_room: bool = False,
+    ) -> None:
         """Flush remaining usage, await any inflight auto top-up, and release room if ended."""
         if self._auto_topup_task is not None and not self._auto_topup_task.done():
             await self._auto_topup_task
@@ -1156,6 +1161,8 @@ class RoomBillingSession:
             raise
 
         if not check_room_lifecycle:
+            if force_release_room:
+                await self._ledger.release_room(self.host_id, self.room_id)
             return
 
         room_status: str | None = None
@@ -1175,7 +1182,7 @@ class RoomBillingSession:
                 )
                 await db.commit()
 
-        if room_status in ("ENDED", "CLOSED", "PAUSED"):
+        if force_release_room or room_status in ("ENDED", "CLOSED", "PAUSED"):
             await self._ledger.release_room(self.host_id, self.room_id)
 
     async def _read_cached_room_status(self) -> str | None:
