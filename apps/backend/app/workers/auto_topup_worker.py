@@ -73,6 +73,12 @@ class AutoTopupWorker:
         self._session_factory = session_factory
         self._redis = redis_client
         self._stripe = stripe_client or get_stripe_client()
+        self._auto_topup_disabled = False
+
+    @property
+    def auto_topup_disabled(self) -> bool:
+        """True when auto top-up is disabled in PG or was just disabled by a failed charge."""
+        return self._auto_topup_disabled
 
     async def trigger_if_needed(self, host_id: str) -> bool:
         """Check threshold and charge the host's default card off-session if eligible.
@@ -80,6 +86,7 @@ class AutoTopupWorker:
         Returns True when this call credited the wallet; False otherwise, including when the
         charge is left PENDING or a payment_intent.* webhook settled it first.
         """
+        self._auto_topup_disabled = False
         lock_key = auto_topup_lock_key(host_id)
         acquired = await self._redis.set(lock_key, "1", ex=AUTO_TOPUP_LOCK_TTL_SECONDS, nx=True)
         if not acquired:
@@ -124,8 +131,8 @@ class AutoTopupWorker:
             redis_client=self._redis,
         )
 
-    @staticmethod
     async def _load_candidate(
+        self,
         session: AsyncSession,
         guard: EntitlementGuard,
         wallet_svc: WalletService,
@@ -139,10 +146,11 @@ class AutoTopupWorker:
         # Read without FOR UPDATE before external Stripe HTTP call; the Redis lock +
         # Stripe idempotency_key serialize charges without holding DB row locks across I/O.
         wallet = await wallet_svc.wallet_repo.get_by_host_id(host_id, for_update=False)
+        if wallet is None or not wallet.auto_topup_enabled:
+            self._auto_topup_disabled = True
+            return None
         if (
-            wallet is None
-            or not wallet.auto_topup_enabled
-            or not wallet.default_payment_method_id
+            not wallet.default_payment_method_id
             or wallet.auto_topup_pack is None
             or wallet.auto_topup_threshold_credits is None
             or wallet.total_credits >= wallet.auto_topup_threshold_credits
@@ -241,10 +249,9 @@ class AutoTopupWorker:
             )
             return False
         except AppException as exc:
-            logger.warning(
-                "Auto Top-up off-session charge failed for host %s: %s", tx.host_id, exc
-            )
-            await payments.settle_auto_topup_failed(tx.transaction_id, reason=str(exc.message))
+            logger.warning("Auto Top-up off-session charge failed for host %s: %s", tx.host_id, exc)
+            if await payments.settle_auto_topup_failed(tx.transaction_id, reason=str(exc.message)):
+                self._auto_topup_disabled = True
             return False
 
         if intent.status == "succeeded":
@@ -254,9 +261,10 @@ class AutoTopupWorker:
         if intent.status == "processing":
             await self._note_processing_intent(payments.wallet_repo, tx.transaction_id, intent.id)
             return False
-        await payments.settle_auto_topup_failed(
+        if await payments.settle_auto_topup_failed(
             tx.transaction_id, reason=f"PaymentIntent status {intent.status}"
-        )
+        ):
+            self._auto_topup_disabled = True
         return False
 
     @staticmethod

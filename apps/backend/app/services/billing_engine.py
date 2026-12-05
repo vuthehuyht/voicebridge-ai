@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import time
 from collections import deque
@@ -49,6 +50,7 @@ DEGRADATION_ENTER_MINUTES = 1.0
 DEGRADATION_EXIT_MINUTES = 2.0
 WALLET_REDIS_TTL_SECONDS = 86400
 SEED_ATTEMPTS = 3
+_INACTIVE_ROOM_STATUSES = ("ENDED", "CLOSED", "PAUSED")
 # An attempt that did not credit the wallet (lock held, charge pending, card declined) must
 # not be retried by every 1s tick: each attempt pre-flushes, i.e. one PG transaction and one
 # usage_ledger row. The worker re-reads the Auto Top-up settings from PostgreSQL on every
@@ -189,9 +191,7 @@ def compute_usage_cost(snapshot: UsageSnapshot, pricing: BillingConfig) -> Usage
     listener_cr = (
         Decimal(snapshot.listener_seconds) / LISTENER_SECONDS_UNIT
     ) * pricing.listener_credits_per_100_min
-    credits_exact = (stt_cr + mt_cr + tts_cr + listener_cr).quantize(
-        SIX_DP, rounding=ROUND_HALF_UP
-    )
+    credits_exact = (stt_cr + mt_cr + tts_cr + listener_cr).quantize(SIX_DP, rounding=ROUND_HALF_UP)
     credits_rounded = credits_exact.quantize(TWO_DP, rounding=ROUND_HALF_UP)
 
     stt_usd = (
@@ -208,9 +208,7 @@ def compute_usage_cost(snapshot: UsageSnapshot, pricing: BillingConfig) -> Usage
         (Decimal(snapshot.listener_seconds) / LISTENER_SECONDS_UNIT)
         * pricing.fanout_cogs_usd_per_100_min
     ).quantize(SIX_DP, rounding=ROUND_HALF_UP)
-    total_usd = (stt_usd + mt_usd + tts_usd + fanout_usd).quantize(
-        SIX_DP, rounding=ROUND_HALF_UP
-    )
+    total_usd = (stt_usd + mt_usd + tts_usd + fanout_usd).quantize(SIX_DP, rounding=ROUND_HALF_UP)
     return UsageCostResult(
         credits_exact=credits_exact,
         credits_rounded=credits_rounded,
@@ -677,9 +675,7 @@ class RedisWalletLedger:
                     floor = int(await pipe.get(floor_key) or -1)
                     pipe.multi()  # type: ignore[no-untyped-call]
                     if held >= 0:
-                        pipe.set(
-                            floor_key, str(max(floor, held)), ex=WALLET_SEED_FLOOR_TTL_SECONDS
-                        )
+                        pipe.set(floor_key, str(max(floor, held)), ex=WALLET_SEED_FLOOR_TTL_SECONDS)
                     pipe.delete(wallet_key, active_key)
                     await pipe.execute()
                     return
@@ -814,6 +810,7 @@ class RoomBillingSession:
         self._auto_topup_task: asyncio.Task[None] | None = None
         self._auto_topup_retry_cooldown_seconds = auto_topup_retry_cooldown_seconds
         self._auto_topup_next_attempt_mono = float("-inf")
+        self._room_released = False
 
     @property
     def is_tts_degraded(self) -> bool:
@@ -1024,6 +1021,8 @@ class RoomBillingSession:
                 redis_client=self._redis,
             )
             await worker.trigger_if_needed(self.host_id)
+            if worker.auto_topup_disabled:
+                self._auto_topup_enabled = False
         except Exception as exc:  # noqa: BLE001
             logger.warning("In-session Auto Top-up check failed for host %s: %s", self.host_id, exc)
         finally:
@@ -1097,9 +1096,9 @@ class RoomBillingSession:
                 "plan": ZERO_CREDITS,
                 "topup": ZERO_CREDITS,
             }
-        actual_deducted = (
-            breakdown["promo"] + breakdown["plan"] + breakdown["topup"]
-        ).quantize(TWO_DP, rounding=ROUND_HALF_UP)
+        actual_deducted = (breakdown["promo"] + breakdown["plan"] + breakdown["topup"]).quantize(
+            TWO_DP, rounding=ROUND_HALF_UP
+        )
 
         # Locked after the wallet (the order every flush takes) so concurrent sessions of one
         # room never both take max + 1.
@@ -1147,9 +1146,10 @@ class RoomBillingSession:
         """Flush remaining usage, await any inflight auto top-up, and release room if ended."""
         if self._auto_topup_task is not None and not self._auto_topup_task.done():
             await self._auto_topup_task
+        flush_error: Exception | None = None
         try:
             await self.flush_to_db(cap_to_balance=True, final=True)
-        except Exception:
+        except Exception as exc:
             # Nothing flushes after release, so leave a trail for manual reconciliation.
             logger.error(
                 "Final billing flush failed for room %s (host %s): %s Cr deducted in Redis "
@@ -1158,21 +1158,55 @@ class RoomBillingSession:
                 self.host_id,
                 self._accumulator.unflushed_deducted_credits,
             )
-            raise
+            flush_error = exc
+
+        if flush_error is not None:
+            await self._release_redis_on_flush_error(
+                check_room_lifecycle=check_room_lifecycle,
+                force_release_room=force_release_room,
+            )
+            raise flush_error
 
         if not check_room_lifecycle:
             if force_release_room:
-                await self._ledger.release_room(self.host_id, self.room_id)
+                await self._release_room_ledger()
             return
 
+        room_status = await self._finalize_ended_room_ledger()
+        if force_release_room or room_status in _INACTIVE_ROOM_STATUSES:
+            await self._release_room_ledger()
+
+    async def _release_room_ledger(self) -> None:
+        """Remove this room from Redis active_rooms and mark it released for this session."""
+        await self._ledger.release_room(self.host_id, self.room_id)
+        self._room_released = True
+
+    async def _release_redis_on_flush_error(
+        self,
+        *,
+        check_room_lifecycle: bool,
+        force_release_room: bool,
+    ) -> None:
+        """Best-effort Redis cleanup using cached status when PG final flush failed."""
+        should_release = force_release_room
+        if not should_release and check_room_lifecycle:
+            with contextlib.suppress(Exception):
+                redis_status = await self._read_cached_room_status()
+                should_release = redis_status in _INACTIVE_ROOM_STATUSES
+        if should_release:
+            with contextlib.suppress(Exception):
+                await self._release_room_ledger()
+
+    async def _finalize_ended_room_ledger(self) -> str | None:
+        """Resolve room lifecycle status and write the ROOM_USAGE credit ledger if ended."""
         room_status: str | None = None
         async with self._session_factory() as db:
             room = await RoomRepository(session=db).get_by_id(self.room_id)
             room_status = room.status if room is not None else None
-            if room_status not in ("ENDED", "CLOSED", "PAUSED"):
+            if room_status not in _INACTIVE_ROOM_STATUSES:
                 # Fall back to Redis state if PG still shows ACTIVE (e.g. in-flight or test mock).
                 redis_status = await self._read_cached_room_status()
-                if redis_status in ("ENDED", "CLOSED", "PAUSED"):
+                if redis_status in _INACTIVE_ROOM_STATUSES:
                     room_status = redis_status
             if room_status in ("ENDED", "CLOSED"):
                 await write_room_usage_credit_ledger(
@@ -1181,9 +1215,29 @@ class RoomBillingSession:
                     host_id=self.host_id,
                 )
                 await db.commit()
+        return room_status
 
-        if force_release_room or room_status in ("ENDED", "CLOSED", "PAUSED"):
-            await self._ledger.release_room(self.host_id, self.room_id)
+    async def release_redis_if_inactive(self) -> None:
+        """Clean up Redis room registration if PG or cache now shows the room inactive.
+
+        Called after ingest_owner_lock is released so a concurrent REST END_ROOM that
+        committed ENDED while the lock was still held cannot leave active_rooms leaked.
+        """
+        if self._room_released:
+            return
+        room_status: str | None = None
+        try:
+            async with self._session_factory() as db:
+                room = await RoomRepository(session=db).get_by_id(self.room_id)
+                room_status = room.status if room is not None else None
+        except Exception:
+            room_status = None
+        if room_status not in _INACTIVE_ROOM_STATUSES:
+            redis_status = await self._read_cached_room_status()
+            if redis_status in _INACTIVE_ROOM_STATUSES:
+                room_status = redis_status
+        if room_status in _INACTIVE_ROOM_STATUSES:
+            await self._release_room_ledger()
 
     async def _read_cached_room_status(self) -> str | None:
         try:

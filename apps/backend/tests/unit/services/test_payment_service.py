@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -9,7 +10,7 @@ from unittest.mock import AsyncMock
 
 import fakeredis.aioredis
 import pytest
-from sqlalchemy import update
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from tests.conftest import TestSessionFactory
 
@@ -23,7 +24,7 @@ from app.core.exceptions import (
 )
 from app.integrations.ses import MockSesClient
 from app.integrations.stripe import MockStripeClient
-from app.models.plan import Plan, Subscription
+from app.models.plan import CreditPack, Plan, Subscription
 from app.models.user import User, UserProfile
 from app.models.wallet import PaymentTransaction, Wallet
 from app.repositories.plan_repository import PlanRepository
@@ -123,9 +124,7 @@ async def test_payment_method_idor_blocked_for_confirm_and_delete(
     stripe = MockStripeClient()
     svc = _make_service(db_session, stripe, redis)
 
-    victim = await _create_host(
-        db_session, host_id="victim_host", stripe_customer_id="cus_victim"
-    )
+    victim = await _create_host(db_session, host_id="victim_host", stripe_customer_id="cus_victim")
     attacker = await _create_host(
         db_session, host_id="attacker_host", stripe_customer_id="cus_attacker"
     )
@@ -259,9 +258,7 @@ async def test_update_auto_topup_accepts_owned_payment_method_and_blocks_foreign
     stripe = MockStripeClient()
     svc = _make_service(db_session, stripe, redis)
 
-    host = await _create_host(
-        db_session, host_id="host_pm_select", stripe_customer_id="cus_own_1"
-    )
+    host = await _create_host(db_session, host_id="host_pm_select", stripe_customer_id="cus_own_1")
     own_pm = stripe.register_mock_card("cus_own_1", brand="visa", last4="9999")
     foreign_pm = stripe.register_mock_card("cus_other_2", brand="visa", last4="8888")
 
@@ -308,9 +305,7 @@ async def test_update_auto_topup_disable_keeps_sent_settings_and_rejects_unknown
     assert updated.auto_topup_pack_code == "PACK_M"
 
     with pytest.raises(NotFoundException):
-        await svc.update_auto_topup(
-            host, UpdateAutoTopupRequest(enabled=False, packCode="PACK_XL")
-        )
+        await svc.update_auto_topup(host, UpdateAutoTopupRequest(enabled=False, packCode="PACK_XL"))
     await redis.aclose()
 
 
@@ -541,9 +536,12 @@ async def test_invoice_paid_for_deleted_host_cancels_legacy_subscription_without
     wallet = await WalletRepository(session=db_session).get_by_host_id("legacy_deleted")
     assert wallet is not None
     assert wallet.plan_credits == Decimal("0.00")
-    assert await WalletRepository(session=db_session).get_transaction_by_provider_id(
-        "stripe_inv_in_renew_1"
-    ) is None
+    assert (
+        await WalletRepository(session=db_session).get_transaction_by_provider_id(
+            "stripe_inv_in_renew_1"
+        )
+        is None
+    )
     assert ses.sent_emails == []
     await redis.aclose()
 
@@ -1347,9 +1345,7 @@ async def test_settle_auto_topup_failed_does_not_override_succeeded_charge(
     svc = _make_service(db_session, MockStripeClient(), redis)
     await _seed_pending_auto_topup(db_session, host_id="auto_order")
 
-    assert await svc.settle_auto_topup_succeeded(
-        "autotopup_pending_1", payment_intent_id="pi_ok"
-    )
+    assert await svc.settle_auto_topup_succeeded("autotopup_pending_1", payment_intent_id="pi_ok")
     # A late or out-of-order failure event must not undo a confirmed charge.
     assert not await svc.settle_auto_topup_failed("autotopup_pending_1", reason="late")
 
@@ -1735,4 +1731,195 @@ async def test_checkout_session_expired_cancels_pending_transaction_only(
         succeeded_checkout.transaction_id
     )
     assert refetched is not None and refetched.status == "SUCCEEDED"
+    await redis.aclose()
+
+
+@pytest.mark.asyncio
+async def test_stale_invoice_paid_for_older_period_is_ignored(db_session: AsyncSession) -> None:
+    """Fix 5A: late invoice.paid from an earlier billing cycle must not overwrite current cycle."""
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    stripe = MockStripeClient()
+    await _create_host(
+        db_session,
+        host_id="host_stale_inv",
+        plan_code="PRO",
+        stripe_customer_id="cus_stale_inv",
+        external_sub_id="sub_stale_inv",
+    )
+    sub = await _load_sub(db_session, "host_stale_inv")
+    current_start = datetime(2026, 12, 1, tzinfo=UTC)
+    current_end = datetime(2027, 1, 1, tzinfo=UTC)
+    sub.current_period_start = current_start
+    sub.current_period_end = current_end
+
+    wallet = (
+        await db_session.execute(select(Wallet).where(Wallet.host_id == "host_stale_inv"))
+    ).scalar_one()
+    wallet.plan_credits = Decimal("123.45")
+    await db_session.commit()
+
+    older_start = datetime(2026, 11, 1, tzinfo=UTC)
+    older_end = datetime(2026, 12, 1, tzinfo=UTC)
+    stale_payload = _event(
+        "invoice.paid",
+        {
+            "id": "in_older_cycle_001",
+            "subscription": "sub_stale_inv",
+            "billing_reason": "subscription_cycle",
+            "amount_paid": 1900,
+            "lines": {
+                "data": [
+                    {
+                        "period": {
+                            "start": int(older_start.timestamp()),
+                            "end": int(older_end.timestamp()),
+                        }
+                    }
+                ]
+            },
+        },
+    )
+
+    svc = _make_service(db_session, stripe, redis)
+    result = await svc.handle_stripe_webhook(stale_payload, None)
+    assert result.processed is False
+
+    refreshed_sub = await _load_sub(db_session, "host_stale_inv")
+    assert refreshed_sub.current_period_start is not None
+    assert refreshed_sub.current_period_end is not None
+    assert ensure_utc(refreshed_sub.current_period_start) == current_start
+    assert ensure_utc(refreshed_sub.current_period_end) == current_end
+
+    refreshed_wallet = (
+        await db_session.execute(select(Wallet).where(Wallet.host_id == "host_stale_inv"))
+    ).scalar_one()
+    assert refreshed_wallet.plan_credits == Decimal("123.45")
+
+    # Equal period_start boundary (== current_start) with distinct invoice_id is also ignored.
+    equal_payload = _event(
+        "invoice.paid",
+        {
+            "id": "in_equal_cycle_002",
+            "subscription": "sub_stale_inv",
+            "billing_reason": "subscription_cycle",
+            "amount_paid": 1900,
+            "lines": {
+                "data": [
+                    {
+                        "period": {
+                            "start": int(current_start.timestamp()),
+                            "end": int(current_end.timestamp()),
+                        }
+                    }
+                ]
+            },
+        },
+    )
+    equal_result = await svc.handle_stripe_webhook(equal_payload, None)
+    assert equal_result.processed is False
+    await redis.aclose()
+
+
+@pytest.mark.asyncio
+async def test_concurrent_duplicate_invoice_paid_grants_credits_once() -> None:
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    stripe = MockStripeClient()
+    async with TestSessionFactory() as db:
+        await _create_host(
+            db,
+            host_id="host_conc_inv",
+            plan_code="PRO",
+            stripe_customer_id="cus_conc_inv",
+            external_sub_id="sub_conc_inv",
+        )
+        await db.commit()
+
+    payload = _renewal_invoice("sub_conc_inv", invoice_id="in_conc_001")
+
+    async def _deliver() -> bool:
+        async with TestSessionFactory() as session:
+            svc = _make_service(session, stripe, redis)
+            res = await svc.handle_stripe_webhook(payload, None)
+            return res.processed
+
+    r1, r2 = await asyncio.gather(_deliver(), _deliver())
+    assert sorted([r1, r2]) == [False, True]
+
+    async with TestSessionFactory() as db:
+        txs = (
+            (
+                await db.execute(
+                    select(PaymentTransaction).where(
+                        PaymentTransaction.transaction_id == "stripe_inv_in_conc_001"
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        assert len(txs) == 1
+    await redis.aclose()
+
+
+@pytest.mark.asyncio
+async def test_concurrent_duplicate_payment_intent_idempotency(
+    db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify payment_intent.succeeded acquires FOR UPDATE and ignores already-settled rows."""
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    stripe = MockStripeClient()
+    for_update_calls: list[bool] = []
+    orig_get_tx = WalletRepository.get_transaction_by_provider_id
+
+    async def _spy_get_tx(
+        self: WalletRepository, transaction_id: str, *, for_update: bool = False
+    ) -> PaymentTransaction | None:
+        for_update_calls.append(for_update)
+        return await orig_get_tx(self, transaction_id, for_update=for_update)
+
+    monkeypatch.setattr(WalletRepository, "get_transaction_by_provider_id", _spy_get_tx)
+    await _create_host(db_session, host_id="host_conc_pi", plan_code="BUSINESS")
+    pack = (
+        await db_session.execute(select(CreditPack).where(CreditPack.code == "PACK_S"))
+    ).scalar_one()
+    tx = PaymentTransaction(
+        host_id="host_conc_pi",
+        transaction_id="autotopup_conc_pi_1",
+        type="AUTO_TOP_UP",
+        provider="STRIPE",
+        amount=Decimal("25.00"),
+        credits_granted=Decimal(pack.base_credits),
+        bonus_credits=Decimal("0.00"),
+        bucket="TOPUP",
+        credit_pack_id=pack.id,
+        status="PENDING",
+        metadata_json={"packCode": "PACK_S", "bonusPct": 0},
+    )
+    db_session.add(tx)
+    await db_session.commit()
+
+    payload = _intent_event(
+        "payment_intent.succeeded",
+        "autotopup_conc_pi_1",
+        intent_id="pi_conc_1",
+    )
+
+    svc1 = _make_service(db_session, stripe, redis)
+    first = await svc1.handle_stripe_webhook(payload, None)
+    assert first.processed is True
+
+    # Second concurrent delivery on an independent session sees SUCCEEDED and is a no-op.
+    async with TestSessionFactory() as session2:
+        svc2 = _make_service(session2, stripe, redis)
+        second = await svc2.handle_stripe_webhook(payload, None)
+        assert second.processed is False
+
+    expected_credits = Decimal(pack.base_credits)
+    db_session.expire_all()
+    wallet = (
+        await db_session.execute(select(Wallet).where(Wallet.host_id == "host_conc_pi"))
+    ).scalar_one()
+    assert wallet.topup_credits == expected_credits
+    assert for_update_calls == [True, True]
     await redis.aclose()

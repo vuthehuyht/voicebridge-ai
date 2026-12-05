@@ -7,6 +7,7 @@ import json
 import logging
 import time
 from decimal import Decimal
+from typing import Any
 
 import fakeredis.aioredis
 import pytest
@@ -348,19 +349,25 @@ async def test_billing_session_ticks_flushes_acid_and_writes_matching_credit_led
         await write_room_usage_credit_ledger(db, room_id="rm-acid", host_id="host-acid")
         await db.commit()
         entries = (
-            await db.execute(
-                select(CreditLedger).where(
-                    CreditLedger.host_id == "host-acid",
-                    CreditLedger.event_type == "ROOM_USAGE",
-                    CreditLedger.reference_id == "rm-acid",
+            (
+                await db.execute(
+                    select(CreditLedger).where(
+                        CreditLedger.host_id == "host-acid",
+                        CreditLedger.event_type == "ROOM_USAGE",
+                        CreditLedger.reference_id == "rm-acid",
+                    )
                 )
             )
-        ).scalars().all()
+            .scalars()
+            .all()
+        )
         assert len(entries) == 1
         assert entries[0].credits_delta == Decimal("-1.30")
         usage_rows = (
-            await db.execute(select(UsageLedger).where(UsageLedger.room_id == "rm-acid"))
-        ).scalars().all()
+            (await db.execute(select(UsageLedger).where(UsageLedger.room_id == "rm-acid")))
+            .scalars()
+            .all()
+        )
         assert sum(r.credits_deducted for r in usage_rows) == Decimal("1.30")
 
     await redis_client.aclose()
@@ -1391,9 +1398,7 @@ async def test_tts_degradation_hysteresis_and_topup_recovery_rebuilds_tts_count(
     assert tts_client.calls == []
 
     # 10.35 / 6.90 = 1.5 min (inside [1.0, 2.0) hysteresis band) -> stays degraded
-    await redis_client.hset(
-        wallet_redis_key(host_id), mapping={"topup": "6.35", "total": "10.35"}
-    )
+    await redis_client.hset(wallet_redis_key(host_id), mapping={"topup": "6.35", "total": "10.35"})
     tick2 = await session.tick_once()
     assert tick2["warningLevel"] == "GRACEFUL_DEGRADATION"
     assert session.is_tts_degraded is True
@@ -1401,9 +1406,7 @@ async def test_tts_degradation_hysteresis_and_topup_recovery_rebuilds_tts_count(
     assert await redis_client.exists(f"room:{{{room_id}}}:tts_count") == 0
 
     # Top-up to 54.00 Cr (7.8 min >= 2.0) -> exits degradation and rebuilds tts_count
-    await redis_client.hset(
-        wallet_redis_key(host_id), mapping={"topup": "50.00", "total": "54.00"}
-    )
+    await redis_client.hset(wallet_redis_key(host_id), mapping={"topup": "50.00", "total": "54.00"})
     tick3 = await session.tick_once()
     assert tick3["warningLevel"] == "NONE"
     assert session.is_tts_degraded is False
@@ -1462,9 +1465,7 @@ async def test_tts_degradation_recovery_retries_on_next_tick_when_rebuild_fails(
     assert session.is_tts_degraded is True
     assert await redis_client.hget(f"room:{{{room_id}}}:state", "ttsDegraded") == "1"
 
-    await redis_client.hset(
-        wallet_redis_key(host_id), mapping={"topup": "50.00", "total": "54.00"}
-    )
+    await redis_client.hset(wallet_redis_key(host_id), mapping={"topup": "50.00", "total": "54.00"})
 
     import app.services.billing_engine as billing_mod
 
@@ -1646,4 +1647,437 @@ async def test_release_force_release_room_without_lifecycle_check_removes_active
 
     await session.release(check_room_lifecycle=False, force_release_room=True)
     assert await redis_client.sismember(active_key, "rm-force-rel") == 0
+    await redis_client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_release_redis_if_inactive_cleans_ended_room_and_keeps_active_room() -> None:
+    await _seed_host_and_room(
+        host_id="host-rel-if-1",
+        room_id="rm-rel-if-1",
+        status="ACTIVE",
+    )
+    redis_client = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    session = RoomBillingSession(
+        room_id="rm-rel-if-1",
+        host_id="host-rel-if-1",
+        redis_client=redis_client,
+        session_factory=TestSessionFactory,
+        baseline_burn_rate_per_min=Decimal("1.00"),
+    )
+    await session.initialize(
+        promo_credits=Decimal("5.00"),
+        plan_credits=Decimal("10.00"),
+        topup_credits=Decimal("20.00"),
+        version=0,
+    )
+
+    # While ACTIVE in both PG and Redis, release_redis_if_inactive must keep the room registered.
+    await session.release_redis_if_inactive()
+    assert (
+        await redis_client.sismember(wallet_active_rooms_key("host-rel-if-1"), "rm-rel-if-1") == 1
+    )
+
+    # Once REST END_ROOM commits ENDED in PG, release_redis_if_inactive cleans Redis.
+    async with TestSessionFactory() as db:
+        room = await db.get(Room, "rm-rel-if-1")
+        assert room is not None
+        room.status = "ENDED"
+        await db.commit()
+
+    await session.release_redis_if_inactive()
+    assert (
+        await redis_client.sismember(wallet_active_rooms_key("host-rel-if-1"), "rm-rel-if-1") == 0
+    )
+    assert await redis_client.exists(wallet_redis_key("host-rel-if-1")) == 0
+    await redis_client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_release_cleans_active_rooms_when_final_flush_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    await _seed_host_and_room(
+        host_id="host-rel-fail-2a",
+        room_id="rm-rel-fail-2a",
+        status="ACTIVE",
+    )
+    redis_client = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    await redis_client.hset("room:{rm-rel-fail-2a}:state", mapping={"status": "ENDED"})
+    session = RoomBillingSession(
+        room_id="rm-rel-fail-2a",
+        host_id="host-rel-fail-2a",
+        redis_client=redis_client,
+        session_factory=TestSessionFactory,
+        baseline_burn_rate_per_min=Decimal("1.00"),
+    )
+    await session.initialize(
+        promo_credits=Decimal("5.00"),
+        plan_credits=Decimal("10.00"),
+        topup_credits=Decimal("20.00"),
+        version=0,
+    )
+
+    async def _boom(**_kwargs: object) -> None:
+        raise RuntimeError("pg transient failure")
+
+    monkeypatch.setattr(session, "flush_to_db", _boom)
+
+    with pytest.raises(RuntimeError, match="pg transient failure"):
+        await session.release()
+
+    assert (
+        await redis_client.sismember(wallet_active_rooms_key("host-rel-fail-2a"), "rm-rel-fail-2a")
+        == 0
+    )
+    assert await redis_client.exists(wallet_redis_key("host-rel-fail-2a")) == 0
+    await redis_client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_flush_to_db_restores_snapshot_when_commit_raises_and_retries_cleanly() -> None:
+    await _seed_host_and_room(
+        host_id="host-commit-fail",
+        room_id="rm-commit-fail",
+        promo=Decimal("5.00"),
+        plan=Decimal("0.00"),
+        topup=Decimal("0.00"),
+        status="ACTIVE",
+    )
+    redis_client = fakeredis.aioredis.FakeRedis(decode_responses=True)
+
+    commit_calls = 0
+
+    class _FailFirstCommitFactory:
+        def __call__(self) -> Any:
+            return self
+
+        async def __aenter__(self) -> Any:
+            self._ctx = TestSessionFactory()
+            self._session = await self._ctx.__aenter__()
+            orig_commit = self._session.commit
+
+            async def _wrapped_commit() -> None:
+                nonlocal commit_calls
+                commit_calls += 1
+                if commit_calls == 1:
+                    raise RuntimeError("simulated commit failure")
+                await orig_commit()
+
+            self._session.commit = _wrapped_commit  # type: ignore[method-assign]
+            return self._session
+
+        async def __aexit__(self, exc_type: Any, exc: Any, tb: Any) -> Any:
+            return await self._ctx.__aexit__(exc_type, exc, tb)
+
+    session = RoomBillingSession(
+        room_id="rm-commit-fail",
+        host_id="host-commit-fail",
+        redis_client=redis_client,
+        session_factory=_FailFirstCommitFactory(),  # type: ignore[arg-type]
+        baseline_burn_rate_per_min=Decimal("1.00"),
+    )
+    await session.initialize(
+        promo_credits=Decimal("5.00"),
+        plan_credits=Decimal("0.00"),
+        topup_credits=Decimal("0.00"),
+        version=0,
+    )
+    await session.tick_once()
+    session.record_mt_chars(1000)
+
+    # First flush fails inside db.commit() -> transaction rolls back and snapshot is restored.
+    with pytest.raises(RuntimeError, match="simulated commit failure"):
+        await session.flush_to_db(cap_to_balance=True)
+
+    # Second flush succeeds cleanly with interval_index=1 (no orphaned index or double-deduction).
+    saved = await session.flush_to_db(cap_to_balance=True)
+    assert saved is not None
+    assert saved.interval_index == 1
+
+    async with TestSessionFactory() as db:
+        ledgers = (
+            (await db.execute(select(UsageLedger).where(UsageLedger.room_id == "rm-commit-fail")))
+            .scalars()
+            .all()
+        )
+        assert len(ledgers) == 1
+        assert ledgers[0].interval_index == 1
+
+    await redis_client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_room_billing_session_clears_auto_topup_enabled_after_card_decline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    await _seed_host_and_room(
+        host_id="host-at-decline",
+        room_id="rm-at-decline",
+        promo=Decimal("0.00"),
+        plan=Decimal("0.00"),
+        topup=Decimal("10.00"),
+        status="ACTIVE",
+    )
+    redis_client = fakeredis.aioredis.FakeRedis(decode_responses=True)
+
+    class _DeclinedWorker:
+        def __init__(self, **_kwargs: object) -> None:
+            self.auto_topup_disabled = False
+
+        async def trigger_if_needed(self, _host_id: str) -> bool:
+            self.auto_topup_disabled = True
+            return False
+
+    import app.workers.auto_topup_worker as worker_mod
+
+    monkeypatch.setattr(worker_mod, "AutoTopupWorker", _DeclinedWorker)
+
+    session = RoomBillingSession(
+        room_id="rm-at-decline",
+        host_id="host-at-decline",
+        redis_client=redis_client,
+        session_factory=TestSessionFactory,
+        baseline_burn_rate_per_min=Decimal("1.00"),
+        allow_auto_topup=True,
+        auto_topup_enabled=True,
+        auto_topup_threshold_credits=Decimal("20.00"),
+    )
+    await session.initialize(
+        promo_credits=Decimal("0.00"),
+        plan_credits=Decimal("0.00"),
+        topup_credits=Decimal("10.00"),
+        version=0,
+    )
+    await session._run_auto_topup_with_preflush()
+    assert session._auto_topup_enabled is False
+    await redis_client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_mid_session_auto_topup_credits_redis_and_avoids_quota_exhausted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    await _seed_host_and_room(
+        host_id="host-at-live",
+        room_id="rm-at-live",
+        promo=Decimal("0.00"),
+        plan=Decimal("0.00"),
+        topup=Decimal("5.00"),
+        status="ACTIVE",
+    )
+    redis_client = fakeredis.aioredis.FakeRedis(decode_responses=True)
+
+    class _CreditingWorker:
+        def __init__(self, **_kwargs: object) -> None:
+            self.auto_topup_disabled = False
+
+        async def trigger_if_needed(self, host_id: str) -> bool:
+            await redis_client.hincrbyfloat(wallet_redis_key(host_id), "topup", 100.0)
+            await redis_client.hincrbyfloat(wallet_redis_key(host_id), "total", 100.0)
+            return True
+
+    import app.workers.auto_topup_worker as worker_mod
+
+    monkeypatch.setattr(worker_mod, "AutoTopupWorker", _CreditingWorker)
+
+    session = RoomBillingSession(
+        room_id="rm-at-live",
+        host_id="host-at-live",
+        redis_client=redis_client,
+        session_factory=TestSessionFactory,
+        baseline_burn_rate_per_min=Decimal("1.00"),
+        allow_auto_topup=True,
+        auto_topup_enabled=True,
+        auto_topup_threshold_credits=Decimal("20.00"),
+    )
+    await session.initialize(
+        promo_credits=Decimal("0.00"),
+        plan_credits=Decimal("0.00"),
+        topup_credits=Decimal("5.00"),
+        version=0,
+    )
+    await session._run_auto_topup_with_preflush()
+    tick = await session.tick_once()
+    assert tick["warningLevel"] != "QUOTA_EXHAUSTED"
+    assert Decimal(str(tick["totalCredits"])) >= Decimal("100.00")
+    await redis_client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_multi_room_near_zero_deduction_reconciles_redis_and_postgres() -> None:
+    """Two concurrent rooms sharing 1.00 Cr must not over-deduct PG and must clean Redis."""
+    host_id = "host-multi-near0"
+    async with TestSessionFactory() as db:
+        db.add(User(id=host_id, email="near0@example.com", role="HOST", status="ACTIVE"))
+        db.add(
+            Wallet(
+                host_id=host_id,
+                promo_credits=Decimal("1.00"),
+                plan_credits=Decimal("0.00"),
+                topup_credits=Decimal("0.00"),
+            )
+        )
+        db.add(
+            Room(
+                id="rm-near0-a",
+                host_id=host_id,
+                room_code="801-801",
+                title="Near Zero Room A",
+                mode="BROADCAST",
+                source_language="en-US",
+                target_languages=["vi-VN"],
+                host_token_hash="hash-near0-a",
+                max_listeners=100,
+                status="ACTIVE",
+            )
+        )
+        db.add(
+            Room(
+                id="rm-near0-b",
+                host_id=host_id,
+                room_code="802-802",
+                title="Near Zero Room B",
+                mode="BROADCAST",
+                source_language="en-US",
+                target_languages=["vi-VN"],
+                host_token_hash="hash-near0-b",
+                max_listeners=100,
+                status="ACTIVE",
+            )
+        )
+        await db.commit()
+
+    redis_client = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    session_a = RoomBillingSession(
+        room_id="rm-near0-a",
+        host_id=host_id,
+        redis_client=redis_client,
+        session_factory=TestSessionFactory,
+        baseline_burn_rate_per_min=Decimal("1.00"),
+    )
+    session_b = RoomBillingSession(
+        room_id="rm-near0-b",
+        host_id=host_id,
+        redis_client=redis_client,
+        session_factory=TestSessionFactory,
+        baseline_burn_rate_per_min=Decimal("1.00"),
+    )
+    await session_a.initialize(
+        promo_credits=Decimal("1.00"),
+        plan_credits=Decimal("0.00"),
+        topup_credits=Decimal("0.00"),
+        version=0,
+    )
+    await session_b.initialize(
+        promo_credits=Decimal("1.00"),
+        plan_credits=Decimal("0.00"),
+        topup_credits=Decimal("0.00"),
+        version=0,
+    )
+
+    for _ in range(5):
+        await asyncio.gather(session_a.tick_once(), session_b.tick_once())
+        session_a.record_mt_chars(1000)
+        session_b.record_mt_chars(1000)
+
+    async with TestSessionFactory() as db:
+        for rid in ("rm-near0-a", "rm-near0-b"):
+            r = await db.get(Room, rid)
+            assert r is not None
+            r.status = "ENDED"
+        await db.commit()
+
+    await session_a.release()
+    await session_b.release()
+
+    async with TestSessionFactory() as db:
+        wallet = (await db.execute(select(Wallet).where(Wallet.host_id == host_id))).scalar_one()
+        room_a = await db.get(Room, "rm-near0-a")
+        room_b = await db.get(Room, "rm-near0-b")
+        ledgers = (
+            (
+                await db.execute(
+                    select(UsageLedger).where(UsageLedger.room_id.in_(["rm-near0-a", "rm-near0-b"]))
+                )
+            )
+            .scalars()
+            .all()
+        )
+        assert room_a is not None and room_b is not None
+        assert wallet.total_credits == Decimal("0.00")
+        assert sum(Decimal(ledger.credits_deducted) for ledger in ledgers) == Decimal("1.00")
+        assert Decimal(room_a.total_credits_used) + Decimal(room_b.total_credits_used) == Decimal(
+            "1.00"
+        )
+
+    assert await redis_client.exists(wallet_active_rooms_key(host_id)) == 0
+    assert await redis_client.exists(wallet_redis_key(host_id)) == 0
+    await redis_client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_sequential_and_locked_flushes_assign_unique_interval_indices(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two billing sessions flushing one room lock the room row and assign sequential indices."""
+    await _seed_host_and_room(
+        host_id="host-idx-uniq",
+        room_id="rm-idx-uniq",
+        promo=Decimal("50.00"),
+        plan=Decimal("0.00"),
+        topup=Decimal("0.00"),
+        status="ACTIVE",
+    )
+    redis_client = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    call_order: list[str] = []
+    orig_lock = RoomRepository.lock_for_update
+    orig_next = WalletRepository.get_next_usage_interval_index
+
+    async def _spy_lock(self: RoomRepository, room_id: str) -> None:
+        call_order.append(f"lock:{room_id}")
+        await orig_lock(self, room_id)
+
+    async def _spy_next(self: WalletRepository, room_id: str) -> int:
+        call_order.append(f"next:{room_id}")
+        return await orig_next(self, room_id)
+
+    monkeypatch.setattr(RoomRepository, "lock_for_update", _spy_lock)
+    monkeypatch.setattr(WalletRepository, "get_next_usage_interval_index", _spy_next)
+
+    s1 = RoomBillingSession(
+        room_id="rm-idx-uniq",
+        host_id="host-idx-uniq",
+        redis_client=redis_client,
+        session_factory=TestSessionFactory,
+        baseline_burn_rate_per_min=Decimal("1.00"),
+    )
+    s2 = RoomBillingSession(
+        room_id="rm-idx-uniq",
+        host_id="host-idx-uniq",
+        redis_client=redis_client,
+        session_factory=TestSessionFactory,
+        baseline_burn_rate_per_min=Decimal("1.00"),
+    )
+    await s1.initialize(
+        promo_credits=Decimal("50.00"), plan_credits=ZERO, topup_credits=ZERO, version=0
+    )
+    await s2.initialize(
+        promo_credits=Decimal("50.00"), plan_credits=ZERO, topup_credits=ZERO, version=0
+    )
+    s1.record_mt_chars(100)
+    s2.record_mt_chars(100)
+    await s1.tick_once()
+    await s2.tick_once()
+
+    l1 = await s1.flush_to_db(cap_to_balance=True)
+    l2 = await s2.flush_to_db(cap_to_balance=True)
+    assert l1 is not None and l2 is not None
+    assert [l1.interval_index, l2.interval_index] == [1, 2]
+    assert call_order == [
+        "lock:rm-idx-uniq",
+        "next:rm-idx-uniq",
+        "lock:rm-idx-uniq",
+        "next:rm-idx-uniq",
+    ]
     await redis_client.aclose()

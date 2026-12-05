@@ -243,3 +243,74 @@ async def test_stripe_webhook_subscription_lifecycle(
     assert wallet is not None
     assert wallet.plan_credits == Decimal("0.00")
     assert wallet.topup_credits == Decimal("300.00")
+
+
+@pytest.mark.asyncio
+async def test_stripe_webhook_api_layer_signature_and_payload_validation(
+    async_client: AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    secret = "whsec_api_validation_test"
+    monkeypatch.setattr(get_settings(), "stripe_webhook_secret", secret)
+
+    # 1. Missing Stripe-Signature header -> 400
+    resp_missing = await async_client.post(
+        "/api/v1/webhooks/payment/stripe",
+        content=b"{}",
+        headers={"Content-Type": "application/json"},
+    )
+    assert resp_missing.status_code == 400
+
+    # 2. Expired timestamp (> 300s) -> 400
+    old_ts = int(time.time()) - 600
+    body = b'{"id":"evt_old","type":"invoice.paid","data":{"object":{}}}'
+    old_sig_hex = hmac.new(
+        secret.encode(), f"{old_ts}.".encode() + body, hashlib.sha256
+    ).hexdigest()
+    resp_expired = await async_client.post(
+        "/api/v1/webhooks/payment/stripe",
+        content=body,
+        headers={
+            "Stripe-Signature": f"t={old_ts},v1={old_sig_hex}",
+            "Content-Type": "application/json",
+        },
+    )
+    assert resp_expired.status_code == 400
+
+    # 3. Valid signature with invalid JSON -> 400
+    bad_json = b"{not-json"
+    resp_bad_json = await async_client.post(
+        "/api/v1/webhooks/payment/stripe",
+        content=bad_json,
+        headers={
+            "Stripe-Signature": _stripe_sig(bad_json, secret),
+            "Content-Type": "application/json",
+        },
+    )
+    assert resp_bad_json.status_code == 400
+
+    # 4. Valid signature with missing event type -> 400
+    no_type = b'{"id":"evt_no_type","data":{"object":{}}}'
+    resp_no_type = await async_client.post(
+        "/api/v1/webhooks/payment/stripe",
+        content=no_type,
+        headers={
+            "Stripe-Signature": _stripe_sig(no_type, secret),
+            "Content-Type": "application/json",
+        },
+    )
+    assert resp_no_type.status_code == 400
+
+    # 5. Missing webhook secret in non-local env -> 400 WEBHOOK_SIGNING_SECRET_NOT_CONFIGURED
+    monkeypatch.setattr(get_settings(), "env", "production")
+    monkeypatch.setattr(get_settings(), "stripe_webhook_secret", "")
+    resp_missing_secret = await async_client.post(
+        "/api/v1/webhooks/payment/stripe",
+        content=body,
+        headers={
+            "Stripe-Signature": f"t={old_ts},v1={old_sig_hex}",
+            "Content-Type": "application/json",
+        },
+    )
+    assert resp_missing_secret.status_code == 400
+    assert resp_missing_secret.json()["error"]["code"] == "WEBHOOK_SIGNING_SECRET_NOT_CONFIGURED"

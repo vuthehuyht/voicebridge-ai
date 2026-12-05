@@ -362,3 +362,79 @@ async def test_auto_topup_processing_note_does_not_clobber_a_concurrent_webhook_
     assert txs[0].status == "FAILED"
     assert txs[0].metadata_json["error"] == "from webhook"
     await redis.aclose()
+
+
+@pytest.mark.asyncio
+async def test_auto_topup_disabled_flag_reflects_decline_and_disabled_states() -> None:
+    await _seed_business_host_for_auto_topup(
+        host_id="host-at-flag",
+        topup_credits=Decimal("10.00"),
+        threshold=Decimal("20.00"),
+    )
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    stripe = MockStripeClient()
+    stripe.set_fail_next_off_session(True)
+
+    worker = _worker(redis, stripe)
+    assert worker.auto_topup_disabled is False
+    credited = await worker.trigger_if_needed("host-at-flag")
+    assert credited is False
+    assert worker.auto_topup_disabled is True
+
+    # Subsequent worker run sees wallet.auto_topup_enabled == False in PG and also reports disabled.
+    await redis.delete(auto_topup_lock_key("host-at-flag"))
+    worker2 = _worker(redis, stripe)
+    assert await worker2.trigger_if_needed("host-at-flag") is False
+    assert worker2.auto_topup_disabled is True
+
+    # Reusing the same worker instance on an enabled host must reset auto_topup_disabled.
+    await _seed_business_host_for_auto_topup(
+        host_id="host-at-flag-2",
+        topup_credits=Decimal("10.00"),
+        threshold=Decimal("20.00"),
+    )
+    stripe.set_next_off_session_status("processing")
+    assert await worker.trigger_if_needed("host-at-flag-2") is False
+    assert worker.auto_topup_disabled is False
+
+    # requires_action disables auto top-up and sets auto_topup_disabled=True.
+    await _seed_business_host_for_auto_topup(
+        host_id="host-at-flag-3",
+        topup_credits=Decimal("10.00"),
+        threshold=Decimal("20.00"),
+    )
+    stripe.set_next_off_session_status("requires_action")
+    assert await worker.trigger_if_needed("host-at-flag-3") is False
+    assert worker.auto_topup_disabled is True
+    await redis.aclose()
+
+
+@pytest.mark.asyncio
+async def test_auto_topup_pack_smaller_than_shortfall_respects_5min_lock_then_retriggers() -> None:
+    """When pack < shortfall, charge succeeds once, holds 5-min lock, then allows next."""
+    await _seed_business_host_for_auto_topup(
+        host_id="host-at-small",
+        topup_credits=Decimal("0.00"),
+        threshold=Decimal("5000.00"),  # threshold > PACK_S (2000 Cr)
+    )
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    stripe = MockStripeClient()
+    worker = _worker(redis, stripe)
+
+    assert await worker.trigger_if_needed("host-at-small") is True
+    assert worker.auto_topup_disabled is False
+    wallet, txs = await _auto_topup_state("host-at-small")
+    assert wallet.total_credits == Decimal("1100.00")
+    assert len(txs) == 1
+
+    # Still below 5000 Cr threshold, but blocked during 5-minute Redis lock.
+    assert await worker.trigger_if_needed("host-at-small") is False
+    assert len(stripe.off_session_intents) == 1
+
+    # After lock expires, worker can charge the next pack.
+    await redis.delete(auto_topup_lock_key("host-at-small"))
+    assert await worker.trigger_if_needed("host-at-small") is True
+    wallet2, txs2 = await _auto_topup_state("host-at-small")
+    assert wallet2.total_credits == Decimal("2200.00")
+    assert len(txs2) == 2
+    await redis.aclose()
