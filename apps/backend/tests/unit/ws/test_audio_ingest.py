@@ -1292,8 +1292,10 @@ async def test_session_emits_billing_tick_and_flushes_on_disconnect() -> None:
 
     async with TestSessionFactory() as db:
         rows = (
-            await db.execute(select(UsageLedger).where(UsageLedger.room_id == "rm_bill_ws"))
-        ).scalars().all()
+            (await db.execute(select(UsageLedger).where(UsageLedger.room_id == "rm_bill_ws")))
+            .scalars()
+            .all()
+        )
         assert len(rows) == 1
         assert rows[0].audio_seconds >= Decimal("0.10")
 
@@ -1894,9 +1896,7 @@ async def test_billing_loop_waits_instead_of_cancelling_watchdog_during_external
     await bin_redis.aclose()
 
 
-async def test_client_disconnect_flushes_and_persists_final_even_after_host_socket_closes() -> (
-    None
-):
+async def test_client_disconnect_flushes_and_persists_final_even_after_host_socket_closes() -> None:
     from app.integrations.transcribe import MockTranscribeClient
     from app.integrations.translate import MockTranslateClient
     from app.services.live_transcript_store import LiveTranscriptStore
@@ -2256,5 +2256,201 @@ async def test_close_ws_acquires_send_lock_before_closing() -> None:
     session._send_lock.release()
     await close_task
     assert ws.closed_code == 4409
+    await text_redis.aclose()
+    await bin_redis.aclose()
+
+
+async def test_handle_audio_bytes_rejects_header_only_and_closes_4400_after_limit() -> None:
+    text_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    bin_redis = fakeredis.aioredis.FakeRedis(decode_responses=False)
+    service = AudioIngestService(redis_client=text_redis, binary_redis_client=bin_redis)
+    ws = _StubWebSocket([])
+    session = AudioIngestSession(room_id="rm_hdr_only", ingest_service=service)
+
+    header_only = BinaryAudioFrame(
+        seq_id=1, timestamp_ms=100, codec=CODEC_PCM_16KHZ, flags=FLAG_VAD_SPEECH, audio_payload=b""
+    ).to_bytes()
+
+    for _ in range(19):
+        await session._handle_audio_bytes(ws, header_only)  # type: ignore[arg-type]
+    assert ws.closed_code is None
+
+    await session._handle_audio_bytes(ws, header_only)  # type: ignore[arg-type]
+    assert any(msg.get("code") == "INVALID_AUDIO_FRAME" for msg in ws.sent)
+    assert ws.closed_code == 4400
+    await text_redis.aclose()
+    await bin_redis.aclose()
+
+
+async def test_handle_audio_bytes_accepts_exact_max_frame_bytes_and_rejects_plus_one() -> None:
+    from app.schemas.ws_protocol import HEADER_SIZE_BYTES
+
+    text_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    bin_redis = fakeredis.aioredis.FakeRedis(decode_responses=False)
+    service = AudioIngestService(redis_client=text_redis, binary_redis_client=bin_redis)
+    ws = _StubWebSocket([])
+    session = AudioIngestSession(
+        room_id="rm_max_frame", ingest_service=service, max_frame_bytes=16384
+    )
+
+    exact_payload = b"\x00" * (16384 - HEADER_SIZE_BYTES)
+    exact_frame = BinaryAudioFrame(
+        seq_id=1, timestamp_ms=100, codec=CODEC_PCM_16KHZ, flags=0, audio_payload=exact_payload
+    ).to_bytes()
+    assert len(exact_frame) == 16384
+    await session._handle_audio_bytes(ws, exact_frame)  # type: ignore[arg-type]
+    assert session.frames_ingested == 1
+
+    too_big_frame = BinaryAudioFrame(
+        seq_id=2,
+        timestamp_ms=200,
+        codec=CODEC_PCM_16KHZ,
+        flags=0,
+        audio_payload=b"\x00" * (16385 - HEADER_SIZE_BYTES),
+    ).to_bytes()
+    await session._handle_audio_bytes(ws, too_big_frame)  # type: ignore[arg-type]
+    assert ws.sent[-1]["code"] == "FRAME_TOO_LARGE"
+    assert session.frames_ingested == 1
+    await text_redis.aclose()
+    await bin_redis.aclose()
+
+
+async def test_handle_audio_bytes_handles_seq_zero_out_of_order_and_gapped_frames() -> None:
+    text_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    bin_redis = fakeredis.aioredis.FakeRedis(decode_responses=False)
+    service = AudioIngestService(redis_client=text_redis, binary_redis_client=bin_redis)
+    ws = _StubWebSocket([])
+    session = AudioIngestSession(room_id="rm_seq_edge", ingest_service=service)
+
+    # seq == 0 is idempotently ignored when last_received_seq == 0.
+    f0 = BinaryAudioFrame(
+        seq_id=0, timestamp_ms=50, codec=CODEC_PCM_16KHZ, flags=0, audio_payload=b"\x00\x01"
+    ).to_bytes()
+    await session._handle_audio_bytes(ws, f0)  # type: ignore[arg-type]
+    assert session.frames_ingested == 0
+    assert session.last_received_seq == 0
+
+    # seq == 1 accepted, then gap to seq == 5 accepted, then out-of-order seq == 3 ignored.
+    for seq in (1, 5, 3):
+        raw = BinaryAudioFrame(
+            seq_id=seq,
+            timestamp_ms=seq * 100,
+            codec=CODEC_PCM_16KHZ,
+            flags=0,
+            audio_payload=b"\x00\x01",
+        ).to_bytes()
+        await session._handle_audio_bytes(ws, raw)  # type: ignore[arg-type]
+
+    assert session.frames_ingested == 2
+    assert session.last_received_seq == 5
+    await text_redis.aclose()
+    await bin_redis.aclose()
+
+
+async def test_two_sessions_after_lock_expiry_old_session_closes_4410() -> None:
+    from app.ws.audio_ingest import ingest_owner_lock_key
+
+    text_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    bin_redis = fakeredis.aioredis.FakeRedis(decode_responses=False)
+    service = AudioIngestService(redis_client=text_redis, binary_redis_client=bin_redis)
+
+    await service.claim_owner_lock("rm_exp_lock", "owner-a")
+    ws_a = _StubWebSocket([])
+    session_a = AudioIngestSession(
+        room_id="rm_exp_lock",
+        ingest_service=service,
+        owner_id="owner-a",
+        ack_interval_seconds=0.01,
+    )
+
+    # Simulate lock TTL expiry in Redis, then Session B claims the lock.
+    await text_redis.delete(ingest_owner_lock_key("rm_exp_lock"))
+    await service.claim_owner_lock("rm_exp_lock", "owner-b")
+
+    # Session A's real _ack_loop detects lock loss and closes with 4410.
+    await asyncio.wait_for(session_a._ack_loop(ws_a), timeout=1.0)  # type: ignore[arg-type]
+    assert ws_a.closed_code == 4410
+    assert session_a._superseded is True
+    assert session_a._accepting_audio is False
+    await text_redis.aclose()
+    await bin_redis.aclose()
+
+
+async def test_process_segment_saves_final_transcript_when_mt_fails() -> None:
+    from app.integrations.translate import MockTranslateClient
+    from app.services.live_transcript_store import LiveTranscriptStore
+
+    text_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    bin_redis = fakeredis.aioredis.FakeRedis(decode_responses=False)
+    service = AudioIngestService(redis_client=text_redis, binary_redis_client=bin_redis)
+
+    class _FailingTranslateClient(MockTranslateClient):
+        async def translate_text(
+            self,
+            *,
+            text: str,
+            source_lang: str,
+            target_lang: str,
+            terminology_names: list[str] | None = None,
+        ) -> str:
+            raise RuntimeError("MT service unavailable")
+
+    ws = _StubWebSocket([])
+    store = LiveTranscriptStore(text_redis)
+    session = AudioIngestSession(
+        room_id="rm_mt_fail",
+        ingest_service=service,
+        translate_client=_FailingTranslateClient(),
+        live_transcript_store=store,
+        source_lang="vi-VN",
+        target_langs=["en-US"],
+    )
+    seg = TranscriptSegmentEvent(
+        segment_id="seg-mt-fail-1",
+        text="Xin chào",
+        is_final=True,
+        language_code="vi-VN",
+        seq_start=1,
+        seq_end=2,
+        timestamp_ms=200,
+    )
+    await session._process_segment(ws, seg)  # type: ignore[arg-type]
+
+    assert session.last_committed_seq == 2
+    assert any(m.get("event") == "SOURCE_TRANSCRIPT" for m in ws.sent)
+    saved = await store.list_segments("rm_mt_fail", lang="en-US")
+    assert len(saved) == 1
+    assert saved[0]["sourceText"] == "Xin chào"
+    assert saved[0]["translatedText"] is None
+    await text_redis.aclose()
+    await bin_redis.aclose()
+
+
+async def test_process_segment_preserves_next_utterance_frames_when_final_arrives_late() -> None:
+    text_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    bin_redis = fakeredis.aioredis.FakeRedis(decode_responses=False)
+    service = AudioIngestService(redis_client=text_redis, binary_redis_client=bin_redis)
+    ws = _StubWebSocket([])
+    session = AudioIngestSession(room_id="rm_late_fin", ingest_service=service)
+
+    for seq in range(1, 6):
+        session._clock.observe_frame(seq_id=seq, host_ts_ms=seq * 100, server_received_ms=seq * 100)
+
+    # Final for utterance 1 arrives after frames 4..5 of utterance 2 already arrived.
+    seg = TranscriptSegmentEvent(
+        segment_id="seg-late-1",
+        text="First utterance",
+        is_final=True,
+        language_code="en-US",
+        seq_start=1,
+        seq_end=3,
+        timestamp_ms=300,
+    )
+    await session._process_segment(ws, seg)  # type: ignore[arg-type]
+
+    assert session.last_committed_seq == 3
+    assert 3 not in session._clock._frame_ts
+    assert 4 in session._clock._frame_ts
+    assert 5 in session._clock._frame_ts
     await text_redis.aclose()
     await bin_redis.aclose()

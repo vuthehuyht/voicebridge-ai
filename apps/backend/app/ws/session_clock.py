@@ -22,9 +22,9 @@ MAX_TRACKED_FRAMES = 1200
 SKEW_WINDOW_SIZE = 60
 # Reject absurd future timestamps (e.g. forged >24h ahead of server clock) even on frame 1.
 MAX_FUTURE_SKEW_MS = 86_400_000
-# Reject sudden >60s forward jumps in host_ts_ms relative to the established skew.
+# Reject sudden >60s forward/backward jumps in host_ts_ms relative to the established skew.
 MAX_SKEW_JUMP_MS = 60_000
-# Re-anchor skew after this many consecutive forward jumps (delayed initial frame or NTP step).
+# Re-anchor skew after this many consecutive skew jumps (delayed initial frame or NTP step).
 JUMP_REANCHOR_THRESHOLD = 3
 
 
@@ -61,7 +61,7 @@ class SessionClock:
             current_skew = self.skew_ms
             if sample < -MAX_FUTURE_SKEW_MS:
                 rejected_outlier = True
-            elif current_skew is not None and current_skew - sample > MAX_SKEW_JUMP_MS:
+            elif current_skew is not None and abs(sample - current_skew) > MAX_SKEW_JUMP_MS:
                 self._pending_jump_samples.append(sample)
                 if len(self._pending_jump_samples) >= JUMP_REANCHOR_THRESHOLD:
                     self._skew_samples.clear()
@@ -76,7 +76,7 @@ class SessionClock:
         if not rejected_outlier:
             self._frame_ts[seq_id] = host_ts_ms
         elif server_received_ms is not None and self.skew_ms is not None:
-            # Anchor rejected future frames to the server receive time so timing stays monotonic.
+            # Anchor rejected outlier frames to the server receive time so timing stays monotonic.
             self._frame_ts[seq_id] = server_received_ms - self.skew_ms
 
         if len(self._frame_ts) > MAX_TRACKED_FRAMES:

@@ -81,3 +81,72 @@ def test_try_subscribe_enforces_per_listener_limit_and_releases_on_unsubscribe()
     assert hub.count_listener_connections("rm_cap", "lst_1") == 1
     s3 = hub.try_subscribe("rm_cap", "en-US", listener_id="lst_1")
     assert s3 is not None
+
+
+@pytest.mark.asyncio
+async def test_subtitle_hub_queue_overflow_preserves_finals_and_control_events() -> None:
+    hub = RoomSubtitleHub()
+    sub = hub.subscribe("rm_overflow", "en-US")
+    maxsize = sub.queue.maxsize
+    assert maxsize == 256
+
+    # Fill queue: 1 Final + 1 control event at head, then 254 Partials.
+    await hub.publish(
+        "rm_overflow", "en-US", {"event": "SUBTITLE_SEGMENT", "isFinal": True, "seq": 1}
+    )
+    await hub.broadcast_room("rm_overflow", {"event": "GRACEFUL_DEGRADATION"})
+    for idx in range(maxsize - 2):
+        await hub.publish(
+            "rm_overflow",
+            "en-US",
+            {"event": "SUBTITLE_SEGMENT", "isFinal": False, "seq": idx + 2},
+        )
+    assert sub.queue.full()
+
+    # Incoming Partial must evict the oldest Partial (seq=2), NOT Final (seq=1) or control event.
+    delivered = await hub.publish(
+        "rm_overflow", "en-US", {"event": "SUBTITLE_SEGMENT", "isFinal": False, "seq": 999}
+    )
+    assert delivered == 1
+
+    items: list[dict[str, object]] = []
+    while not sub.queue.empty():
+        items.append(sub.queue.get_nowait())
+    assert items[0]["seq"] == 1
+    assert items[1]["event"] == "GRACEFUL_DEGRADATION"
+    assert all(item.get("seq") != 2 for item in items)
+    assert items[-1]["seq"] == 999
+
+    # When queue is 100% Finals/control, incoming Partial is dropped without evicting any Final.
+    for idx in range(maxsize):
+        await hub.publish(
+            "rm_overflow", "en-US", {"event": "SUBTITLE_SEGMENT", "isFinal": True, "seq": idx}
+        )
+    assert sub.queue.full()
+
+    dropped = await hub.publish(
+        "rm_overflow", "en-US", {"event": "SUBTITLE_SEGMENT", "isFinal": False, "seq": 777}
+    )
+    assert dropped == 0
+    kept = []
+    while not sub.queue.empty():
+        kept.append(sub.queue.get_nowait())
+    assert len(kept) == maxsize
+    assert kept[0]["seq"] == 0
+    assert all(item.get("isFinal") is True for item in kept)
+
+    # When queue is 100% Finals/control and a new Final arrives, oldest head is evicted.
+    for idx in range(maxsize):
+        await hub.publish(
+            "rm_overflow", "en-US", {"event": "SUBTITLE_SEGMENT", "isFinal": True, "seq": idx}
+        )
+    delivered_final = await hub.publish(
+        "rm_overflow", "en-US", {"event": "SUBTITLE_SEGMENT", "isFinal": True, "seq": 888}
+    )
+    assert delivered_final == 1
+    after_final: list[dict[str, object]] = []
+    while not sub.queue.empty():
+        after_final.append(sub.queue.get_nowait())
+    assert len(after_final) == maxsize
+    assert after_final[0]["seq"] == 1
+    assert after_final[-1]["seq"] == 888
