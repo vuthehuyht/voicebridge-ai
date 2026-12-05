@@ -638,4 +638,43 @@ describe("AudioIngestClient", () => {
     expect(sockets).toHaveLength(1);
     expect(client.connectionState).toBe("DISCONNECTED");
   });
+
+  it("refreshes token once on 4401 close and transitions to ERROR if 4401 repeats", async () => {
+    vi.useFakeTimers();
+    const sockets: FakeWebSocket[] = [];
+    const getToken = vi
+      .fn<(options?: { forceRefresh?: boolean }) => Promise<string | null>>()
+      .mockResolvedValueOnce("expired-tok")
+      .mockResolvedValueOnce("fresh-tok");
+    const onError = vi.fn();
+
+    const client = new AudioIngestClient({
+      roomId: "rm_4401",
+      getToken,
+      wsBaseUrl: "ws://localhost:8000",
+      webSocketFactory: (url) => {
+        const ws = new FakeWebSocket(url);
+        sockets.push(ws);
+        return ws as unknown as WebSocket;
+      },
+      callbacks: { onError },
+    });
+
+    client.connect();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sockets).toHaveLength(1);
+
+    // First 4401 forces a single token refresh and reconnects immediately
+    sockets[0].emitClose(4401, "Token expired");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(getToken).toHaveBeenLastCalledWith({ forceRefresh: true });
+    expect(sockets).toHaveLength(2);
+    expect(sockets[1].url).toContain("token=fresh-tok");
+
+    // Second consecutive 4401 without an open handshake gives up cleanly as ERROR
+    sockets[1].emitClose(4401, "Still unauthorized");
+    expect(client.connectionState).toBe("ERROR");
+    expect(onError).toHaveBeenCalledWith("Still unauthorized");
+    expect(getToken).toHaveBeenCalledTimes(2);
+  });
 });

@@ -95,7 +95,7 @@ export interface AudioIngestClientCallbacks {
 export interface AudioIngestClientOptions {
   roomId: string;
   token?: string;
-  getToken?: () => Promise<string | null>;
+  getToken?: (options?: { forceRefresh?: boolean }) => Promise<string | null>;
   wsBaseUrl?: string;
   /** Quick retries before going OFFLINE: the first is immediate, the rest `autoRetryIntervalMs` apart. */
   maxAutoRetries?: number;
@@ -118,10 +118,10 @@ interface UnsyncedFrame {
 
 // 4410: a newer ingest connection for this room took over. Retrying would steal the lock
 // back and the two connections would keep kicking each other out.
+const WS_CLOSE_UNAUTHORIZED = 4401;
 const WS_CLOSE_SUPERSEDED = 4410;
 const NON_RETRYABLE_CLOSE_CODES = new Set([
   4400,
-  4401,
   4402,
   4403,
   4404,
@@ -140,7 +140,7 @@ const WS_READY_STATE_OPEN = 1;
 export class AudioIngestClient {
   private readonly roomId: string;
   private readonly staticToken: string | undefined;
-  private readonly getToken?: () => Promise<string | null>;
+  private readonly getToken?: (options?: { forceRefresh?: boolean }) => Promise<string | null>;
   private readonly wsBaseUrl: string;
   private readonly maxAutoRetries: number;
   private readonly autoRetryIntervalMs: number;
@@ -163,6 +163,7 @@ export class AudioIngestClient {
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private manualDisconnect = false;
   private connectGeneration = 0;
+  private authRefreshAttempted = false;
 
   constructor(options: AudioIngestClientOptions) {
     if (!options.token && !options.getToken) {
@@ -224,10 +225,15 @@ export class AudioIngestClient {
     }
   }
 
-  private async resolveTokenAndOpen(generation: number): Promise<void> {
+  private async resolveTokenAndOpen(
+    generation: number,
+    options?: { forceRefresh?: boolean }
+  ): Promise<void> {
     let resolvedToken: string | null = null;
     try {
-      resolvedToken = this.getToken ? await this.getToken() : (this.staticToken ?? null);
+      resolvedToken = this.getToken
+        ? await this.getToken(options)
+        : (this.staticToken ?? null);
     } catch {
       resolvedToken = null;
     }
@@ -260,6 +266,7 @@ export class AudioIngestClient {
         return;
       }
       this.reconnectAttempts = 0;
+      this.authRefreshAttempted = false;
       this.setState("CONNECTED");
       this.replayUnacknowledgedFrames(socket);
     };
@@ -291,6 +298,20 @@ export class AudioIngestClient {
         }
         return;
       }
+      if (event.code === WS_CLOSE_UNAUTHORIZED) {
+        if (this.getToken && !this.authRefreshAttempted) {
+          this.authRefreshAttempted = true;
+          this.setState("RECONNECTING");
+          const generation = ++this.connectGeneration;
+          void this.resolveTokenAndOpen(generation, { forceRefresh: true });
+          return;
+        }
+        this.setState("ERROR");
+        this.callbacks.onError?.(
+          event.reason || "Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại."
+        );
+        return;
+      }
       if (NON_RETRYABLE_CLOSE_CODES.has(event.code)) {
         this.setState("ERROR");
         this.callbacks.onError?.(
@@ -316,6 +337,7 @@ export class AudioIngestClient {
   disconnect(): void {
     this.manualDisconnect = true;
     this.connectGeneration += 1;
+    this.authRefreshAttempted = false;
     this.clearReconnectTimer();
     this.unwatchNetworkRecovery();
     if (this.ws) {

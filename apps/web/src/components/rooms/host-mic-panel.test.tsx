@@ -554,4 +554,88 @@ describe("HostMicPanel", () => {
       expect(screen.getByRole("button", { name: "Browser Tab" })).toBeInTheDocument();
     });
   });
+
+  it("stops microphone and shows error when mic track ends or AudioContext suspends", async () => {
+    const originalMediaDevices = navigator.mediaDevices;
+    const originalAudioContext = globalThis.AudioContext;
+    const originalWorkletNode = globalThis.AudioWorkletNode;
+
+    const micTrack: { stop: () => void; onended: (() => void) | null } = {
+      stop: vi.fn(),
+      onended: null,
+    };
+    const fakeMicStream = {
+      getTracks: () => [micTrack],
+    } as unknown as MediaStream;
+
+    let latestCtx: {
+      state: string;
+      onstatechange: (() => void) | null;
+      close: () => Promise<void>;
+    } | null = null;
+
+    Object.defineProperty(navigator, "mediaDevices", {
+      configurable: true,
+      value: {
+        getUserMedia: vi.fn().mockResolvedValue(fakeMicStream),
+      },
+    });
+    const ctxMock = {
+      state: "running",
+      destination: {},
+      audioWorklet: { addModule: vi.fn().mockResolvedValue(undefined) },
+      onstatechange: null as (() => void) | null,
+      createMediaStreamSource: vi.fn(() => ({ connect: vi.fn() })),
+      createGain: vi.fn(() => ({ gain: { value: 0 }, connect: vi.fn() })),
+      close: vi.fn().mockResolvedValue(undefined),
+    };
+    latestCtx = ctxMock;
+    globalThis.AudioContext = vi.fn(() => ctxMock) as unknown as typeof AudioContext;
+    globalThis.AudioWorkletNode = class {
+      port = { onmessage: null };
+      connect = vi.fn();
+      disconnect = vi.fn();
+    } as unknown as typeof AudioWorkletNode;
+
+    try {
+      render(<HostMicPanel roomId="rm_mic_drop" roomStatus="IDLE" variant="toolbar" />);
+      fireEvent.click(screen.getByRole("button", { name: /Kiểm tra Micro/i }));
+
+      await waitFor(() => {
+        expect(screen.getByRole("button", { name: /Tắt Micro/i })).toBeInTheDocument();
+      });
+
+      // Simulate unplugged mic / revoked permission
+      act(() => {
+        micTrack.onended?.();
+      });
+      await waitFor(() => {
+        expect(screen.getByRole("button", { name: /Kiểm tra Micro/i })).toBeInTheDocument();
+      });
+      expect(screen.getByRole("alert")).toHaveTextContent(/ngắt kết nối hoặc bị thu hồi quyền/i);
+
+      // Restart mic and simulate unexpected AudioContext suspension
+      fireEvent.click(screen.getByRole("button", { name: /Kiểm tra Micro/i }));
+      await waitFor(() => {
+        expect(screen.getByRole("button", { name: /Tắt Micro/i })).toBeInTheDocument();
+      });
+      act(() => {
+        if (latestCtx) {
+          latestCtx.state = "suspended";
+          latestCtx.onstatechange?.();
+        }
+      });
+      await waitFor(() => {
+        expect(screen.getByRole("button", { name: /Kiểm tra Micro/i })).toBeInTheDocument();
+      });
+      expect(screen.getByRole("alert")).toHaveTextContent(/tạm dừng luồng thu âm/i);
+    } finally {
+      Object.defineProperty(navigator, "mediaDevices", {
+        configurable: true,
+        value: originalMediaDevices,
+      });
+      globalThis.AudioContext = originalAudioContext;
+      globalThis.AudioWorkletNode = originalWorkletNode;
+    }
+  });
 });
