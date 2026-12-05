@@ -320,4 +320,123 @@ describe("GuestRoomJoinPage (/r/[roomCode])", () => {
     expect(screen.getByLabelText("Your display name")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Join room now" })).toBeInTheDocument();
   });
+
+  it("shows connection error status and Reconnect button when subscriber closes with 4403", async () => {
+    const originalWebSocket = globalThis.WebSocket;
+    let latestSocket: {
+      readyState: number;
+      onopen: (() => void) | null;
+      onmessage: ((event: MessageEvent) => void) | null;
+      onerror: (() => void) | null;
+      onclose: ((event: CloseEvent) => void) | null;
+      send: ReturnType<typeof vi.fn>;
+      close: ReturnType<typeof vi.fn>;
+    } | null = null;
+    let wsCreatedCount = 0;
+
+    globalThis.WebSocket = vi.fn(() => {
+      wsCreatedCount += 1;
+      const sock = {
+        readyState: 0,
+        onopen: null as (() => void) | null,
+        onmessage: null as ((event: MessageEvent) => void) | null,
+        onerror: null as (() => void) | null,
+        onclose: null as ((event: CloseEvent) => void) | null,
+        send: vi.fn(),
+        close: vi.fn(),
+      };
+      latestSocket = sock;
+      return sock;
+    }) as unknown as typeof WebSocket;
+
+    vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
+      const url = String(input);
+      if (url.includes("/api/v1/rooms/check/")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              roomId: "rm_guest_err",
+              roomCode: "849-201",
+              title: "Error Test Room",
+              mode: "BROADCAST",
+              status: "ACTIVE",
+              sourceLang: "vi-VN",
+              targetLangs: [{ code: "en-US", ttsSupported: false }],
+              requiresPasscode: false,
+              activeListeners: 1,
+              maxListeners: 100,
+              isFull: false,
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          )
+        );
+      }
+      if (url.endsWith("/api/v1/rooms/join")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              roomId: "rm_guest_err",
+              roomCode: "849-201",
+              listenerId: "lst_err",
+              displayName: "An",
+              preferredLang: "en-US",
+              ephemeralToken: "eph-err-1",
+              expiresIn: 14400,
+              appSyncEndpoint: "wss://mock/appsync",
+              channelPrefix: "rooms/rm_guest_err/lang/",
+              room: {
+                roomId: "rm_guest_err",
+                roomCode: "849-201",
+                title: "Error Test Room",
+                mode: "BROADCAST",
+                status: "ACTIVE",
+                sourceLang: "vi-VN",
+                targetLangs: [{ code: "en-US", ttsSupported: false }],
+                requiresPasscode: false,
+                activeListeners: 1,
+                maxListeners: 100,
+                isFull: false,
+              },
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          )
+        );
+      }
+      if (url.includes("/transcripts")) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ roomId: "rm_guest_err", lang: "en-US", segments: [] }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          })
+        );
+      }
+      return Promise.reject(new Error(`Unexpected fetch ${url}`));
+    });
+
+    try {
+      render(<GuestRoomJoinPage />);
+      expect(await screen.findByText("Error Test Room")).toBeInTheDocument();
+      fireEvent.change(screen.getByLabelText("Tên hiển thị của bạn"), { target: { value: "An" } });
+      fireEvent.click(screen.getByRole("button", { name: "Tham gia phòng ngay" }));
+
+      await waitFor(() => expect(latestSocket).not.toBeNull());
+      act(() => {
+        if (!latestSocket) {
+          return;
+        }
+        latestSocket.readyState = 1;
+        latestSocket.onopen?.();
+        latestSocket.onclose?.({ code: 4403, reason: "Expired" } as CloseEvent);
+      });
+
+      expect(screen.getByRole("status")).toHaveTextContent(/Kết nối phụ đề đã dừng/i);
+      const alert = screen.getByRole("alert");
+      expect(alert).toHaveTextContent(/Phiên nghe đã hết hạn/i);
+
+      fireEvent.click(screen.getByRole("button", { name: "Kết nối lại" }));
+      await waitFor(() => expect(wsCreatedCount).toBe(2));
+    } finally {
+      globalThis.WebSocket = originalWebSocket;
+    }
+  });
 });

@@ -1,7 +1,7 @@
 /**
  * WebSocket subscriber for Listener/Host live `SUBTITLE_SEGMENT` fan-out (FR-401 / FR-403).
  * Connects to `/ws/v1/rooms/{roomId}/subscribe` and supports instant language switching
- * (`SWITCH_LANG`) without tearing down the underlying WebSocket connection.
+ * (`SWITCH_LANG`), periodic PING + 45s watchdog, afterSeq resync, and background OFFLINE retry.
  */
 
 import { getWsBaseUrl } from "./api-base";
@@ -15,11 +15,12 @@ export type SubscriberConnectionState =
   | "CONNECTING"
   | "CONNECTED"
   | "RECONNECTING"
+  | "OFFLINE"
   | "ERROR";
 
 export interface SubtitleSubscriberCallbacks {
   onStateChange?: (state: SubscriberConnectionState) => void;
-  onSubscribed?: (lang: string) => void;
+  onSubscribed?: (lang: string, info?: { isReconnect: boolean; afterSeq: number }) => void;
   onSubtitleSegment?: (payload: SubtitleSegmentPayload) => void;
   onGracefulDegradation?: (message: string) => void;
   onQuotaExhausted?: (message: string) => void;
@@ -28,24 +29,60 @@ export interface SubtitleSubscriberCallbacks {
 
 export interface SubtitleSubscriberOptions {
   roomId: string;
-  token: string;
+  token?: string;
+  getToken?: (options?: { forceRefresh?: boolean }) => Promise<string | null>;
   lang: string;
   wsBaseUrl?: string;
   maxReconnectAttempts?: number;
   reconnectBaseDelayMs?: number;
+  backgroundRetryIntervalMs?: number;
+  pingIntervalMs?: number;
+  watchdogTimeoutMs?: number;
   webSocketFactory?: (url: string) => WebSocket;
   callbacks?: SubtitleSubscriberCallbacks;
 }
 
-const NON_RETRYABLE_CLOSE_CODES = new Set([4400, 4401, 4402, 4403, 4404, 4409]);
+const WS_CLOSE_UNAUTHORIZED = 4401;
+const NON_RETRYABLE_CLOSE_CODES = new Set([4400, 4402, 4403, 4404, 4409]);
+const WS_READY_STATE_CONNECTING = 0;
 const WS_READY_STATE_OPEN = 1;
+const DEFAULT_PING_INTERVAL_MS = 25_000;
+const DEFAULT_WATCHDOG_TIMEOUT_MS = 45_000;
+const DEFAULT_BACKGROUND_RETRY_INTERVAL_MS = 15_000;
+
+function closeCodeMessage(code: number, reason: string): string {
+  const isEn = getCurrentLocale() === "en";
+  if (code === 4403) {
+    return isEn
+      ? "Listener session expired or unauthorized."
+      : "Phiên nghe đã hết hạn hoặc không hợp lệ.";
+  }
+  if (code === 4404) {
+    return isEn ? "Translation room not found." : "Không tìm thấy phòng dịch.";
+  }
+  if (code === 4409) {
+    return isEn
+      ? "The translation room has ended."
+      : "Phòng dịch đã kết thúc.";
+  }
+  return (
+    reason ||
+    (isEn
+      ? `Live subtitle connection closed (${code}).`
+      : `Kết nối phụ đề trực tiếp đã đóng (${code}).`)
+  );
+}
 
 export class SubtitleSubscriber {
   private readonly roomId: string;
-  private readonly token: string;
+  private readonly staticToken: string | undefined;
+  private readonly getToken?: (options?: { forceRefresh?: boolean }) => Promise<string | null>;
   private readonly wsBaseUrl: string;
   private readonly maxReconnectAttempts: number;
   private readonly reconnectBaseDelayMs: number;
+  private readonly backgroundRetryIntervalMs: number;
+  private readonly pingIntervalMs: number;
+  private readonly watchdogTimeoutMs: number;
   private readonly webSocketFactory: (url: string) => WebSocket;
   private readonly callbacks: SubtitleSubscriberCallbacks;
 
@@ -54,15 +91,29 @@ export class SubtitleSubscriber {
   private state: SubscriberConnectionState = "DISCONNECTED";
   private reconnectAttempts = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private pingTimer: ReturnType<typeof setInterval> | null = null;
+  private watchdogTimer: ReturnType<typeof setTimeout> | null = null;
   private manualDisconnect = false;
+  private connectGeneration = 0;
+  private authRefreshAttempted = false;
+  private hasConnectedOnce = false;
+  private lastSeqEnd = 0;
 
   constructor(options: SubtitleSubscriberOptions) {
+    if (!options.token && !options.getToken) {
+      throw new Error("SubtitleSubscriber requires either `token` or `getToken`");
+    }
     this.roomId = options.roomId;
-    this.token = options.token;
+    this.staticToken = options.token;
+    this.getToken = options.getToken;
     this.currentLang = options.lang;
     this.wsBaseUrl = (options.wsBaseUrl ?? getWsBaseUrl()).replace(/\/+$/, "");
     this.maxReconnectAttempts = options.maxReconnectAttempts ?? 5;
     this.reconnectBaseDelayMs = options.reconnectBaseDelayMs ?? 300;
+    this.backgroundRetryIntervalMs =
+      options.backgroundRetryIntervalMs ?? DEFAULT_BACKGROUND_RETRY_INTERVAL_MS;
+    this.pingIntervalMs = options.pingIntervalMs ?? DEFAULT_PING_INTERVAL_MS;
+    this.watchdogTimeoutMs = options.watchdogTimeoutMs ?? DEFAULT_WATCHDOG_TIMEOUT_MS;
     this.webSocketFactory = options.webSocketFactory ?? ((url) => new WebSocket(url));
     this.callbacks = options.callbacks ?? {};
   }
@@ -71,19 +122,76 @@ export class SubtitleSubscriber {
     return this.state;
   }
 
+  get lastReceivedSeq(): number {
+    return this.lastSeqEnd;
+  }
+
   connect(): void {
-    if (this.ws && this.ws.readyState <= WS_READY_STATE_OPEN) {
+    if (
+      this.ws &&
+      (this.ws.readyState === WS_READY_STATE_OPEN ||
+        this.ws.readyState === WS_READY_STATE_CONNECTING)
+    ) {
       return;
     }
     this.manualDisconnect = false;
     this.clearReconnectTimer();
-    this.setState(this.reconnectAttempts > 0 ? "RECONNECTING" : "CONNECTING");
+    this.watchNetworkRecovery();
+    if (this.state !== "OFFLINE") {
+      this.setState(this.reconnectAttempts > 0 ? "RECONNECTING" : "CONNECTING");
+    }
 
+    const generation = ++this.connectGeneration;
+    if (this.getToken) {
+      void this.resolveTokenAndOpen(generation);
+      return;
+    }
+    if (this.staticToken) {
+      this.openSocket(this.staticToken, generation);
+    }
+  }
+
+  private async resolveTokenAndOpen(
+    generation: number,
+    options?: { forceRefresh?: boolean }
+  ): Promise<void> {
+    let resolvedToken: string | null = null;
+    try {
+      resolvedToken = this.getToken
+        ? await this.getToken(options)
+        : (this.staticToken ?? null);
+    } catch {
+      resolvedToken = null;
+    }
+    if (this.manualDisconnect || generation !== this.connectGeneration) {
+      return;
+    }
+    if (!resolvedToken) {
+      this.setState("ERROR");
+      this.callbacks.onError?.(
+        getCurrentLocale() === "en"
+          ? "Listener session expired. Please rejoin the room."
+          : "Phiên nghe đã hết hạn. Vui lòng tham gia lại phòng."
+      );
+      return;
+    }
+    this.openSocket(resolvedToken, generation);
+  }
+
+  private openSocket(token: string, generation: number): void {
+    if (this.manualDisconnect || generation !== this.connectGeneration) {
+      return;
+    }
+    const params = new URLSearchParams({
+      token,
+      lang: this.currentLang,
+    });
+    if (this.lastSeqEnd > 0) {
+      params.set("afterSeq", String(this.lastSeqEnd));
+    }
     const wsUrl = `${this.wsBaseUrl}/ws/v1/rooms/${encodeURIComponent(
       this.roomId
-    )}/subscribe?token=${encodeURIComponent(this.token)}&lang=${encodeURIComponent(
-      this.currentLang
-    )}`;
+    )}/subscribe?${params.toString()}`;
     const socket = this.webSocketFactory(wsUrl);
     this.ws = socket;
 
@@ -92,23 +200,30 @@ export class SubtitleSubscriber {
         return;
       }
       this.reconnectAttempts = 0;
+      this.authRefreshAttempted = false;
       this.setState("CONNECTED");
+      this.startHeartbeatAndWatchdog();
     };
 
     socket.onmessage = (event: MessageEvent) => {
       if (this.ws !== socket) {
         return;
       }
+      this.resetWatchdog();
       if (typeof event.data === "string") {
         this.handleMessage(event.data);
       }
     };
 
     socket.onerror = () => {
-      if (this.ws !== socket) {
+      if (this.ws !== socket || this.state === "RECONNECTING" || this.state === "OFFLINE") {
         return;
       }
-      this.callbacks.onError?.("Kết nối phụ đề trực tiếp gặp sự cố tạm thời.");
+      this.callbacks.onError?.(
+        getCurrentLocale() === "en"
+          ? "Temporary live subtitle connection issue."
+          : "Kết nối phụ đề trực tiếp gặp sự cố tạm thời."
+      );
     };
 
     socket.onclose = (event: CloseEvent) => {
@@ -116,16 +231,42 @@ export class SubtitleSubscriber {
         return;
       }
       this.ws = null;
+      this.stopHeartbeatAndWatchdog();
       if (this.manualDisconnect) {
         this.setState("DISCONNECTED");
         return;
       }
+      if (event.code === WS_CLOSE_UNAUTHORIZED) {
+        if (this.getToken && !this.authRefreshAttempted) {
+          this.authRefreshAttempted = true;
+          this.setState("RECONNECTING");
+          const nextGen = ++this.connectGeneration;
+          void this.resolveTokenAndOpen(nextGen, { forceRefresh: true });
+          return;
+        }
+        this.setState("ERROR");
+        this.callbacks.onError?.(
+          getCurrentLocale() === "en"
+            ? "Listener session expired. Please rejoin the room."
+            : "Phiên nghe đã hết hạn. Vui lòng tham gia lại phòng."
+        );
+        return;
+      }
       if (NON_RETRYABLE_CLOSE_CODES.has(event.code)) {
         this.setState("ERROR");
+        this.callbacks.onError?.(closeCodeMessage(event.code, event.reason));
         return;
       }
       this.scheduleReconnect();
     };
+  }
+
+  retryNow(): void {
+    if (this.manualDisconnect || this.reconnectTimer === null) {
+      return;
+    }
+    this.clearReconnectTimer();
+    this.connect();
   }
 
   switchLanguage(nextLang: string): void {
@@ -141,10 +282,20 @@ export class SubtitleSubscriber {
 
   disconnect(): void {
     this.manualDisconnect = true;
+    this.connectGeneration += 1;
+    this.authRefreshAttempted = false;
     this.clearReconnectTimer();
+    this.stopHeartbeatAndWatchdog();
+    this.unwatchNetworkRecovery();
     if (this.ws) {
-      this.ws.close(1000, "Listener left");
+      const socket = this.ws;
       this.ws = null;
+      if (
+        socket.readyState === WS_READY_STATE_OPEN ||
+        socket.readyState === WS_READY_STATE_CONNECTING
+      ) {
+        socket.close(1000, "Listener left");
+      }
     }
     this.setState("DISCONNECTED");
   }
@@ -158,6 +309,10 @@ export class SubtitleSubscriber {
     }
 
     const eventType = String(parsed.event ?? "");
+    if (eventType === "PONG") {
+      return;
+    }
+
     if (eventType === "SUBSCRIBED") {
       const serverLang = String(parsed.lang ?? this.currentLang);
       if (
@@ -168,7 +323,12 @@ export class SubtitleSubscriber {
         this.ws.send(JSON.stringify({ type: "SWITCH_LANG", lang: this.currentLang }));
         return;
       }
-      this.callbacks.onSubscribed?.(serverLang);
+      const isReconnect = this.hasConnectedOnce;
+      this.hasConnectedOnce = true;
+      this.callbacks.onSubscribed?.(serverLang, {
+        isReconnect,
+        afterSeq: this.lastSeqEnd,
+      });
       return;
     }
 
@@ -181,12 +341,17 @@ export class SubtitleSubscriber {
       }
       const seqStart = Number(parsed.seqStart ?? 0);
       const seqEnd = Number(parsed.seqEnd ?? seqStart);
+      const safeSeqStart = Number.isFinite(seqStart) ? seqStart : 0;
+      const safeSeqEnd = Number.isFinite(seqEnd) ? seqEnd : safeSeqStart;
+      if (safeSeqEnd > this.lastSeqEnd) {
+        this.lastSeqEnd = safeSeqEnd;
+      }
       const ts = Number(parsed.ts ?? Date.now());
       this.callbacks.onSubtitleSegment?.({
         roomId: String(parsed.roomId ?? this.roomId),
-        segmentId: String(parsed.segmentId ?? `seg-${seqStart}`),
-        seqStart: Number.isFinite(seqStart) ? seqStart : 0,
-        seqEnd: Number.isFinite(seqEnd) ? seqEnd : 0,
+        segmentId: String(parsed.segmentId ?? `seg-${safeSeqStart}`),
+        seqStart: safeSeqStart,
+        seqEnd: safeSeqEnd,
         isFinal: Boolean(parsed.isFinal),
         sourceLang: String(parsed.sourceLang ?? ""),
         sourceText,
@@ -213,6 +378,7 @@ export class SubtitleSubscriber {
       const message = translateWsControlEvent(eventType, reason);
       this.manualDisconnect = true;
       this.clearReconnectTimer();
+      this.stopHeartbeatAndWatchdog();
       this.setState("DISCONNECTED");
       this.callbacks.onQuotaExhausted?.(message);
       return;
@@ -230,18 +396,84 @@ export class SubtitleSubscriber {
     }
   }
 
-  private scheduleReconnect(): void {
-    if (this.reconnectAttempts >= this.maxReconnectAttempts) {
-      this.setState("ERROR");
+  private startHeartbeatAndWatchdog(): void {
+    this.stopHeartbeatAndWatchdog();
+    if (this.pingIntervalMs > 0) {
+      this.pingTimer = setInterval(() => {
+        if (this.ws && this.ws.readyState === WS_READY_STATE_OPEN) {
+          this.ws.send(JSON.stringify({ type: "PING" }));
+        }
+      }, this.pingIntervalMs);
+    }
+    this.resetWatchdog();
+  }
+
+  private resetWatchdog(): void {
+    if (this.watchdogTimer !== null) {
+      clearTimeout(this.watchdogTimer);
+      this.watchdogTimer = null;
+    }
+    if (this.watchdogTimeoutMs <= 0) {
       return;
     }
+    this.watchdogTimer = setTimeout(() => {
+      this.watchdogTimer = null;
+      const socket = this.ws;
+      if (socket && socket.readyState === WS_READY_STATE_OPEN) {
+        socket.close(4000, "Heartbeat timeout");
+      }
+    }, this.watchdogTimeoutMs);
+  }
+
+  private stopHeartbeatAndWatchdog(): void {
+    if (this.pingTimer !== null) {
+      clearInterval(this.pingTimer);
+      this.pingTimer = null;
+    }
+    if (this.watchdogTimer !== null) {
+      clearTimeout(this.watchdogTimer);
+      this.watchdogTimer = null;
+    }
+  }
+
+  private scheduleReconnect(): void {
     this.reconnectAttempts += 1;
-    const delayMs = this.reconnectBaseDelayMs * Math.pow(2, this.reconnectAttempts - 1);
-    this.setState("RECONNECTING");
+    let delayMs: number;
+    if (this.reconnectAttempts <= this.maxReconnectAttempts) {
+      delayMs = this.reconnectBaseDelayMs * Math.pow(2, this.reconnectAttempts - 1);
+      this.setState("RECONNECTING");
+    } else {
+      delayMs = this.backgroundRetryIntervalMs;
+      this.setState("OFFLINE");
+    }
     this.clearReconnectTimer();
     this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
       this.connect();
     }, delayMs);
+  }
+
+  private readonly handleNetworkRecovery = (): void => {
+    if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+      return;
+    }
+    this.retryNow();
+  };
+
+  private watchNetworkRecovery(): void {
+    if (typeof window === "undefined") {
+      return;
+    }
+    window.addEventListener("online", this.handleNetworkRecovery);
+    document.addEventListener("visibilitychange", this.handleNetworkRecovery);
+  }
+
+  private unwatchNetworkRecovery(): void {
+    if (typeof window === "undefined") {
+      return;
+    }
+    window.removeEventListener("online", this.handleNetworkRecovery);
+    document.removeEventListener("visibilitychange", this.handleNetworkRecovery);
   }
 
   private clearReconnectTimer(): void {

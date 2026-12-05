@@ -24,6 +24,7 @@ from app.models.user import User
 from app.models.wallet import Wallet
 from app.repositories.plan_repository import PlanRepository
 from app.schemas.ws_protocol import CODEC_PCM_16KHZ, FLAG_VAD_SPEECH, BinaryAudioFrame
+from app.services.listener_presence import LISTENER_PRESENCE_TTL_SECONDS
 from app.ws.audio_ingest import WS_CLOSE_SUPERSEDED, audio_buffer_stream_key
 from app.ws.handshake import (
     WS_CLOSE_CONFLICT,
@@ -462,8 +463,11 @@ async def test_ws_subscribe_requires_active_listener_and_limits_connections_per_
             ws.receive_json()
     assert exc_inactive.value.code == WS_CLOSE_FORBIDDEN
 
-    # 2) Expired listener (>45s) -> rejected with 4403
-    await text_redis.zadd("room:{rm_sub_cap}:listeners", {"lst_cap": time.time() - 60})
+    # 2) Expired listener (>TTL) -> rejected with 4403
+    await text_redis.zadd(
+        "room:{rm_sub_cap}:listeners",
+        {"lst_cap": time.time() - (LISTENER_PRESENCE_TTL_SECONDS + 15)},
+    )
     with pytest.raises(WebSocketDisconnect) as exc_expired:
         with client.websocket_connect(
             f"/ws/v1/rooms/rm_sub_cap/subscribe?token={listener_token}"

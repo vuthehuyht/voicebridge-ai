@@ -98,6 +98,11 @@ export type RoomsMessageKey =
   | "guest.roomEndedByHost"
   | "guest.joinError"
   | "guest.connectedStatusPrefix"
+  | "guest.statusReconnecting"
+  | "guest.statusOffline"
+  | "guest.statusError"
+  | "guest.retryNow"
+  | "guest.reconnect"
   | "guest.channelLabel"
   | "guest.listeningLabel"
   | "guest.listenersUnit"
@@ -256,6 +261,11 @@ export const roomsMessages: LocaleMessages<RoomsMessageKey> = {
     "guest.roomEndedByHost": "Phòng dịch đã kết thúc bởi Host.",
     "guest.joinError": "Không thể tham gia phòng lúc này.",
     "guest.connectedStatusPrefix": "Đã kết nối vào phòng #{roomCode} ·",
+    "guest.statusReconnecting": "Đang kết nối lại phòng #{roomCode}…",
+    "guest.statusOffline": "Mất kết nối phòng #{roomCode} · Tự thử lại mỗi 15 giây",
+    "guest.statusError": "Kết nối phụ đề đã dừng · Phòng #{roomCode}",
+    "guest.retryNow": "Thử lại ngay",
+    "guest.reconnect": "Kết nối lại",
     "guest.channelLabel": "Kênh",
     "guest.listeningLabel": "Đang nghe:",
     "guest.listenersUnit": "người",
@@ -416,6 +426,11 @@ export const roomsMessages: LocaleMessages<RoomsMessageKey> = {
     "guest.roomEndedByHost": "The Host has ended this translation room.",
     "guest.joinError": "Unable to join this room right now.",
     "guest.connectedStatusPrefix": "Connected to room #{roomCode} ·",
+    "guest.statusReconnecting": "Reconnecting to room #{roomCode}...",
+    "guest.statusOffline": "Disconnected from room #{roomCode} · Retrying every 15s",
+    "guest.statusError": "Subtitle connection stopped · Room #{roomCode}",
+    "guest.retryNow": "Retry now",
+    "guest.reconnect": "Reconnect",
     "guest.channelLabel": "Channel",
     "guest.listeningLabel": "Listening:",
     "guest.listenersUnit": "listeners",

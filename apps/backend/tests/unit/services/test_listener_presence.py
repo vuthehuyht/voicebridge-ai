@@ -29,7 +29,9 @@ async def test_prune_evicts_stale_tts_listener_and_decrements_tts_count() -> Non
     redis_client = fakeredis.aioredis.FakeRedis(decode_responses=True)
     room_id = "rm-prune-1"
     now = 1_000.0
-    await redis_client.zadd(listeners_key(room_id), {"lst-stale": now - 50.0})
+    await redis_client.zadd(
+        listeners_key(room_id), {"lst-stale": now - (LISTENER_PRESENCE_TTL_SECONDS + 10.0)}
+    )
     await redis_client.hset(
         listener_meta_key(room_id),
         "lst-stale",
@@ -51,7 +53,9 @@ async def test_prune_clamps_tts_count_at_zero() -> None:
     redis_client = fakeredis.aioredis.FakeRedis(decode_responses=True)
     room_id = "rm-prune-clamp"
     now = 1_000.0
-    await redis_client.zadd(listeners_key(room_id), {"lst-stale": now - 60.0})
+    await redis_client.zadd(
+        listeners_key(room_id), {"lst-stale": now - (LISTENER_PRESENCE_TTL_SECONDS + 15.0)}
+    )
     await redis_client.hset(
         listener_meta_key(room_id),
         "lst-stale",
@@ -73,7 +77,7 @@ async def test_prune_preserves_fresh_listeners_and_their_tts_count() -> None:
     now = 1_000.0
     await redis_client.zadd(
         listeners_key(room_id),
-        {"lst-stale": now - 46.0, "lst-fresh": now - 10.0},
+        {"lst-stale": now - (LISTENER_PRESENCE_TTL_SECONDS + 1.0), "lst-fresh": now - 10.0},
     )
     await redis_client.hset(
         listener_meta_key(room_id),
@@ -103,7 +107,10 @@ async def test_prune_handles_non_tts_and_malformed_meta_safely() -> None:
     now = 1_000.0
     await redis_client.zadd(
         listeners_key(room_id),
-        {"lst-no-tts": now - 50.0, "lst-bad-json": now - 50.0},
+        {
+            "lst-no-tts": now - (LISTENER_PRESENCE_TTL_SECONDS + 10.0),
+            "lst-bad-json": now - (LISTENER_PRESENCE_TTL_SECONDS + 10.0),
+        },
     )
     await redis_client.hset(
         listener_meta_key(room_id),
@@ -203,10 +210,10 @@ async def test_prune_ignores_non_dict_json_and_empty_preferred_lang() -> None:
     await redis_client.zadd(
         listeners_key(room_id),
         {
-            "lst-null": now - 50.0,
-            "lst-num": now - 50.0,
-            "lst-list": now - 50.0,
-            "lst-empty-lang": now - 50.0,
+            "lst-null": now - (LISTENER_PRESENCE_TTL_SECONDS + 10.0),
+            "lst-num": now - (LISTENER_PRESENCE_TTL_SECONDS + 10.0),
+            "lst-list": now - (LISTENER_PRESENCE_TTL_SECONDS + 10.0),
+            "lst-empty-lang": now - (LISTENER_PRESENCE_TTL_SECONDS + 10.0),
         },
     )
     await redis_client.hset(
@@ -262,7 +269,7 @@ async def test_rebuild_tts_count_recomputes_from_active_listeners_and_drops_stal
             "lst-bad-json": now - 5.0,
             "lst-null-lang": now - 5.0,
             "lst-empty-lang": now - 5.0,
-            "lst-stale": now - 50.0,
+            "lst-stale": now - (LISTENER_PRESENCE_TTL_SECONDS + 10.0),
         },
     )
     await redis_client.hset(
