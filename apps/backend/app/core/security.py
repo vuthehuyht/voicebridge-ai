@@ -4,6 +4,7 @@ Provides secure password hashing via bcrypt and RFC 7519 JWT generation
 and verification for Host authentication and ephemeral room access.
 """
 
+import time
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -59,6 +60,10 @@ def create_access_token(
     )
 
 
+# Tolerate minor clock skew between Cognito/local issuers and the backend on `exp`/`iat`.
+JWT_CLOCK_SKEW_LEEWAY_SECONDS = 30
+
+
 def decode_access_token(token: str, *, verify_exp: bool = True) -> dict[str, Any]:
     """Decode and validate a JWT access token signature and, by default, its expiration.
 
@@ -71,8 +76,12 @@ def decode_access_token(token: str, *, verify_exp: bool = True) -> dict[str, Any
             token,
             settings.security.jwt_secret_key,
             algorithms=[settings.security.jwt_algorithm],
-            options={"verify_exp": verify_exp},
+            leeway=JWT_CLOCK_SKEW_LEEWAY_SECONDS,
+            options={"verify_exp": verify_exp, "require": ["exp", "sub", "iat"]},
         )
+        # Keep strict exp enforcement on locally minted tokens while tolerating iat clock skew.
+        if verify_exp and float(payload["exp"]) < time.time():
+            raise ValueError("Token has expired")
         return dict(payload)
     except jwt.ExpiredSignatureError as e:
         raise ValueError("Token has expired") from e

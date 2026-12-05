@@ -87,3 +87,41 @@ def test_extract_bearer_token_is_case_insensitive_and_rejects_empty() -> None:
     assert extract_bearer_token("Bearer   ") is None
     assert extract_bearer_token("Basic abc") is None
     assert extract_bearer_token(None) is None
+
+
+def test_decode_access_token_requires_iat_and_applies_leeway() -> None:
+    import time
+
+    import jwt
+
+    from app.core.config import get_settings
+
+    settings = get_settings().security
+    now = int(time.time())
+
+    # 1. Missing iat must be rejected
+    no_iat = jwt.encode(
+        {"sub": "u-no-iat", "exp": now + 300},
+        settings.jwt_secret_key,
+        algorithm=settings.jwt_algorithm,
+    )
+    with pytest.raises(ValueError, match="Invalid token signature or claims"):
+        decode_access_token(no_iat)
+
+    # 2. Future iat within 30s leeway is accepted
+    near_future_iat = jwt.encode(
+        {"sub": "u-leeway-ok", "iat": now + 20, "exp": now + 300},
+        settings.jwt_secret_key,
+        algorithm=settings.jwt_algorithm,
+    )
+    decoded = decode_access_token(near_future_iat)
+    assert decoded["sub"] == "u-leeway-ok"
+
+    # 3. Future iat beyond 30s leeway is rejected
+    far_future_iat = jwt.encode(
+        {"sub": "u-leeway-bad", "iat": now + 60, "exp": now + 300},
+        settings.jwt_secret_key,
+        algorithm=settings.jwt_algorithm,
+    )
+    with pytest.raises(ValueError, match="Invalid token signature or claims"):
+        decode_access_token(far_future_iat)

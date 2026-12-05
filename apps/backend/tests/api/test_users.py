@@ -726,3 +726,103 @@ async def test_change_password_422_does_not_echo_plaintext_passwords(
     for item in resp.json()["error"]["details"]:
         assert "input" not in item
         assert "ctx" not in item
+
+
+async def test_avatar_upload_rejects_invalid_mime_and_oversized_mock_upload(
+    async_client: AsyncClient,
+) -> None:
+    from app.integrations.s3 import get_s3_client
+    from app.schemas.requests.avatar import MAX_AVATAR_SIZE_BYTES
+
+    auth = await _register_confirm_and_login(
+        async_client,
+        email="avatar.a2@example.com",
+    )
+    headers = {"Authorization": f"Bearer {auth['access_token']}"}
+
+    # 1. Disallowed fileType at upload-url -> 422
+    bad_type_resp = await async_client.post(
+        "/api/v1/users/me/avatar/upload-url",
+        headers=headers,
+        json={"fileName": "anim.gif", "fileType": "image/gif", "fileSizeBytes": 100},
+    )
+    assert bad_type_resp.status_code == 422
+
+    # 2. Request a valid PNG upload URL
+    ok_resp = await async_client.post(
+        "/api/v1/users/me/avatar/upload-url",
+        headers=headers,
+        json={"fileName": "pic.png", "fileType": "image/png", "fileSizeBytes": 64},
+    )
+    assert ok_resp.status_code == 200
+    upload_url = ok_resp.json()["uploadUrl"]
+
+    # 3. mock-upload rejects empty body (400), oversized >2MB (400), and disallowed MIME (400)
+    empty_resp = await async_client.put(
+        upload_url, content=b"", headers={"Content-Type": "image/png"}
+    )
+    assert empty_resp.status_code == 400
+
+    oversized_resp = await async_client.put(
+        upload_url,
+        content=b"x" * (MAX_AVATAR_SIZE_BYTES + 1),
+        headers={"Content-Type": "image/png"},
+    )
+    assert oversized_resp.status_code == 400
+
+    bad_mime_upload = await async_client.put(
+        upload_url,
+        content=b"<script>alert(1)</script>",
+        headers={"Content-Type": "text/html"},
+    )
+    assert bad_mime_upload.status_code == 400
+
+    # 4. confirm rejects MIME vs extension mismatch (image/jpeg uploaded to .png key)
+    mismatch_key = f"avatars/{auth['user_id']}/mismatch.png"
+    await get_s3_client().upload_bytes(mismatch_key, b"\xff\xd8\xff\xe0", content_type="image/jpeg")
+    mismatch_confirm = await async_client.post(
+        "/api/v1/users/me/avatar/confirm",
+        headers=headers,
+        json={"s3Key": mismatch_key},
+    )
+    assert mismatch_confirm.status_code == 400
+
+
+async def test_change_password_revokes_other_device_access_and_refresh_tokens(
+    async_client: AsyncClient,
+) -> None:
+    email = "pw.multidevice@example.com"
+    device1 = await _register_confirm_and_login(
+        async_client,
+        email=email,
+        password="OldPassword123!",
+    )
+
+    # Device 2 logs in independently and captures its own access + refresh cookies.
+    device2_login = await async_client.post(
+        "/api/v1/auth/login",
+        json={"email": email, "password": "OldPassword123!"},
+    )
+    assert device2_login.status_code == 200
+    device2_access = device2_login.json()["tokens"]["accessToken"]
+    device2_cookies = dict(device2_login.cookies)
+    assert "ws_refresh_token" in device2_cookies
+
+    # Device 1 changes password -> must revoke device 2's tokens across all endpoints.
+    change_resp = await async_client.post(
+        "/api/v1/users/me/change-password",
+        headers={"Authorization": f"Bearer {device1['access_token']}"},
+        json={"oldPassword": "OldPassword123!", "newPassword": "NewPassword456!"},
+    )
+    assert change_resp.status_code == 200
+
+    me_resp = await async_client.get(
+        "/api/v1/users/me",
+        headers={"Authorization": f"Bearer {device2_access}"},
+    )
+    assert me_resp.status_code == 401
+
+    async_client.cookies.clear()
+    async_client.cookies.update(device2_cookies)
+    refresh_resp = await async_client.post("/api/v1/auth/refresh")
+    assert refresh_resp.status_code == 401

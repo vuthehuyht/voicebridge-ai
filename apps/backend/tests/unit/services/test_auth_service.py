@@ -186,9 +186,7 @@ async def test_auth_service_resend_otp_and_rate_limit(db_session: AsyncSession) 
 
     # 4. Confirmed user calling resend_otp also receives uniform OTP_SENT
     await fake_redis.delete("email:resend.test@example.com:resend_limit")
-    await service.confirm_sign_up(
-        ConfirmRequest(email="resend.test@example.com", otpCode="123456")
-    )
+    await service.confirm_sign_up(ConfirmRequest(email="resend.test@example.com", otpCode="123456"))
     confirmed_res = await service.resend_otp(ResendOtpRequest(email="resend.test@example.com"))
     assert confirmed_res.status == "OTP_SENT"
 
@@ -250,9 +248,7 @@ async def test_auth_service_suspended_user_login_fails(db_session: AsyncSession)
             fullName="Suspended Host",
         )
     )
-    await service.confirm_sign_up(
-        ConfirmRequest(email="suspended@example.com", otpCode="123456")
-    )
+    await service.confirm_sign_up(ConfirmRequest(email="suspended@example.com", otpCode="123456"))
 
     user = await user_repo.get_by_email("suspended@example.com")
     assert user is not None
@@ -323,9 +319,7 @@ async def test_auth_service_refresh_session_success_and_guards(
             fullName="Refresh Host",
         )
     )
-    await service.confirm_sign_up(
-        ConfirmRequest(email="refresh.svc@example.com", otpCode="123456")
-    )
+    await service.confirm_sign_up(ConfirmRequest(email="refresh.svc@example.com", otpCode="123456"))
     login_res = await service.login(
         LoginRequest(email="refresh.svc@example.com", password="ValidPassword123@")
     )
@@ -699,9 +693,7 @@ async def test_auth_service_confirm_withholds_welcome_bonus_after_cooldown_expir
     )
     assert reg_res.status == "CONFIRMATION_REQUIRED"
 
-    confirm_res = await service.confirm_sign_up(
-        ConfirmRequest(email=email, otpCode="123456")
-    )
+    confirm_res = await service.confirm_sign_up(ConfirmRequest(email=email, otpCode="123456"))
     assert confirm_res.status == "CONFIRMED"
 
     user = await user_repo.get_by_email(email)
@@ -1139,3 +1131,73 @@ async def test_rate_limit_skips_502_self_heals_missing_ttl_and_enforces_ip_limit
     assert int(await redis.get(f"ip:{ip_addr}:login_failures") or 0) == LOGIN_IP_MAX_FAILED_ATTEMPTS
 
     await redis.aclose()
+
+
+async def test_refresh_session_rejects_deleted_user(db_session: AsyncSession) -> None:
+    from app.core.exceptions import AccountNotActiveException
+    from app.repositories.plan_repository import PlanRepository
+    from app.schemas.requests.auth import ConfirmRequest, LoginRequest, RegisterRequest
+
+    user_repo = UserRepository(session=db_session)
+    wallet_repo = WalletRepository(session=db_session)
+    plan_repo = PlanRepository(session=db_session)
+    service = AuthService(user_repo=user_repo, wallet_repo=wallet_repo, plan_repo=plan_repo)
+
+    email = "deleted.refresh@example.com"
+    await service.register(
+        RegisterRequest(
+            email=email,
+            password="ValidPassword123@",
+            confirmPassword="ValidPassword123@",
+            fullName="Del Refresh",
+        )
+    )
+    await service.confirm_sign_up(ConfirmRequest(email=email, otpCode="123456"))
+    login_res = await service.login(LoginRequest(email=email, password="ValidPassword123@"))
+
+    user = await user_repo.get_by_email(email)
+    assert user is not None
+    user.status = "DELETED"
+    await user_repo.update(user)
+
+    with pytest.raises(AccountNotActiveException):
+        await service.refresh_session(login_res.refresh_token or "")
+
+
+async def test_login_self_heal_rejects_suspended_user_found_by_id(
+    db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.core.exceptions import AccountSuspendedException
+    from app.repositories.plan_repository import PlanRepository
+    from app.schemas.requests.auth import ConfirmRequest, LoginRequest, RegisterRequest
+
+    user_repo = UserRepository(session=db_session)
+    wallet_repo = WalletRepository(session=db_session)
+    plan_repo = PlanRepository(session=db_session)
+    service = AuthService(user_repo=user_repo, wallet_repo=wallet_repo, plan_repo=plan_repo)
+
+    email = "selfheal.susp@example.com"
+    await service.register(
+        RegisterRequest(
+            email=email,
+            password="ValidPassword123@",
+            confirmPassword="ValidPassword123@",
+            fullName="Self Heal Susp",
+        )
+    )
+    await service.confirm_sign_up(ConfirmRequest(email=email, otpCode="123456"))
+    user = await user_repo.get_by_email(email)
+    assert user is not None
+    user.status = "SUSPENDED"
+    await user_repo.update(user)
+
+    # Simulate get_by_email returning None so login() enters _ensure_host_account_initialized(),
+    # which then finds the SUSPENDED record via get_by_id() and must reject it.
+    async def _miss_by_email(*_args: object, **_kwargs: object) -> None:
+        return None
+
+    monkeypatch.setattr(user_repo, "get_by_email", _miss_by_email)
+
+    with pytest.raises(AccountSuspendedException):
+        await service.login(LoginRequest(email=email, password="ValidPassword123@"))

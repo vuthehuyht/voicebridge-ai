@@ -213,9 +213,7 @@ class UserService:
         payload: UpdatePreferencesRequest,
     ) -> UserMeResponse:
         """Update default translation languages and merged UI/VAD preferences."""
-        user = await self.user_repo.get_by_id(
-            user_id, include_profile=True, include_wallet=True
-        )
+        user = await self.user_repo.get_by_id(user_id, include_profile=True, include_wallet=True)
         if not user or not user.profile:
             raise UserProfileNotFoundException()
 
@@ -299,6 +297,10 @@ class UserService:
             raise AvatarFileSizeInvalidException()
         content_type = str(meta.get("content_type") or "").split(";")[0].strip().lower()
         if content_type not in MIME_TO_EXTENSION:
+            raise AvatarFileTypeInvalidException()
+        expected_ext = MIME_TO_EXTENSION[content_type]
+        allowed_exts = (".jpg", ".jpeg") if expected_ext == "jpg" else (f".{expected_ext}",)
+        if not s3_key.lower().endswith(allowed_exts):
             raise AvatarFileTypeInvalidException()
 
         cdn_url = s3_client.build_cdn_url(s3_key)
@@ -455,9 +457,7 @@ class UserService:
         # Best-effort cleanup of uploaded avatars, room transcripts/TTS in S3, and Redis room state.
         await self._cleanup_deleted_user_artifacts(user_id, room_ids)
 
-    async def _cleanup_deleted_user_artifacts(
-        self, user_id: str, room_ids: list[str]
-    ) -> None:
+    async def _cleanup_deleted_user_artifacts(self, user_id: str, room_ids: list[str]) -> None:
         """Best-effort removal of S3 media/transcripts and Redis room buffers after deletion."""
         s3_client = get_s3_client()
         prefixes = [f"avatars/{user_id}/"]

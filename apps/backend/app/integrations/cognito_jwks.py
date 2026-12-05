@@ -15,6 +15,7 @@ import httpx
 import jwt
 
 from app.core.exceptions import ServiceUnavailableException
+from app.core.security import JWT_CLOCK_SKEW_LEEWAY_SECONDS
 
 logger = logging.getLogger(__name__)
 
@@ -26,9 +27,6 @@ JWKS_FETCH_TIMEOUT_SECONDS = 5.0
 # Only RS256 is accepted: allowing the algorithm named in the token header would enable
 # algorithm-confusion attacks (e.g. HS256 signed with the public key, or "none").
 ALLOWED_ALGORITHMS = ["RS256"]
-# Tolerate minor clock skew between Cognito and backend containers so freshly minted tokens
-# with a slightly ahead `iat` do not raise ImmatureSignatureError immediately after login.
-JWT_CLOCK_SKEW_LEEWAY_SECONDS = 30
 
 
 class CognitoJwtVerifier:
@@ -83,7 +81,7 @@ class CognitoJwtVerifier:
                 options={
                     "verify_exp": verify_exp,
                     "verify_aud": False,
-                    "require": ["exp", "iss", "sub"],
+                    "require": ["exp", "iss", "sub", "iat"],
                 },
             )
         except jwt.ExpiredSignatureError as e:
