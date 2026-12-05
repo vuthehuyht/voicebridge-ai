@@ -132,6 +132,60 @@ async def test_read_uncommitted_frames_returns_buffered_frames_between_watermark
     await bin_redis.aclose()
 
 
+async def _buffered_seqs(bin_redis: fakeredis.aioredis.FakeRedis, room_id: str) -> list[int]:
+    entries = await bin_redis.xrange(audio_buffer_stream_key(room_id))
+    return [int(fields[b"seq"]) for _entry_id, fields in entries]
+
+
+async def test_commit_segment_trims_committed_frames_from_audio_buffer() -> None:
+    text_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    bin_redis = fakeredis.aioredis.FakeRedis(decode_responses=False)
+    service = AudioIngestService(redis_client=text_redis, binary_redis_client=bin_redis)
+
+    last_seq = 0
+    for seq in range(1, 7):
+        last_seq, _ = await service.ingest_frame(
+            "rm_trim", _make_pcm_frame(seq), last_received_seq=last_seq
+        )
+
+    assert await service.commit_segment("rm_trim", 3) == 3
+    # Frames a Final already covers are dropped; uncommitted ones stay for replay.
+    assert await _buffered_seqs(bin_redis, "rm_trim") == [4, 5, 6]
+
+    # A stale (lower) commit never trims frames that are still uncommitted.
+    assert await service.commit_segment("rm_trim", 2) == 3
+    assert await _buffered_seqs(bin_redis, "rm_trim") == [4, 5, 6]
+
+    assert await service.commit_segment("rm_trim", 6) == 6
+    assert await _buffered_seqs(bin_redis, "rm_trim") == []
+
+    await text_redis.aclose()
+    await bin_redis.aclose()
+
+
+async def test_commit_segment_survives_audio_buffer_trim_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from redis.exceptions import RedisError as _RedisError
+
+    text_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    bin_redis = fakeredis.aioredis.FakeRedis(decode_responses=False)
+    service = AudioIngestService(redis_client=text_redis, binary_redis_client=bin_redis)
+    await service.ingest_frame("rm_trim_err", _make_pcm_frame(1), last_received_seq=0)
+
+    async def broken_eval(*_args: object, **_kwargs: object) -> None:
+        raise _RedisError("connection reset")
+
+    monkeypatch.setattr(bin_redis, "eval", broken_eval)
+
+    # Trimming is best-effort: the committed watermark still advances.
+    assert await service.commit_segment("rm_trim_err", 1) == 1
+    assert await _buffered_seqs(bin_redis, "rm_trim_err") == [1]
+
+    await text_redis.aclose()
+    await bin_redis.aclose()
+
+
 async def test_read_uncommitted_frames_is_empty_when_nothing_pending_or_redis_fails() -> None:
     text_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
     bin_redis = fakeredis.aioredis.FakeRedis(decode_responses=False)
