@@ -90,4 +90,13 @@ describe("DashboardHeader", () => {
       expect(screen.getByRole("menuitem", { name: /Sign out$/i })).toBeInTheDocument();
     });
   });
+
+  it("uses full-width container instead of max-w-7xl when fullWidth is true", () => {
+    const { container } = render(
+      <DashboardHeader userName="Pro Host" userEmail="host@example.com" fullWidth={true} />
+    );
+    const inner = container.querySelector("header > div");
+    expect(inner).toHaveClass("w-full");
+    expect(inner).not.toHaveClass("max-w-7xl");
+  });
 });

@@ -140,7 +140,15 @@ export type RoomsMessageKey =
   | "studio.modeBroadcast"
   | "studio.perMinuteSuffix"
   | "studio.usedCreditsPrefix"
-  | "studio.configButton"
+  | "studio.sidebarSession"
+  | "studio.sidebarAudio"
+  | "studio.sidebarTelemetry"
+  | "studio.sidebarConfig"
+  | "studio.sidebarShare"
+  | "studio.sidebarShareQr"
+  | "studio.listenersLabel"
+  | "studio.burnRateLabel"
+  | "studio.walletLabel"
   | "studio.endRoomButton"
   | "studio.lowBalanceWarning"
   | "studio.quickTopupButton"
@@ -291,7 +299,15 @@ export const roomsMessages: LocaleMessages<RoomsMessageKey> = {
     "studio.modeBroadcast": "Broadcast",
     "studio.perMinuteSuffix": "/phút",
     "studio.usedCreditsPrefix": "Đã dùng:",
-    "studio.configButton": "Cấu hình",
+    "studio.sidebarSession": "Phiên",
+    "studio.sidebarAudio": "Audio",
+    "studio.sidebarTelemetry": "Telemetry",
+    "studio.sidebarConfig": "Cấu hình",
+    "studio.sidebarShare": "Chia sẻ",
+    "studio.sidebarShareQr": "Mã QR",
+    "studio.listenersLabel": "Người nghe",
+    "studio.burnRateLabel": "Tốc độ",
+    "studio.walletLabel": "Ví Credit",
     "studio.endRoomButton": "Kết thúc phòng",
     "studio.lowBalanceWarning":
       "Cảnh báo: Số dư Credit còn dưới 5 phút (~{minutes} phút). Nạp thêm để tránh gián đoạn.",
@@ -443,7 +459,15 @@ export const roomsMessages: LocaleMessages<RoomsMessageKey> = {
     "studio.modeBroadcast": "Broadcast",
     "studio.perMinuteSuffix": "/min",
     "studio.usedCreditsPrefix": "Used:",
-    "studio.configButton": "Settings",
+    "studio.sidebarSession": "Session",
+    "studio.sidebarAudio": "Audio",
+    "studio.sidebarTelemetry": "Telemetry",
+    "studio.sidebarConfig": "Settings",
+    "studio.sidebarShare": "Share",
+    "studio.sidebarShareQr": "QR code",
+    "studio.listenersLabel": "Listeners",
+    "studio.burnRateLabel": "Burn rate",
+    "studio.walletLabel": "Credit wallet",
     "studio.endRoomButton": "End room",
     "studio.lowBalanceWarning":
       "Warning: Credit balance is below 5 minutes (~{minutes} min). Top up to avoid interruption.",

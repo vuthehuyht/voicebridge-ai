@@ -3,8 +3,11 @@ import { describe, expect, it, vi } from "vitest";
 import { render, screen, waitFor } from "@testing-library/react";
 import DashboardLayout from "./layout";
 
+let mockPathname = "/dashboard";
+
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ replace: vi.fn(), push: vi.fn() }),
+  usePathname: () => mockPathname,
 }));
 
 vi.mock("@/lib/auth-refresh", () => ({
@@ -42,8 +45,16 @@ vi.mock("@/lib/user-api", () => ({
 }));
 
 vi.mock("@/components/dashboard/dashboard-header", () => ({
-  DashboardHeader: ({ planCode }: { planCode?: string | null }) => (
-    <div data-testid="dashboard-header">plan:{planCode ?? "none"}</div>
+  DashboardHeader: ({
+    planCode,
+    fullWidth,
+  }: {
+    planCode?: string | null;
+    fullWidth?: boolean;
+  }) => (
+    <div data-testid="dashboard-header" data-full-width={String(Boolean(fullWidth))}>
+      plan:{planCode ?? "none"}
+    </div>
   ),
 }));
 
@@ -75,5 +86,24 @@ describe("DashboardLayout", () => {
       expect(screen.getByTestId("dashboard-header")).toBeInTheDocument();
     });
     expect(screen.getByTestId("dashboard-header")).toHaveTextContent("plan:none");
+  });
+
+  it("uses full-width layout on live room studio routes", async () => {
+    mockPathname = "/dashboard/rooms/rm_1";
+    getMeMock.mockResolvedValue({ subscription: { planCode: "PRO" } });
+
+    render(
+      <DashboardLayout>
+        <div>studio</div>
+      </DashboardLayout>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("dashboard-header")).toHaveAttribute("data-full-width", "true");
+    });
+    const main = screen.getByRole("main");
+    expect(main).toHaveClass("w-full");
+    expect(main).not.toHaveClass("max-w-7xl");
+    mockPathname = "/dashboard";
   });
 });

@@ -1,7 +1,7 @@
 import React from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { resetLocaleStoreForTests } from "@/lib/i18n/locale-store";
+import { resetLocaleStoreForTests, setCurrentLocale } from "@/lib/i18n/locale-store";
 import { I18nProvider } from "@/lib/i18n/provider";
 import HostRoomControlPage from "./page";
 import { clearAuthSession, saveAuthSession } from "@/lib/auth-storage";
@@ -58,6 +58,7 @@ describe("HostRoomControlPage (/dashboard/rooms/[roomId])", () => {
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     vi.restoreAllMocks();
     clearAuthSession();
     resetLocaleStoreForTests();
@@ -112,9 +113,8 @@ describe("HostRoomControlPage (/dashboard/rooms/[roomId])", () => {
       expect(screen.getByTestId("room-status-badge")).toHaveTextContent("ACTIVE");
     });
 
-    // After START the config drawer collapses and config is frozen: badge shown, no save button
+    // Config stays visible in the sidebar but freezes after START: badge shown, no save/edit controls
     expect(screen.getByTestId("config-locked-badge")).toHaveTextContent(/đã khóa/i);
-    fireEvent.click(screen.getByRole("button", { name: /cấu hình/i }));
     expect(screen.queryByRole("button", { name: "Lưu ngôn ngữ đích" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Japanese" })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: /đang khóa tải/i })).toBeDisabled();
@@ -423,6 +423,7 @@ describe("HostRoomControlPage (/dashboard/rooms/[roomId])", () => {
       );
     });
 
+    setCurrentLocale("en");
     render(
       <I18nProvider>
         <HostRoomControlPage />
@@ -430,9 +431,87 @@ describe("HostRoomControlPage (/dashboard/rooms/[roomId])", () => {
     );
 
     expect(await screen.findByText("Product Launch")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "English" }));
 
     expect(screen.getByRole("button", { name: "Start Session (START)" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "End room" })).toBeInTheDocument();
+  });
+
+  it("ticks the elapsed timer every second while ACTIVE and stops when PAUSED", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/rooms/rm_ctrl_1") && (!init?.method || init.method === "GET")) {
+        return Promise.resolve(
+          new Response(JSON.stringify(BASE_ROOM), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          })
+        );
+      }
+      if (url.endsWith("/api/v1/rooms/rm_ctrl_1/state")) {
+        const body = JSON.parse(String(init?.body ?? "{}")) as { action?: string };
+        const nextStatus = body.action === "PAUSE" ? "PAUSED" : "ACTIVE";
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              ...BASE_ROOM,
+              status: nextStatus,
+              totalDurationSec: nextStatus === "PAUSED" ? 3 : 0,
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          )
+        );
+      }
+      if (url.endsWith("/api/v1/wallets/me")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              totalCredits: "100.00",
+              promoCredits: "0.00",
+              planCredits: "100.00",
+              topupCredits: "0.00",
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          )
+        );
+      }
+      if (url.includes("/transcripts")) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ roomId: "rm_ctrl_1", segments: [] }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          })
+        );
+      }
+      return Promise.reject(new Error(`Unexpected fetch ${url}`));
+    });
+
+    render(<HostRoomControlPage />);
+    expect(await screen.findByText("Product Launch")).toBeInTheDocument();
+    expect(screen.getByTestId("room-elapsed-timer")).toHaveTextContent("00:00");
+
+    vi.useFakeTimers();
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /bắt đầu phiên/i }));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(screen.getByTestId("room-status-badge")).toHaveTextContent("ACTIVE");
+
+    act(() => {
+      vi.advanceTimersByTime(3000);
+    });
+    expect(screen.getByTestId("room-elapsed-timer")).toHaveTextContent("00:03");
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /tạm dừng/i }));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(screen.getByTestId("room-status-badge")).toHaveTextContent("PAUSED");
+
+    act(() => {
+      vi.advanceTimersByTime(3000);
+    });
+    expect(screen.getByTestId("room-elapsed-timer")).toHaveTextContent("00:03");
   });
 });

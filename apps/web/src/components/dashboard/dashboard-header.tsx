@@ -25,6 +25,7 @@ interface DashboardHeaderProps {
   userEmail?: string;
   avatarUrl?: string | null;
   planCode?: string | null;
+  fullWidth?: boolean;
 }
 
 export function DashboardHeader({
@@ -32,6 +33,7 @@ export function DashboardHeader({
   userEmail,
   avatarUrl,
   planCode,
+  fullWidth = false,
 }: DashboardHeaderProps) {
   const router = useRouter();
   const t = useDomainTranslator(commonMessages);
@@ -105,7 +107,12 @@ export function DashboardHeader({
 
   return (
     <header className="sticky top-0 z-30 border-b border-border bg-card/95 backdrop-blur-md">
-      <div className="mx-auto flex h-16 max-w-7xl items-center justify-between px-4 sm:px-6 lg:px-8">
+      <div
+        className={cn(
+          "flex h-16 items-center justify-between px-4 sm:px-6",
+          fullWidth ? "w-full" : "mx-auto max-w-7xl lg:px-8"
+        )}
+      >
         <Link href="/dashboard" className="flex items-center gap-2.5">
           <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-600 to-indigo-700 text-white shadow-sm shadow-indigo-600/25">
             <AudioWaveform className="h-5 w-5" />
