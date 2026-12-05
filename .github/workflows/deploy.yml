@@ -351,10 +351,15 @@ jobs:
 
           echo "- **Backend ${{ matrix.environment }}**: \`${IMAGE_URI}\` -> \`${NEW_TD_ARN}\`" >> "$GITHUB_STEP_SUMMARY"
 
+  # Wait for backend migrations/rollout (still runs when deploy-backend is skipped on frontend-only PRs).
   deploy-frontend:
     name: Deploy Frontend Amplify (${{ matrix.environment }})
-    needs: resolve-deploy-plan
+    needs: [resolve-deploy-plan, deploy-backend]
     if: >-
+      always() &&
+      !cancelled() &&
+      needs.resolve-deploy-plan.result == 'success' &&
+      (needs.deploy-backend.result == 'success' || needs.deploy-backend.result == 'skipped') &&
       needs.resolve-deploy-plan.outputs.deploy_frontend == 'true' &&
       needs.resolve-deploy-plan.outputs.environments != '[]'
     runs-on: ubuntu-latest
