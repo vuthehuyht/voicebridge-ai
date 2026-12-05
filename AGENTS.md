@@ -12,7 +12,7 @@ DO NOT read all specification files at once. Read ONLY the document relevant to 
 | Implementation Roadmap, 10 Execution Phases & Granular Task Breakdown (`TASK-AUTH-01` .. `TASK-UI-13`) | [implementation-tasks-roadmap.md](docs/tasks/implementation-tasks-roadmap.md) |
 | 4 Fixed Plans, 3-Bucket Credit Wallet (`1 USD = 100 Cr`), Per-Second Billing, Entitlements, Stripe/VietQR, Host/Listener permissions | [01-business-requirements-and-billing.md](docs/specs/01-business-requirements-and-billing.md) |
 | Detailed business logic & Acceptance Criteria for all 48 features (`FR-101` .. `FR-609`, incl. Admin Portal & `FR-409` transcript share links) | [02-functional-specifications.md](docs/specs/02-functional-specifications.md) |
-| AWS Single-AZ architecture, Redis keys, 10 PostgreSQL tables, Failover/Handover, Terraform & GitHub Actions CI/CD | [03-system-architecture-and-techstack.md](docs/specs/03-system-architecture-and-techstack.md) |
+| AWS Single-AZ architecture, Redis keys, 16 PostgreSQL tables, Failover/Handover, Terraform & GitHub Actions CI/CD | [03-system-architecture-and-techstack.md](docs/specs/03-system-architecture-and-techstack.md) |
 | Monorepo structure, REST API (`/api/v1/*`), WebSocket JSON payloads, S3 schemas (`master.json`, `summary.json`), 7 UI screens | [04-api-websocket-and-ui-specs.md](docs/specs/04-api-websocket-and-ui-specs.md) |
 
 ---
@@ -44,7 +44,7 @@ voicebridgeai/
 │       ├── alembic/                  # Database schema migrations (asyncpg)
 │       ├── app/
 │       │   ├── main.py               # Entrypoint (/api/v1, /ws/v1, Lifespan background tasks)
-│       │   ├── api/                  # Routes (auth, users, plans, subscriptions, wallets, webhooks, health) & deps.py
+│       │   ├── api/                  # Routes (auth, users, rooms, plans, subscriptions, wallets, webhooks, health) & deps.py
 │       │   ├── core/                 # config.py, db.py (async engine), security.py, exceptions/ (domain exception package)
 │       │   ├── models/               # SQLAlchemy 2.0 ORM Models (16 PostgreSQL tables)
 │       │   ├── schemas/              # Pydantic v2 Models & Binary Audio protocol
