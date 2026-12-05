@@ -55,7 +55,7 @@ flowchart TB
 
     subgraph Data_Storage["Tầng Persistent Data & Auth"]
         Cognito["Amazon Cognito\n(Host User Pool + JWKS RS256)"]
-        Postgres[("Amazon RDS PostgreSQL 16\n(10 bảng ACID: users, user_profiles,\nwallets, payment_transactions, promo_codes,\npromo_redemptions, custom_vocabularies,\nrooms, room_transcripts, usage_ledger)")]
+        Postgres[("Amazon RDS PostgreSQL 16\n(16 bảng ACID: users, user_profiles, deleted_account_records,\nplans, subscriptions, credit_packs, credit_ledger,\nwallets, wallet_promo_grants, payment_transactions,\npromo_codes, promo_redemptions, custom_vocabularies,\nrooms, room_transcripts, usage_ledger)")]
     end
 
     %% Luồng Ingest & Web
@@ -119,7 +119,7 @@ Khi `ECS Task #1` đang xử lý câu nói dở dang của Speaker mà bị cras
 - **Fan-out chỉ chạy trong 1 process**: `RoomSubtitleHub` (`app/ws/subtitle_hub.py`) là pub/sub in-memory. Với `backend_desired_count >= 2`, Listener được ALB đưa vào Task khác với Task đang chạy ingest của Host sẽ không nhận được phụ đề nào.
 - **Reconnect không có con trỏ resume**: Listener rớt kết nối rồi nối lại sẽ mất vĩnh viễn các câu phát ra trong lúc mất kết nối.
 - **Cửa sổ mất câu khi Task chết**: Ingest hiện commit `last_committed_seq` **trước** khi ghi câu `Final` vào log. Task chết giữa hai bước → audio không được replay (đã commit) nhưng câu cũng không có trong log.
-- **Listener chậm bị mất câu âm thầm**: Hàng đợi 256 phần tử của mỗi subscriber bỏ phần tử cũ nhất khi đầy, kể cả câu `Final`.
+- **Listener chậm bị mất câu `Final`**: Hàng đợi 256 phần tử của mỗi subscriber (`RoomSubtitleHub._enqueue()`) ưu tiên giữ câu `Final`: khi đầy sẽ đẩy bỏ phần tử `Partial` (`isFinal is False`) cũ nhất trước qua `_evict_oldest_partial()`; nếu trong hàng đợi không có `Partial` mà gói mới đến là `Partial` thì bỏ qua gói mới (`return False`), chỉ bỏ phần tử cũ nhất khi cả hàng đợi lẫn gói mới đều là non-`Partial` (`Final`/control).
 - **Log hiện tại**: Redis List `room:{roomId}:live_transcripts` đọc toàn bộ (`LRANGE 0 -1`) mỗi lần truy vấn và chỉ gia hạn TTL khi có câu mới (phòng `PAUSED` lâu hơn TTL sẽ mất lịch sử).
 
 #### 2.4.2. Mục tiêu, Ngoài phạm vi & Anti-goal
@@ -327,9 +327,9 @@ Speaker Client gửi các frame âm thanh mỗi `100ms` (PCM 16kHz, 16-bit, Mono
 | `wallet:{hostId}:seed_floor` | `STRING` | 300s | Version thấp nhất mà một lần seed `wallet:{hostId}:credits` được phép dùng. Delta đến khi chưa có phòng live (không có hash) ghi `max(floor, version)` thay vì tạo key; lần seed nào đọc PostgreSQL ở version thấp hơn floor bị từ chối và phải đọc lại PostgreSQL, nên thay đổi commit giữa lúc phòng đọc snapshot và lúc seed không bị mất. Khi phòng cuối cùng `release_room` xoá hash (Lua nguyên tử `SREM` + `SCARD` + `DEL`), floor được nâng lên `max(version, applied)` của hash bị xoá. Sau 3 lần đọc lại mà vẫn dưới floor (floor không thuộc version nào đã commit), lần cuối vẫn seed từ PostgreSQL và ghi log lỗi thay vì để phòng không có ví (sẽ bị đóng vì hết Credit). |
 | `ai:provider:killswitch` | `HASH` | No TTL | Cờ Kill-switch của System Admin (VD `{"azure_tts:vi-VN": "TEXT_ONLY"}`) để hạ nhanh provider/ngôn ngữ gặp sự cố diện rộng sang `Text-only` không cần deploy. |
 
-### 3.3. Thiết kế Cơ sở Dữ liệu Quan hệ trên PostgreSQL 16 (10 Bảng ACID & S3 Offload)
+### 3.3. Thiết kế Cơ sở Dữ liệu Quan hệ trên PostgreSQL 16 (16 Bảng ACID & S3 Offload)
 
-Cơ sở dữ liệu chính của hệ thống là **PostgreSQL 16**, kết nối bất đồng bộ qua **SQLAlchemy 2.0 Async (`asyncpg`)** và quản lý di trú lược đồ qua **Alembic** (`apps/backend/alembic/versions/20261112_0001_initial_schema.py`). Hiện tại ORM (`apps/backend/app/models/`) đã định nghĩa đầy đủ **10 bảng quan hệ**:
+Cơ sở dữ liệu chính của hệ thống là **PostgreSQL 16**, kết nối bất đồng bộ qua **SQLAlchemy 2.0 Async (`asyncpg`)** và quản lý di trú lược đồ qua **Alembic** (`apps/backend/alembic/versions/0001`..`0008_wallet_promo_grants.py`). Hiện tại ORM (`apps/backend/app/models/`) đã định nghĩa đầy đủ **16 bảng quan hệ** (`users`, `user_profiles`, `deleted_account_records`, `plans`, `subscriptions`, `credit_packs`, `credit_ledger`, `wallets`, `wallet_promo_grants`, `payment_transactions`, `custom_vocabularies`, `promo_codes`, `promo_redemptions`, `rooms`, `room_transcripts`, `usage_ledger`):
 
 1. **Bảng `users`** (`app/models/user.py`):
    - `id`: `VARCHAR(64)` Primary Key (khớp `sub` của Amazon Cognito User Pool)
@@ -402,9 +402,9 @@ Cơ sở dữ liệu chính của hệ thống là **PostgreSQL 16**, kết nố
 
 9. **Bảng `room_transcripts`** (`app/models/room.py`):
    - `id`: `UUID` Primary Key
-   - `room_id`: `VARCHAR(64)` NOT NULL (FK $\rightarrow$ `rooms.id` ON DELETE CASCADE, Indexed; **`UNIQUE`** — 1 dòng/phòng, migration `0006` *(Planned)*)
+   - `room_id`: `VARCHAR(64)` NOT NULL (FK $\rightarrow$ `rooms.id` ON DELETE CASCADE, Indexed; **`UNIQUE`** — 1 dòng/phòng, migration `0009+` *(Planned)*)
    - `s3_key_master` / `s3_key_txt` / `s3_key_srt` / `s3_key_vtt` / `s3_key_csv`: `VARCHAR(512)` NULL
-   - `export_status` *(Planned, `0006`)*: `VARCHAR(32)` NOT NULL DEFAULT `'PENDING'` (`PENDING` | `PROCESSING` | `READY` | `FAILED` | `DELETED`) — outbox đóng gói biên bản (mục 2.5)
+   - `export_status` *(Planned, `0009+`)*: `VARCHAR(32)` NOT NULL DEFAULT `'PENDING'` (`PENDING` | `PROCESSING` | `READY` | `FAILED` | `DELETED`) — outbox đóng gói biên bản (mục 2.5)
    - `export_attempts` *(Planned)*: `INTEGER` NOT NULL DEFAULT `0`; `next_retry_at` *(Planned)*: `TIMESTAMPTZ` NULL; `export_error` *(Planned)*: `VARCHAR(255)` NULL
    - `summary_status`: `VARCHAR(32)` NOT NULL DEFAULT `'PENDING'` (`PENDING` | `GENERATING` | `READY` | `FAILED`)
    - `summary_s3_key`: `VARCHAR(512)` NULL
@@ -425,7 +425,7 @@ Cơ sở dữ liệu chính của hệ thống là **PostgreSQL 16**, kết nố
     - `total_cost`: `NUMERIC(10, 6)` NOT NULL
     - `created_at`: `TIMESTAMPTZ` NOT NULL
 
-11. **Bảng `transcript_share_links`** *(Planned — migration `0006`, `FR-409`)* (`app/models/room.py` — Link xem lại biên bản do Host tạo):
+11. **Bảng `transcript_share_links`** *(Planned — migration `0009+`, `FR-409`)* (`app/models/room.py` — Link xem lại biên bản do Host tạo):
     - `id`: `UUID` Primary Key
     - `room_id`: `VARCHAR(64)` NOT NULL (FK $\rightarrow$ `rooms.id` ON DELETE CASCADE, Indexed)
     - `created_by`: `VARCHAR(64)` NOT NULL (FK $\rightarrow$ `users.id` ON DELETE CASCADE)
@@ -437,9 +437,8 @@ Cơ sở dữ liệu chính của hệ thống là **PostgreSQL 16**, kết nố
     - `last_accessed_at`: `TIMESTAMPTZ` NULL; `access_count`: `INTEGER` NOT NULL DEFAULT `0`
     - `created_at`: `TIMESTAMPTZ` NOT NULL
 
-> **Lộ trình Migration tiếp theo (`0002_credit_plans_and_ledger` & `0003_admin_portal` — xem [2026-11-19-credit-plans-and-billing-design.md](../superpowers/specs/2026-11-19-credit-plans-and-billing-design.md))**:
-> - Thêm **6 bảng mới**: `plans` (4 gói cố định + JSONB `entitlements`), `subscriptions` (gói đang hoạt động & chu kỳ của Host), `credit_packs` (3 gói Top-up cố định `PACK_S/M/L`), `credit_ledger` (Sổ cái lịch sử sử dụng & biến động Credit theo sự kiện), `pricing_configs` (Bảng đơn giá Credit + tỷ giá `USD -> VND` có versioning cho Admin), và `admin_audit_logs` (Nhật ký kiểm toán bất biến append-only ghi `admin_id`, `action`, `target_type`, `target_id`, `before_json`, `after_json`, `reason`, `ip_address`).
-> - Nâng cấp `wallets` thành 3 ngăn (`promo_credits`, `plan_credits`, `topup_credits` + hạn dùng & `auto_topup_pack_id`), `payment_transactions` thêm `credits_granted`/`bonus_credits`/`bucket`, `usage_ledger` thêm `duration_seconds`/`listener_seconds`/`credits_deducted`/`deducted_breakdown`, `room_transcripts` thêm `expires_at` (chốt retention theo gói tại thời điểm kết thúc phòng + 14 ngày ân hạn khi hạ gói), và `rooms` thêm `scheduled_start_at`/`branding_config`/`tts_voice_config`/`profanity_filter_enabled`/`speaker_ids`.
+> **Ghi chú Migration (`0001`..`0008` đã áp dụng; `0009+` Planned — xem [2026-11-19-credit-plans-and-billing-design.md](../superpowers/specs/2026-11-19-credit-plans-and-billing-design.md))**:
+> - Các bảng `plans`, `subscriptions`, `credit_packs`, `credit_ledger`, `deleted_account_records`, `wallet_promo_grants`, cùng `0006_wallet_version`, `0007_billing_ledger_uniqueness`, `0008_wallet_promo_grants` đã được áp dụng (tổng **16 bảng**). Phần còn lại ở migration `0009+` *(Planned)*: `pricing_configs`, `admin_audit_logs`, `transcript_share_links` và các cột outbox export / room scheduling bổ sung.
 
 ---
 
@@ -479,13 +478,13 @@ Cơ sở dữ liệu chính của hệ thống là **PostgreSQL 16**, kết nố
 | **DNS & TLS** | **Amazon Route 53** + **AWS ACM** | Hosted Zone có sẵn (`var.root_domain`). Module `dns_acm` tạo 2 certificate DNS-validated: `ap-southeast-1` cho ALB, `us-east-1` cho CloudFront. Alias `A`/`AAAA`: ALB -> `api-dev.<root>` / `api.<root>`; CloudFront -> `cdn-dev.<root>` / `cdn.<root>`. Frontend Amplify: `dev.<root>` / `<root>`. |
 | **Realtime Fan-out** | **AWS AppSync Events** | Serverless Pub/Sub WebSocket, tính phí thuần túy theo số triệu bản tin và số phút kết nối. |
 | **Media CDN & Storage** | **Amazon S3** + **Amazon CloudFront** | - **TTS Audio Chunks (`.mp3`)**: S3 Lifecycle tự động xóa sau **24 giờ**, phân phối qua CloudFront Edge Cache.<br>- **Compiled Transcripts (`.txt`, `.srt`, `.vtt`, `.csv`, `.json`)**: Đóng gói lên S3 bởi `transcript_export_worker` sau khi kết thúc phòng (mục 2.5), hết hạn theo `room_transcripts.expires_at` của gói (`7/30/90/365 ngày`), S3 Lifecycle `380 ngày` làm lưới an toàn, tải xuống qua S3 Pre-signed URL. |
-| **In-Memory State** | **Amazon ElastiCache for Redis** | Node đơn trong `AZ-a` (ví dụ: `cache.t4g.micro` hoặc `cache.t4g.small` cho giai đoạn đầu, nâng cấp không gián đoạn khi tăng tải). |
+| **In-Memory State** | **Amazon ElastiCache for Valkey 8 Serverless** | Cluster Mode, Multi-AZ HA; dùng Cluster hash tags (`room:{roomId}:*`, `wallet:{hostId}:*`) để các thao tác Lua/pipeline nhiều key nằm cùng một slot. |
 | **Speech-to-Text (STT)** | **Amazon Transcribe Streaming** | HTTP/2 Streaming API, tính phí theo giây âm thanh thực tế. |
 | **Machine Translation (MT)** | **Amazon Translate** | Real-time Text Translation API, tính phí theo số ký tự dịch. |
 | **Text-to-Speech (TTS)** | **Amazon Polly Neural** *(Primary)* + **Azure AI Speech Neural (`southeastasia`)** *(cho `vi-VN`, `th-TH`, `id-ID`)* | Bọc qua `TTSProviderAdapter` (`app/integrations/tts.py`); gọi Azure REST `cognitiveservices/v1` qua `httpx.AsyncClient` (không cài C++ SDK, đồng vùng Singapore `< 5ms`). Dùng gói **`F0` Free** (500k ký tự/tháng) cho `local`/`dev`, và gói **`S0` Standard** (`$16/1M ký tự`, commercial-use, high concurrency) cho `prod`. Voice `vi-VN`: `vi-VN-HoaiMyNeural` (Nữ) / `vi-VN-NamMinhNeural` (Nam). Key lưu trên AWS Secrets Manager (`AZURE_SPEECH_KEY`, `AZURE_SPEECH_REGION`); tự fallback `Text-only` (`0 Cr`) khi timeout/`5xx` hoặc chưa cấu hình key. |
 | **Email Notifications** | **Amazon SES** | Nội dung email render từ template **Jinja2** `app/templates/email/*.html.j2` (layout chung `base.html.j2`, HTML table + inline CSS tương thích Gmail/Outlook, autoescape, kèm bản plain-text); `PAYMENT_SUCCEEDED` chọn template theo `purchaseType` (`PLAN` nâng gói, `TOPUP` mua credit, `AUTO_TOPUP`), link CTA dựa trên `FRONTEND_BASE_URL`. Gửi OTP Cognito và 8 loại thông báo nghiệp vụ (Hóa đơn PDF, Nhắc gia hạn VietQR T-7/T-3/T-1, `PAST_DUE`, Promo sắp hết hạn, Biên bản/AI Summary sẵn sàng). Terraform module `ses`: mỗi env xác thực domain identity riêng (`dev.<root>` cho dev, `<root>` cho prod) để dùng chung 1 AWS account; Easy DKIM (3 CNAME Route 53, RSA 2048), custom MAIL FROM `mail.<mail_domain>` (MX + SPF `include:amazonses.com`), DMARC `_dmarc.<mail_domain>` (`p=none` mặc định). Sender `no-reply@<mail_domain>` được inject vào ECS qua env `SES_SENDER_EMAIL`; task role chỉ được `ses:SendEmail`/`ses:SendRawEmail` với điều kiện `ses:FromAddress` = sender (resource `identity/*` vì ở sandbox SES còn kiểm tra quyền trên identity người nhận). Khi account còn ở SES sandbox, người nhận phải là identity đã xác minh (`ses_sandbox_recipient_emails` trong `terraform.tfvars` gitignored); account-level suppression list bật cho `BOUNCE` + `COMPLAINT`. |
 | **AI Meeting Summary (LLM)** | **Amazon Bedrock** (`Claude 3.5 Haiku` / `Amazon Nova Lite`) | Gọi On-Demand khi Host bấm nút *"Tóm tắt nội dung AI"*, tính phí theo Input/Output Tokens và lưu cache kết quả trên S3 trong 90 ngày. |
-| **Primary Relational DB** | **Amazon RDS for PostgreSQL 16** (Local: PostgreSQL 16 Docker / DevBox) | Cơ sở dữ liệu quan hệ ACID chính (10 bảng), kết nối qua `asyncpg` & SQLAlchemy 2.0, migration qua Alembic. |
+| **Primary Relational DB** | **Amazon RDS for PostgreSQL 16** (Local: PostgreSQL 16 Docker / DevBox) | Cơ sở dữ liệu quan hệ ACID chính (16 bảng), kết nối qua `asyncpg` & SQLAlchemy 2.0, migration qua Alembic (`0001`..`0008`). |
 | **Authentication** | **Amazon Cognito** | Quản lý tài khoản Host; Backend FastAPI trực tiếp xác thực Cognito JWT và cấp Ephemeral JWT cho người nghe. |
 | **Monitoring & Tracing** | **Amazon CloudWatch** + **AWS X-Ray** | Thu thập Container Logs, Custom Metrics (Latency STT/MT/TTS), cảnh báo lỗi và theo dõi cước phí. |
 
