@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { resetLocaleStoreForTests, setCurrentLocale } from "./i18n/locale-store";
 import { SubtitleSubscriber } from "./subtitle-subscriber";
 
@@ -39,6 +39,10 @@ class FakeWebSocket {
 }
 
 describe("SubtitleSubscriber", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   it("subscribes to room subtitles, receives SUBTITLE_SEGMENT, and switches language without reconnecting", () => {
     const sockets: FakeWebSocket[] = [];
     const onSubscribed = vi.fn();
@@ -450,5 +454,85 @@ describe("SubtitleSubscriber", () => {
       "Too many open listener tabs. Please close another tab and try again."
     );
     resetLocaleStoreForTests();
+  });
+
+  it("updates target language during RECONNECTING so the next reconnect uses the new lang", async () => {
+    vi.useFakeTimers();
+    const sockets: FakeWebSocket[] = [];
+    const subscriber = new SubtitleSubscriber({
+      roomId: "rm_switch_reconn",
+      token: "tok",
+      lang: "en-US",
+      wsBaseUrl: "ws://localhost:8000",
+      webSocketFactory: (url) => {
+        const ws = new FakeWebSocket(url);
+        sockets.push(ws);
+        return ws as unknown as WebSocket;
+      },
+    });
+
+    subscriber.connect();
+    await vi.advanceTimersByTimeAsync(0);
+    sockets[0].emitOpen();
+    sockets[0].close(1006, "Drop");
+    expect(subscriber.connectionState).toBe("RECONNECTING");
+
+    subscriber.switchLanguage("ja-JP");
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(sockets).toHaveLength(2);
+    expect(sockets[1].url).toContain("lang=ja-JP");
+
+    subscriber.disconnect();
+    vi.useRealTimers();
+  });
+
+  it("enters ERROR on 4401 when static token is used or getToken returns null", async () => {
+    vi.useFakeTimers();
+    const sockets: FakeWebSocket[] = [];
+    const onError = vi.fn();
+
+    const staticSubscriber = new SubtitleSubscriber({
+      roomId: "rm_4401_static",
+      token: "static-tok",
+      lang: "en-US",
+      wsBaseUrl: "ws://localhost:8000",
+      webSocketFactory: (url) => {
+        const ws = new FakeWebSocket(url);
+        sockets.push(ws);
+        return ws as unknown as WebSocket;
+      },
+      callbacks: { onError },
+    });
+    staticSubscriber.connect();
+    sockets[0].emitOpen();
+    sockets[0].close(4401, "Expired");
+    expect(staticSubscriber.connectionState).toBe("ERROR");
+    expect(onError).toHaveBeenLastCalledWith("Phiên nghe đã hết hạn. Vui lòng tham gia lại phòng.");
+
+    const getToken = vi
+      .fn<(options?: { forceRefresh?: boolean }) => Promise<string | null>>()
+      .mockResolvedValueOnce("eph-1")
+      .mockResolvedValueOnce(null);
+    const nullRefreshSubscriber = new SubtitleSubscriber({
+      roomId: "rm_4401_null",
+      getToken,
+      lang: "en-US",
+      wsBaseUrl: "ws://localhost:8000",
+      webSocketFactory: (url) => {
+        const ws = new FakeWebSocket(url);
+        sockets.push(ws);
+        return ws as unknown as WebSocket;
+      },
+      callbacks: { onError },
+    });
+    nullRefreshSubscriber.connect();
+    await vi.advanceTimersByTimeAsync(0);
+    sockets[1].emitOpen();
+    sockets[1].close(4401, "Expired");
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(nullRefreshSubscriber.connectionState).toBe("ERROR");
+    expect(onError).toHaveBeenLastCalledWith("Phiên nghe đã hết hạn. Vui lòng tham gia lại phòng.");
+    vi.useRealTimers();
   });
 });

@@ -730,4 +730,68 @@ describe("AudioIngestClient", () => {
     expect(client.connectionState).toBe("ERROR");
     expect(onError).toHaveBeenCalledWith("Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.");
   });
+
+  it("evicts oldest frames from ringBuffer beyond 50 frames while seqSynced is true", () => {
+    vi.useFakeTimers();
+    const sockets: FakeWebSocket[] = [];
+    const client = new AudioIngestClient({
+      roomId: "rm_ring_cap",
+      token: "jwt_host_token",
+      wsBaseUrl: "ws://localhost:8000",
+      webSocketFactory: (url) => {
+        const ws = new FakeWebSocket(url);
+        sockets.push(ws);
+        return ws as unknown as WebSocket;
+      },
+    });
+
+    client.connect();
+    sockets[0].emitOpen();
+    sockets[0].emitJson({ event: "STREAM_ACK", lastReceivedSeq: 0, lastCommittedSeq: 0 });
+
+    for (let i = 1; i <= 60; i += 1) {
+      client.sendAudioFrame(new Uint8Array([i]), true);
+    }
+    expect(sockets[0].sent).toHaveLength(60);
+
+    // Reconnect and receive STREAM_ACK with lastCommittedSeq=1; only the 50 newest frames (11..60) remain
+    sockets[0].emitClose(1006, "Drop");
+    vi.advanceTimersByTime(0);
+    expect(sockets).toHaveLength(2);
+    sockets[1].emitOpen();
+    sockets[1].emitJson({ event: "STREAM_ACK", lastReceivedSeq: 1, lastCommittedSeq: 1 });
+
+    expect(sockets[1].sent).toHaveLength(50);
+    expect(unpackAudioFrame(sockets[1].sent[0] as Uint8Array).seqId).toBe(11);
+    expect(unpackAudioFrame(sockets[1].sent[49] as Uint8Array).seqId).toBe(60);
+    client.disconnect();
+  });
+
+  it("does not trigger retryNow on visibilitychange when hidden, only when visible", () => {
+    vi.useFakeTimers();
+    const { client, sockets } = makeReconnectingClient();
+    try {
+      client.connect();
+      sockets[0].emitOpen();
+      sockets[0].emitClose(1006, "Drop");
+      vi.advanceTimersByTime(0);
+      // Immediate retry #1 fires right away
+      expect(sockets).toHaveLength(2);
+
+      // Retry #2 is scheduled for 5s
+      sockets[1].emitClose(1006, "Drop");
+      expect(client.connectionState).toBe("RECONNECTING");
+
+      Object.defineProperty(document, "visibilityState", { value: "hidden", configurable: true });
+      document.dispatchEvent(new Event("visibilitychange"));
+      expect(sockets).toHaveLength(2);
+
+      Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
+      document.dispatchEvent(new Event("visibilitychange"));
+      expect(sockets).toHaveLength(3);
+    } finally {
+      Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
+      client.disconnect();
+    }
+  });
 });

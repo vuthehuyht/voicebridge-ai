@@ -315,7 +315,16 @@ export default function GuestRoomJoinPage() {
     const timer = window.setInterval(() => {
       void tick();
     }, HEARTBEAT_INTERVAL_MS);
-    return () => window.clearInterval(timer);
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "visible") {
+        void tick();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
   }, [joinedSession, preferredLang, ttsEnabled, roomEndedNotice]);
 
   const handleJoinSubmit = async (event: React.FormEvent<HTMLFormElement>) => {

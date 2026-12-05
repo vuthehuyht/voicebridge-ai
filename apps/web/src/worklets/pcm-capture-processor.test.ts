@@ -146,4 +146,80 @@ describe("PcmCaptureProcessor worklet", () => {
     expect(frames[5].isSpeech).toBe(true);
     expect(frames[6].isSpeech).toBe(false);
   });
+
+  it("upsamples 8kHz input to 16kHz frames cleanly", () => {
+    const inputRate = 8000;
+    const { processor, frames } = createWorkletProcessor(inputRate);
+    // Feed 1s + 1 chunk so linear interpolation has enough trailing samples for 10 full 100ms frames.
+    const totalSamples = inputRate + 128;
+    const chunkSize = 128;
+
+    for (let start = 0; start < totalSamples; start += chunkSize) {
+      const len = Math.min(chunkSize, totalSamples - start);
+      const chunk = new Float32Array(len);
+      for (let i = 0; i < len; i += 1) {
+        chunk[i] = 0.4 * Math.sin((2 * Math.PI * 500 * (start + i)) / inputRate);
+      }
+      processor.process([[chunk]]);
+    }
+
+    expect(frames).toHaveLength(10);
+    for (const frame of frames) {
+      expect(new Int16Array(frame.pcmBuffer)).toHaveLength(1600);
+    }
+    expect(measureRms(frames.slice(1))).toBeGreaterThan(0.1);
+  });
+
+  it("downsamples 96kHz input to 16kHz with anti-alias attenuation", () => {
+    const feedSine96k = (freqHz: number): PostedAudioFrame[] => {
+      const inputRate = 96000;
+      const { processor, frames } = createWorkletProcessor(inputRate);
+      const totalSamples = inputRate;
+      const chunkSize = 128;
+      for (let start = 0; start < totalSamples; start += chunkSize) {
+        const len = Math.min(chunkSize, totalSamples - start);
+        const chunk = new Float32Array(len);
+        for (let i = 0; i < len; i += 1) {
+          chunk[i] = 0.5 * Math.sin((2 * Math.PI * freqHz * (start + i)) / inputRate);
+        }
+        processor.process([[chunk]]);
+      }
+      return frames;
+    };
+
+    const passband = feedSine96k(1000);
+    const alias = feedSine96k(12000);
+    expect(passband).toHaveLength(10);
+    expect(alias).toHaveLength(10);
+
+    const attenuationDb = 20 * Math.log10(measureRms(passband.slice(1)) / Math.max(measureRms(alias.slice(1)), 1e-6));
+    expect(attenuationDb).toBeGreaterThan(15);
+  });
+
+  it("maintains smooth continuity across 128-sample chunk boundaries at 48kHz", () => {
+    const inputRate = 48000;
+    const { processor, frames } = createWorkletProcessor(inputRate);
+    const totalSamples = inputRate;
+    const chunkSize = 128;
+
+    for (let start = 0; start < totalSamples; start += chunkSize) {
+      const len = Math.min(chunkSize, totalSamples - start);
+      const chunk = new Float32Array(len);
+      for (let i = 0; i < len; i += 1) {
+        chunk[i] = 0.4 * Math.sin((2 * Math.PI * 500 * (start + i)) / inputRate);
+      }
+      processor.process([[chunk]]);
+    }
+
+    expect(frames).toHaveLength(10);
+    const samples = new Int16Array(frames[2].pcmBuffer);
+    let maxStep = 0;
+    for (let i = 1; i < samples.length; i += 1) {
+      const step = Math.abs(samples[i] - samples[i - 1]);
+      if (step > maxStep) {
+        maxStep = step;
+      }
+    }
+    expect(maxStep).toBeLessThan(3200);
+  });
 });
