@@ -639,13 +639,15 @@ describe("AudioIngestClient", () => {
     expect(client.connectionState).toBe("DISCONNECTED");
   });
 
-  it("refreshes token once on 4401 close and transitions to ERROR if 4401 repeats", async () => {
+  it("refreshes token once on 4401 even after onopen, stops if 4401 repeats, and resets guard on STREAM_ACK", async () => {
     vi.useFakeTimers();
     const sockets: FakeWebSocket[] = [];
     const getToken = vi
       .fn<(options?: { forceRefresh?: boolean }) => Promise<string | null>>()
       .mockResolvedValueOnce("expired-tok")
-      .mockResolvedValueOnce("fresh-tok");
+      .mockResolvedValueOnce("fresh-tok-1")
+      .mockResolvedValueOnce("fresh-tok-2")
+      .mockResolvedValueOnce("fresh-tok-3");
     const onError = vi.fn();
 
     const client = new AudioIngestClient({
@@ -664,17 +666,51 @@ describe("AudioIngestClient", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(sockets).toHaveLength(1);
 
-    // First 4401 forces a single token refresh and reconnects immediately
-    sockets[0].emitClose(4401, "Token expired");
+    // Backend calls accept() before close(4401), so onopen fires before onclose(4401)
+    sockets[0].emitOpen();
+    sockets[0].emitClose(4401, "Unauthorized");
     await vi.advanceTimersByTimeAsync(0);
     expect(getToken).toHaveBeenLastCalledWith({ forceRefresh: true });
     expect(sockets).toHaveLength(2);
-    expect(sockets[1].url).toContain("token=fresh-tok");
+    expect(sockets[1].url).toContain("token=fresh-tok-1");
 
-    // Second consecutive 4401 without an open handshake gives up cleanly as ERROR
-    sockets[1].emitClose(4401, "Still unauthorized");
+    // Second consecutive 4401 (with onopen!) must NOT loop infinitely
+    sockets[1].emitOpen();
+    sockets[1].emitClose(4401, "Unauthorized");
     expect(client.connectionState).toBe("ERROR");
-    expect(onError).toHaveBeenCalledWith("Still unauthorized");
+    expect(onError).toHaveBeenCalledWith("Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.");
     expect(getToken).toHaveBeenCalledTimes(2);
+
+    // Reconnecting manually and receiving STREAM_ACK resets the 4401 guard for future expiry
+    client.connect();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sockets).toHaveLength(3);
+    sockets[2].emitOpen();
+    sockets[2].emitJson({ event: "STREAM_ACK", lastReceivedSeq: 0, lastCommittedSeq: 0 });
+    sockets[2].emitClose(4401, "Unauthorized");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sockets).toHaveLength(4);
+    client.disconnect();
+  });
+
+  it("transitions to ERROR on 4401 when only static token is provided", () => {
+    const sockets: FakeWebSocket[] = [];
+    const onError = vi.fn();
+    const client = new AudioIngestClient({
+      roomId: "rm_4401_static",
+      token: "static-tok",
+      wsBaseUrl: "ws://localhost:8000",
+      webSocketFactory: (url) => {
+        const ws = new FakeWebSocket(url);
+        sockets.push(ws);
+        return ws as unknown as WebSocket;
+      },
+      callbacks: { onError },
+    });
+    client.connect();
+    sockets[0].emitOpen();
+    sockets[0].emitClose(4401, "Unauthorized");
+    expect(client.connectionState).toBe("ERROR");
+    expect(onError).toHaveBeenCalledWith("Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.");
   });
 });

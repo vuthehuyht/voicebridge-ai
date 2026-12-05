@@ -183,6 +183,13 @@ export default function HostRoomControlPage() {
       if (idx === -1) {
         return trimSegmentsPerLang([...prev, nextSegment]);
       }
+      // Never downgrade any row for a segment once at least one target language has reached Final.
+      if (
+        !payload.isFinal &&
+        prev.some((item) => item.segmentId === payload.segmentId && item.isFinal)
+      ) {
+        return prev;
+      }
       // Update sourceText across all language rows for this segmentId; never downgrade Final to Partial.
       return trimSegmentsPerLang(
         prev.map((item) => {

@@ -587,6 +587,7 @@ describe("HostMicPanel", () => {
       onstatechange: null as (() => void) | null,
       createMediaStreamSource: vi.fn(() => ({ connect: vi.fn() })),
       createGain: vi.fn(() => ({ gain: { value: 0 }, connect: vi.fn() })),
+      resume: vi.fn().mockResolvedValue(undefined),
       close: vi.fn().mockResolvedValue(undefined),
     };
     latestCtx = ctxMock;
@@ -629,6 +630,20 @@ describe("HostMicPanel", () => {
         expect(screen.getByRole("button", { name: /Kiểm tra Micro/i })).toBeInTheDocument();
       });
       expect(screen.getByRole("alert")).toHaveTextContent(/tạm dừng luồng thu âm/i);
+
+      // Intentional stop detaches listeners and never triggers a disconnect alert
+      ctxMock.state = "running";
+      fireEvent.click(screen.getByRole("button", { name: /Kiểm tra Micro/i }));
+      await waitFor(() => {
+        expect(screen.getByRole("button", { name: /Tắt Micro/i })).toBeInTheDocument();
+      });
+      fireEvent.click(screen.getByRole("button", { name: /Tắt Micro/i }));
+      await waitFor(() => {
+        expect(screen.getByRole("button", { name: /Kiểm tra Micro/i })).toBeInTheDocument();
+      });
+      expect(micTrack.onended).toBeNull();
+      expect(latestCtx?.onstatechange).toBeNull();
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     } finally {
       Object.defineProperty(navigator, "mediaDevices", {
         configurable: true,

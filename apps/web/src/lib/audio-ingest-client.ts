@@ -9,6 +9,8 @@ import { AUDIO_CODEC_PCM_16KHZ, packAudioFrame } from "./audio-protocol";
 import { ClientAudioRingBuffer } from "./audio-ring-buffer";
 import { translateWsControlEvent } from "./errors/error-messages";
 import { getCurrentLocale } from "./i18n/locale-store";
+import { roomsMessages } from "./i18n/messages/rooms";
+import { translateFromDictionary } from "./i18n/translate";
 import { parseOptionalMs } from "./transcript-time";
 
 export type IngestConnectionState =
@@ -212,6 +214,9 @@ export class AudioIngestClient {
     this.clearReconnectTimer();
     this.watchNetworkRecovery();
     if (this.state !== "OFFLINE") {
+      if (this.state === "DISCONNECTED" || this.state === "ERROR") {
+        this.authRefreshAttempted = false;
+      }
       this.setState(this.reconnectAttempts > 0 ? "RECONNECTING" : "CONNECTING");
     }
 
@@ -242,7 +247,9 @@ export class AudioIngestClient {
     }
     if (!resolvedToken) {
       this.setState("ERROR");
-      this.callbacks.onError?.("Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.");
+      this.callbacks.onError?.(
+        translateFromDictionary(roomsMessages, getCurrentLocale(), "mic.sessionExpired")
+      );
       return;
     }
     this.openSocket(resolvedToken, generation);
@@ -266,7 +273,6 @@ export class AudioIngestClient {
         return;
       }
       this.reconnectAttempts = 0;
-      this.authRefreshAttempted = false;
       this.setState("CONNECTED");
       this.replayUnacknowledgedFrames(socket);
     };
@@ -308,7 +314,7 @@ export class AudioIngestClient {
         }
         this.setState("ERROR");
         this.callbacks.onError?.(
-          event.reason || "Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại."
+          translateFromDictionary(roomsMessages, getCurrentLocale(), "mic.sessionExpired")
         );
         return;
       }
@@ -460,6 +466,9 @@ export class AudioIngestClient {
 
     const eventType = String(parsed.event ?? "");
     if (eventType === "STREAM_ACK") {
+      // Only reset the 4401 retry guard once handshake auth is proven by a post-auth server frame;
+      // socket.onopen fires even before a close(4401) because the server accepts to deliver 4xxx.
+      this.authRefreshAttempted = false;
       const received = Number(parsed.lastReceivedSeq ?? 0);
       const committed = Number(parsed.lastCommittedSeq ?? 0);
       if (Number.isFinite(received)) {

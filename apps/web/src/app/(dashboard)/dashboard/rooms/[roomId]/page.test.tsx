@@ -545,7 +545,7 @@ describe("HostRoomControlPage (/dashboard/rooms/[roomId])", () => {
       const url = String(input);
       if (url.endsWith("/api/v1/rooms/rm_ctrl_1")) {
         return Promise.resolve(
-          new Response(JSON.stringify({ ...BASE_ROOM, status: "ACTIVE" }), {
+          new Response(JSON.stringify({ ...BASE_ROOM, status: "ACTIVE", targetLangs: ["en-US", "ja-JP"] }), {
             status: 200,
             headers: { "Content-Type": "application/json" },
           })
@@ -601,6 +601,22 @@ describe("HostRoomControlPage (/dashboard/rooms/[roomId])", () => {
             ttsAudioUrl: null,
           }),
         } as MessageEvent);
+        // Second language row is still Partial while en-US is already Final
+        activeSocket.onmessage?.({
+          data: JSON.stringify({
+            event: "SUBTITLE_SEGMENT",
+            roomId: "rm_ctrl_1",
+            segmentId: "seg-1",
+            seqStart: 1,
+            seqEnd: 5,
+            isFinal: false,
+            sourceLang: "vi-VN",
+            sourceText: "Xin chao tat ca",
+            targetLang: "ja-JP",
+            translatedText: "Konnichiwa",
+            ttsAudioUrl: null,
+          }),
+        } as MessageEvent);
         // Late partial translation arrives after Final -> must be ignored
         activeSocket.onmessage?.({
           data: JSON.stringify({
@@ -617,7 +633,7 @@ describe("HostRoomControlPage (/dashboard/rooms/[roomId])", () => {
             ttsAudioUrl: null,
           }),
         } as MessageEvent);
-        // Late partial source transcript arrives after Final -> must also be ignored
+        // Late partial source transcript arrives after Final -> must not overwrite en-US or ja-JP
         activeSocket.onmessage?.({
           data: JSON.stringify({
             event: "SOURCE_TRANSCRIPT",
@@ -626,7 +642,7 @@ describe("HostRoomControlPage (/dashboard/rooms/[roomId])", () => {
             seqEnd: 5,
             isFinal: false,
             sourceLang: "vi-VN",
-            text: "Xin chao",
+            text: "Xin chao cu",
           }),
         } as MessageEvent);
       });
@@ -634,6 +650,7 @@ describe("HostRoomControlPage (/dashboard/rooms/[roomId])", () => {
       expect(screen.getByText("Hello everyone")).toBeInTheDocument();
       expect(screen.getByText("Xin chao tat ca")).toBeInTheDocument();
       expect(screen.queryByText("Hello")).not.toBeInTheDocument();
+      expect(screen.queryByText("Xin chao cu")).not.toBeInTheDocument();
     } finally {
       globalThis.WebSocket = originalWs;
     }
