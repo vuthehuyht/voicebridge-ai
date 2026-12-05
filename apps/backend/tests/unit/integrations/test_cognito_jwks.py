@@ -268,3 +268,15 @@ async def test_cache_hit_skips_lock_for_concurrent_verifications() -> None:
     async with verifier._lock:
         claims = await verifier.verify_access_token(token)
         assert claims["sub"] == "user-sub-1"
+
+
+async def test_token_with_future_iat_within_leeway_is_accepted_and_beyond_is_rejected() -> None:
+    key = _Key("kid-1")
+    verifier = _verifier(_Jwks(key))
+    now = int(time.time())
+
+    claims = await verifier.verify_access_token(key.sign({"iat": now + 15}))
+    assert claims["sub"] == "user-sub-1"
+
+    with pytest.raises(ValueError, match="Invalid token"):
+        await verifier.verify_access_token(key.sign({"iat": now + 60}))

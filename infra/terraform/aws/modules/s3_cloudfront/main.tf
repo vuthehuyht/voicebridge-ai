@@ -171,7 +171,8 @@ resource "aws_cloudfront_distribution" "media" {
   }
 }
 
-# S3 Bucket Policy allowing CloudFront OAC read
+# S3 Bucket Policy allowing CloudFront OAC read only for public media prefixes
+# (tts/* and avatars/*); transcripts/* and summaries/* remain private and require presigned URLs.
 resource "aws_s3_bucket_policy" "allow_cloudfront" {
   bucket = aws_s3_bucket.media.id
 
@@ -184,8 +185,11 @@ resource "aws_s3_bucket_policy" "allow_cloudfront" {
         Principal = {
           Service = "cloudfront.amazonaws.com"
         }
-        Action   = "s3:GetObject"
-        Resource = "${aws_s3_bucket.media.arn}/*"
+        Action = "s3:GetObject"
+        Resource = [
+          "${aws_s3_bucket.media.arn}/tts/*",
+          "${aws_s3_bucket.media.arn}/avatars/*",
+        ]
         Condition = {
           StringEquals = {
             "AWS:SourceArn" = aws_cloudfront_distribution.media.arn
