@@ -442,6 +442,8 @@ class PaymentService:
                 data_obj,
                 require_paid=(event_type == "checkout.session.completed"),
             )
+        elif event_type == "checkout.session.expired":
+            processed = await self._handle_checkout_expired(data_obj)
         elif event_type == "invoice.paid":
             processed = await self._handle_invoice_paid(data_obj)
         elif event_type == "invoice.payment_failed":
@@ -622,11 +624,31 @@ class PaymentService:
         )
         return True
 
+    async def _handle_checkout_expired(self, session_obj: dict[str, Any]) -> bool:
+        """Mark abandoned Stripe Checkout sessions CANCELLED instead of leaving them PENDING."""
+        metadata = session_obj.get("metadata") or {}
+        if not isinstance(metadata, dict):
+            metadata = {}
+        tx_id = str(metadata.get("transaction_id") or session_obj.get("client_reference_id") or "")
+        if not tx_id:
+            return False
+
+        tx = await self.wallet_repo.get_transaction_by_provider_id(tx_id, for_update=True)
+        if tx is None or tx.status != "PENDING":
+            return False
+
+        tx.status = "CANCELLED"
+        tx.completed_at = datetime.now(UTC)
+        tx.metadata_json = {**tx.metadata_json, "expiredReason": "checkout_session_expired"}
+        await self.wallet_repo.session.commit()
+        return True
+
     async def _handle_invoice_paid(self, invoice_obj: dict[str, Any]) -> bool:
         """Process recurring Stripe subscription renewals (billing_reason=subscription_cycle)."""
         billing_reason = str(invoice_obj.get("billing_reason") or "")
-        # Initial checkout invoices are already processed by checkout.session.completed.
-        if billing_reason == "subscription_create":
+        # Only process scheduled recurring cycle invoices; checkout/proration updates
+        # are handled by their own flows.
+        if billing_reason != "subscription_cycle":
             return False
 
         external_sub_id = str(invoice_obj.get("subscription") or "")

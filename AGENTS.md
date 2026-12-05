@@ -22,7 +22,7 @@ DO NOT read all specification files at once. Read ONLY the document relevant to 
 - **Frontend (`apps/web`)**: Next.js 15 (App Router, TypeScript, `output: "export"` for Amplify, `"standalone"` for Docker), TailwindCSS, Shadcn UI, WebAudio (`AudioWorklet` + Silero VAD), AWS AppSync Events WebSocket Client.
 - **Backend (`apps/backend`)**: Python 3.12+, **FastAPI**, **Uvicorn (`uvloop` + `httptools`)**, **Pydantic v2**, package management via **`uv`**. Consolidates REST API (`/api/v1/*`), WebSocket Audio Ingest (`/ws/v1/*`), and Async Background Workers in a single unified service.
 - **Database & State**:
-  - **PostgreSQL 16 (Primary ACID Database)**: 15 relational tables (`users`, `user_profiles`, `deleted_account_records`, `plans`, `subscriptions`, `credit_packs`, `credit_ledger`, `wallets`, `payment_transactions`, `custom_vocabularies`, `promo_codes`, `promo_redemptions`, `rooms`, `room_transcripts` [metadata & S3 keys], `usage_ledger`). Handled via **SQLAlchemy 2.0 Async (`asyncpg`)** and **Alembic** migrations (`0001`..`0007`).
+  - **PostgreSQL 16 (Primary ACID Database)**: 16 relational tables (`users`, `user_profiles`, `deleted_account_records`, `plans`, `subscriptions`, `credit_packs`, `credit_ledger`, `wallets`, `wallet_promo_grants`, `payment_transactions`, `custom_vocabularies`, `promo_codes`, `promo_redemptions`, `rooms`, `room_transcripts` [metadata & S3 keys], `usage_ledger`). Handled via **SQLAlchemy 2.0 Async (`asyncpg`)** and **Alembic** migrations (`0001`..`0008`).
   - **ElastiCache for Valkey 8 Serverless (Cluster Mode, Multi-AZ HA)**: 10s Audio Ring Buffer (`STREAM`), active TTS listener counter (`tts_count`), ephemeral live session transcript buffer. All room (`room:{roomId}:*`) and wallet (`wallet:{hostId}:*`) keys use Cluster hash tags so multi-key Lua/pipeline operations share one slot.
   - **Amazon S3**: Permanent transcript package storage (`master.json`, `.txt`, `.srt`, `.vtt`, `.csv`), AI summaries (`summary.json`), and 24h TTS audio chunks (`.mp3`), served via CloudFront (`PriceClass_200`) and accessed from private ECS tasks via an S3 Gateway VPC Endpoint (`$0`).
 - **AWS AI & Fan-out Pipeline**: Amazon Transcribe Streaming (STT) -> Amazon Translate (MT) -> Multi-Provider Neural TTS (Amazon Polly primary + Azure AI Speech Neural `southeastasia` via `httpx.AsyncClient` for `vi-VN`, `th-TH`, `id-ID`) -> S3/CloudFront + AWS AppSync Events (Fan-out up to 1,000 listeners/room). On-demand meeting summaries use **Amazon Bedrock** (`Claude 3.5 Haiku` / `Nova Lite`).
@@ -46,7 +46,7 @@ voicebridgeai/
 │       │   ├── main.py               # Entrypoint (/api/v1, /ws/v1, Lifespan background tasks)
 │       │   ├── api/                  # Routes (auth, users, plans, subscriptions, wallets, webhooks, health) & deps.py
 │       │   ├── core/                 # config.py, db.py (async engine), security.py, exceptions/ (domain exception package)
-│       │   ├── models/               # SQLAlchemy 2.0 ORM Models (15 PostgreSQL tables)
+│       │   ├── models/               # SQLAlchemy 2.0 ORM Models (16 PostgreSQL tables)
 │       │   ├── schemas/              # Pydantic v2 Models & Binary Audio protocol
 │       │   ├── services/             # Business Logic (auth, rooms, billing, transcripts, email rendering)
 │       │   ├── templates/email/      # Jinja2 transactional email templates (base.html.j2 + 1 file per event)

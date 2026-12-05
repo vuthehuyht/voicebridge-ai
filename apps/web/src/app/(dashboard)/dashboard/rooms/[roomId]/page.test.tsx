@@ -337,6 +337,23 @@ describe("HostRoomControlPage (/dashboard/rooms/[roomId])", () => {
     expect(meter).toHaveTextContent("4,5 Cr");
     expect(meter).toHaveTextContent("~27.1m");
 
+    // Zero burn rate sends estimatedRemainingMinutes: null -> hide misleading ~0.0m
+    act(() => {
+      activeSocket!.onmessage?.({
+        data: JSON.stringify({
+          event: "BILLING_TICK",
+          totalCredits: 325.5,
+          buckets: { promo: 0, plan: 25.5, topup: 300 },
+          sessionCreditsUsed: 4.5,
+          burnRatePerMinCredits: 0,
+          estimatedRemainingMinutes: null,
+          warningLevel: "NONE",
+        }),
+      } as MessageEvent);
+    });
+    expect(meter).not.toHaveTextContent("~0.0m");
+    expect(meter).not.toHaveTextContent("~27.1m");
+
     // < 5m warning triggers banner & Quick Top-up modal
     act(() => {
       activeSocket!.onmessage?.({

@@ -355,6 +355,7 @@ Cơ sở dữ liệu chính của hệ thống là **PostgreSQL 16**, kết nố
    - *(Ghi chú mở rộng cho `EP02-S5`: sẽ bổ sung migration cột `phone_number`, `bio` khi triển khai Profile API).*
 
 3. **Bảng `wallets`** (`app/models/wallet.py`):
+   - Mỗi đợt promo (welcome bonus / promo code) được theo dõi hạn dùng độc lập trong bảng **`wallet_promo_grants`** (trừ theo thứ tự hết hạn sớm nhất FEFO; `wallets.promo_expires_at` giữ mốc hết hạn sớm nhất còn hiệu lực để sweep & gửi nhắc T-3 chính xác theo từng đợt).
    - `id`: `UUID` Primary Key
    - `host_id`: `VARCHAR(64)` UNIQUE NOT NULL (FK $\rightarrow$ `users.id` ON DELETE CASCADE)
    - `balance`: `NUMERIC(12, 4)` NOT NULL DEFAULT `0.0000` *(đơn vị **Credit**; không còn cột `currency`)*

@@ -38,7 +38,7 @@ voicebridgeai/
 │       │   │   ├── deps.py           # DI: DB session, Redis, JWKS AccessTokenContext, AuthService
 │       │   │   └── v1/               # Routers: health, auth, users, plans, subscriptions, wallets, webhooks [DONE]; rooms/transcripts [Planned]
 │       │   ├── core/                 # config.py, db.py (asyncpg), security.py, exceptions.py (RFC 7807)
-│       │   ├── models/               # SQLAlchemy 2.0 ORM Models (15 PostgreSQL 16 Tables)
+│       │   ├── models/               # SQLAlchemy 2.0 ORM Models (16 PostgreSQL 16 Tables, incl. wallet_promo_grants)
 │       │   ├── repositories/         # base.py, user_repository.py, plan_repository.py, wallet_repository.py, room_repository.py
 │       │   ├── schemas/              # requests/, responses/, entitlements.py, ws_protocol.py (16-byte >IQBBH frame)
 │       │   ├── services/             # auth, user, plan, wallet, payment, receipt, email_templates, entitlement_guard, anti_abuse, notification, token_blocklist
@@ -159,7 +159,7 @@ Mọi phản hồi lỗi REST trả về cấu trúc JSON thống nhất:
 | `DELETE` | `/api/v1/subscriptions/downgrade` | Host | Hủy lịch hạ gói, giữ gói hiện tại: đổi Price Stripe về gói hiện tại (`proration_behavior=none`) và xoá `scheduledPlanCode`; trả `SubscriptionDetail`. `400 PLAN_DOWNGRADE_NOT_AVAILABLE` nếu không có lịch hạ xuống gói trả phí (lịch hủy về `FREE` dùng checkout để gia hạn lại); `503 PLAN_STRIPE_PRICE_NOT_CONFIGURED` nếu gói hiện tại chưa có `stripe_price_id`. |
 | `GET` | `/api/v1/wallets/me` | Host | Lấy số dư chi tiết 3 ngăn (`promoCredits`, `planCredits`, `topupCredits`, `totalCredits`, mốc hết hạn) & cài đặt Auto Top-up/Degrade. |
 | `POST` | `/api/v1/wallets/topup` | Host | **Mua gói Top-up Credit cố định** (`FR-501`): `{"packCode": "PACK_M", "provider": "STRIPE" | "VIETQR"}` -> trả `transactionId`, `checkoutUrl` / `qrCodeDataUrl`. |
-| `POST` | `/api/v1/webhooks/payment/{provider}` | Webhook | Nhận kết quả thanh toán từ Stripe / VietQR (`FR-502`). Verify HMAC + Idempotency -> kích hoạt Subscription hoặc cộng `topup_credits` + đồng bộ Redis `wallet:{hostId}:credits`. Stripe events: `checkout.session.completed` / `checkout.session.async_payment_succeeded`, `invoice.paid`, `invoice.payment_failed`, `customer.subscription.deleted`, và `payment_intent.succeeded` / `payment_intent.payment_failed` (chỉ chốt giao dịch `AUTO_TOP_UP` đang `PENDING`, `FR-503`). |
+| `POST` | `/api/v1/webhooks/payment/{provider}` | Webhook | Nhận kết quả thanh toán từ Stripe / VietQR (`FR-502`). Verify HMAC + Idempotency -> kích hoạt Subscription hoặc cộng `topup_credits` + đồng bộ Redis `wallet:{hostId}:credits`. Stripe events: `checkout.session.completed` / `checkout.session.async_payment_succeeded`, `checkout.session.expired` (chuyển giao dịch `PENDING` -> `CANCELLED`), `invoice.paid` (chỉ xử lý `billing_reason == "subscription_cycle"`), `invoice.payment_failed`, `customer.subscription.deleted`, và `payment_intent.succeeded` / `payment_intent.payment_failed` (chỉ chốt giao dịch `AUTO_TOP_UP` đang `PENDING`, `FR-503`). |
 | `PUT` | `/api/v1/wallets/auto-topup` | Host | Cấu hình tự động nạp gói Credit (`FR-503`, `BUSINESS+`): `{"enabled": true, "thresholdCredits": 500, "packCode": "PACK_M", "paymentMethodId": "pm_..."}`. |
 | `GET` | `/api/v1/wallets/me/topup-history` | Host | **Lịch sử Nạp tiền & Mua gói** (`FR-508`, phân trang + lọc theo loại/cổng/ngày + tải biên lai PDF VAT). |
 | `GET` | `/api/v1/wallets/me/usage-history` | Host | **Lịch sử Sử dụng Credit** từ `credit_ledger` (`FR-508`, theo phiên phòng, AI Summary, Credit hết hạn + phân bổ 3 ngăn). |
@@ -261,7 +261,7 @@ Tất cả các endpoint ghi/sửa/xóa dưới đây bắt buộc gửi trườ
   "buckets": { "promo": 0.00, "plan": 120.50, "topup": 300.00 },
   "sessionCreditsUsed": 185.20,
   "burnRatePerMinCredits": 15.00,
-  "estimatedRemainingMinutes": 28.0,
+  "estimatedRemainingMinutes": 28.0, // number | null (null khi burnRatePerMinCredits == 0)
   "warningLevel": "NONE" // "NONE" | "LOW_BALANCE_WARNING" | "GRACEFUL_DEGRADATION" | "QUOTA_EXHAUSTED"
 }
 

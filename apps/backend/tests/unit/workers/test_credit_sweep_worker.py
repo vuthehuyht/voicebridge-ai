@@ -16,6 +16,7 @@ from app.models.wallet import Wallet
 from app.repositories.plan_repository import PlanRepository
 from app.repositories.wallet_repository import WalletRepository
 from app.services.notification_service import NotificationService
+from app.utils.time import ensure_utc
 from app.workers.credit_sweep_worker import (
     SWEEP_LOCK_KEY,
     CreditSweepWorker,
@@ -491,4 +492,72 @@ async def test_credit_sweep_keeps_unflushed_live_usage_in_redis_wallets() -> Non
         "topup": "240.00",
         "total": "240.00",
     }
+    await fake_redis.aclose()
+
+
+async def test_sweep_partial_promo_expiry_and_t3_reminder_only_counts_due_tranche() -> None:
+    now = datetime(2026, 12, 5, 12, 0, tzinfo=UTC)
+    exp_due = now - timedelta(hours=1)
+    exp_t3 = now + timedelta(days=2)
+    exp_later = now + timedelta(days=25)
+    ses = MockSesClient()
+    fake_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+
+    async with TestSessionFactory() as db:
+        db.add_all(
+            [
+                User(id="sw-fefo-exp", email="fefo_exp@example.com", status="ACTIVE"),
+                Wallet(host_id="sw-fefo-exp", promo_credits=Decimal("0.00")),
+                User(id="sw-fefo-rem", email="fefo_rem@example.com", status="ACTIVE"),
+                Wallet(host_id="sw-fefo-rem", promo_credits=Decimal("0.00")),
+            ]
+        )
+        await db.flush()
+        repo = WalletRepository(session=db)
+        await repo.credit_bucket_atomic(
+            "sw-fefo-exp", "PROMO", Decimal("60.00"), expires_at=exp_due
+        )
+        await repo.credit_bucket_atomic(
+            "sw-fefo-exp", "PROMO", Decimal("200.00"), expires_at=exp_later
+        )
+        await repo.credit_bucket_atomic(
+            "sw-fefo-rem", "PROMO", Decimal("80.00"), expires_at=exp_t3
+        )
+        await repo.credit_bucket_atomic(
+            "sw-fefo-rem", "PROMO", Decimal("200.00"), expires_at=exp_later
+        )
+        await db.commit()
+
+    await fake_redis.hset(
+        "wallet:{sw-fefo-exp}:credits",
+        mapping={"promo": "260.00", "plan": "0.00", "topup": "0.00", "total": "260.00"},
+    )
+
+    worker = CreditSweepWorker(
+        session_factory=TestSessionFactory,
+        redis_client=fake_redis,
+        notification_service=NotificationService(ses_client=ses, redis_client=fake_redis),
+    )
+    summary = await worker.run_sweep_once(now=now)
+    assert summary.expired_promos == 1
+    assert summary.promo_reminders_sent == 1
+
+    # Only the 60.00 expired tranche is removed; 200.00 survives and promo_expires_at advances.
+    async with TestSessionFactory() as db:
+        w = await WalletRepository(session=db).get_by_host_id("sw-fefo-exp")
+        assert w is not None
+        assert w.promo_credits == Decimal("200.00")
+        assert w.promo_expires_at is not None
+        assert abs((ensure_utc(w.promo_expires_at) - exp_later).total_seconds()) < 1
+
+    assert await _live_buckets(fake_redis, "wallet:{sw-fefo-exp}:credits") == {
+        "promo": "200.00",
+        "plan": "0.00",
+        "topup": "0.00",
+        "total": "200.00",
+    }
+    # T-3 reminder reports 80.00 (expiring in 2 days), NOT 280.00.
+    assert len(ses.sent_emails) == 1
+    assert "80.00" in ses.sent_emails[0].subject
+    assert "280.00" not in ses.sent_emails[0].subject
     await fake_redis.aclose()

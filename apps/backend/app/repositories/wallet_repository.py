@@ -16,7 +16,13 @@ from sqlalchemy.orm import selectinload
 
 from app.core.exceptions import InsufficientWalletBalanceException, WalletNotFoundException
 from app.models.room import Room, UsageLedger
-from app.models.wallet import PaymentTransaction, PromoCode, PromoRedemption, Wallet
+from app.models.wallet import (
+    PaymentTransaction,
+    PromoCode,
+    PromoRedemption,
+    Wallet,
+    WalletPromoGrant,
+)
 from app.repositories.base import BaseRepository
 from app.utils.credits import TWO_DP, ZERO_CREDITS
 from app.utils.time import ensure_utc
@@ -93,6 +99,8 @@ class WalletRepository(BaseRepository[Wallet]):
         topup_deduct = min(wallet.topup_credits, remaining)
 
         wallet.promo_credits = wallet.promo_credits - promo_deduct
+        if promo_deduct > ZERO_CREDITS:
+            await self._consume_promo_grants_fefo(wallet, promo_deduct)
         if wallet.promo_credits == ZERO_CREDITS:
             wallet.promo_expires_at = None
         wallet.plan_credits = wallet.plan_credits - plan_deduct
@@ -115,6 +123,7 @@ class WalletRepository(BaseRepository[Wallet]):
         amount: Decimal,
         *,
         expires_at: datetime | None = None,
+        source_reference: str | None = None,
     ) -> Wallet:
         """Atomically credit a specific bucket (PROMO, PLAN, or TOPUP)."""
         normalized_amount = amount.quantize(TWO_DP, rounding=ROUND_HALF_UP)
@@ -128,16 +137,9 @@ class WalletRepository(BaseRepository[Wallet]):
         normalized_expires = ensure_utc(expires_at) if expires_at is not None else None
 
         if bucket == "PROMO":
-            had_existing_promo = wallet.promo_credits > ZERO_CREDITS
-            wallet.promo_credits = wallet.promo_credits + normalized_amount
-            if normalized_expires is not None:
-                if not had_existing_promo or wallet.promo_expires_at is None:
-                    wallet.promo_expires_at = normalized_expires
-                else:
-                    existing_exp = ensure_utc(wallet.promo_expires_at)
-                    # Keep the later expiration date when stacking active promotional credits.
-                    if normalized_expires > existing_exp:
-                        wallet.promo_expires_at = normalized_expires
+            await self._credit_promo_bucket(
+                wallet, normalized_amount, normalized_expires, source_reference=source_reference
+            )
         elif bucket == "PLAN":
             wallet.plan_credits = wallet.plan_credits + normalized_amount
             if normalized_expires is not None:
@@ -150,6 +152,128 @@ class WalletRepository(BaseRepository[Wallet]):
         await self.session.flush()
         await self.session.refresh(wallet)
         return wallet
+
+    async def list_active_promo_grants(
+        self, host_id: str, *, for_update: bool = False
+    ) -> list[WalletPromoGrant]:
+        """Return non-empty promo grants ordered earliest-expiry-first (FEFO)."""
+        stmt = (
+            select(WalletPromoGrant)
+            .where(
+                WalletPromoGrant.host_id == host_id,
+                WalletPromoGrant.remaining_credits > ZERO_CREDITS,
+            )
+            .order_by(WalletPromoGrant.expires_at.asc(), WalletPromoGrant.created_at.asc())
+        )
+        if for_update:
+            stmt = stmt.with_for_update().execution_options(populate_existing=True)
+        result = await self.session.execute(stmt)
+        return list(result.scalars().all())
+
+    async def _credit_promo_bucket(
+        self,
+        wallet: Wallet,
+        amount: Decimal,
+        expires_at: datetime | None,
+        *,
+        source_reference: str | None = None,
+    ) -> None:
+        existing_balance = Decimal(wallet.promo_credits)
+        wallet.promo_credits = existing_balance + amount
+        if expires_at is None:
+            return
+
+        active_grants = await self.list_active_promo_grants(wallet.host_id, for_update=True)
+        # Preserve any legacy/ORM-seeded promo balance as its own tranche before stacking.
+        if not active_grants and existing_balance > ZERO_CREDITS and wallet.promo_expires_at:
+            legacy_grant = WalletPromoGrant(
+                host_id=wallet.host_id,
+                initial_credits=existing_balance,
+                remaining_credits=existing_balance,
+                expires_at=ensure_utc(wallet.promo_expires_at),
+                source_reference="legacy_balance",
+            )
+            self.session.add(legacy_grant)
+            active_grants.append(legacy_grant)
+
+        new_grant = WalletPromoGrant(
+            host_id=wallet.host_id,
+            initial_credits=amount,
+            remaining_credits=amount,
+            expires_at=expires_at,
+            source_reference=source_reference,
+        )
+        self.session.add(new_grant)
+        active_grants.append(new_grant)
+        wallet.promo_expires_at = min(ensure_utc(g.expires_at) for g in active_grants)
+
+    async def _consume_promo_grants_fefo(self, wallet: Wallet, deducted: Decimal) -> None:
+        active_grants = await self.list_active_promo_grants(wallet.host_id, for_update=True)
+        if not active_grants:
+            return
+
+        to_consume = deducted
+        remaining_expiries: list[datetime] = []
+        for grant in active_grants:
+            if to_consume > ZERO_CREDITS:
+                take = min(Decimal(grant.remaining_credits), to_consume)
+                grant.remaining_credits = Decimal(grant.remaining_credits) - take
+                to_consume -= take
+            if Decimal(grant.remaining_credits) > ZERO_CREDITS:
+                remaining_expiries.append(ensure_utc(grant.expires_at))
+
+        wallet.promo_expires_at = min(remaining_expiries) if remaining_expiries else None
+
+    async def expire_due_promo_grants(self, wallet: Wallet, now: datetime) -> Decimal:
+        """Expire only promo tranches due at `now`; keep newer grants & update earliest expiry."""
+        current_promo = Decimal(wallet.promo_credits)
+        if current_promo <= ZERO_CREDITS:
+            return ZERO_CREDITS
+
+        active_grants = await self.list_active_promo_grants(wallet.host_id, for_update=True)
+        if not active_grants:
+            if wallet.promo_expires_at is None or ensure_utc(wallet.promo_expires_at) > now:
+                return ZERO_CREDITS
+            wallet.promo_credits = ZERO_CREDITS
+            wallet.promo_expires_at = None
+            return current_promo
+
+        expired_sum = ZERO_CREDITS
+        surviving_expiries: list[datetime] = []
+        for grant in active_grants:
+            grant_exp = ensure_utc(grant.expires_at)
+            if grant_exp <= now:
+                expired_sum += Decimal(grant.remaining_credits)
+                grant.remaining_credits = ZERO_CREDITS
+            else:
+                surviving_expiries.append(grant_exp)
+
+        if expired_sum <= ZERO_CREDITS:
+            return ZERO_CREDITS
+
+        actual_expired = min(current_promo, expired_sum)
+        wallet.promo_credits = current_promo - actual_expired
+        wallet.promo_expires_at = (
+            min(surviving_expiries)
+            if surviving_expiries and wallet.promo_credits > ZERO_CREDITS
+            else None
+        )
+        return actual_expired
+
+    async def sum_expiring_promo_credits(self, wallet: Wallet, *, cutoff: datetime) -> Decimal:
+        """Sum promotional credits expiring on or before `cutoff` (for T-3 reminders)."""
+        active_grants = await self.list_active_promo_grants(wallet.host_id)
+        if not active_grants:
+            return Decimal(wallet.promo_credits)
+        expiring = sum(
+            (
+                Decimal(g.remaining_credits)
+                for g in active_grants
+                if ensure_utc(g.expires_at) <= cutoff
+            ),
+            ZERO_CREDITS,
+        )
+        return min(Decimal(wallet.promo_credits), expiring)
 
     async def list_wallets_with_expired_promo(self, now: datetime) -> Sequence[Wallet]:
         """Find wallets holding non-zero promo_credits whose promo_expires_at has passed."""

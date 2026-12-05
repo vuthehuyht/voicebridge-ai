@@ -548,7 +548,9 @@ export default function HostRoomControlPage() {
                     <span className="font-normal text-muted-foreground">
                       ({t("studio.usedCreditsPrefix")}{" "}
                       {formatCredits(billingTick.sessionCreditsUsed)}
-                      {room.status === "ACTIVE" && billingTick.estimatedRemainingMinutes > 0
+                      {room.status === "ACTIVE" &&
+                      billingTick.estimatedRemainingMinutes !== null &&
+                      billingTick.estimatedRemainingMinutes > 0
                         ? ` · ~${billingTick.estimatedRemainingMinutes.toFixed(1)}m`
                         : ""}
                       )
@@ -569,7 +571,7 @@ export default function HostRoomControlPage() {
               >
                 <span>
                   {t("studio.lowBalanceWarning", {
-                    minutes: billingTick.estimatedRemainingMinutes.toFixed(1),
+                    minutes: (billingTick.estimatedRemainingMinutes ?? 0).toFixed(1),
                   })}
                 </span>
                 <button

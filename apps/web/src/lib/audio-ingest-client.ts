@@ -73,7 +73,7 @@ export interface BillingTickPayload {
   };
   sessionCreditsUsed: number;
   burnRatePerMinCredits: number;
-  estimatedRemainingMinutes: number;
+  estimatedRemainingMinutes: number | null;
   warningLevel: BillingWarningLevel;
 }
 
@@ -567,7 +567,10 @@ export class AudioIngestClient {
         },
         sessionCreditsUsed: toNum(parsed.sessionCreditsUsed),
         burnRatePerMinCredits: toNum(parsed.burnRatePerMinCredits),
-        estimatedRemainingMinutes: toNum(parsed.estimatedRemainingMinutes),
+        estimatedRemainingMinutes:
+          parsed.estimatedRemainingMinutes == null
+            ? null
+            : toNum(parsed.estimatedRemainingMinutes),
         warningLevel,
       });
       return;
