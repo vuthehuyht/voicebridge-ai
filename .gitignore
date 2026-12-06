@@ -99,3 +99,6 @@ Thumbs.db
 *.swp
 *.swo
 *~
+
+# Temp file written by make deploy-* for the Azure Speech secret (deleted after use)
+.azure-secret.*

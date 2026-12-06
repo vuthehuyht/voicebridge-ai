@@ -174,9 +174,14 @@ destroy-local: ## Destroy AWS Local first, then Azure Local environment resource
 	terraform -chdir=infra/terraform/azure/environments/local destroy -auto-approve
 
 # Writes the Azure Speech key to Secrets Manager outside Terraform so it never lands in the AWS state.
+# The key goes through a 0600 temp file in the working directory (deleted right after, also on
+# failure) instead of argv or file:///dev/stdin: the Windows AWS CLI cannot open /dev/stdin, and a
+# relative file:// path works for both the Windows and the Linux/macOS CLI.
 define put_azure_secret
 KMS_ARGS=""; if [ -n "$(2)" ] && AWS_PROFILE=$(AWS_PROFILE) aws kms describe-key --key-id $(2) >/dev/null 2>&1; then KMS_ARGS="--kms-key-id $(2)"; elif [ -n "$(2)" ]; then echo "WARNING: KMS alias $(2) not found yet; secret uses the default aws/secretsmanager key"; fi; \
-if AWS_PROFILE=$(AWS_PROFILE) aws secretsmanager describe-secret --secret-id $(1) >/dev/null 2>&1; then printf '%s' "$$AZURE_KEY" | AWS_PROFILE=$(AWS_PROFILE) aws secretsmanager put-secret-value --secret-id $(1) --secret-string file:///dev/stdin >/dev/null; else printf '%s' "$$AZURE_KEY" | AWS_PROFILE=$(AWS_PROFILE) aws secretsmanager create-secret --name $(1) $$KMS_ARGS --secret-string file:///dev/stdin >/dev/null; fi
+SECRET_FILE=$$(umask 077; mktemp ./.azure-secret.XXXXXX); trap 'rm -f "$$SECRET_FILE"' EXIT; printf '%s' "$$AZURE_KEY" > "$$SECRET_FILE"; \
+if AWS_PROFILE=$(AWS_PROFILE) aws secretsmanager describe-secret --secret-id $(1) >/dev/null 2>&1; then AWS_PROFILE=$(AWS_PROFILE) aws secretsmanager put-secret-value --secret-id $(1) --secret-string "file://$$SECRET_FILE" >/dev/null; else AWS_PROFILE=$(AWS_PROFILE) aws secretsmanager create-secret --name $(1) $$KMS_ARGS --secret-string "file://$$SECRET_FILE" >/dev/null; fi; \
+rm -f "$$SECRET_FILE"; trap - EXIT
 endef
 
 # =============================================================================
