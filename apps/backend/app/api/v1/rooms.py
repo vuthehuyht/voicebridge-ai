@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, Query, Request, Response, status
 from app.api.deps import (
     ListenerTokenContext,
     RoomActorContext,
+    get_ai_summary_service,
     get_current_listener,
     get_current_user,
     get_room_actor,
@@ -33,6 +34,8 @@ from app.schemas.responses.room import (
     TranscriptExportFormat,
     TranscriptSegmentResponse,
 )
+from app.schemas.responses.summary import AiSummaryResponse
+from app.services.ai_summary_service import AiSummaryService
 from app.services.room_service import RoomService
 
 router = APIRouter(prefix="/rooms", tags=["rooms"])
@@ -281,3 +284,41 @@ async def delete_room_transcripts(
     """Host-only endpoint to permanently delete transcript artifacts and mark DELETED."""
     await room_service.delete_transcript(current_user, room_id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.post(
+    "/{room_id}/summary",
+    response_model=AiSummaryResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Generate or return cached AI meeting summary (Host only, FR-407)",
+)
+async def generate_room_summary(
+    room_id: str,
+    current_user: Annotated[User, Depends(get_current_user)],
+    summary_service: Annotated[AiSummaryService, Depends(get_ai_summary_service)],
+) -> AiSummaryResponse:
+    """Generate an AI summary via Bedrock once (charged in Credits) or return cached READY."""
+    result = await summary_service.generate(current_user, room_id)
+    return AiSummaryResponse.model_validate({**result.document, "cached": result.cached})
+
+
+@router.get(
+    "/{room_id}/summary",
+    response_model=AiSummaryResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Read a previously generated AI meeting summary (FR-407)",
+)
+async def get_room_summary(
+    room_id: str,
+    actor: Annotated[RoomActorContext, Depends(get_room_actor)],
+    summary_service: Annotated[AiSummaryService, Depends(get_ai_summary_service)],
+    lang: str | None = None,
+) -> AiSummaryResponse:
+    """Return the stored AI summary (Host or authorized Listener) without calling Bedrock."""
+    doc = await summary_service.read(
+        room_id,
+        host_id=actor.host_id,
+        listener_room_id=actor.listener_room_id,
+        lang=lang,
+    )
+    return AiSummaryResponse.model_validate({**doc, "cached": True})

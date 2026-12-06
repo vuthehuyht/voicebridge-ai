@@ -6,6 +6,8 @@ Provides data access methods for Room sessions, compiled Transcripts, and Usage 
 import uuid
 from collections.abc import Sequence
 from datetime import datetime
+from decimal import Decimal
+from typing import Literal
 
 from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -223,6 +225,7 @@ class RoomRepository(BaseRepository[Room]):
                 export_error=None,
                 summary_s3_key=None,
                 summary_status="DELETED",
+                summary_started_at=None,
             )
         )
         await self.session.execute(stmt)
@@ -417,3 +420,34 @@ class RoomRepository(BaseRepository[Room]):
             )
         )
         await self.session.execute(stmt)
+
+    async def claim_summary(self, transcript: RoomTranscript, *, now: datetime) -> None:
+        """Mark transcript summary PROCESSING with the claim timestamp (caller commits)."""
+        transcript.summary_status = "PROCESSING"
+        transcript.summary_started_at = now
+        await self.session.flush()
+
+    async def finish_summary(
+        self,
+        transcript: RoomTranscript,
+        *,
+        s3_key: str,
+        cost_usd: Decimal,
+    ) -> None:
+        """Record generated summary S3 key, model cost, and READY status (caller commits)."""
+        transcript.summary_status = "READY"
+        transcript.summary_s3_key = s3_key
+        transcript.summary_cost_usd = cost_usd
+        transcript.summary_started_at = None
+        await self.session.flush()
+
+    async def reset_summary(
+        self,
+        transcript: RoomTranscript,
+        *,
+        status: Literal["NONE", "FAILED"],
+    ) -> None:
+        """Reset summary status and clear summary_started_at (caller commits)."""
+        transcript.summary_status = status
+        transcript.summary_started_at = None
+        await self.session.flush()

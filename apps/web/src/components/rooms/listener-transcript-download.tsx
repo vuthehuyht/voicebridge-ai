@@ -47,7 +47,7 @@ export function ListenerTranscriptDownload({
   }, [roomId, ephemeralToken, reloadNonce]);
 
   const reloadRoom = useCallback(() => setReloadNonce((n) => n + 1), []);
-  usePendingTranscriptPoll(room?.transcriptStatus, reloadRoom);
+  usePendingTranscriptPoll(room?.transcriptStatus === "PENDING", reloadRoom);
 
   if (!room?.allowListenerDownload) {
     return null;

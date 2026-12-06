@@ -151,6 +151,16 @@ class CreditLedger(Base):
             postgresql_where=text("event_type = 'ROOM_USAGE'"),
             sqlite_where=text("event_type = 'ROOM_USAGE'"),
         ),
+        # On-demand AI summary charges at most once per room for a given host.
+        Index(
+            "uq_credit_ledger_ai_summary",
+            "host_id",
+            "event_type",
+            "reference_id",
+            unique=True,
+            postgresql_where=text("event_type = 'AI_SUMMARY'"),
+            sqlite_where=text("event_type = 'AI_SUMMARY'"),
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(

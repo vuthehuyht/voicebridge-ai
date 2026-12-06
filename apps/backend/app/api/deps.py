@@ -34,6 +34,7 @@ from app.repositories.room_repository import RoomRepository
 from app.repositories.user_repository import UserRepository
 from app.repositories.wallet_repository import WalletRepository
 from app.services import token_blocklist
+from app.services.ai_summary_service import AiSummaryService
 from app.services.anti_abuse_service import AntiAbuseService
 from app.services.auth_service import AuthService
 from app.services.entitlement_guard import EntitlementGuard
@@ -238,6 +239,19 @@ def get_room_service(
     return RoomService(
         room_repo=room_repo,
         wallet_repo=wallet_repo,
+        entitlement_guard=entitlement_guard,
+        redis_client=redis_client,
+    )
+
+
+def get_ai_summary_service(
+    session: Annotated[AsyncSession, Depends(get_db)],
+    entitlement_guard: Annotated[EntitlementGuard, Depends(get_entitlement_guard)],
+    redis_client: Annotated[aioredis.Redis, Depends(get_redis)],
+) -> AiSummaryService:
+    """Provide AiSummaryService wired with DB session, entitlements, and Redis."""
+    return AiSummaryService(
+        session=session,
         entitlement_guard=entitlement_guard,
         redis_client=redis_client,
     )

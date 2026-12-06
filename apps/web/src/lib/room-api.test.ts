@@ -6,7 +6,9 @@ import {
   checkRoomCode,
   createRoom,
   deleteRoomTranscripts,
+  generateRoomSummary,
   getAllRoomTranscriptsAfter,
+  getRoomSummary,
   getTranscriptDownloadUrl,
   isPerLanguageExportFormat,
   transcriptExportLanguages,
@@ -268,5 +270,37 @@ describe("transcript export API", () => {
     expect(isPerLanguageExportFormat("vtt")).toBe(true);
     expect(isPerLanguageExportFormat("txt")).toBe(false);
     expect(isPerLanguageExportFormat("csv")).toBe(false);
+  });
+
+  it("generates and reads room AI summary with the right auth headers", async () => {
+    const sample = {
+      roomId: "rm 1",
+      generatedAt: "2026-12-08T10:00:00Z",
+      modelId: "global.anthropic.claude-haiku-4-5-20251001-v1:0",
+      creditsCharged: "15.00",
+      summariesByLang: { "vi-VN": { overview: "Ok", keyTakeaways: [], actionItems: [] } },
+      cached: false,
+    };
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(() =>
+      Promise.resolve(
+        new Response(JSON.stringify(sample), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        })
+      )
+    );
+
+    const postRes = await generateRoomSummary("rm 1");
+    expect(postRes.creditsCharged).toBe("15.00");
+    const [postUrl, postInit] = fetchSpy.mock.calls[0];
+    expect(String(postUrl)).toContain("/api/v1/rooms/rm%201/summary");
+    expect(postInit?.method).toBe("POST");
+    expect(new Headers(postInit?.headers).get("Authorization")).toBe("Bearer host-jwt-123");
+
+    await getRoomSummary("rm_1", { lang: "en-US" }, "eph");
+    const [getUrl, getInit] = fetchSpy.mock.calls[1];
+    expect(String(getUrl)).toContain("/api/v1/rooms/rm_1/summary?lang=en-US");
+    expect(getInit?.method).toBe("GET");
+    expect(new Headers(getInit?.headers).get("Authorization")).toBe("Bearer eph");
   });
 });

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Loader2 } from "lucide-react";
 import { apiErrorMessage } from "@/lib/api-base";
 import { roomsMessages } from "@/lib/i18n/messages/rooms";
@@ -12,6 +12,24 @@ interface TranscriptHistoryFeedProps {
   roomId: string;
   /** Target languages of the room; each one is a separate translated view. */
   languages: string[];
+  /** Optional session time (ms) to highlight and scroll into view (e.g. from AI summary). */
+  focusTimeMs?: number | null;
+}
+
+function findFocusSegmentId(
+  segments: RoomTranscriptSegment[],
+  focusTimeMs: number | null | undefined
+): string | null {
+  if (focusTimeMs === null || focusTimeMs === undefined) {
+    return null;
+  }
+  let match: string | null = null;
+  for (const segment of segments) {
+    if (typeof segment.startTimeMs === "number" && segment.startTimeMs <= focusTimeMs) {
+      match = segment.segmentId;
+    }
+  }
+  return match ?? segments[0]?.segmentId ?? null;
 }
 
 function matchesQuery(segment: RoomTranscriptSegment, query: string): boolean {
@@ -22,13 +40,19 @@ function matchesQuery(segment: RoomTranscriptSegment, query: string): boolean {
 }
 
 /** Read-only full transcript of an ended room (SCR-05 tab 1), with language switch and search. */
-export function TranscriptHistoryFeed({ roomId, languages }: TranscriptHistoryFeedProps) {
+export function TranscriptHistoryFeed({
+  roomId,
+  languages,
+  focusTimeMs = null,
+}: TranscriptHistoryFeedProps) {
   const t = useDomainTranslator(roomsMessages);
   const [lang, setLang] = useState(languages[0] ?? "");
   const [segments, setSegments] = useState<RoomTranscriptSegment[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [query, setQuery] = useState("");
+  const itemRefs = useRef<Record<string, HTMLLIElement | null>>({});
+  const lastClearedJumpRef = useRef<number | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -57,6 +81,42 @@ export function TranscriptHistoryFeed({ roomId, languages }: TranscriptHistoryFe
   }, [roomId, lang, t]);
 
   const normalizedQuery = query.trim().toLowerCase();
+  const focusedSegmentId = useMemo(
+    () => findFocusSegmentId(segments, focusTimeMs),
+    [segments, focusTimeMs]
+  );
+
+  // Clear active search filter once per jump if it would hide the jumped-to segment.
+  useEffect(() => {
+    if (focusTimeMs === null || focusTimeMs === undefined || !focusedSegmentId) {
+      return;
+    }
+    if (lastClearedJumpRef.current === focusTimeMs) {
+      return;
+    }
+    lastClearedJumpRef.current = focusTimeMs;
+    const currentQuery = query.trim().toLowerCase();
+    if (!currentQuery) {
+      return;
+    }
+    const target = segments.find((s) => s.segmentId === focusedSegmentId);
+    if (target && !matchesQuery(target, currentQuery)) {
+      setQuery("");
+    }
+    // Intentionally omit `query` so subsequent user typing is never wiped.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focusTimeMs, focusedSegmentId, segments]);
+
+  useEffect(() => {
+    if (isLoading || !focusedSegmentId) {
+      return;
+    }
+    const el = itemRefs.current[focusedSegmentId];
+    if (el && typeof el.scrollIntoView === "function") {
+      el.scrollIntoView({ block: "center" });
+    }
+  }, [isLoading, focusedSegmentId, segments]);
+
   const visibleSegments = useMemo(
     () =>
       normalizedQuery
@@ -111,19 +171,31 @@ export function TranscriptHistoryFeed({ roomId, languages }: TranscriptHistoryFe
           </p>
         ) : (
           <ol className="divide-y divide-border/60">
-            {visibleSegments.map((segment) => (
-              <li key={segment.segmentId} className="grid gap-1 py-2.5 sm:grid-cols-[64px_1fr]">
-                <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
-                  {formatSessionElapsed(segment.startTimeMs) ?? ""}
-                </span>
-                <div className="space-y-0.5">
-                  <p className="text-xs text-muted-foreground">{segment.sourceText}</p>
-                  {segment.translatedText && (
-                    <p className="text-sm text-foreground">{segment.translatedText}</p>
-                  )}
-                </div>
-              </li>
-            ))}
+            {visibleSegments.map((segment) => {
+              const isFocused = focusedSegmentId === segment.segmentId;
+              return (
+                <li
+                  key={segment.segmentId}
+                  ref={(node) => {
+                    itemRefs.current[segment.segmentId] = node;
+                  }}
+                  data-focused={isFocused ? "true" : undefined}
+                  className={`grid gap-1 py-2.5 sm:grid-cols-[64px_1fr] ${
+                    isFocused ? "rounded-md bg-indigo-50/70 px-2" : ""
+                  }`}
+                >
+                  <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
+                    {formatSessionElapsed(segment.startTimeMs) ?? ""}
+                  </span>
+                  <div className="space-y-0.5">
+                    <p className="text-xs text-muted-foreground">{segment.sourceText}</p>
+                    {segment.translatedText && (
+                      <p className="text-sm text-foreground">{segment.translatedText}</p>
+                    )}
+                  </div>
+                </li>
+              );
+            })}
           </ol>
         )}
       </div>

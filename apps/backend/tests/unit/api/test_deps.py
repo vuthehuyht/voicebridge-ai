@@ -191,6 +191,21 @@ def test_get_room_service_wires_all_dependencies() -> None:
     assert service.wallet_repo is wallet_repo
 
 
+def test_get_ai_summary_service_wires_dependencies() -> None:
+    from app.services.ai_summary_service import AiSummaryService
+
+    session = mock.Mock()
+    entitlement_guard = mock.Mock(spec=EntitlementGuard)
+    redis_client = mock.Mock()
+
+    service = deps.get_ai_summary_service(session, entitlement_guard, redis_client)
+
+    assert isinstance(service, AiSummaryService)
+    assert service.session is session
+    assert service.entitlement_guard is entitlement_guard
+    assert service.redis is redis_client
+
+
 # ---------------------------------------------------------------------------
 # (c) Redis connection helpers
 # ---------------------------------------------------------------------------

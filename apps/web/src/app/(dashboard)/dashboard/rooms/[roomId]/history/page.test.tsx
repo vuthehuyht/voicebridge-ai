@@ -1,12 +1,14 @@
 import React from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { ApiError } from "@/lib/api-base";
 import {
   type RoomItem,
   deleteRoomTranscripts,
+  generateRoomSummary,
   getAllRoomTranscriptsAfter,
   getRoom,
+  getRoomSummary,
 } from "@/lib/room-api";
 import { getMe } from "@/lib/user-api";
 import RoomHistoryPage from "./page";
@@ -19,12 +21,16 @@ vi.mock("@/lib/room-api", async (importOriginal) => ({
   getRoom: vi.fn(),
   getAllRoomTranscriptsAfter: vi.fn(),
   deleteRoomTranscripts: vi.fn(),
+  generateRoomSummary: vi.fn(),
+  getRoomSummary: vi.fn(),
 }));
 vi.mock("@/lib/user-api", () => ({ getMe: vi.fn() }));
 
 const getRoomMock = vi.mocked(getRoom);
 const loadSegmentsMock = vi.mocked(getAllRoomTranscriptsAfter);
 const deleteMock = vi.mocked(deleteRoomTranscripts);
+const generateSummaryMock = vi.mocked(generateRoomSummary);
+const getSummaryMock = vi.mocked(getRoomSummary);
 const getMeMock = vi.mocked(getMe);
 
 const ENDED_ROOM = {
@@ -38,13 +44,14 @@ const ENDED_ROOM = {
   totalCreditsUsed: "678.00",
   totalDurationSec: 2710,
   transcriptStatus: "READY",
+  summaryStatus: "NONE",
   endedAt: "2026-12-01T10:00:00Z",
 } as RoomItem;
 
 function mockLoaded(room: Partial<RoomItem> = {}) {
   getRoomMock.mockResolvedValue({ ...ENDED_ROOM, ...room });
   getMeMock.mockResolvedValue({
-    entitlements: { exportFormats: ["txt", "md"] },
+    entitlements: { exportFormats: ["txt", "md"], aiSummaryLevel: "SOURCE_ONLY" },
   } as Awaited<ReturnType<typeof getMe>>);
   loadSegmentsMock.mockResolvedValue([
     {
@@ -158,5 +165,105 @@ describe("RoomHistoryPage (/dashboard/rooms/[roomId]/history)", () => {
 
     expect(await screen.findByRole("alert")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Quay lại Dashboard" })).toHaveAttribute("href", "/dashboard");
+  });
+
+  it("switches to the AI summary tab and generates", async () => {
+    mockLoaded();
+    generateSummaryMock.mockResolvedValue({
+      roomId: "rm_hist_1",
+      generatedAt: "2026-12-08T10:00:00Z",
+      modelId: "global.anthropic.claude-haiku-4-5-20251001-v1:0",
+      creditsCharged: "15.00",
+      summariesByLang: {
+        "vi-VN": { overview: "Tóm tắt phiên họp.", keyTakeaways: [], actionItems: [] },
+      },
+      cached: false,
+    });
+    render(<RoomHistoryPage />);
+    expect(await screen.findByRole("heading", { name: "Tech Summit Keynote" })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("tab", { name: "Tóm tắt AI" }));
+    fireEvent.click(await screen.findByRole("button", { name: "✨ Tóm tắt AI (15 Cr)" }));
+
+    expect(await screen.findByText("Tóm tắt phiên họp.")).toBeInTheDocument();
+  });
+
+  it("jumps from a takeaway back to the transcript tab", async () => {
+    Element.prototype.scrollIntoView = vi.fn();
+    mockLoaded({ summaryStatus: "READY" });
+    loadSegmentsMock.mockResolvedValue([
+      {
+        segmentId: "s0",
+        seqStart: 1,
+        seqEnd: 2,
+        isFinal: true,
+        sourceLang: "vi-VN",
+        sourceText: "Mở đầu",
+        targetLang: "en-US",
+        translatedText: "Opening",
+        ttsAudioUrl: null,
+        startTimeMs: 0,
+        endTimeMs: null,
+        ts: 0,
+      },
+      {
+        segmentId: "s1",
+        seqStart: 3,
+        seqEnd: 4,
+        isFinal: true,
+        sourceLang: "vi-VN",
+        sourceText: "Ngân sách",
+        targetLang: "en-US",
+        translatedText: "Budget target",
+        ttsAudioUrl: null,
+        startTimeMs: 65_000,
+        endTimeMs: null,
+        ts: 0,
+      },
+    ]);
+    getSummaryMock.mockResolvedValue({
+      roomId: "rm_hist_1",
+      generatedAt: "2026-12-08T10:00:00Z",
+      modelId: "global.anthropic.claude-haiku-4-5-20251001-v1:0",
+      creditsCharged: "15.00",
+      summariesByLang: {
+        "vi-VN": {
+          overview: "Tóm tắt.",
+          keyTakeaways: [{ timestamp: "01:05", topic: "Ngân sách", summary: "Chi tiết" }],
+          actionItems: [],
+        },
+      },
+      cached: true,
+    });
+
+    render(<RoomHistoryPage />);
+    expect(await screen.findByText("Budget target")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("tab", { name: "Tóm tắt AI" }));
+    fireEvent.click(await screen.findByRole("button", { name: /\[01:05\]/ }));
+
+    expect(screen.getByRole("tab", { name: "Nội dung bản dịch" })).toHaveAttribute(
+      "aria-selected",
+      "true"
+    );
+    const focused = (await screen.findByText("Budget target")).closest("li");
+    expect(focused).toHaveAttribute("data-focused", "true");
+  });
+
+  it("polls while the summary is PROCESSING", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      mockLoaded({ summaryStatus: "PROCESSING" });
+      render(<RoomHistoryPage />);
+
+      await screen.findByRole("heading", { name: "Tech Summit Keynote" });
+      expect(getRoomMock).toHaveBeenCalledTimes(1);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5_000);
+      });
+      await waitFor(() => expect(getRoomMock).toHaveBeenCalledTimes(2));
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

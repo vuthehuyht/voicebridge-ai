@@ -3,6 +3,7 @@ import { ApiError } from "./api-base";
 import { resetLocaleStoreForTests, setCurrentLocale } from "./i18n/locale-store";
 import { DEFAULT_FREE_ENTITLEMENTS, type CreditPackItem, type PlanItem } from "./plan-api";
 import {
+  aiSummaryPriceFor,
   buildComparisonGroupsFromPlans,
   getPlanBadgeStyle,
   getStatusBadgeClass,
@@ -177,5 +178,13 @@ describe("planChangeErrorMessage", () => {
         "fallback"
       )
     ).not.toBe("Không thể thay đổi lịch hạ gói với trạng thái gói hiện tại.");
+  });
+});
+
+describe("aiSummaryPriceFor", () => {
+  it("returns 15 for SOURCE_ONLY, 25 for MULTILINGUAL, and null for NONE", () => {
+    expect(aiSummaryPriceFor("SOURCE_ONLY")).toBe(15);
+    expect(aiSummaryPriceFor("MULTILINGUAL")).toBe(25);
+    expect(aiSummaryPriceFor("NONE")).toBeNull();
   });
 });

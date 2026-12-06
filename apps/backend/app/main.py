@@ -27,6 +27,7 @@ from app.core.db import close_db_connections, get_session_factory
 from app.core.exceptions import register_exception_handlers
 from app.core.logging_config import configure_logging
 from app.integrations.appsync import close_appsync_client
+from app.integrations.bedrock import close_bedrock_client, init_bedrock_client
 from app.integrations.s3 import close_s3_client, init_s3_client
 from app.integrations.stripe import close_stripe_client
 from app.integrations.translate import close_translate_client, init_translate_client
@@ -56,6 +57,7 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
             await init_translate_client()
             await init_tts_client()
             await init_s3_client()
+            await init_bedrock_client()
         if subtitle_bus_enabled(settings.env):
             # Fan subtitles out across ECS tasks; local/test runs keep the in-process hub.
             await start_subtitle_relay()
@@ -88,6 +90,7 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
             ("subtitle relay", stop_subtitle_relay),
             ("tts", close_tts_client),
             ("s3", close_s3_client),
+            ("bedrock", close_bedrock_client),
             ("translate", close_translate_client),
             ("appsync", close_appsync_client),
             ("stripe", close_stripe_client),

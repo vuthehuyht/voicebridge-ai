@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { formatSessionElapsed, parseOptionalMs } from "./transcript-time";
+import { formatSessionElapsed, parseOptionalMs, parseSessionClock } from "./transcript-time";
 
 describe("formatSessionElapsed", () => {
   it("formats sub-hour times as zero-padded mm:ss", () => {
@@ -37,5 +37,22 @@ describe("parseOptionalMs", () => {
     expect(parseOptionalMs(-5)).toBeNull();
     expect(parseOptionalMs(true)).toBeNull();
     expect(parseOptionalMs("abc")).toBeNull();
+  });
+});
+
+describe("parseSessionClock", () => {
+  it("parses mm:ss and h:mm:ss labels and rejects invalid strings", () => {
+    expect(parseSessionClock("02:15")).toBe(135_000);
+    expect(parseSessionClock("1:05:09")).toBe(3_909_000);
+    expect(parseSessionClock("x")).toBeNull();
+    expect(parseSessionClock("00:99")).toBeNull();
+  });
+
+  it("inverts formatSessionElapsed across sub-hour and multi-hour values", () => {
+    for (const ms of [0, 65_000, 3_909_000]) {
+      const label = formatSessionElapsed(ms);
+      expect(label).toBeDefined();
+      expect(parseSessionClock(label!)).toBe(ms);
+    }
   });
 });

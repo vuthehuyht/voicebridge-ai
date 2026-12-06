@@ -786,3 +786,39 @@ async def test_lock_transcript_for_update_and_export_status(db_session: AsyncSes
     assert locked is not None and locked.export_status == "PENDING"
     assert await repo.get_transcript_export_status(locked.id) == "PENDING"
     assert await repo.get_transcript_export_status(uuid.uuid4()) is None
+
+
+async def test_summary_claim_finish_reset(db_session: AsyncSession) -> None:
+    repo = RoomRepository(session=db_session)
+    db_session.add(User(id="host-sum-repo", email="sum_repo@example.com"))
+    await db_session.flush()
+    await repo.create(
+        Room(
+            id="rm-sum-repo",
+            host_id="host-sum-repo",
+            title="Summary repo",
+            status="ENDED",
+            host_token_hash="hash-sumrepo",
+        )
+    )
+    now = datetime.now(UTC)
+    await repo.ensure_transcript_outbox("rm-sum-repo", now + timedelta(days=7), export_formats=[])
+    transcript = await repo.lock_transcript_for_update("rm-sum-repo")
+    assert transcript is not None
+
+    await repo.claim_summary(transcript, now=now)
+    assert transcript.summary_status == "PROCESSING"
+    assert transcript.summary_started_at is not None
+
+    await repo.finish_summary(
+        transcript,
+        s3_key="transcripts/rm-sum-repo/summary/abc.json",
+        cost_usd=Decimal("0.0123"),
+    )
+    assert transcript.summary_status == "READY"
+    assert transcript.summary_s3_key == "transcripts/rm-sum-repo/summary/abc.json"
+    assert transcript.summary_cost_usd == Decimal("0.0123")
+
+    await repo.reset_summary(transcript, status="FAILED")
+    assert transcript.summary_status == "FAILED"
+    assert transcript.summary_started_at is None

@@ -280,3 +280,85 @@ async def test_room_transcript_export_formats_round_trip(db_session: AsyncSessio
         ).scalars()
     )
     assert rows == [["txt", "md"], None]
+
+
+async def test_room_transcript_summary_defaults(db_session: AsyncSession) -> None:
+    user = User(id="host-sum-def", email="sum_def@example.com")
+    room = Room(
+        id="rm-sum-def",
+        host_id=user.id,
+        title="Summary Defaults",
+        source_language="vi-VN",
+        target_languages=["en-US"],
+        status="ENDED",
+        host_token_hash="hash-sd",
+    )
+    transcript = RoomTranscript(room_id=room.id)
+    db_session.add_all([user, room, transcript])
+    await db_session.flush()
+
+    assert transcript.summary_status == "NONE"
+    assert transcript.summary_started_at is None
+
+
+async def test_credit_ledger_ai_summary_unique_per_room(db_session: AsyncSession) -> None:
+    from app.models.plan import CreditLedger
+
+    user = User(id="host-sum-uq", email="sum_uq@example.com")
+    db_session.add(user)
+    await db_session.flush()
+
+    db_session.add(
+        CreditLedger(
+            host_id=user.id,
+            event_type="AI_SUMMARY",
+            reference_id="rm_1",
+            description="AI summary 1",
+            credits_delta=Decimal("-15.00"),
+            bucket_breakdown={"promo": "-15.00", "plan": "0.00", "topup": "0.00"},
+            balance_after=Decimal("85.00"),
+        )
+    )
+    await db_session.flush()
+
+    db_session.add(
+        CreditLedger(
+            host_id=user.id,
+            event_type="AI_SUMMARY",
+            reference_id="rm_1",
+            description="AI summary duplicate",
+            credits_delta=Decimal("-15.00"),
+            bucket_breakdown={"promo": "-15.00", "plan": "0.00", "topup": "0.00"},
+            balance_after=Decimal("70.00"),
+        )
+    )
+    with pytest.raises(IntegrityError):
+        await db_session.flush()
+    await db_session.rollback()
+
+    # Non-AI_SUMMARY event types (e.g. GRANT_TOPUP) may repeat the same reference_id.
+    db_session.add(user)
+    await db_session.flush()
+    db_session.add_all(
+        [
+            CreditLedger(
+                host_id=user.id,
+                event_type="GRANT_TOPUP",
+                reference_id="rm_1",
+                description="Topup 1",
+                credits_delta=Decimal("50.00"),
+                bucket_breakdown={"promo": "0.00", "plan": "0.00", "topup": "50.00"},
+                balance_after=Decimal("50.00"),
+            ),
+            CreditLedger(
+                host_id=user.id,
+                event_type="GRANT_TOPUP",
+                reference_id="rm_1",
+                description="Topup 2",
+                credits_delta=Decimal("50.00"),
+                bucket_breakdown={"promo": "0.00", "plan": "0.00", "topup": "50.00"},
+                balance_after=Decimal("100.00"),
+            ),
+        ]
+    )
+    await db_session.flush()
