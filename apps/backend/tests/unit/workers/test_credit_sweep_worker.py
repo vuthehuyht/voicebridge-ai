@@ -7,15 +7,19 @@ from typing import Any
 
 import fakeredis.aioredis
 import pytest
+from sqlalchemy import select
 from tests.conftest import TestSessionFactory
 
 from app.integrations.ses import MockSesClient
 from app.models.plan import Subscription
+from app.models.room import Room, UsageLedger
 from app.models.user import User
 from app.models.wallet import Wallet
 from app.repositories.plan_repository import PlanRepository
 from app.repositories.wallet_repository import WalletRepository
+from app.services.billing_engine import RedisWalletLedger
 from app.services.notification_service import NotificationService
+from app.services.usage_journal import JournalBatch, UsageJournal
 from app.utils.time import ensure_utc
 from app.workers.credit_sweep_worker import (
     SWEEP_LOCK_KEY,
@@ -560,4 +564,100 @@ async def test_sweep_partial_promo_expiry_and_t3_reminder_only_counts_due_tranch
     assert len(ses.sent_emails) == 1
     assert "80.00" in ses.sent_emails[0].subject
     assert "280.00" not in ses.sent_emails[0].subject
+    await fake_redis.aclose()
+
+
+async def _journal_usage(redis: fakeredis.aioredis.FakeRedis, room_id: str, at: datetime) -> None:
+    """Journal 0.50 Cr for a room the way a crashed ingest session would have left it."""
+    batch = JournalBatch(
+        seq=1,
+        started_at=at,
+        ended_at=at,
+        credits=Decimal("0.50"),
+        audio_seconds=Decimal("5.0"),
+        mt_chars=0,
+        mt_partial_chars=0,
+        tts_chars=0,
+        listener_seconds=0,
+        fanout_events=0,
+    )
+    await RedisWalletLedger(redis).deduct_and_journal(
+        "sw-journal-host", room_id, "crashed-session", batch, deduct=False
+    )
+
+
+async def test_credit_sweep_flushes_usage_journals_left_by_crashed_sessions(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = datetime(2026, 12, 6, 12, 0, tzinfo=UTC)
+    fake_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    rooms = (
+        ("sw-rm-active", "ACTIVE", None),
+        ("sw-rm-ended-new", "ENDED", now - timedelta(days=1)),
+        ("sw-rm-ended-old", "ENDED", now - timedelta(days=8)),
+        ("sw-rm-broken", "PAUSED", None),
+    )
+    async with TestSessionFactory() as session:
+        session.add_all(
+            [
+                User(id="sw-journal-host", email="sw_journal@example.com"),
+                Wallet(host_id="sw-journal-host", plan_credits=Decimal("10.00")),
+                *(
+                    Room(
+                        id=room_id,
+                        host_id="sw-journal-host",
+                        title=room_id,
+                        source_language="vi-VN",
+                        target_languages=["en-US"],
+                        status=status,
+                        ended_at=ended_at,
+                        host_token_hash=f"hash-{room_id}",
+                    )
+                    for room_id, status, ended_at in rooms
+                ),
+            ]
+        )
+        await session.commit()
+    for room_id, _, _ in rooms:
+        await _journal_usage(fake_redis, room_id, now - timedelta(minutes=30))
+
+    # One room's Redis claim fails; the sweep still recovers the others.
+    real_claim = UsageJournal.claim
+
+    async def _claim(self: UsageJournal, host_id: str, room_id: str) -> Any:
+        if room_id == "sw-rm-broken":
+            raise ConnectionError("redis unavailable")
+        return await real_claim(self, host_id, room_id)
+
+    monkeypatch.setattr(UsageJournal, "claim", _claim)
+    worker = CreditSweepWorker(
+        session_factory=TestSessionFactory,
+        redis_client=fake_redis,
+        notification_service=NotificationService(
+            ses_client=MockSesClient(), redis_client=fake_redis
+        ),
+    )
+    summary = await worker.run_sweep_once(now=now)
+
+    assert summary.recovered_usage_journals == 2
+    async with TestSessionFactory() as session:
+        billed = (
+            await session.execute(select(UsageLedger.room_id, UsageLedger.credits_deducted))
+        ).all()
+        wallet = await WalletRepository(session=session).get_by_host_id("sw-journal-host")
+    assert sorted(row for row in billed if row[0].startswith("sw-rm-")) == [
+        ("sw-rm-active", Decimal("0.50")),
+        ("sw-rm-ended-new", Decimal("0.50")),
+    ]
+    assert wallet is not None and wallet.plan_credits == Decimal("9.00")
+    journal = UsageJournal(fake_redis)
+    assert not await journal.has_unflushed("sw-journal-host", "sw-rm-active")
+    # Older than the journal TTL: never scanned. Failed: kept for the next sweep.
+    assert await journal.has_unflushed("sw-journal-host", "sw-rm-ended-old")
+    assert await journal.has_unflushed("sw-journal-host", "sw-rm-broken")
+
+    # A second sweep finds nothing new to bill.
+    monkeypatch.setattr(UsageJournal, "claim", real_claim)
+    await fake_redis.delete("wallet:{sw-journal-host}:journal:sw-rm-broken")
+    assert (await worker.run_sweep_once(now=now)).recovered_usage_journals == 0
     await fake_redis.aclose()

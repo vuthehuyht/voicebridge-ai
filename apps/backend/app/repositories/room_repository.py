@@ -6,7 +6,7 @@ Provides data access methods for Room sessions, compiled Transcripts, and Usage 
 from collections.abc import Sequence
 from datetime import datetime
 
-from sqlalchemy import func, select, update
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.room import Room, RoomTranscript, UsageLedger
@@ -131,6 +131,37 @@ class RoomRepository(BaseRepository[Room]):
         await self.session.flush()
         await self.session.refresh(ledger)
         return ledger
+
+    async def usage_ledger_exists_for_flush_token(self, flush_token: str) -> bool:
+        """Whether the usage-journal claim `flush_token` already has its committed row."""
+        stmt = select(UsageLedger.id).where(UsageLedger.flush_token == flush_token).limit(1)
+        return (await self.session.execute(stmt)).first() is not None
+
+    async def max_flushed_journal_seq(self, room_id: str, session_id: str, *, below: int) -> int:
+        """Highest batch seq of billing session `session_id` a committed flush holds, under `below`.
+
+        Rows are filtered in Python because the JSON operators differ between PostgreSQL and
+        the SQLite test database; it only runs after a Redis data loss, so the scan is rare.
+        """
+        stmt = select(UsageLedger.journal_seqs).where(
+            UsageLedger.room_id == room_id, UsageLedger.journal_seqs.is_not(None)
+        )
+        seqs = (await self.session.execute(stmt)).scalars().all()
+        held = (int(row[session_id]) for row in seqs if row and session_id in row)
+        return max((seq for seq in held if seq < below), default=0)
+
+    async def list_room_hosts_open_or_ended_since(
+        self, ended_since: datetime
+    ) -> list[tuple[str, str]]:
+        """(room_id, host_id) of ACTIVE/PAUSED rooms and rooms ended since `ended_since`."""
+        stmt = select(Room.id, Room.host_id).where(
+            or_(
+                Room.status.in_(("ACTIVE", "PAUSED")),
+                Room.ended_at >= ended_since,
+            )
+        )
+        result = await self.session.execute(stmt)
+        return [(str(room_id), str(host_id)) for room_id, host_id in result.all()]
 
     async def list_usage_ledgers(self, room_id: str) -> Sequence[UsageLedger]:
         """List all 10-second micro-billing ledger entries for a room."""
