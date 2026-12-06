@@ -19,6 +19,7 @@ import logging
 import secrets
 import time
 import uuid
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any, cast
@@ -53,6 +54,11 @@ from app.core.exceptions import (
     ServiceUnavailableException,
     TargetLanguageIncludesSourceException,
     TranscriptArchiveMissingException,
+    TranscriptDeletedException,
+    TranscriptDownloadNotAllowedException,
+    TranscriptLanguageNotAvailableException,
+    TranscriptNotFoundException,
+    TranscriptNotReadyException,
     UnsupportedQrFormatException,
     WalletBalanceExhaustedException,
 )
@@ -86,6 +92,7 @@ from app.schemas.responses.room import (
     RoomLanguageOption,
     RoomListResponse,
     RoomResponse,
+    TranscriptDownloadResponse,
 )
 from app.services.entitlement_guard import EntitlementGuard
 from app.services.listener_presence import (
@@ -97,9 +104,11 @@ from app.services.listener_presence import (
     prune_and_count_listeners_fallback,
     tts_count_key,
 )
-from app.services.transcript_archive import TranscriptArchive
+from app.services.transcript_archive import TranscriptArchive, transcript_export_key
 from app.services.transcript_log import TranscriptLog
+from app.services.transcript_retention import TranscriptRetentionService
 from app.utils.credits import TWO_DP
+from app.utils.time import ensure_utc
 from app.ws.subtitle_bus import SubtitlePublisher, build_subtitle_publisher
 
 logger = logging.getLogger(__name__)
@@ -752,7 +761,10 @@ class RoomService:
         resolved_lang = lang or (target_langs[0] if target_langs else room.source_language)
         latest = room.transcripts[-1] if room.transcripts else None
         if latest is not None:
-            if latest.export_status == "DELETED":
+            if latest.export_status == "DELETED" or (
+                latest.expires_at is not None
+                and ensure_utc(latest.expires_at) <= datetime.now(UTC)
+            ):
                 return resolved_lang, []
             if latest.export_status == "READY":
                 if not latest.s3_key_master:
@@ -776,6 +788,82 @@ class RoomService:
             limit=limit,
         )
         return resolved_lang, segments
+
+    async def delete_transcript(self, host: User, room_id: str) -> None:
+        """Delete S3 transcript/summary artifacts and mark room transcript DELETED (FR-107)."""
+        room = await self._require_owned_room(host.id, room_id, for_update=True)
+        latest = room.transcripts[-1] if room.transcripts else None
+        if latest is None:
+            raise TranscriptNotFoundException()
+        if latest.export_status == "DELETED":
+            return
+        retention = TranscriptRetentionService(
+            session=self.room_repo.session,
+            s3_client=self.s3,
+            redis_client=self.redis,
+        )
+        await retention.purge(room.id, summary_s3_key=latest.summary_s3_key)
+        self.room_repo.session.expire(room, ["transcripts"])
+        await self.room_repo.session.commit()
+
+    async def create_transcript_download(
+        self,
+        room_id: str,
+        *,
+        host_id: str | None,
+        listener_room_id: str | None,
+        fmt: str,
+        lang: str | None,
+        now: datetime | None = None,
+    ) -> TranscriptDownloadResponse:
+        """Validate access, readiness, plan snapshot, and language; return presigned S3 URL."""
+        room = await self._require_authorized_room(
+            room_id,
+            host_id=host_id,
+            listener_room_id=listener_room_id,
+        )
+        if listener_room_id is not None and not room.allow_listener_download:
+            raise TranscriptDownloadNotAllowedException()
+
+        current_time = ensure_utc(now) if now is not None else datetime.now(UTC)
+        latest = self._require_ready_transcript(room, current_time)
+        await self.entitlement_guard.require_export_format(
+            room.host_id,
+            fmt,
+            granted_at_end=latest.export_formats,
+        )
+        resolved_lang = _resolve_export_language(room, fmt, lang)
+        s3_key = transcript_export_key(
+            room.id,
+            fmt,
+            resolved_lang if fmt in ("srt", "vtt") else None,
+        )
+        filename = _build_download_filename(room, fmt, resolved_lang)
+        url = await self.s3.generate_presigned_download_url(
+            s3_key,
+            expires_in=3600,
+            download_filename=filename,
+        )
+        return TranscriptDownloadResponse(download_url=url, expires_in_sec=3600)
+
+    @staticmethod
+    def _require_ready_transcript(room: Room, current_time: datetime) -> RoomTranscript:
+        latest = room.transcripts[-1] if room.transcripts else None
+        if latest is None:
+            raise TranscriptNotFoundException()
+        if latest.export_status == "DELETED" or (
+            latest.expires_at is not None and ensure_utc(latest.expires_at) <= current_time
+        ):
+            raise TranscriptDeletedException()
+        if latest.export_status != "READY":
+            status_str = transcript_status_for(
+                latest,
+                max_attempts=get_settings().transcript_export.max_attempts,
+            )
+            raise TranscriptNotReadyException(details={"transcriptStatus": status_str})
+        if not latest.s3_key_master:
+            raise TranscriptArchiveMissingException()
+        return latest
 
     async def transition_state(
         self,
@@ -811,6 +899,7 @@ class RoomService:
                 room,
                 now,
                 retention_days=entitlements.transcript_retention_days,
+                export_formats=entitlements.export_formats,
             )
 
         await self._refresh_transcript_log_ttl(room.id)
@@ -903,6 +992,7 @@ class RoomService:
         now: datetime,
         *,
         retention_days: int = 7,
+        export_formats: Sequence[str] = (),
     ) -> None:
         if room.status == "ACTIVE":
             await self._close_active_segment(room, now)
@@ -912,6 +1002,7 @@ class RoomService:
         await self.room_repo.ensure_transcript_outbox(
             room.id,
             now + timedelta(days=retention_days),
+            export_formats=export_formats,
         )
         await self.room_repo.session.refresh(room, attribute_names=["transcripts"])
         await self._finalize_billing_on_end(room.id, host_id)
@@ -1489,15 +1580,19 @@ class RoomService:
 def transcript_status_for(
     transcript: RoomTranscript | None,
     *,
+    now: datetime | None = None,
     max_attempts: int = 5,
 ) -> str:
     """Map an outbox RoomTranscript row to the public API `transcriptStatus` enum."""
     if transcript is None:
         return "NONE"
-    if transcript.export_status == "READY":
-        return "READY"
     if transcript.export_status == "DELETED":
         return "DELETED"
+    current_time = ensure_utc(now) if now is not None else datetime.now(UTC)
+    if transcript.expires_at is not None and ensure_utc(transcript.expires_at) <= current_time:
+        return "DELETED"
+    if transcript.export_status == "READY":
+        return "READY"
     if transcript.export_status == "FAILED" and (
         (transcript.export_attempts or 0) >= max_attempts or transcript.next_retry_at is None
     ):
@@ -1505,6 +1600,27 @@ def transcript_status_for(
     if transcript.export_status in ("PENDING", "PROCESSING", "FAILED"):
         return "PENDING"
     return "READY" if transcript.s3_key_master else "PENDING"
+
+
+def _resolve_export_language(room: Room, fmt: str, lang: str | None) -> str | None:
+    """Resolve and validate subtitle language for `srt`/`vtt`; ignored for multi-lang formats."""
+    if fmt not in ("srt", "vtt"):
+        return None
+    target_langs = list(room.target_languages or [])
+    cleaned = lang.strip() if lang else ""
+    resolved = cleaned or (target_langs[0] if target_langs else room.source_language)
+    allowed = {room.source_language, *target_langs}
+    if resolved not in allowed:
+        raise TranscriptLanguageNotAvailableException()
+    return resolved
+
+
+def _build_download_filename(room: Room, fmt: str, resolved_lang: str | None) -> str:
+    """Build ASCII download filename from roomCode/roomId (never room title)."""
+    stem = room.room_code or room.id
+    if resolved_lang:
+        return f"{stem}-{resolved_lang}.{fmt}"
+    return f"{stem}.{fmt}"
 
 
 def _require_room_status(room: Room, expected: str, action: str) -> None:

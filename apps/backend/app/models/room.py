@@ -101,6 +101,7 @@ class RoomTranscript(Base, TimestampMixin):
     __table_args__ = (
         UniqueConstraint("room_id", name="uq_room_transcripts_room_id"),
         Index("ix_room_transcripts_export_status", "export_status", "next_retry_at"),
+        Index("ix_room_transcripts_expires_at", "expires_at"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
@@ -122,6 +123,7 @@ class RoomTranscript(Base, TimestampMixin):
     export_attempts: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     next_retry_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     export_error: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    export_formats: Mapped[list[str] | None] = mapped_column(JSONB_TYPE, nullable=True)
     summary_status: Mapped[str] = mapped_column(String(32), default="PENDING", nullable=False)
     summary_s3_key: Mapped[str | None] = mapped_column(String(512), nullable=True)
     summary_cost_usd: Mapped[Decimal] = mapped_column(

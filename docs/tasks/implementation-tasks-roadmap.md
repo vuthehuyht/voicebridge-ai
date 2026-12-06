@@ -912,7 +912,7 @@
 ### `TASK-TRN-06`: API Tải & Xóa File Biên bản Dịch (Phân quyền Gói, Listener & GDPR)
 - **Mã chức năng**: `FR-406.5`, `FR-107` | **Scope**: `Backend API & S3 Presigned URL`
 - **Nghiệp vụ chi tiết**:
-  - `GET /api/v1/rooms/{roomId}/transcripts/export`: kiểm tra `format` thuộc `entitlements.exportFormats` (kèm 14 ngày ân hạn khi hạ gói) và quyền Listener (`allow_listener_download`), trả S3 Presigned URL 60 phút.
+  - `GET /api/v1/rooms/{roomId}/transcripts/export`: kiểm tra `format` thuộc `entitlements.exportFormats` hoặc snapshot `room_transcripts.export_formats` chụp lúc `END_ROOM` (giữ quyền tải sau khi hạ gói cho tới `expires_at`) và quyền Listener (`allow_listener_download`), trả S3 Presigned URL 60 phút.
   - `DELETE /api/v1/rooms/{roomId}/transcripts` (chỉ Host): xóa toàn bộ file S3 của phòng & cập nhật metadata (GDPR/PDPA).
 - **Tiêu chí nghiệm thu (AC)**: Chặn tải sai quyền gói/Listener với `403`; xóa S3 hoàn tất `< 5s`.
 

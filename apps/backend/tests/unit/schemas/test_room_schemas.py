@@ -73,3 +73,16 @@ def test_transcript_segment_response_serializes_session_relative_timing() -> Non
     assert timed["endTimeMs"] == 143_500
     assert legacy["startTimeMs"] is None
     assert legacy["endTimeMs"] is None
+
+
+def test_transcript_download_response_serializes_camel_case() -> None:
+    from app.schemas.responses.room import TranscriptDownloadResponse
+
+    res = TranscriptDownloadResponse(
+        download_url="https://cdn.example.com/transcripts/rm/transcript.txt",
+        expires_in_sec=3600,
+    ).model_dump(by_alias=True)
+    assert res == {
+        "downloadUrl": "https://cdn.example.com/transcripts/rm/transcript.txt",
+        "expiresInSec": 3600,
+    }

@@ -8,6 +8,7 @@ import asyncio
 import contextlib
 import logging
 import os
+import re
 from abc import ABC, abstractmethod
 from typing import Any
 
@@ -19,6 +20,14 @@ from app.core.config import get_settings
 from app.core.exceptions import BadGatewayException
 
 logger = logging.getLogger(__name__)
+
+_SAFE_DOWNLOAD_FILENAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
+
+
+def _sanitize_download_filename(filename: str) -> str:
+    """Keep only ASCII filename characters safe for Content-Disposition headers."""
+    cleaned = _SAFE_DOWNLOAD_FILENAME_RE.sub("_", filename).strip("._")
+    return cleaned or "transcript"
 
 
 class S3Client(ABC):
@@ -34,7 +43,13 @@ class S3Client(ABC):
     ) -> dict[str, Any]: ...
 
     @abstractmethod
-    async def generate_presigned_download_url(self, s3_key: str, expires_in: int = 3600) -> str: ...
+    async def generate_presigned_download_url(
+        self,
+        s3_key: str,
+        expires_in: int = 3600,
+        *,
+        download_filename: str | None = None,
+    ) -> str: ...
 
     @abstractmethod
     async def object_exists(self, s3_key: str) -> bool: ...
@@ -54,7 +69,16 @@ class S3Client(ABC):
     async def download_bytes(self, s3_key: str) -> bytes | None: ...
 
     @abstractmethod
-    async def delete_prefix(self, prefix: str) -> int:
+    async def delete_object(self, s3_key: str) -> None:
+        """Delete a single object at the exact given key."""
+
+    @abstractmethod
+    async def delete_prefix(
+        self,
+        prefix: str,
+        *,
+        raise_on_partial_error: bool = False,
+    ) -> int:
         """Delete all objects stored under the given key prefix and return count deleted."""
 
     def build_cdn_url(self, s3_key: str) -> str:
@@ -92,8 +116,17 @@ class MockS3Client(S3Client):
             "maxSizeBytes": max_size_bytes,
         }
 
-    async def generate_presigned_download_url(self, s3_key: str, expires_in: int = 3600) -> str:
-        return f"{self.build_cdn_url(s3_key)}?expires={expires_in}"
+    async def generate_presigned_download_url(
+        self,
+        s3_key: str,
+        expires_in: int = 3600,
+        *,
+        download_filename: str | None = None,
+    ) -> str:
+        base = f"{self.build_cdn_url(s3_key)}?expires={expires_in}"
+        if download_filename:
+            return f"{base}&filename={_sanitize_download_filename(download_filename)}"
+        return base
 
     async def object_exists(self, s3_key: str) -> bool:
         return s3_key in self.storage
@@ -120,7 +153,16 @@ class MockS3Client(S3Client):
     async def download_bytes(self, s3_key: str) -> bytes | None:
         return self.storage.get(s3_key)
 
-    async def delete_prefix(self, prefix: str) -> int:
+    async def delete_object(self, s3_key: str) -> None:
+        self.storage.pop(s3_key, None)
+        self.content_types.pop(s3_key, None)
+
+    async def delete_prefix(
+        self,
+        prefix: str,
+        *,
+        raise_on_partial_error: bool = False,
+    ) -> int:
         if not prefix or not prefix.strip("/"):
             raise ValueError("S3 delete prefix must be non-empty")
         matching_keys = [key for key in self.storage if key.startswith(prefix)]
@@ -232,12 +274,22 @@ class AwsS3Client(S3Client):
             "maxSizeBytes": max_size_bytes,
         }
 
-    async def generate_presigned_download_url(self, s3_key: str, expires_in: int = 3600) -> str:
+    async def generate_presigned_download_url(
+        self,
+        s3_key: str,
+        expires_in: int = 3600,
+        *,
+        download_filename: str | None = None,
+    ) -> str:
         client = await self._ensure_client()
+        params: dict[str, Any] = {"Bucket": self.bucket_name, "Key": s3_key}
+        if download_filename:
+            safe = _sanitize_download_filename(download_filename)
+            params["ResponseContentDisposition"] = f'attachment; filename="{safe}"'
         try:
             url: str = await client.generate_presigned_url(
                 "get_object",
-                Params={"Bucket": self.bucket_name, "Key": s3_key},
+                Params=params,
                 ExpiresIn=expires_in,
             )
             return url
@@ -295,7 +347,22 @@ class AwsS3Client(S3Client):
             logger.error("S3 get_object failed for %s: %s", s3_key, e)
             raise BadGatewayException("Storage service error") from e
 
-    async def delete_prefix(self, prefix: str) -> int:
+    async def delete_object(self, s3_key: str) -> None:
+        if not s3_key or not s3_key.strip("/"):
+            raise ValueError("S3 key must be non-empty")
+        client = await self._ensure_client()
+        try:
+            await client.delete_object(Bucket=self.bucket_name, Key=s3_key)
+        except ClientError as e:
+            logger.error("S3 delete_object failed for %s: %s", s3_key, e)
+            raise BadGatewayException("Storage service error") from e
+
+    async def delete_prefix(
+        self,
+        prefix: str,
+        *,
+        raise_on_partial_error: bool = False,
+    ) -> int:
         if not prefix or not prefix.strip("/"):
             raise ValueError("S3 delete prefix must be non-empty")
         deleted_count = 0
@@ -325,6 +392,8 @@ class AwsS3Client(S3Client):
                             prefix,
                             errors,
                         )
+                        if raise_on_partial_error:
+                            raise BadGatewayException("Storage service error")
                     deleted_count += max(0, len(objects_to_delete) - len(errors))
                 continuation_token = response.get("NextContinuationToken")
                 if not response.get("IsTruncated") or not continuation_token:

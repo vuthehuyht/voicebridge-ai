@@ -1422,3 +1422,464 @@ async def test_end_room_rolls_back_outbox_with_the_room(
     assert outbox_row is None
     await redis.aclose()
 
+
+async def test_end_room_snapshots_plan_export_formats(db_session: AsyncSession) -> None:
+    from sqlalchemy import select
+
+    from app.models.room import RoomTranscript
+
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    service = RoomService(
+        room_repo=RoomRepository(db_session),
+        wallet_repo=WalletRepository(db_session),
+        entitlement_guard=EntitlementGuard(
+            plan_repo=PlanRepository(db_session), redis_client=redis
+        ),
+        redis_client=redis,
+        appsync_client=MockAppSyncClient(),
+    )
+    pro_host = await _seed_host(
+        db_session, host_id="host-snap-pro", plan_code="PRO", credits=Decimal("200.00")
+    )
+    free_host = await _seed_host(
+        db_session, host_id="host-snap-free", plan_code="FREE", credits=Decimal("200.00")
+    )
+    pro_room = await service.create_room(
+        pro_host,
+        CreateRoomRequest(
+            title="Pro Snap",
+            mode="BROADCAST",
+            sourceLang="en-US",
+            targetLangs=["vi-VN"],
+        ),
+    )
+    free_room = await service.create_room(
+        free_host,
+        CreateRoomRequest(
+            title="Free Snap",
+            mode="1_ON_1",
+            sourceLang="en-US",
+            targetLangs=["vi-VN"],
+        ),
+    )
+
+    await service.transition_state(
+        pro_host, pro_room.room_id, RoomStateActionRequest(action="END_ROOM")
+    )
+    await service.transition_state(
+        free_host, free_room.room_id, RoomStateActionRequest(action="END_ROOM")
+    )
+
+    pro_tr = (
+        await db_session.execute(
+            select(RoomTranscript).where(RoomTranscript.room_id == pro_room.room_id)
+        )
+    ).scalar_one()
+    free_tr = (
+        await db_session.execute(
+            select(RoomTranscript).where(RoomTranscript.room_id == free_room.room_id)
+        )
+    ).scalar_one()
+    assert pro_tr.export_formats == ["txt", "md"]
+    assert free_tr.export_formats == []
+    await redis.aclose()
+
+
+async def test_delete_transcript_enforces_ownership_404_and_idempotency(
+    db_session: AsyncSession,
+) -> None:
+    from app.core.exceptions import RoomNotOwnedByHostException, TranscriptNotFoundException
+    from app.integrations.s3 import MockS3Client
+    from app.services.transcript_log import TranscriptLog, TranscriptRecord
+
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    s3 = MockS3Client()
+    service = RoomService(
+        room_repo=RoomRepository(db_session),
+        wallet_repo=WalletRepository(db_session),
+        entitlement_guard=EntitlementGuard(
+            plan_repo=PlanRepository(db_session), redis_client=redis
+        ),
+        redis_client=redis,
+        appsync_client=MockAppSyncClient(),
+        s3_client=s3,
+    )
+    host = await _seed_host(
+        db_session, host_id="host-del-own", plan_code="PRO", credits=Decimal("200.00")
+    )
+    other = await _seed_host(
+        db_session, host_id="host-del-other", plan_code="PRO", credits=Decimal("200.00")
+    )
+    created = await service.create_room(
+        host,
+        CreateRoomRequest(
+            title="Delete Room",
+            mode="BROADCAST",
+            sourceLang="en-US",
+            targetLangs=["vi-VN"],
+        ),
+    )
+
+    # Not owner -> 403
+    with pytest.raises(RoomNotOwnedByHostException):
+        await service.delete_transcript(other, created.room_id)
+
+    # Active/IDLE room without outbox -> 404 TRANSCRIPT_NOT_FOUND
+    with pytest.raises(TranscriptNotFoundException):
+        await service.delete_transcript(host, created.room_id)
+
+    await TranscriptLog(redis).upsert(
+        created.room_id,
+        TranscriptRecord(
+            segment_id="seg-1",
+            seq_start=1,
+            seq_end=1,
+            source_lang="en-US",
+            source_text="Hello",
+            translations={"vi-VN": "Xin chào"},
+            ts=1000,
+        ),
+    )
+    await service.transition_state(host, created.room_id, RoomStateActionRequest(action="END_ROOM"))
+    await s3.upload_bytes(f"transcripts/{created.room_id}/master.json", b"{}")
+
+    # First delete -> purges S3, Redis, and marks DELETED
+    await service.delete_transcript(host, created.room_id)
+    assert await s3.object_exists(f"transcripts/{created.room_id}/master.json") is False
+    _, segs = await service.list_transcript_segments(
+        created.room_id,
+        host_id=host.id,
+        listener_room_id=None,
+        lang="vi-VN",
+        after_seq=0,
+        limit=10,
+    )
+    assert segs == []
+
+    # Second delete -> idempotent no-op
+    await service.delete_transcript(host, created.room_id)
+    await redis.aclose()
+
+
+async def test_delete_transcript_keeps_row_when_s3_delete_fails(
+    db_session: AsyncSession,
+) -> None:
+    from sqlalchemy import select
+
+    from app.core.exceptions import BadGatewayException
+    from app.integrations.s3 import MockS3Client
+    from app.models.room import RoomTranscript
+
+    class _FailingDeleteS3(MockS3Client):
+        async def delete_prefix(
+            self, prefix: str, *, raise_on_partial_error: bool = False
+        ) -> int:
+            raise BadGatewayException("S3 delete error")
+
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    service = RoomService(
+        room_repo=RoomRepository(db_session),
+        wallet_repo=WalletRepository(db_session),
+        entitlement_guard=EntitlementGuard(
+            plan_repo=PlanRepository(db_session), redis_client=redis
+        ),
+        redis_client=redis,
+        appsync_client=MockAppSyncClient(),
+        s3_client=_FailingDeleteS3(),
+    )
+    host = await _seed_host(
+        db_session, host_id="host-del-s3fail", plan_code="PRO", credits=Decimal("200.00")
+    )
+    created = await service.create_room(
+        host,
+        CreateRoomRequest(
+            title="Delete S3 Fail",
+            mode="BROADCAST",
+            sourceLang="en-US",
+            targetLangs=["vi-VN"],
+        ),
+    )
+    await service.transition_state(host, created.room_id, RoomStateActionRequest(action="END_ROOM"))
+
+    # The user is told the deletion failed and can retry; nothing is marked DELETED.
+    with pytest.raises(BadGatewayException):
+        await service.delete_transcript(host, created.room_id)
+    await db_session.rollback()
+    row = (
+        await db_session.execute(
+            select(RoomTranscript)
+            .where(RoomTranscript.room_id == created.room_id)
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one()
+    assert row.export_status == "PENDING"
+    await redis.aclose()
+
+
+async def test_create_transcript_download_covers_plan_snapshot_listener_and_states(
+    db_session: AsyncSession,
+) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from sqlalchemy import update
+
+    from app.core.exceptions import (
+        TranscriptDeletedException,
+        TranscriptDownloadNotAllowedException,
+        TranscriptLanguageNotAvailableException,
+        TranscriptNotFoundException,
+        TranscriptNotReadyException,
+        UpgradeRequiredException,
+    )
+    from app.integrations.s3 import MockS3Client
+    from app.integrations.ses import MockSesClient
+    from app.models.plan import Subscription
+    from app.services.notification_service import NotificationService
+    from app.services.transcript_log import TranscriptLog, TranscriptRecord
+    from app.workers.transcript_export_worker import TranscriptExportWorker
+
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    s3 = MockS3Client()
+    plan_repo = PlanRepository(db_session)
+    service = RoomService(
+        room_repo=RoomRepository(db_session),
+        wallet_repo=WalletRepository(db_session),
+        entitlement_guard=EntitlementGuard(plan_repo=plan_repo, redis_client=redis),
+        redis_client=redis,
+        appsync_client=MockAppSyncClient(),
+        s3_client=s3,
+    )
+    host = await _seed_host(
+        db_session, host_id="host-dl-1", plan_code="BUSINESS", credits=Decimal("500.00")
+    )
+    host_id = host.id
+    room = await service.create_room(
+        host,
+        CreateRoomRequest(
+            title="Tiêu đề Tiếng Việt",
+            mode="BROADCAST",
+            sourceLang="en-US",
+            targetLangs=["vi-VN", "ja-JP"],
+            allowListenerDownload=False,
+        ),
+    )
+
+    # 1. Active/IDLE room without outbox -> 404 TRANSCRIPT_NOT_FOUND
+    with pytest.raises(TranscriptNotFoundException):
+        await service.create_transcript_download(
+            room.room_id, host_id=host.id, listener_room_id=None, fmt="txt", lang=None
+        )
+
+    await TranscriptLog(redis).upsert(
+        room.room_id,
+        TranscriptRecord(
+            segment_id="s1",
+            seq_start=1,
+            seq_end=1,
+            source_lang="en-US",
+            source_text="Hello",
+            translations={"vi-VN": "Xin chào"},
+            ts=1000,
+        ),
+    )
+    await service.transition_state(host, room.room_id, RoomStateActionRequest(action="END_ROOM"))
+    await db_session.commit()
+
+    # 2. Before export READY -> 409 TRANSCRIPT_NOT_READY
+    with pytest.raises(TranscriptNotReadyException) as exc_pending:
+        await service.create_transcript_download(
+            room.room_id, host_id=host.id, listener_room_id=None, fmt="txt", lang=None
+        )
+    assert exc_pending.value.details["transcriptStatus"] == "PENDING"
+
+    # Run export worker to READY
+    worker = TranscriptExportWorker(
+        session_factory=TestSessionFactory,
+        redis_client=redis,
+        s3_client=s3,
+        notification_service=NotificationService(ses_client=MockSesClient(), redis_client=redis),
+    )
+    await worker.run_once(now=datetime.now(UTC))
+    db_session.expire_all()
+
+    # 3. Host downloads txt -> uses roomCode.txt (not Vietnamese title)
+    dl_txt = await service.create_transcript_download(
+        room.room_id, host_id=host_id, listener_room_id=None, fmt="txt", lang="fr-FR"
+    )
+    assert f"transcripts/{room.room_id}/transcript.txt" in dl_txt.download_url
+    assert f"filename={room.room_code}.txt" in dl_txt.download_url
+    assert dl_txt.expires_in_sec == 3600
+
+    # 4. SRT defaults empty/whitespace lang to first target lang, rejects unknown lang
+    dl_srt = await service.create_transcript_download(
+        room.room_id, host_id=host_id, listener_room_id=None, fmt="srt", lang="   "
+    )
+    assert f"transcripts/{room.room_id}/srt/vi-VN.srt" in dl_srt.download_url
+    assert f"filename={room.room_code}-vi-VN.srt" in dl_srt.download_url
+
+    with pytest.raises(TranscriptLanguageNotAvailableException):
+        await service.create_transcript_download(
+            room.room_id, host_id=host_id, listener_room_id=None, fmt="srt", lang="fr-FR"
+        )
+
+    # 5. BUSINESS allows csv; later we test 403 UPGRADE_REQUIRED on a FREE-ended room
+    dl_csv = await service.create_transcript_download(
+        room.room_id, host_id=host_id, listener_room_id=None, fmt="csv", lang=None
+    )
+    assert f"transcripts/{room.room_id}/transcript.csv" in dl_csv.download_url
+
+    # 6. Listener blocked when allow_listener_download=False, allowed when True
+    with pytest.raises(TranscriptDownloadNotAllowedException):
+        await service.create_transcript_download(
+            room.room_id, host_id=None, listener_room_id=room.room_id, fmt="txt", lang=None
+        )
+    await db_session.execute(
+        update(Room).where(Room.id == room.room_id).values(allow_listener_download=True)
+    )
+    await db_session.commit()
+    db_session.expire_all()
+
+    # 7. Downgrade host to FREE -> old room keeps BUSINESS snapshot (Host & Listener can download)
+    free_plan = await plan_repo.get_plan_by_code("FREE")
+    assert free_plan is not None
+    await db_session.execute(
+        update(Subscription).where(Subscription.host_id == host_id).values(plan_id=free_plan.id)
+    )
+    await db_session.commit()
+    await service.entitlement_guard.invalidate(host_id)
+
+    dl_after_dg = await service.create_transcript_download(
+        room.room_id, host_id=None, listener_room_id=room.room_id, fmt="srt", lang="ja-JP"
+    )
+    assert f"transcripts/{room.room_id}/srt/ja-JP.srt" in dl_after_dg.download_url
+
+    # Room ended AFTER downgrade to FREE has [] snapshot -> 403 UPGRADE_REQUIRED for txt
+    host_after_dg = await db_session.get(User, host_id)
+    assert host_after_dg is not None
+    room_after_dg = await service.create_room(
+        host_after_dg,
+        CreateRoomRequest(
+            title="After Downgrade",
+            mode="1_ON_1",
+            sourceLang="en-US",
+            targetLangs=["vi-VN"],
+        ),
+    )
+    await service.transition_state(
+        host_after_dg, room_after_dg.room_id, RoomStateActionRequest(action="END_ROOM")
+    )
+    await db_session.commit()
+    await worker.run_once(now=datetime.now(UTC))
+    db_session.expire_all()
+    with pytest.raises(UpgradeRequiredException) as exc_upg:
+        await service.create_transcript_download(
+            room_after_dg.room_id, host_id=host_id, listener_room_id=None, fmt="txt", lang=None
+        )
+    assert exc_upg.value.details["format"] == "txt"
+
+    # 8. Expired (even before sweep runs) -> 410 TRANSCRIPT_DELETED
+    with pytest.raises(TranscriptDeletedException):
+        await service.create_transcript_download(
+            room.room_id,
+            host_id=host_id,
+            listener_room_id=None,
+            fmt="txt",
+            lang=None,
+            now=datetime.now(UTC) + timedelta(days=400),
+        )
+
+    # 9. After DELETE -> 410 TRANSCRIPT_DELETED
+    host_reloaded = await db_session.get(User, host_id)
+    assert host_reloaded is not None
+    await service.delete_transcript(host_reloaded, room.room_id)
+    with pytest.raises(TranscriptDeletedException):
+        await service.create_transcript_download(
+            room.room_id, host_id=host_id, listener_room_id=None, fmt="txt", lang=None
+        )
+    await redis.aclose()
+
+
+async def test_expired_transcript_reads_as_empty_and_reports_deleted_status(
+    db_session: AsyncSession,
+) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from sqlalchemy import update
+
+    from app.integrations.s3 import MockS3Client
+    from app.integrations.ses import MockSesClient
+    from app.models.room import RoomTranscript
+    from app.services.notification_service import NotificationService
+    from app.services.transcript_log import TranscriptLog, TranscriptRecord
+    from app.workers.transcript_export_worker import TranscriptExportWorker
+
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    s3 = MockS3Client()
+    service = RoomService(
+        room_repo=RoomRepository(db_session),
+        wallet_repo=WalletRepository(db_session),
+        entitlement_guard=EntitlementGuard(
+            plan_repo=PlanRepository(db_session), redis_client=redis
+        ),
+        redis_client=redis,
+        appsync_client=MockAppSyncClient(),
+        s3_client=s3,
+    )
+    host = await _seed_host(
+        db_session, host_id="host-exp-read", plan_code="PRO", credits=Decimal("200.00")
+    )
+    host_id = host.id
+    room = await service.create_room(
+        host,
+        CreateRoomRequest(
+            title="Expired Read Room",
+            mode="BROADCAST",
+            sourceLang="en-US",
+            targetLangs=["vi-VN"],
+        ),
+    )
+    await TranscriptLog(redis).upsert(
+        room.room_id,
+        TranscriptRecord(
+            segment_id="s1",
+            seq_start=1,
+            seq_end=1,
+            source_lang="en-US",
+            source_text="Hello",
+            translations={"vi-VN": "Xin chào"},
+            ts=1000,
+        ),
+    )
+    await service.transition_state(host, room.room_id, RoomStateActionRequest(action="END_ROOM"))
+    await db_session.commit()
+
+    worker = TranscriptExportWorker(
+        session_factory=TestSessionFactory,
+        redis_client=redis,
+        s3_client=s3,
+        notification_service=NotificationService(ses_client=MockSesClient(), redis_client=redis),
+    )
+    await worker.run_once(now=datetime.now(UTC))
+
+    # Backdate expires_at without running sweep
+    await db_session.execute(
+        update(RoomTranscript)
+        .where(RoomTranscript.room_id == room.room_id)
+        .values(expires_at=datetime.now(UTC) - timedelta(minutes=1))
+    )
+    await db_session.commit()
+    db_session.expire_all()
+
+    _, segs = await service.list_transcript_segments(
+        room.room_id,
+        host_id=host_id,
+        listener_room_id=None,
+        lang="vi-VN",
+        after_seq=0,
+        limit=10,
+    )
+    assert segs == []
+    detail = await service.get_room_detail(room.room_id, host_id=host_id)
+    assert detail.transcript_status == "DELETED"
+    await redis.aclose()
+

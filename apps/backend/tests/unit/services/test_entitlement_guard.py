@@ -115,6 +115,42 @@ async def test_entitlement_guard_enforces_tier_gates_with_required_plan(
     await guard.require_analytics_level(u_ent.id, "DETAILED_PDF")
 
 
+async def test_require_export_format_allows_snapshot_after_downgrade(
+    db_session: AsyncSession,
+) -> None:
+    plan_repo = PlanRepository(session=db_session)
+    await plan_repo.seed_default_catalog()
+    free_plan = await plan_repo.get_plan_by_code("FREE")
+    pro_plan = await plan_repo.get_plan_by_code("PRO")
+    assert free_plan is not None and pro_plan is not None
+
+    u_free = User(id="host-fmt-free-snap", email="fmt_free_snap@example.com")
+    u_pro = User(id="host-fmt-pro-snap", email="fmt_pro_snap@example.com")
+    db_session.add_all([u_free, u_pro])
+    await db_session.flush()
+    await plan_repo.create_subscription(
+        Subscription(host_id=u_free.id, plan_id=free_plan.id, status="ACTIVE")
+    )
+    await plan_repo.create_subscription(
+        Subscription(host_id=u_pro.id, plan_id=pro_plan.id, status="ACTIVE")
+    )
+
+    guard = EntitlementGuard(plan_repo=plan_repo, redis_client=None)
+    # Current plan allows txt (PRO)
+    resolved_pro = await guard.require_export_format(u_pro.id, "txt", granted_at_end=None)
+    assert resolved_pro.plan_code == "PRO"
+
+    # Downgraded FREE host still allowed when format is in END_ROOM snapshot (normalized)
+    resolved_free = await guard.require_export_format(u_free.id, "srt", granted_at_end=[" SRT "])
+    assert resolved_free.plan_code == "FREE"
+
+    # Missing from both current plan and snapshot -> UpgradeRequiredException
+    with pytest.raises(UpgradeRequiredException) as exc:
+        await guard.require_export_format(u_free.id, "srt", granted_at_end=None)
+    assert exc.value.details["requiredPlan"] == "BUSINESS"
+    assert exc.value.details["format"] == "srt"
+
+
 async def test_entitlement_guard_redis_outage_fallback_and_cancelled_status(
     db_session: AsyncSession,
 ) -> None:

@@ -446,3 +446,43 @@ async def test_list_room_transcripts_for_host_and_listener(
     assert after_export.status_code == 200
     assert len(after_export.json()["segments"]) == 1
     assert after_export.json()["segments"][0]["seqStart"] == 3
+
+    # Export presigned URL: unknown format -> 422, allowed format -> 200, listener -> 403/200
+    bad_fmt = await async_client.get(
+        f"/api/v1/rooms/{room_id}/transcripts/export?format=pdf", headers=host_headers
+    )
+    assert bad_fmt.status_code == 422
+
+    dl_host = await async_client.get(
+        f"/api/v1/rooms/{room_id}/transcripts/export?format=txt", headers=host_headers
+    )
+    assert dl_host.status_code == 200
+    assert dl_host.json()["expiresInSec"] == 3600
+    assert f"transcripts/{room_id}/transcript.txt" in dl_host.json()["downloadUrl"]
+
+    dl_listener = await async_client.get(
+        f"/api/v1/rooms/{room_id}/transcripts/export?format=txt", headers=eph_headers
+    )
+    assert dl_listener.status_code == 403
+    assert dl_listener.json()["error"]["code"] == "TRANSCRIPT_DOWNLOAD_NOT_ALLOWED"
+
+    # Listener cannot DELETE transcripts (401/403), Host deletes idempotently (204)
+    listener_del = await async_client.delete(
+        f"/api/v1/rooms/{room_id}/transcripts", headers=eph_headers
+    )
+    assert listener_del.status_code in (401, 403)
+
+    host_del_1 = await async_client.delete(
+        f"/api/v1/rooms/{room_id}/transcripts", headers=host_headers
+    )
+    assert host_del_1.status_code == 204
+    host_del_2 = await async_client.delete(
+        f"/api/v1/rooms/{room_id}/transcripts", headers=host_headers
+    )
+    assert host_del_2.status_code == 204
+
+    after_del = await async_client.get(
+        f"/api/v1/rooms/{room_id}/transcripts?lang=en-US", headers=host_headers
+    )
+    assert after_del.status_code == 200
+    assert after_del.json()["segments"] == []

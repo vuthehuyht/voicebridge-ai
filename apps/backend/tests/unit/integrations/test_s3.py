@@ -223,3 +223,68 @@ async def test_aws_s3_download_bytes_handles_success_missing_and_error() -> None
     assert await s3.download_bytes("k-missing") is None
     with pytest.raises(BadGatewayException, match="Storage service error"):
         await s3.download_bytes("k-denied")
+
+
+async def test_mock_presigned_download_url_carries_sanitized_filename() -> None:
+    s3 = get_s3_client()
+    url = await s3.generate_presigned_download_url(
+        "transcripts/rm-1/srt/vi-VN.srt",
+        download_filename='room "1"\r\n.srt',
+    )
+    assert "filename=room_1_.srt" in url
+
+
+async def test_aws_presigned_download_url_sets_content_disposition() -> None:
+    mock_boto = AsyncMock()
+    mock_boto.generate_presigned_url.return_value = "https://s3.example.com/signed"
+    s3 = AwsS3Client(bucket_name="live-bucket", region="ap-southeast-1")
+    ctx = MagicMock()
+    ctx.__aenter__ = AsyncMock(return_value=mock_boto)
+    ctx.__aexit__ = AsyncMock(return_value=False)
+    s3.session = MagicMock()
+    s3.session.client.return_value = ctx
+
+    url = await s3.generate_presigned_download_url(
+        "transcripts/rm-1/transcript.txt",
+        expires_in=3600,
+        download_filename="ABC-123.txt",
+    )
+    assert url == "https://s3.example.com/signed"
+    mock_boto.generate_presigned_url.assert_awaited_once_with(
+        "get_object",
+        Params={
+            "Bucket": "live-bucket",
+            "Key": "transcripts/rm-1/transcript.txt",
+            "ResponseContentDisposition": 'attachment; filename="ABC-123.txt"',
+        },
+        ExpiresIn=3600,
+    )
+
+
+async def test_delete_object_only_removes_exact_key() -> None:
+    s3 = get_s3_client()
+    await s3.upload_bytes("summaries/rm_1", b"one")
+    await s3.upload_bytes("summaries/rm_10/summary.json", b"ten")
+    await s3.delete_object("summaries/rm_1")
+    assert await s3.object_exists("summaries/rm_1") is False
+    assert await s3.object_exists("summaries/rm_10/summary.json") is True
+
+
+async def test_aws_s3_delete_prefix_raises_on_partial_error_when_enabled() -> None:
+    mock_boto = AsyncMock()
+    mock_boto.list_objects_v2.return_value = {
+        "Contents": [{"Key": "transcripts/rm-1/master.json"}],
+        "IsTruncated": False,
+    }
+    mock_boto.delete_objects.return_value = {
+        "Errors": [{"Key": "transcripts/rm-1/master.json", "Code": "AccessDenied"}]
+    }
+    s3 = AwsS3Client(bucket_name="live-bucket", region="ap-southeast-1")
+    ctx = MagicMock()
+    ctx.__aenter__ = AsyncMock(return_value=mock_boto)
+    ctx.__aexit__ = AsyncMock(return_value=False)
+    s3.session = MagicMock()
+    s3.session.client.return_value = ctx
+
+    with pytest.raises(BadGatewayException, match="Storage service error"):
+        await s3.delete_prefix("transcripts/rm-1/", raise_on_partial_error=True)

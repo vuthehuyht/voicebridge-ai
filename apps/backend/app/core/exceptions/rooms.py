@@ -219,3 +219,55 @@ class TranscriptArchiveMissingException(ServiceUnavailableException):
         message: str = "Transcript archive could not be found in storage",
     ) -> None:
         super().__init__(message=message, error_code="TRANSCRIPT_ARCHIVE_MISSING")
+
+
+class TranscriptNotFoundException(NotFoundException):
+    """The room has no transcript record yet (HTTP 404)."""
+
+    def __init__(self, message: str = "Transcript not found for this room") -> None:
+        super().__init__(message=message, error_code="TRANSCRIPT_NOT_FOUND")
+
+
+class TranscriptNotReadyException(ConflictException):
+    """The transcript export is still pending or failed (HTTP 409)."""
+
+    def __init__(
+        self,
+        message: str = "Transcript export is not ready yet",
+        details: dict[str, Any] | None = None,
+    ) -> None:
+        super().__init__(
+            message=message,
+            details=details,
+            error_code="TRANSCRIPT_NOT_READY",
+        )
+
+
+class TranscriptDeletedException(GoneException):
+    """The transcript has been deleted or expired (HTTP 410)."""
+
+    def __init__(
+        self,
+        message: str = "Transcript has been deleted or expired",
+    ) -> None:
+        super().__init__(message=message, error_code="TRANSCRIPT_DELETED")
+
+
+class TranscriptDownloadNotAllowedException(ForbiddenException):
+    """Listener transcript downloads are disabled for this room (HTTP 403)."""
+
+    def __init__(
+        self,
+        message: str = "Transcript download is not enabled for listeners in this room",
+    ) -> None:
+        super().__init__(message=message, error_code="TRANSCRIPT_DOWNLOAD_NOT_ALLOWED")
+
+
+class TranscriptLanguageNotAvailableException(BadRequestException):
+    """The requested subtitle language is not enabled in this room (HTTP 400)."""
+
+    def __init__(
+        self,
+        message: str = "Requested language is not available in this room",
+    ) -> None:
+        super().__init__(message=message, error_code="TRANSCRIPT_LANGUAGE_NOT_AVAILABLE")
