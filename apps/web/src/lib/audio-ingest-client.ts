@@ -47,6 +47,7 @@ export interface SubtitleSegmentPayload {
   seqStart: number;
   seqEnd: number;
   isFinal: boolean;
+  replay?: boolean;
   sourceLang: string;
   sourceText: string;
   targetLang: string;

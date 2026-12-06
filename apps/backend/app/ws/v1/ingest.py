@@ -31,7 +31,6 @@ from app.schemas.entitlements import PlanEntitlements
 from app.schemas.requests.room import RoomStateActionRequest
 from app.services.billing_engine import RoomBillingSession
 from app.services.entitlement_guard import EntitlementGuard
-from app.services.live_transcript_store import LiveTranscriptStore
 from app.services.room_service import RoomService, estimate_burn_rate_per_min
 from app.services.tts_pipeline import RealtimeTtsPipeline
 from app.utils.credits import ZERO_CREDITS
@@ -223,10 +222,6 @@ def _build_ingest_session(
         session_started_at=room.started_at,
         transcribe_client=get_transcribe_client(),
         translate_client=get_translate_client(),
-        live_transcript_store=LiveTranscriptStore(
-            redis_client=redis_client,
-            ttl_seconds=ingest_settings.transcript_ttl_seconds,
-        ),
         appsync_client=get_appsync_client(),
         subtitle_publisher=build_subtitle_publisher(redis_client),
         tts_pipeline=(
@@ -284,6 +279,7 @@ async def websocket_audio_ingest(
         binary_redis_client=binary_redis_client,
         stream_maxlen=ingest_settings.stream_maxlen,
         state_ttl_seconds=ingest_settings.state_ttl_seconds,
+        transcript_ttl_seconds=ingest_settings.transcript_ttl_seconds,
     )
     owner_id = uuid.uuid4().hex
     initial_state = await _claim_ingest_owner_or_reject(

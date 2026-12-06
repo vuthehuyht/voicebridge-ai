@@ -34,7 +34,13 @@ from app.integrations.transcribe import (
 from app.integrations.translate import TranslateClient
 from app.schemas.ws_protocol import SUPPORTED_CODECS, BinaryAudioFrame
 from app.services.billing_engine import RoomBillingSession
-from app.services.live_transcript_store import LiveTranscriptRecord, LiveTranscriptStore
+from app.services.transcript_log import (
+    DEFAULT_TRANSCRIPT_LOG_TTL_SECONDS,
+    TranscriptLog,
+    TranscriptRecord,
+    legacy_live_transcripts_key,
+    transcript_log_key,
+)
 from app.services.translation_pipeline import RealtimeTranslationPipeline
 from app.services.tts_pipeline import RealtimeTtsPipeline
 from app.ws.ingest_replay import REPLAY_FRAME_INTERVAL_SECONDS, UncommittedAudioReplay
@@ -96,12 +102,18 @@ if redis.call('GET', KEYS[1]) == ARGV[1] then
 end
 return 0
 """
-_LUA_COMMIT_SEGMENT = """
-local cur = tonumber(redis.call('HGET', KEYS[1], 'last_committed_seq') or '0') or 0
-local target = tonumber(ARGV[1])
+_LUA_COMMIT_FINAL = """
+redis.call('ZREMRANGEBYSCORE', KEYS[1], ARGV[1], ARGV[1])
+redis.call('ZADD', KEYS[1], ARGV[1], ARGV[2])
+redis.call('EXPIRE', KEYS[1], tonumber(ARGV[4]))
+-- Transition release only: old tasks still read the List (remove next release).
+redis.call('RPUSH', KEYS[3], ARGV[2])
+redis.call('EXPIRE', KEYS[3], tonumber(ARGV[4]))
+local cur = tonumber(redis.call('HGET', KEYS[2], 'last_committed_seq') or '0') or 0
+local target = tonumber(ARGV[3])
 if target > cur then
-  redis.call('HSET', KEYS[1], 'last_committed_seq', ARGV[1])
-  redis.call('EXPIRE', KEYS[1], tonumber(ARGV[2]))
+  redis.call('HSET', KEYS[2], 'last_committed_seq', ARGV[3])
+  redis.call('EXPIRE', KEYS[2], tonumber(ARGV[5]))
   return target
 end
 return cur
@@ -191,12 +203,18 @@ class AudioIngestService:
         binary_redis_client: aioredis.Redis,
         stream_maxlen: int = 100,
         state_ttl_seconds: int = 3600,
+        transcript_ttl_seconds: int = DEFAULT_TRANSCRIPT_LOG_TTL_SECONDS,
         owner_lock_ttl_seconds: int = OWNER_LOCK_TTL_SECONDS,
     ) -> None:
         self._redis = redis_client
         self._binary_redis = binary_redis_client
         self._stream_maxlen = stream_maxlen
         self._state_ttl_seconds = state_ttl_seconds
+        self._transcript_ttl_seconds = max(60, transcript_ttl_seconds)
+        self._transcript_log = TranscriptLog(
+            redis_client=redis_client,
+            ttl_seconds=self._transcript_ttl_seconds,
+        )
         self._owner_lock_ttl_seconds = owner_lock_ttl_seconds
 
     async def claim_owner_lock(self, room_id: str, owner_id: str) -> str | None:
@@ -373,9 +391,9 @@ class AudioIngestService:
         except ValueError:
             return fallback
 
-    async def commit_segment(self, room_id: str, seq_end: int) -> int:
-        """Advance last_committed_seq on Final and drop the frames it covers from the buffer."""
-        committed = await self._advance_committed_seq(room_id, seq_end)
+    async def commit_final_segment(self, room_id: str, record: TranscriptRecord) -> int:
+        """Atomically log a Final record and advance last_committed_seq, then trim audio."""
+        committed = await self._advance_and_log_final(room_id, record)
         await self._trim_committed_frames(room_id, committed)
         return committed
 
@@ -393,26 +411,32 @@ class AudioIngestService:
         except RedisError as exc:
             logger.debug("Cannot trim audio buffer for room %s: %s", room_id, exc)
 
-    async def _advance_committed_seq(self, room_id: str, seq_end: int) -> int:
-        """Advance last_committed_seq monotonically, returning the resulting watermark."""
+    async def _advance_and_log_final(self, room_id: str, record: TranscriptRecord) -> int:
+        """Upsert Final into transcript_log and advance last_committed_seq in one Lua script."""
         state_key = ingest_state_hash_key(room_id)
         try:
             raw = await self._redis.eval(
-                _LUA_COMMIT_SEGMENT,
-                1,
+                _LUA_COMMIT_FINAL,
+                3,
+                transcript_log_key(room_id),
                 state_key,
-                str(seq_end),
+                legacy_live_transcripts_key(room_id),
+                str(record.seq_start),
+                record.to_json(),
+                str(record.seq_end),
+                str(self._transcript_ttl_seconds),
                 str(self._state_ttl_seconds),
             )
             return int(raw)
         except ResponseError:
             # Fallback for Redis stubs/proxies without EVAL support.
-            pass
-        except RedisError:
+            await self._transcript_log.upsert(room_id, record)
+        except RedisError as exc:
+            logger.warning("Failed to commit final segment for room %s: %s", room_id, exc)
             return await self.read_last_committed_seq(room_id, 0)
 
         current = await self.read_last_committed_seq(room_id, 0)
-        new_seq = max(current, seq_end)
+        new_seq = max(current, record.seq_end)
         if new_seq <= current:
             return current
         try:
@@ -504,7 +528,6 @@ class AudioIngestSession:
         target_langs: list[str] | None = None,
         transcribe_client: TranscribeClient | None = None,
         translate_client: TranslateClient | None = None,
-        live_transcript_store: LiveTranscriptStore | None = None,
         appsync_client: AppSyncClient | None = None,
         subtitle_publisher: SubtitlePublisher | None = None,
         tts_pipeline: RealtimeTtsPipeline | None = None,
@@ -531,7 +554,6 @@ class AudioIngestSession:
         self._source_lang = source_lang
         self._target_langs = list(target_langs or [])
         self._transcribe_client = transcribe_client
-        self._live_transcript_store = live_transcript_store
         self._appsync_client = appsync_client
         # Every subscriber, on this task or another, is reached through the bus publisher.
         self._subtitle_publisher = subtitle_publisher
@@ -1125,7 +1147,7 @@ class AudioIngestSession:
                 self._final_utterance_event.set()
 
     async def _process_segment(self, websocket: WebSocket, seg: TranscriptSegmentEvent) -> None:
-        """Commit, echo, translate, fan out and persist one STT segment."""
+        """Echo, translate, atomically commit Final, fan out and schedule TTS."""
         start_time_ms, end_time_ms = self._clock.segment_timing(
             seq_start=seg.seq_start,
             seq_end=seg.seq_end,
@@ -1134,10 +1156,6 @@ class AudioIngestSession:
         timing: dict[str, int | None] = {"startTimeMs": start_time_ms, "endTimeMs": end_time_ms}
         if seg.is_final:
             self._clock.forget_through(seg.seq_end)
-            self.last_committed_seq = await self._ingest_service.commit_segment(
-                self._room_id,
-                seg.seq_end,
-            )
         with contextlib.suppress(WebSocketDisconnect, RuntimeError):
             await self._send_json(
                 websocket,
@@ -1156,32 +1174,61 @@ class AudioIngestSession:
         translations: dict[str, str] = {}
         if self._translation_pipeline is not None and self._target_langs:
             translations = await self._translate(self._translation_pipeline, seg)
-            appsync_publishes: list[Awaitable[bool]] = []
-            for target_lang, translated_text in translations.items():
-                payload = self._build_subtitle(seg, target_lang, translated_text, None, timing)
-                publish = await self._deliver_subtitle(websocket, target_lang, payload)
-                if publish is not None:
-                    appsync_publishes.append(publish)
-            self._schedule_appsync(appsync_publishes)
-            # TTS synthesis runs in the background so a slow/stuck provider never
-            # delays subtitle text delivery or the next STT segment in this loop.
-            if self._tts_pipeline is not None and translations and seg.is_final:
-                self._schedule_tts_followup(websocket, seg, dict(translations), timing)
-        if seg.is_final and self._live_transcript_store is not None:
-            await self._live_transcript_store.append_final_segment(
-                self._room_id,
-                LiveTranscriptRecord(
-                    segment_id=seg.segment_id,
-                    seq_start=seg.seq_start,
-                    seq_end=seg.seq_end,
-                    source_lang=self._source_lang,
-                    source_text=seg.text,
-                    translations=translations,
-                    ts=seg.timestamp_ms,
-                    start_time_ms=start_time_ms,
-                    end_time_ms=end_time_ms,
-                ),
+        if seg.is_final:
+            await self._commit_and_publish_final(
+                websocket, seg, translations, timing, start_time_ms, end_time_ms
             )
+            return
+        if translations:
+            await self._publish_translations(websocket, seg, translations, timing)
+
+    async def _commit_and_publish_final(
+        self,
+        websocket: WebSocket,
+        seg: TranscriptSegmentEvent,
+        translations: dict[str, str],
+        timing: dict[str, int | None],
+        start_time_ms: int | None,
+        end_time_ms: int | None,
+    ) -> None:
+        """Persist Final record and commit seq before publishing to the bus."""
+        record = TranscriptRecord(
+            segment_id=seg.segment_id,
+            seq_start=seg.seq_start,
+            seq_end=seg.seq_end,
+            source_lang=self._source_lang,
+            source_text=seg.text,
+            translations=translations,
+            ts=seg.timestamp_ms,
+            start_time_ms=start_time_ms,
+            end_time_ms=end_time_ms,
+        )
+        committed = await self._ingest_service.commit_final_segment(
+            self._room_id, record
+        )
+        self.last_committed_seq = max(self.last_committed_seq, committed)
+        if not translations:
+            return
+        await self._publish_translations(websocket, seg, translations, timing)
+        # TTS synthesis runs in the background so a slow/stuck provider never
+        # delays subtitle text delivery or the next STT segment in this loop.
+        if self._tts_pipeline is not None:
+            self._schedule_tts_followup(websocket, seg, dict(translations), timing)
+
+    async def _publish_translations(
+        self,
+        websocket: WebSocket,
+        seg: TranscriptSegmentEvent,
+        translations: dict[str, str],
+        timing: dict[str, int | None],
+    ) -> None:
+        appsync_publishes: list[Awaitable[bool]] = []
+        for target_lang, translated_text in translations.items():
+            payload = self._build_subtitle(seg, target_lang, translated_text, None, timing)
+            publish = await self._deliver_subtitle(websocket, target_lang, payload)
+            if publish is not None:
+                appsync_publishes.append(publish)
+        self._schedule_appsync(appsync_publishes)
 
     async def _translate(
         self, pipeline: RealtimeTranslationPipeline, seg: TranscriptSegmentEvent

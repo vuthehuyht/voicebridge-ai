@@ -61,6 +61,14 @@ describe("resolveTtsSegmentAudioUrl", () => {
     });
     expect(url).toBeNull();
   });
+
+  it("returns null for replayed catch-up segments even if ttsAudioUrl is present", () => {
+    const url = resolveTtsSegmentAudioUrl(makePayload({ isFinal: true, replay: true }), {
+      ttsEnabled: true,
+      preferredLang: "en-US",
+    });
+    expect(url).toBeNull();
+  });
 });
 
 // Prefetch resolves through a few chained promises; a macrotask tick drains them all.

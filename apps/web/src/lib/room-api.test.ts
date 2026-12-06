@@ -5,6 +5,7 @@ import {
   isRoomGoneError,
   checkRoomCode,
   createRoom,
+  getAllRoomTranscriptsAfter,
   getRoomTranscripts,
   joinRoom,
   listRooms,
@@ -111,5 +112,78 @@ describe("isRoomGoneError", () => {
     expect(isRoomGoneError(new ApiError(500, "INTERNAL", "boom"))).toBe(false);
     expect(isRoomGoneError(new ApiError(429, "RATE_LIMITED", "slow down"))).toBe(false);
     expect(isRoomGoneError(new Error("offline"))).toBe(false);
+  });
+});
+
+describe("getAllRoomTranscriptsAfter", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  function makeSegments(startSeq: number, count: number) {
+    return Array.from({ length: count }, (_, idx) => ({
+      segmentId: `seg-${startSeq + idx}`,
+      seqStart: startSeq + idx,
+      seqEnd: startSeq + idx,
+      isFinal: true,
+      sourceLang: "vi-VN",
+      sourceText: `src-${startSeq + idx}`,
+      targetLang: "en-US",
+      translatedText: `tr-${startSeq + idx}`,
+      ttsAudioUrl: null,
+      startTimeMs: 0,
+      endTimeMs: 100,
+      ts: 1000,
+    }));
+  }
+
+  it("pages until a short page", async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ roomId: "rm_1", lang: "en-US", segments: makeSegments(1, 500) }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        )
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ roomId: "rm_1", lang: "en-US", segments: makeSegments(501, 3) }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        )
+      );
+
+    const all = await getAllRoomTranscriptsAfter(
+      "rm_1",
+      { lang: "en-US", afterSeq: 0 },
+      "eph-tok"
+    );
+    expect(all).toHaveLength(503);
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+    expect(String(fetchSpy.mock.calls[0]?.[0])).toContain("limit=500");
+    expect(String(fetchSpy.mock.calls[1]?.[0])).toContain("afterSeq=500");
+  });
+
+  it("stops at maxPages", async () => {
+    let page = 0;
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(() => {
+      const start = page * 500 + 1;
+      page += 1;
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({ roomId: "rm_1", lang: "en-US", segments: makeSegments(start, 500) }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        )
+      );
+    });
+
+    const all = await getAllRoomTranscriptsAfter(
+      "rm_1",
+      { lang: "en-US", afterSeq: 0 },
+      "eph-tok",
+      2
+    );
+    expect(all).toHaveLength(1000);
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
   });
 });

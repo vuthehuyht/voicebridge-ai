@@ -139,6 +139,8 @@ async def _buffered_seqs(bin_redis: fakeredis.aioredis.FakeRedis, room_id: str) 
 
 
 async def test_commit_segment_trims_committed_frames_from_audio_buffer() -> None:
+    from app.services.transcript_log import TranscriptRecord
+
     text_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
     bin_redis = fakeredis.aioredis.FakeRedis(decode_responses=False)
     service = AudioIngestService(redis_client=text_redis, binary_redis_client=bin_redis)
@@ -149,15 +151,26 @@ async def test_commit_segment_trims_committed_frames_from_audio_buffer() -> None
             "rm_trim", _make_pcm_frame(seq), last_received_seq=last_seq
         )
 
-    assert await service.commit_segment("rm_trim", 3) == 3
+    def _rec(seq_end: int) -> TranscriptRecord:
+        return TranscriptRecord(
+            segment_id=f"seg-{seq_end}",
+            seq_start=1,
+            seq_end=seq_end,
+            source_lang="en",
+            source_text=f"text-{seq_end}",
+            translations={},
+            ts=1000,
+        )
+
+    assert await service.commit_final_segment("rm_trim", _rec(3)) == 3
     # Frames a Final already covers are dropped; uncommitted ones stay for replay.
     assert await _buffered_seqs(bin_redis, "rm_trim") == [4, 5, 6]
 
     # A stale (lower) commit never trims frames that are still uncommitted.
-    assert await service.commit_segment("rm_trim", 2) == 3
+    assert await service.commit_final_segment("rm_trim", _rec(2)) == 3
     assert await _buffered_seqs(bin_redis, "rm_trim") == [4, 5, 6]
 
-    assert await service.commit_segment("rm_trim", 6) == 6
+    assert await service.commit_final_segment("rm_trim", _rec(6)) == 6
     assert await _buffered_seqs(bin_redis, "rm_trim") == []
 
     await text_redis.aclose()
@@ -169,6 +182,8 @@ async def test_commit_segment_survives_audio_buffer_trim_failure(
 ) -> None:
     from redis.exceptions import RedisError as _RedisError
 
+    from app.services.transcript_log import TranscriptRecord
+
     text_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
     bin_redis = fakeredis.aioredis.FakeRedis(decode_responses=False)
     service = AudioIngestService(redis_client=text_redis, binary_redis_client=bin_redis)
@@ -179,8 +194,17 @@ async def test_commit_segment_survives_audio_buffer_trim_failure(
 
     monkeypatch.setattr(bin_redis, "eval", broken_eval)
 
+    rec = TranscriptRecord(
+        segment_id="seg-1",
+        seq_start=1,
+        seq_end=1,
+        source_lang="en",
+        source_text="hello",
+        translations={},
+        ts=1000,
+    )
     # Trimming is best-effort: the committed watermark still advances.
-    assert await service.commit_segment("rm_trim_err", 1) == 1
+    assert await service.commit_final_segment("rm_trim_err", rec) == 1
     assert await _buffered_seqs(bin_redis, "rm_trim_err") == [1]
 
     await text_redis.aclose()
@@ -917,7 +941,7 @@ async def test_session_commits_final_segment_to_store_appsync_and_subtitle_hub()
     from app.integrations.appsync import MockAppSyncClient
     from app.integrations.transcribe import MockTranscribeClient
     from app.integrations.translate import MockTranslateClient
-    from app.services.live_transcript_store import LiveTranscriptStore
+    from app.services.transcript_log import TranscriptLog
     from app.ws.subtitle_hub import RoomSubtitleHub
 
     text_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
@@ -925,7 +949,7 @@ async def test_session_commits_final_segment_to_store_appsync_and_subtitle_hub()
     service = AudioIngestService(redis_client=text_redis, binary_redis_client=bin_redis)
     transcribe = MockTranscribeClient()
     translate = MockTranslateClient()
-    store = LiveTranscriptStore(redis_client=text_redis)
+    store = TranscriptLog(redis_client=text_redis)
     appsync = MockAppSyncClient()
     hub = RoomSubtitleHub()
     listener_sub = hub.subscribe("rm_fanout", "en-US")
@@ -956,7 +980,6 @@ async def test_session_commits_final_segment_to_store_appsync_and_subtitle_hub()
         target_langs=["en-US"],
         transcribe_client=transcribe,
         translate_client=translate,
-        live_transcript_store=store,
         appsync_client=appsync,
         subtitle_publisher=LocalSubtitlePublisher(hub),
     )
@@ -1169,12 +1192,12 @@ async def test_session_emits_session_relative_start_time_despite_host_clock_skew
 
     from app.integrations.transcribe import MockTranscribeClient
     from app.integrations.translate import MockTranslateClient
-    from app.services.live_transcript_store import LiveTranscriptStore
+    from app.services.transcript_log import TranscriptLog
 
     text_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
     bin_redis = fakeredis.aioredis.FakeRedis(decode_responses=False)
     service = AudioIngestService(redis_client=text_redis, binary_redis_client=bin_redis)
-    store = LiveTranscriptStore(redis_client=text_redis)
+    store = TranscriptLog(redis_client=text_redis)
 
     class _DelayedDisconnectWs(_StubWebSocket):
         async def receive(self) -> dict[str, Any]:
@@ -1199,7 +1222,6 @@ async def test_session_emits_session_relative_start_time_despite_host_clock_skew
         target_langs=["en-US"],
         transcribe_client=MockTranscribeClient(),
         translate_client=MockTranslateClient(),
-        live_transcript_store=store,
         session_started_at=datetime.now(UTC) - timedelta(seconds=125),
     )
     await session.run(ws)  # type: ignore[arg-type]
@@ -1954,13 +1976,13 @@ async def test_billing_loop_waits_instead_of_cancelling_watchdog_during_external
 async def test_client_disconnect_flushes_and_persists_final_even_after_host_socket_closes() -> None:
     from app.integrations.transcribe import MockTranscribeClient
     from app.integrations.translate import MockTranslateClient
-    from app.services.live_transcript_store import LiveTranscriptStore
+    from app.services.transcript_log import TranscriptLog
     from app.ws.subtitle_hub import RoomSubtitleHub
 
     text_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
     bin_redis = fakeredis.aioredis.FakeRedis(decode_responses=False)
     service = AudioIngestService(redis_client=text_redis, binary_redis_client=bin_redis)
-    store = LiveTranscriptStore(redis_client=text_redis)
+    store = TranscriptLog(redis_client=text_redis)
     hub = RoomSubtitleHub()
     listener_sub = hub.subscribe("rm_fast_dc", "en-US")
 
@@ -1995,7 +2017,6 @@ async def test_client_disconnect_flushes_and_persists_final_even_after_host_sock
         target_langs=["en-US"],
         transcribe_client=MockTranscribeClient(),
         translate_client=MockTranslateClient(),
-        live_transcript_store=store,
         subtitle_publisher=LocalSubtitlePublisher(hub),
     )
     await session.run(ws)  # type: ignore[arg-type]
@@ -2088,20 +2109,33 @@ async def test_commit_segment_is_monotonic_via_lua_and_fallback(
 ) -> None:
     from redis.exceptions import ResponseError
 
+    from app.services.transcript_log import TranscriptRecord
+
     text_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
     bin_redis = fakeredis.aioredis.FakeRedis(decode_responses=False)
     service = AudioIngestService(redis_client=text_redis, binary_redis_client=bin_redis)
 
-    assert await service.commit_segment("rm_lua", 10) == 10
-    assert await service.commit_segment("rm_lua", 5) == 10
+    def _rec(seq_end: int) -> TranscriptRecord:
+        return TranscriptRecord(
+            segment_id=f"seg-{seq_end}",
+            seq_start=1,
+            seq_end=seq_end,
+            source_lang="en",
+            source_text=f"t-{seq_end}",
+            translations={},
+            ts=1000,
+        )
+
+    assert await service.commit_final_segment("rm_lua", _rec(10)) == 10
+    assert await service.commit_final_segment("rm_lua", _rec(5)) == 10
     assert await service.read_last_committed_seq("rm_lua", 0) == 10
 
     async def no_eval(*_args: object, **_kwargs: object) -> None:
         raise ResponseError("unknown command 'EVAL'")
 
     monkeypatch.setattr(text_redis, "eval", no_eval)
-    assert await service.commit_segment("rm_lua", 8) == 10
-    assert await service.commit_segment("rm_lua", 15) == 15
+    assert await service.commit_final_segment("rm_lua", _rec(8)) == 10
+    assert await service.commit_final_segment("rm_lua", _rec(15)) == 15
     await text_redis.aclose()
     await bin_redis.aclose()
 
@@ -2142,7 +2176,7 @@ async def test_process_segment_does_not_block_on_slow_appsync_publish() -> None:
     from app.integrations.appsync import MockAppSyncClient
     from app.integrations.transcribe import TranscriptSegmentEvent
     from app.integrations.translate import MockTranslateClient
-    from app.services.live_transcript_store import LiveTranscriptStore
+    from app.services.transcript_log import TranscriptLog
 
     class _SlowAppSync(MockAppSyncClient):
         async def publish_subtitle_event(
@@ -2164,7 +2198,7 @@ async def test_process_segment_does_not_block_on_slow_appsync_publish() -> None:
     text_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
     bin_redis = fakeredis.aioredis.FakeRedis(decode_responses=False)
     service = AudioIngestService(redis_client=text_redis, binary_redis_client=bin_redis)
-    store = LiveTranscriptStore(redis_client=text_redis)
+    store = TranscriptLog(redis_client=text_redis)
     appsync = _SlowAppSync()
     ws = _StubWebSocket([])
     session = AudioIngestSession(
@@ -2174,7 +2208,6 @@ async def test_process_segment_does_not_block_on_slow_appsync_publish() -> None:
         target_langs=["en-US"],
         translate_client=MockTranslateClient(),
         appsync_client=appsync,
-        live_transcript_store=store,
     )
 
     seg = TranscriptSegmentEvent(
@@ -2433,7 +2466,7 @@ async def test_two_sessions_after_lock_expiry_old_session_closes_4410() -> None:
 
 async def test_process_segment_saves_final_transcript_when_mt_fails() -> None:
     from app.integrations.translate import MockTranslateClient
-    from app.services.live_transcript_store import LiveTranscriptStore
+    from app.services.transcript_log import TranscriptLog
 
     text_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
     bin_redis = fakeredis.aioredis.FakeRedis(decode_responses=False)
@@ -2451,12 +2484,11 @@ async def test_process_segment_saves_final_transcript_when_mt_fails() -> None:
             raise RuntimeError("MT service unavailable")
 
     ws = _StubWebSocket([])
-    store = LiveTranscriptStore(text_redis)
+    store = TranscriptLog(text_redis)
     session = AudioIngestSession(
         room_id="rm_mt_fail",
         ingest_service=service,
         translate_client=_FailingTranslateClient(),
-        live_transcript_store=store,
         source_lang="vi-VN",
         target_langs=["en-US"],
     )
@@ -2548,5 +2580,221 @@ async def test_session_sends_subtitles_and_room_controls_through_the_bus_publish
     assert publisher.segments == [("rm_bus", "en-US", segment)]
     assert publisher.room_events == [("rm_bus", control)]
     assert ws.sent == [segment, control]
+    await text_redis.aclose()
+    await bin_redis.aclose()
+
+
+async def test_final_is_logged_and_committed_in_one_step() -> None:
+    from app.integrations.translate import MockTranslateClient
+    from app.services.transcript_log import TranscriptLog, transcript_log_key
+
+    text_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    bin_redis = fakeredis.aioredis.FakeRedis(decode_responses=False)
+    service = AudioIngestService(redis_client=text_redis, binary_redis_client=bin_redis)
+    ws = _StubWebSocket([])
+    session = AudioIngestSession(
+        room_id="rm_one_step",
+        ingest_service=service,
+        translate_client=MockTranslateClient(),
+        source_lang="vi-VN",
+        target_langs=["en-US"],
+    )
+    seg = TranscriptSegmentEvent(
+        segment_id="seg-one-1",
+        text="Xin chào",
+        is_final=True,
+        language_code="vi-VN",
+        seq_start=1,
+        seq_end=40,
+        timestamp_ms=4000,
+    )
+    await session._process_segment(ws, seg)  # type: ignore[arg-type]
+
+    assert await text_redis.zcard(transcript_log_key("rm_one_step")) == 1
+    assert await text_redis.hget(ingest_state_hash_key("rm_one_step"), "last_committed_seq") == "40"
+    records = await TranscriptLog(text_redis).list_records("rm_one_step", after_seq=0, limit=10)
+    assert len(records) == 1
+    assert records[0].seq_start == 1
+    await text_redis.aclose()
+    await bin_redis.aclose()
+
+
+async def test_final_is_not_committed_when_the_task_dies_during_translation() -> None:
+    from app.integrations.translate import MockTranslateClient
+    from app.services.transcript_log import transcript_log_key
+
+    text_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    bin_redis = fakeredis.aioredis.FakeRedis(decode_responses=False)
+    service = AudioIngestService(redis_client=text_redis, binary_redis_client=bin_redis)
+    await service.commit_final_segment(
+        "rm_cancel",
+        __import__("app.services.transcript_log", fromlist=["TranscriptRecord"]).TranscriptRecord(
+            segment_id="seg-0",
+            seq_start=0,
+            seq_end=5,
+            source_lang="vi-VN",
+            source_text="prev",
+            translations={},
+            ts=500,
+        ),
+    )
+
+    started = asyncio.Event()
+
+    class _HangingTranslate(MockTranslateClient):
+        async def translate_text(
+            self,
+            *,
+            text: str,
+            source_lang: str,
+            target_lang: str,
+            terminology_names: list[str] | None = None,
+        ) -> str:
+            started.set()
+            await asyncio.Event().wait()
+            return ""
+
+    ws = _StubWebSocket([])
+    session = AudioIngestSession(
+        room_id="rm_cancel",
+        ingest_service=service,
+        translate_client=_HangingTranslate(),
+        source_lang="vi-VN",
+        target_langs=["en-US"],
+    )
+    seg = TranscriptSegmentEvent(
+        segment_id="seg-1",
+        text="Đang dịch",
+        is_final=True,
+        language_code="vi-VN",
+        seq_start=6,
+        seq_end=20,
+        timestamp_ms=2000,
+    )
+    task = asyncio.create_task(session._process_segment(ws, seg))  # type: ignore[arg-type]
+    await started.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert await service.read_last_committed_seq("rm_cancel", 0) == 5
+    # Only seg-0 exists; seg-1 was never written to the ZSET.
+    assert await text_redis.zcard(transcript_log_key("rm_cancel")) == 1
+    await text_redis.aclose()
+    await bin_redis.aclose()
+
+
+async def test_final_stays_in_the_log_when_publish_fails() -> None:
+    from app.integrations.translate import MockTranslateClient
+    from app.services.transcript_log import TranscriptLog
+
+    class _FailingPublisher:
+        async def publish_segment(
+            self, room_id: str, target_lang: str, payload: dict[str, object]
+        ) -> None:
+            raise RuntimeError("Redis pubsub down")
+
+        async def publish_room_event(self, room_id: str, payload: dict[str, object]) -> None:
+            return None
+
+    text_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    bin_redis = fakeredis.aioredis.FakeRedis(decode_responses=False)
+    service = AudioIngestService(redis_client=text_redis, binary_redis_client=bin_redis)
+    ws = _StubWebSocket([])
+    session = AudioIngestSession(
+        room_id="rm_pub_fail",
+        ingest_service=service,
+        translate_client=MockTranslateClient(),
+        subtitle_publisher=_FailingPublisher(),  # type: ignore[arg-type]
+        source_lang="vi-VN",
+        target_langs=["en-US"],
+    )
+    seg = TranscriptSegmentEvent(
+        segment_id="seg-pf-1",
+        text="Xin chào",
+        is_final=True,
+        language_code="vi-VN",
+        seq_start=1,
+        seq_end=12,
+        timestamp_ms=1200,
+    )
+    with pytest.raises(RuntimeError, match="Redis pubsub down"):
+        await session._process_segment(ws, seg)  # type: ignore[arg-type]
+
+    assert await service.read_last_committed_seq("rm_pub_fail", 0) == 12
+    records = await TranscriptLog(text_redis).list_records("rm_pub_fail", after_seq=0, limit=10)
+    assert len(records) == 1
+    assert records[0].segment_id == "seg-pf-1"
+    await text_redis.aclose()
+    await bin_redis.aclose()
+
+
+async def test_commit_final_segment_never_moves_the_watermark_back() -> None:
+    from app.services.transcript_log import TranscriptRecord
+
+    text_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    bin_redis = fakeredis.aioredis.FakeRedis(decode_responses=False)
+    service = AudioIngestService(redis_client=text_redis, binary_redis_client=bin_redis)
+
+    r1 = TranscriptRecord(
+        segment_id="seg-1",
+        seq_start=1,
+        seq_end=50,
+        source_lang="vi-VN",
+        source_text="one",
+        translations={},
+        ts=1000,
+    )
+    r2 = TranscriptRecord(
+        segment_id="seg-2",
+        seq_start=51,
+        seq_end=30,
+        source_lang="vi-VN",
+        source_text="two",
+        translations={},
+        ts=2000,
+    )
+    assert await service.commit_final_segment("rm_mono", r1) == 50
+    assert await service.commit_final_segment("rm_mono", r2) == 50
+    await text_redis.aclose()
+    await bin_redis.aclose()
+
+
+async def test_commit_final_segment_redis_error_does_not_regress_session_watermark(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from redis.exceptions import RedisError
+
+    text_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    bin_redis = fakeredis.aioredis.FakeRedis(decode_responses=False)
+    service = AudioIngestService(redis_client=text_redis, binary_redis_client=bin_redis)
+    session = AudioIngestSession(
+        room_id="rm_err_wm",
+        ingest_service=service,
+        initial_last_committed_seq=25,
+        source_lang="vi-VN",
+        target_langs=[],
+    )
+
+    async def broken_eval(*_args: object, **_kwargs: object) -> object:
+        raise RedisError("redis down")
+
+    async def broken_hget(*_args: object, **_kwargs: object) -> object:
+        raise RedisError("redis down")
+
+    monkeypatch.setattr(text_redis, "eval", broken_eval)
+    monkeypatch.setattr(text_redis, "hget", broken_hget)
+
+    seg = TranscriptSegmentEvent(
+        segment_id="seg-err-1",
+        text="Xin chào",
+        is_final=True,
+        language_code="vi-VN",
+        seq_start=26,
+        seq_end=30,
+        timestamp_ms=3000,
+    )
+    await session._process_segment(_StubWebSocket([]), seg)  # type: ignore[arg-type]
+    assert session.last_committed_seq == 25
     await text_redis.aclose()
     await bin_redis.aclose()

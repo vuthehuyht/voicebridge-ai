@@ -65,7 +65,7 @@ from app.integrations.appsync import AppSyncClient, get_appsync_client
 from app.models.room import Room
 from app.models.user import User
 from app.models.wallet import Wallet
-from app.repositories.room_repository import RoomRepository
+from app.repositories.room_repository import ENDED_ROOM_STATUSES, RoomRepository
 from app.repositories.wallet_repository import WalletRepository
 from app.schemas.entitlements import PlanEntitlements
 from app.schemas.requests.room import (
@@ -95,7 +95,7 @@ from app.services.listener_presence import (
     prune_and_count_listeners_fallback,
     tts_count_key,
 )
-from app.services.live_transcript_store import LiveTranscriptStore
+from app.services.transcript_log import TranscriptLog
 from app.utils.credits import TWO_DP
 from app.ws.subtitle_bus import SubtitlePublisher, build_subtitle_publisher
 
@@ -113,7 +113,7 @@ CREATE_ROOM_LOCK_TTL_SECONDS = 10
 PASSCODE_MAX_FAILURES = 5
 PASSCODE_LOCKOUT_SECONDS = 300
 
-ENDED_STATUSES: frozenset[str] = frozenset({"ENDED", "CLOSED"})
+ENDED_STATUSES: frozenset[str] = ENDED_ROOM_STATUSES
 
 # Neural TTS supported language codes (Amazon Polly + Azure AI Speech vi-VN/th-TH/id-ID)
 TTS_SUPPORTED_LANGUAGES: frozenset[str] = frozenset(
@@ -744,7 +744,7 @@ class RoomService:
         elif action == "END_ROOM":
             await self._end_room(host.id, room, now)
 
-        await self._refresh_live_transcript_ttl(room.id)
+        await self._refresh_transcript_log_ttl(room.id)
 
         active_count = (
             0 if room.status in ENDED_STATUSES else await self._prune_and_count_listeners(room.id)
@@ -1266,16 +1266,16 @@ class RoomService:
             return max(0, total_since_start - already_accumulated_sec)
         return 0
 
-    async def _refresh_live_transcript_ttl(self, room_id: str) -> None:
+    async def _refresh_transcript_log_ttl(self, room_id: str) -> None:
         # The transcript is deliberately excluded from _cleanup_room_redis on END_ROOM: it is
         # the only copy of the meeting until the S3 export (FR-406) has run.
         if self.redis is None:
             return
-        store = LiveTranscriptStore(
+        log = TranscriptLog(
             redis_client=self.redis,
             ttl_seconds=get_settings().audio_ingest.transcript_ttl_seconds,
         )
-        await store.refresh_ttl(room_id)
+        await log.refresh_ttl(room_id)
 
     async def _cleanup_room_redis(self, room_id: str) -> None:
         if self.redis is None:

@@ -322,7 +322,12 @@ async def test_ws_subscribe_streams_live_subtitles_and_supports_switch_lang(
         client.websocket_connect(f"/ws/v1/rooms/rm_sub_1/ingest?token={host_token}") as host_ws,
     ):
         subscribed = sub_ws.receive_json()
-        assert subscribed == {"event": "SUBSCRIBED", "roomId": "rm_sub_1", "lang": "en-US"}
+        assert subscribed == {
+            "event": "SUBSCRIBED",
+            "roomId": "rm_sub_1",
+            "lang": "en-US",
+            "lastSeq": 0,
+        }
 
         initial_ack = host_ws.receive_json()
         assert initial_ack["event"] == "STREAM_ACK"

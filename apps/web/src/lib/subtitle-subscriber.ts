@@ -22,7 +22,11 @@ export type SubscriberConnectionState =
 
 export interface SubtitleSubscriberCallbacks {
   onStateChange?: (state: SubscriberConnectionState) => void;
-  onSubscribed?: (lang: string, info?: { isReconnect: boolean; afterSeq: number }) => void;
+  onSubscribed?: (
+    lang: string,
+    info?: { isReconnect: boolean; afterSeq: number; serverCatchUp: boolean }
+  ) => void;
+  onCatchUpTruncated?: (nextAfterSeq: number) => void;
   onSubtitleSegment?: (payload: SubtitleSegmentPayload) => void;
   onGracefulDegradation?: (message: string) => void;
   onQuotaExhausted?: (message: string) => void;
@@ -38,13 +42,15 @@ export interface SubtitleSubscriberOptions {
   wsBaseUrl?: string;
   maxReconnectAttempts?: number;
   reconnectBaseDelayMs?: number;
-  backgroundRetryIntervalMs?: number;
+  reconnectMaxDelayMs?: number;
+  random?: () => number;
   pingIntervalMs?: number;
   watchdogTimeoutMs?: number;
   webSocketFactory?: (url: string) => WebSocket;
   callbacks?: SubtitleSubscriberCallbacks;
 }
 
+const WS_CLOSE_TRY_AGAIN_LATER = 1013;
 const WS_CLOSE_UNAUTHORIZED = 4401;
 const WS_CLOSE_CONFLICT = 4409;
 const NON_RETRYABLE_CLOSE_CODES = new Set([4400, 4402, 4403, 4404, WS_CLOSE_CONFLICT]);
@@ -52,7 +58,7 @@ const WS_READY_STATE_CONNECTING = 0;
 const WS_READY_STATE_OPEN = 1;
 const DEFAULT_PING_INTERVAL_MS = 20_000;
 const DEFAULT_WATCHDOG_TIMEOUT_MS = 45_000;
-const DEFAULT_BACKGROUND_RETRY_INTERVAL_MS = 15_000;
+const DEFAULT_RECONNECT_MAX_DELAY_MS = 10_000;
 
 function tRooms(key: RoomsMessageKey, params?: Record<string, string | number>): string {
   return translateFromDictionary(roomsMessages, getCurrentLocale(), key, params);
@@ -84,7 +90,8 @@ export class SubtitleSubscriber {
   private readonly wsBaseUrl: string;
   private readonly maxReconnectAttempts: number;
   private readonly reconnectBaseDelayMs: number;
-  private readonly backgroundRetryIntervalMs: number;
+  private readonly reconnectMaxDelayMs: number;
+  private readonly random: () => number;
   private readonly pingIntervalMs: number;
   private readonly watchdogTimeoutMs: number;
   private readonly webSocketFactory: (url: string) => WebSocket;
@@ -101,6 +108,7 @@ export class SubtitleSubscriber {
   private connectGeneration = 0;
   private authRefreshAttempted = false;
   private hasConnectedOnce = false;
+  private pendingReconnect = false;
   private lastFinalSeqStart = 0;
 
   constructor(options: SubtitleSubscriberOptions) {
@@ -114,8 +122,8 @@ export class SubtitleSubscriber {
     this.wsBaseUrl = (options.wsBaseUrl ?? getWsBaseUrl()).replace(/\/+$/, "");
     this.maxReconnectAttempts = options.maxReconnectAttempts ?? 5;
     this.reconnectBaseDelayMs = options.reconnectBaseDelayMs ?? 300;
-    this.backgroundRetryIntervalMs =
-      options.backgroundRetryIntervalMs ?? DEFAULT_BACKGROUND_RETRY_INTERVAL_MS;
+    this.reconnectMaxDelayMs = options.reconnectMaxDelayMs ?? DEFAULT_RECONNECT_MAX_DELAY_MS;
+    this.random = options.random ?? Math.random;
     this.pingIntervalMs = options.pingIntervalMs ?? DEFAULT_PING_INTERVAL_MS;
     this.watchdogTimeoutMs = options.watchdogTimeoutMs ?? DEFAULT_WATCHDOG_TIMEOUT_MS;
     this.webSocketFactory = options.webSocketFactory ?? ((url) => new WebSocket(url));
@@ -201,7 +209,6 @@ export class SubtitleSubscriber {
       if (this.ws !== socket) {
         return;
       }
-      this.reconnectAttempts = 0;
       this.setState("CONNECTED");
       this.startHeartbeatAndWatchdog();
     };
@@ -241,6 +248,9 @@ export class SubtitleSubscriber {
       if (event.code === WS_CLOSE_UNAUTHORIZED) {
         if (this.getToken && !this.authRefreshAttempted) {
           this.authRefreshAttempted = true;
+          if (this.hasConnectedOnce) {
+            this.pendingReconnect = true;
+          }
           this.setState("RECONNECTING");
           const nextGen = ++this.connectGeneration;
           void this.resolveTokenAndOpen(nextGen, { forceRefresh: true });
@@ -266,8 +276,17 @@ export class SubtitleSubscriber {
         this.enterTerminalError(closeCodeMessage(event.code, event.reason));
         return;
       }
-      this.scheduleReconnect();
+      if (this.hasConnectedOnce) {
+        this.pendingReconnect = true;
+      }
+      this.scheduleReconnect(event.code);
     };
+  }
+
+  noteFinalSeq(seq: number): void {
+    if (Number.isFinite(seq) && seq > this.lastFinalSeqStart) {
+      this.lastFinalSeqStart = seq;
+    }
   }
 
   retryNow(): void {
@@ -331,9 +350,10 @@ export class SubtitleSubscriber {
     }
 
     if (eventType === "SUBSCRIBED") {
-      // Only reset the 4401 retry guard once handshake auth succeeds (SUBSCRIBED arrives);
-      // socket.onopen fires before close(4401) because the server accepts to deliver 4xxx.
+      // Only reset auth & reconnect guards once handshake succeeds (SUBSCRIBED arrives);
+      // socket.onopen fires before close(4401/1013) because the server accepts first.
       this.authRefreshAttempted = false;
+      this.reconnectAttempts = 0;
       const serverLang = String(parsed.lang ?? this.currentLang);
       if (
         serverLang !== this.currentLang &&
@@ -343,18 +363,32 @@ export class SubtitleSubscriber {
         this.ws.send(JSON.stringify({ type: "SWITCH_LANG", lang: this.currentLang }));
         return;
       }
-      const isReconnect = this.hasConnectedOnce;
+      const isReconnect = this.pendingReconnect;
+      this.pendingReconnect = false;
       this.hasConnectedOnce = true;
+      const serverCatchUp = typeof parsed.catchUpCount === "number";
       this.callbacks.onSubscribed?.(serverLang, {
         isReconnect,
         afterSeq: this.lastFinalSeqStart,
+        serverCatchUp,
       });
+      return;
+    }
+
+    if (eventType === "CATCHUP_TRUNCATED") {
+      const nextAfterSeq = Number(parsed.nextAfterSeq);
+      if (Number.isFinite(nextAfterSeq)) {
+        this.callbacks.onCatchUpTruncated?.(nextAfterSeq);
+      }
       return;
     }
 
     if (eventType === "SUBTITLE_SEGMENT") {
       const sourceText = String(parsed.sourceText ?? "").trim();
-      const translatedText = String(parsed.translatedText ?? "").trim();
+      const isFinal = Boolean(parsed.isFinal);
+      const rawTranslated =
+        typeof parsed.translatedText === "string" ? parsed.translatedText.trim() : "";
+      const translatedText = rawTranslated || (isFinal ? sourceText : "");
       const targetLang = String(parsed.targetLang ?? "").trim();
       if (!sourceText || !translatedText || !targetLang) {
         return;
@@ -363,7 +397,6 @@ export class SubtitleSubscriber {
       const seqEnd = Number(parsed.seqEnd ?? seqStart);
       const safeSeqStart = Number.isFinite(seqStart) ? seqStart : 0;
       const safeSeqEnd = Number.isFinite(seqEnd) ? seqEnd : safeSeqStart;
-      const isFinal = Boolean(parsed.isFinal);
       // Cursor afterSeq tracks only Final seqStart so a dropped Partial never skips its Final.
       if (isFinal && safeSeqStart > this.lastFinalSeqStart) {
         this.lastFinalSeqStart = safeSeqStart;
@@ -375,6 +408,7 @@ export class SubtitleSubscriber {
         seqStart: safeSeqStart,
         seqEnd: safeSeqEnd,
         isFinal,
+        replay: parsed.replay === true ? true : undefined,
         sourceLang: String(parsed.sourceLang ?? ""),
         sourceText,
         targetLang,
@@ -455,14 +489,23 @@ export class SubtitleSubscriber {
     }
   }
 
-  private scheduleReconnect(): void {
+  private scheduleReconnect(closeCode?: number): void {
+    const immediateOnSlowClose =
+      closeCode === WS_CLOSE_TRY_AGAIN_LATER && this.reconnectAttempts === 0;
     this.reconnectAttempts += 1;
     let delayMs: number;
+    if (immediateOnSlowClose) {
+      delayMs = 0;
+    } else {
+      const cap = Math.min(
+        this.reconnectMaxDelayMs,
+        this.reconnectBaseDelayMs * Math.pow(2, this.reconnectAttempts - 1)
+      );
+      delayMs = this.random() * cap;
+    }
     if (this.reconnectAttempts <= this.maxReconnectAttempts) {
-      delayMs = this.reconnectBaseDelayMs * Math.pow(2, this.reconnectAttempts - 1);
       this.setState("RECONNECTING");
     } else {
-      delayMs = this.backgroundRetryIntervalMs;
       this.setState("OFFLINE");
     }
     this.clearReconnectTimer();

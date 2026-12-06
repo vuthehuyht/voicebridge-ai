@@ -7,11 +7,11 @@ on `/ws/v1/rooms/{roomId}/subscribe` and supports instant language switching.
 from __future__ import annotations
 
 import asyncio
-import contextlib
-import random
 from dataclasses import dataclass, field
 
 DEFAULT_MAX_CONNECTIONS_PER_LISTENER = 2
+WS_CLOSE_TRY_AGAIN_LATER = 1013
+SLOW_SUBSCRIBER_CLOSE_REASON = "Subscriber too slow"
 
 
 @dataclass(eq=False)
@@ -27,16 +27,17 @@ class SubtitleSubscriber:
     # Set by `RoomSubtitleHub.request_close`; the WebSocket handler closes with this code.
     close_code: int | None = None
     close_reason: str = ""
-    close_delay_seconds: float = 0.0
     close_requested: asyncio.Event = field(default_factory=asyncio.Event)
+    # Highest Final seqStart delivered or replayed on this WebSocket; used for RESYNC/dedup.
+    last_sent_final_seq: int = 0
+    resync_requested: asyncio.Event = field(default_factory=asyncio.Event)
 
-    def request_close(self, code: int, reason: str, *, delay_seconds: float = 0.0) -> None:
+    def request_close(self, code: int, reason: str) -> None:
         """Ask the owning WebSocket handler to close; the first request wins."""
         if self.close_requested.is_set():
             return
         self.close_code = code
         self.close_reason = reason
-        self.close_delay_seconds = max(0.0, delay_seconds)
         self.close_requested.set()
 
 
@@ -110,19 +111,12 @@ class RoomSubtitleHub:
             sub.request_close(code, reason)
         return len(subs)
 
-    def close_all(self, code: int, reason: str, *, spread_seconds: float = 0.0) -> int:
-        """Ask every local subscriber of every room to close with `code`.
-
-        `spread_seconds` gives each socket a random close delay in `[0, spread_seconds]`, so
-        clients that reconnect right away do not all hit the API in the same instant.
-        """
-        closed = 0
-        for room_id in self.room_ids():
-            for sub in list(self._rooms.get(room_id, ())):
-                delay = random.uniform(0.0, spread_seconds) if spread_seconds > 0 else 0.0  # noqa: S311 - jitter, not security
-                sub.request_close(code, reason, delay_seconds=delay)
-                closed += 1
-        return closed
+    def request_resync(self, room_id: str) -> int:
+        """Ask every local subscriber of `room_id` to replay missed Finals from TranscriptLog."""
+        subs = list(self._rooms.get(room_id, ()))
+        for sub in subs:
+            sub.resync_requested.set()
+        return len(subs)
 
     async def publish(self, room_id: str, target_lang: str, payload: dict[str, object]) -> int:
         """Fan out `payload` to all subscribers in `room_id` watching `target_lang`."""
@@ -154,13 +148,14 @@ class RoomSubtitleHub:
 
     @classmethod
     def _enqueue(cls, sub: SubtitleSubscriber, payload: dict[str, object]) -> bool:
+        if sub.close_requested.is_set() and sub.close_code == WS_CLOSE_TRY_AGAIN_LATER:
+            return False
         if sub.queue.full():
             if not cls._evict_oldest_partial(sub.queue):
                 if cls._is_droppable_partial(payload):
                     return False
-                with contextlib.suppress(asyncio.QueueEmpty):
-                    sub.queue.get_nowait()
-                    sub.queue.task_done()
+                sub.request_close(WS_CLOSE_TRY_AGAIN_LATER, SLOW_SUBSCRIBER_CLOSE_REASON)
+                return False
         try:
             sub.queue.put_nowait(payload)
             return True

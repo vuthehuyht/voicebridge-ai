@@ -13,10 +13,8 @@ from redis.exceptions import RedisError
 
 from app.ws import subtitle_bus as bus_mod
 from app.ws.subtitle_bus import (
-    RELAY_RESYNC_CLOSE_REASON,
     ROOM_ENDED_CLOSE_REASON,
     WS_CLOSE_ROOM_ENDED,
-    WS_CLOSE_SERVICE_RESTART,
     LocalSubtitlePublisher,
     RedisSubtitlePublisher,
     SubtitleRelay,
@@ -291,11 +289,9 @@ async def test_relay_reconnect_asks_local_subscribers_to_resync() -> None:
         server.connected = True
         await asyncio.wait_for(relay.connected.wait(), 2.0)
 
-        await asyncio.wait_for(sub.close_requested.wait(), 2.0)
-        assert (sub.close_code, sub.close_reason) == (
-            WS_CLOSE_SERVICE_RESTART,
-            RELAY_RESYNC_CLOSE_REASON,
-        )
+        await asyncio.wait_for(sub.resync_requested.wait(), 2.0)
+        assert not sub.close_requested.is_set()
+        assert sub.close_code is None
     finally:
         await relay.stop()
 
@@ -382,21 +378,27 @@ async def test_relay_pump_reconnects_after_a_failed_subscribe() -> None:
         await relay._pump(_SilentPubSub())  # type: ignore[arg-type]
 
 
-async def test_relay_resync_closes_are_spread_over_the_configured_window() -> None:
+async def test_relay_reconnect_closes_rooms_that_ended_meanwhile_with_4409() -> None:
     server = fakeredis.FakeServer()
     hub = RoomSubtitleHub()
-    subs = [hub.subscribe("rm", "en-US") for _ in range(20)]
+    sub_ended = hub.subscribe("rm-a", "en-US")
+    sub_active = hub.subscribe("rm-b", "en-US")
+
+    async def loader(_ids: list[str]) -> dict[str, str]:
+        return {"rm-a": "ENDED", "rm-b": "ACTIVE"}
+
     relay = SubtitleRelay(
         redis_factory=lambda: fakeredis.aioredis.FakeRedis(
             server=server, decode_responses=True
         ),
         hub=hub,
         poll_timeout_seconds=0.05,
-        resync_close_spread_seconds=4.0,
         backoff_base_seconds=0.01,
         backoff_max_seconds=0.02,
+        room_status_loader=loader,
     )
-    await relay.acquire_room("rm")
+    await relay.acquire_room("rm-a")
+    await relay.acquire_room("rm-b")
     await relay.start()
     try:
         await asyncio.wait_for(relay.connected.wait(), 2.0)
@@ -406,13 +408,128 @@ async def test_relay_resync_closes_are_spread_over_the_configured_window() -> No
                 break
             await asyncio.sleep(0.01)
         server.connected = True
-        await asyncio.wait_for(subs[0].close_requested.wait(), 2.0)
+        await asyncio.wait_for(sub_ended.close_requested.wait(), 2.0)
+        await asyncio.wait_for(sub_active.resync_requested.wait(), 2.0)
 
-        delays = [sub.close_delay_seconds for sub in subs]
-        assert all(0.0 <= delay <= 4.0 for delay in delays)
-        assert len(set(delays)) > 1
+        assert (sub_ended.close_code, sub_ended.close_reason) == (
+            WS_CLOSE_ROOM_ENDED,
+            ROOM_ENDED_CLOSE_REASON,
+        )
+        assert not sub_active.close_requested.is_set()
     finally:
         await relay.stop()
+
+
+async def test_relay_reconnect_resyncs_when_status_loader_fails() -> None:
+    server = fakeredis.FakeServer()
+    hub = RoomSubtitleHub()
+    sub = hub.subscribe("rm-err", "en-US")
+
+    async def broken_loader(_ids: list[str]) -> dict[str, str]:
+        raise RuntimeError("db unavailable")
+
+    relay = SubtitleRelay(
+        redis_factory=lambda: fakeredis.aioredis.FakeRedis(
+            server=server, decode_responses=True
+        ),
+        hub=hub,
+        poll_timeout_seconds=0.05,
+        backoff_base_seconds=0.01,
+        backoff_max_seconds=0.02,
+        room_status_loader=broken_loader,
+    )
+    await relay.acquire_room("rm-err")
+    await relay.start()
+    try:
+        await asyncio.wait_for(relay.connected.wait(), 2.0)
+        server.connected = False
+        for _ in range(200):
+            if not relay.connected.is_set():
+                break
+            await asyncio.sleep(0.01)
+        server.connected = True
+        await asyncio.wait_for(sub.resync_requested.wait(), 2.0)
+        assert not sub.close_requested.is_set()
+    finally:
+        await relay.stop()
+
+
+async def test_listener_on_other_instance_catches_up_after_relay_reconnect() -> None:
+    from app.services.transcript_log import TranscriptLog, TranscriptRecord
+    from app.ws.v1.subscribe import _serve_subtitle_subscriber
+
+    class _StubSocket:
+        def __init__(self) -> None:
+            self.sent: list[dict[str, object]] = []
+            self._idle = asyncio.Event()
+
+        async def send_json(self, payload: dict[str, object]) -> None:
+            self.sent.append(payload)
+
+        async def receive(self) -> dict[str, object]:
+            await self._idle.wait()
+            return {"type": "websocket.disconnect"}
+
+        async def close(self, code: int = 1000, reason: str = "") -> None:
+            self._idle.set()
+
+    server = fakeredis.FakeServer()
+    redis_a = fakeredis.aioredis.FakeRedis(server=server, decode_responses=True)
+    redis_b = fakeredis.aioredis.FakeRedis(server=server, decode_responses=True)
+    hub_a = RoomSubtitleHub()
+    hub_b = RoomSubtitleHub()
+    pub_a = RedisSubtitlePublisher(redis_a, hub_a)
+    relay_b = _relay(server, hub_b)
+
+    sub_b = hub_b.subscribe("rm-multi", "en-US")
+    await relay_b.acquire_room("rm-multi")
+    await relay_b.start()
+    ws = _StubSocket()
+    serve_task = asyncio.create_task(
+        _serve_subtitle_subscriber(
+            ws,  # type: ignore[arg-type]
+            hub_b,
+            sub_b,
+            "rm-multi",
+            "en-US",
+            {"en-US"},
+            redis_client=redis_b,
+            listener_id=None,
+        )
+    )
+    try:
+        await asyncio.wait_for(relay_b.connected.wait(), 2.0)
+        log = TranscriptLog(redis_a)
+        rec1 = TranscriptRecord("seg-1", 1, 2, "vi", "một", {"en-US": "one"}, 1000)
+        await log.upsert("rm-multi", rec1)
+        await pub_a.publish_segment("rm-multi", "en-US", rec1.to_segment("rm-multi", "en-US"))
+        for _ in range(100):
+            if any(m.get("seqStart") == 1 for m in ws.sent):
+                break
+            await asyncio.sleep(0.01)
+
+        # Disconnect relay B, write seq=2 while down, then reconnect relay B.
+        server.connected = False
+        for _ in range(200):
+            if not relay_b.connected.is_set():
+                break
+            await asyncio.sleep(0.01)
+        server.connected = True
+        rec2 = TranscriptRecord("seg-2", 2, 3, "vi", "hai", {"en-US": "two"}, 2000)
+        await log.upsert("rm-multi", rec2)
+        await asyncio.wait_for(relay_b.connected.wait(), 2.0)
+
+        for _ in range(100):
+            if any(m.get("seqStart") == 2 and m.get("replay") is True for m in ws.sent):
+                break
+            await asyncio.sleep(0.02)
+        assert any(m.get("seqStart") == 2 and m.get("replay") is True for m in ws.sent)
+    finally:
+        hub_b.close_room("rm-multi", 4409, "Room has ended")
+        await asyncio.wait_for(serve_task, 2.0)
+        await relay_b.stop()
+        await redis_a.aclose()
+        await redis_b.aclose()
 
 
 async def test_start_and_stop_subtitle_relay_singleton(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -432,3 +549,23 @@ async def test_start_and_stop_subtitle_relay_singleton(monkeypatch: pytest.Monke
     await bus_mod.stop_subtitle_relay()
     assert bus_mod.get_subtitle_relay() is None
     await bus_mod.stop_subtitle_relay()  # idempotent
+
+
+async def test_relay_resyncs_listeners_who_joined_during_initial_outage() -> None:
+    server = fakeredis.FakeServer()
+    server.connected = False
+    hub = RoomSubtitleHub()
+    sub = hub.subscribe("rm-init-outage", "en-US")
+    relay = _relay(server, hub)
+    await relay.acquire_room("rm-init-outage")
+    await relay.start()
+    try:
+        # Wait long enough for initial connect attempt to fail (attempt > 0)
+        await asyncio.sleep(0.05)
+        assert not sub.resync_requested.is_set()
+
+        server.connected = True
+        await asyncio.wait_for(relay.connected.wait(), 2.0)
+        await asyncio.wait_for(sub.resync_requested.wait(), 2.0)
+    finally:
+        await relay.stop()

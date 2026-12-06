@@ -266,6 +266,35 @@ export async function getRoomTranscripts(
   });
 }
 
+const TRANSCRIPT_PAGE_SIZE = 500;
+
+export async function getAllRoomTranscriptsAfter(
+  roomId: string,
+  options: { lang: string; afterSeq: number },
+  ephemeralToken?: string,
+  maxPages = 20
+): Promise<RoomTranscriptSegment[]> {
+  const collected: RoomTranscriptSegment[] = [];
+  let cursor = options.afterSeq;
+  for (let page = 0; page < maxPages; page += 1) {
+    const res = await getRoomTranscripts(
+      roomId,
+      { lang: options.lang, afterSeq: cursor, limit: TRANSCRIPT_PAGE_SIZE },
+      ephemeralToken
+    );
+    collected.push(...res.segments);
+    if (res.segments.length < TRANSCRIPT_PAGE_SIZE) {
+      break;
+    }
+    const maxSeq = res.segments.reduce((acc, seg) => Math.max(acc, seg.seqStart), cursor);
+    if (maxSeq <= cursor) {
+      break;
+    }
+    cursor = maxSeq;
+  }
+  return collected;
+}
+
 /**
  * Room endpoints answer 400/404/410 once the Host has ended (or deleted) the room, so guest
  * polling treats those statuses as "room ended" rather than a transient failure.

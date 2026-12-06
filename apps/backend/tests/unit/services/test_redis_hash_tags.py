@@ -4,8 +4,8 @@ import binascii
 import re
 
 from app.services.listener_presence import listener_meta_key, listeners_key, tts_count_key
-from app.services.live_transcript_store import live_transcripts_list_key
 from app.services.room_service import RoomService
+from app.services.transcript_log import legacy_live_transcripts_key, transcript_log_key
 from app.services.tts_pipeline import RealtimeTtsPipeline
 from app.services.wallet_service import (
     wallet_active_rooms_key,
@@ -36,7 +36,8 @@ def test_all_room_keys_share_one_hash_slot() -> None:
         listeners_key(room_id),
         listener_meta_key(room_id),
         tts_count_key(room_id),
-        live_transcripts_list_key(room_id),
+        transcript_log_key(room_id),
+        legacy_live_transcripts_key(room_id),
         RoomService._active_langs_key(room_id),
         RoomService._room_state_key(room_id),
         RealtimeTtsPipeline._tts_count_key(room_id),

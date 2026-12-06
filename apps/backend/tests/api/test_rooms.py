@@ -326,7 +326,7 @@ async def test_list_room_transcripts_for_host_and_listener(
 ) -> None:
     from app.api.deps import get_redis
     from app.main import app
-    from app.services.live_transcript_store import LiveTranscriptRecord, LiveTranscriptStore
+    from app.services.transcript_log import TranscriptLog, TranscriptRecord
 
     host_headers = await _create_authed_host(
         db_session,
@@ -357,10 +357,10 @@ async def test_list_room_transcripts_for_host_and_listener(
 
     redis_provider = app.dependency_overrides[get_redis]
     redis_client = await redis_provider()
-    store = LiveTranscriptStore(redis_client=redis_client)
-    await store.append_final_segment(
+    store = TranscriptLog(redis_client=redis_client)
+    await store.upsert(
         room_id,
-        LiveTranscriptRecord(
+        TranscriptRecord(
             segment_id="seg-1",
             seq_start=1,
             seq_end=2,
@@ -370,9 +370,9 @@ async def test_list_room_transcripts_for_host_and_listener(
             ts=1000,
         ),
     )
-    await store.append_final_segment(
+    await store.upsert(
         room_id,
-        LiveTranscriptRecord(
+        TranscriptRecord(
             segment_id="seg-2",
             seq_start=3,
             seq_end=4,

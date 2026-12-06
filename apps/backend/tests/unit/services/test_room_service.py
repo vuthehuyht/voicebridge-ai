@@ -415,13 +415,17 @@ async def test_room_state_transitions_keep_live_transcript_alive(db_session: Asy
             title="TTL Room", mode="1_ON_1", sourceLang="vi-VN", targetLangs=["en-US"]
         ),
     )
-    key = f"room:{{{room.room_id}}}:live_transcripts"
-    await redis.rpush(key, json.dumps({"segmentId": "seg-1", "seqStart": 1}))
+    key = f"room:{{{room.room_id}}}:transcript_log"
+    legacy_key = f"room:{{{room.room_id}}}:live_transcripts"
+    await redis.zadd(key, {json.dumps({"segmentId": "seg-1", "seqStart": 1}): 1})
+    await redis.rpush(legacy_key, json.dumps({"segmentId": "seg-1", "seqStart": 1}))
 
     for action in ("START", "PAUSE", "RESUME", "END_ROOM"):
         await redis.expire(key, 30)
+        await redis.expire(legacy_key, 30)
         await service.transition_state(host, room.room_id, RoomStateActionRequest(action=action))
         assert await redis.ttl(key) > 43000, action
+        assert await redis.ttl(legacy_key) > 43000, action
         if action in ("START", "RESUME"):
             assert await redis.exists(f"wallet:{{{host.id}}}:credits") == 1
             assert await redis.sismember(f"wallet:{{{host.id}}}:active_rooms", room.room_id) == 1
@@ -429,7 +433,8 @@ async def test_room_state_transitions_keep_live_transcript_alive(db_session: Asy
             assert await redis.hget(f"room:{{{room.room_id}}}:state", "status") == "ENDED"
             assert await redis.ttl(f"room:{{{room.room_id}}}:state") > 0
 
-    assert await redis.llen(key) == 1
+    assert await redis.zcard(key) == 1
+    assert await redis.llen(legacy_key) == 1
     await redis.aclose()
 
 

@@ -135,7 +135,8 @@ async def test_subtitle_hub_queue_overflow_preserves_finals_and_control_events()
     assert kept[0]["seq"] == 0
     assert all(item.get("isFinal") is True for item in kept)
 
-    # When queue is 100% Finals/control and a new Final arrives, oldest head is evicted.
+    # When queue is 100% Finals/control and a new Final arrives, close slow subscriber with 1013
+    # instead of dropping any Final.
     for idx in range(maxsize):
         await hub.publish(
             "rm_overflow", "en-US", {"event": "SUBTITLE_SEGMENT", "isFinal": True, "seq": idx}
@@ -143,13 +144,23 @@ async def test_subtitle_hub_queue_overflow_preserves_finals_and_control_events()
     delivered_final = await hub.publish(
         "rm_overflow", "en-US", {"event": "SUBTITLE_SEGMENT", "isFinal": True, "seq": 888}
     )
-    assert delivered_final == 1
+    assert delivered_final == 0
+    assert sub.close_requested.is_set()
+    assert sub.close_code == 1013
+    assert sub.queue.qsize() == maxsize
+    # Once closing with 1013, even a Partial or drained slot must not accept new items.
+    assert (
+        await hub.publish(
+            "rm_overflow", "en-US", {"event": "SUBTITLE_SEGMENT", "isFinal": False, "seq": 889}
+        )
+        == 0
+    )
     after_final: list[dict[str, object]] = []
     while not sub.queue.empty():
         after_final.append(sub.queue.get_nowait())
     assert len(after_final) == maxsize
-    assert after_final[0]["seq"] == 1
-    assert after_final[-1]["seq"] == 888
+    assert after_final[0]["seq"] == 0
+    assert after_final[-1]["seq"] == maxsize - 1
 
 
 def test_close_room_requests_close_for_that_room_only_and_first_request_wins() -> None:
@@ -166,25 +177,6 @@ def test_close_room_requests_close_for_that_room_only_and_first_request_wins() -
     # A later request never overrides the reason the client already has to act on.
     a1.request_close(1012, "Subtitle bus reconnected")
     assert (a1.close_code, a1.close_reason) == (4409, "Room has ended")
-
-
-def test_close_all_requests_close_for_every_room() -> None:
-    hub = RoomSubtitleHub()
-    subs = [hub.subscribe("rm_a", "en"), hub.subscribe("rm_b", "en")]
-
-    assert sorted(hub.room_ids()) == ["rm_a", "rm_b"]
-    assert hub.close_all(1012, "Subtitle bus reconnected") == 2
-    assert all(sub.close_code == 1012 for sub in subs)
-    assert all(sub.close_delay_seconds == 0.0 for sub in subs)
-
-
-def test_close_all_spreads_close_delays_within_the_window() -> None:
-    hub = RoomSubtitleHub()
-    subs = [hub.subscribe("rm", "en") for _ in range(10)]
-
-    assert hub.close_all(1012, "Subtitle bus reconnected", spread_seconds=3.0) == 10
-    assert all(0.0 <= sub.close_delay_seconds <= 3.0 for sub in subs)
-    assert all(sub.close_requested.is_set() for sub in subs)
 
 
 async def test_pending_join_does_not_wake_during_overflow_eviction() -> None:
@@ -219,3 +211,16 @@ async def test_queue_join_completes_after_overflow_evictions() -> None:
         sub.queue.get_nowait()
         sub.queue.task_done()
     await asyncio.wait_for(sub.queue.join(), timeout=1.0)
+
+
+def test_request_resync_flags_every_local_subscriber_of_the_room() -> None:
+    hub = RoomSubtitleHub()
+    a1 = hub.subscribe("A", "en-US")
+    a2 = hub.subscribe("A", "ja-JP")
+    b1 = hub.subscribe("B", "en-US")
+
+    assert hub.request_resync("A") == 2
+    assert a1.resync_requested.is_set()
+    assert a2.resync_requested.is_set()
+    assert not b1.resync_requested.is_set()
+    assert hub.request_resync("missing") == 0
