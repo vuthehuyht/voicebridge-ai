@@ -14,8 +14,6 @@ export type BillingMessageKey =
   | "planDisplay.autoTopupFeature"
   | "planDisplay.vatInvoiceFeature"
   | "planDisplay.brandingCustomLogo"
-  | "planDisplay.vocabUnlimited"
-  | "planDisplay.vocabLimited"
   | "planDisplay.exportOnlineOnly"
   | "planDisplay.aiCellMultilingual"
   | "planDisplay.aiCellSourceOnly"
@@ -35,7 +33,6 @@ export type BillingMessageKey =
   | "planDisplay.rowTts"
   | "planDisplay.rowVoiceSelection"
   | "planDisplay.rowProfanity"
-  | "planDisplay.rowVocab"
   | "planDisplay.groupTranscripts"
   | "planDisplay.rowRetention"
   | "planDisplay.retentionDays"
@@ -242,8 +239,6 @@ export const billingMessages: LocaleMessages<BillingMessageKey> = {
     "planDisplay.autoTopupFeature": "Tự động nạp Credit (Auto Top-up)",
     "planDisplay.vatInvoiceFeature": "Xuất hóa đơn VAT PDF",
     "planDisplay.brandingCustomLogo": "Custom Logo/Màu",
-    "planDisplay.vocabUnlimited": "Không giới hạn + CSV",
-    "planDisplay.vocabLimited": "{maxVocabs} bộ ({maxTerms} từ)",
     "planDisplay.exportOnlineOnly": "Chỉ xem online",
     "planDisplay.aiCellMultilingual": "Đa ngôn ngữ (25 Cr)",
     "planDisplay.aiCellSourceOnly": "Ngôn ngữ gốc (15 Cr)",
@@ -263,7 +258,6 @@ export const billingMessages: LocaleMessages<BillingMessageKey> = {
     "planDisplay.rowTts": "Giọng đọc Neural TTS (Polly + Azure vi-VN)",
     "planDisplay.rowVoiceSelection": "Chọn giọng đọc Nam / Nữ theo ngôn ngữ",
     "planDisplay.rowProfanity": "Lọc từ nhạy cảm (Profanity Masking)",
-    "planDisplay.rowVocab": "Bộ từ điển chuyên ngành",
     "planDisplay.groupTranscripts": "Biên bản & hậu kỳ",
     "planDisplay.rowRetention": "Thời gian lưu trữ biên bản trên S3",
     "planDisplay.retentionDays": "{days} ngày",
@@ -498,8 +492,6 @@ export const billingMessages: LocaleMessages<BillingMessageKey> = {
     "planDisplay.autoTopupFeature": "Auto Top-up Credits",
     "planDisplay.vatInvoiceFeature": "VAT PDF Invoice Export",
     "planDisplay.brandingCustomLogo": "Custom Logo/Color",
-    "planDisplay.vocabUnlimited": "Unlimited + CSV",
-    "planDisplay.vocabLimited": "{maxVocabs} sets ({maxTerms} terms)",
     "planDisplay.exportOnlineOnly": "Online view only",
     "planDisplay.aiCellMultilingual": "Multilingual (25 Cr)",
     "planDisplay.aiCellSourceOnly": "Source only (15 Cr)",
@@ -519,7 +511,6 @@ export const billingMessages: LocaleMessages<BillingMessageKey> = {
     "planDisplay.rowTts": "Neural TTS Voice (Polly + Azure vi-VN)",
     "planDisplay.rowVoiceSelection": "Male / Female voice selection per language",
     "planDisplay.rowProfanity": "Profanity Masking",
-    "planDisplay.rowVocab": "Custom glossaries",
     "planDisplay.groupTranscripts": "Transcripts & Post-Session",
     "planDisplay.rowRetention": "S3 transcript retention",
     "planDisplay.retentionDays": "{days} days",

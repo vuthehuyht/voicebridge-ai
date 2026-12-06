@@ -4,7 +4,6 @@ from app.models.base import Base, TimestampMixin
 from app.models.plan import CreditLedger, CreditPack, Plan, Subscription
 from app.models.room import Room, RoomTranscript, UsageLedger
 from app.models.user import DeletedAccountRecord, User, UserProfile
-from app.models.vocabulary import CustomVocabulary
 from app.models.wallet import (
     PaymentTransaction,
     PromoCode,
@@ -17,7 +16,6 @@ __all__ = [
     "Base",
     "CreditLedger",
     "CreditPack",
-    "CustomVocabulary",
     "DeletedAccountRecord",
     "PaymentTransaction",
     "Plan",

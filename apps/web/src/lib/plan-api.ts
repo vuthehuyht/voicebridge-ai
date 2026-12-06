@@ -71,8 +71,6 @@ export interface PlanEntitlements {
   allowTts: boolean;
   allowTtsVoiceSelection: boolean;
   allowProfanityFilter: boolean;
-  maxCustomVocabs: number;
-  maxTermsPerVocab: number;
   transcriptRetentionDays: number;
   exportFormats: string[];
   allowListenerDownload: boolean;
@@ -143,8 +141,6 @@ export const DEFAULT_FREE_ENTITLEMENTS: PlanEntitlements = {
   allowTts: false,
   allowTtsVoiceSelection: false,
   allowProfanityFilter: false,
-  maxCustomVocabs: 0,
-  maxTermsPerVocab: 0,
   transcriptRetentionDays: 7,
   exportFormats: [],
   allowListenerDownload: false,

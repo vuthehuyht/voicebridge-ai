@@ -16,7 +16,6 @@ from app.models.base import Base, TimestampMixin
 if TYPE_CHECKING:
     from app.models.plan import CreditLedger, Subscription
     from app.models.room import Room
-    from app.models.vocabulary import CustomVocabulary
     from app.models.wallet import PaymentTransaction, PromoRedemption, Wallet
 
 
@@ -52,13 +51,6 @@ class User(Base, TimestampMixin):
     )
     rooms: Mapped[list["Room"]] = relationship(
         "Room",
-        back_populates="host",
-        lazy="raise",
-        cascade="all, delete-orphan",
-        passive_deletes=True,
-    )
-    vocabularies: Mapped[list["CustomVocabulary"]] = relationship(
-        "CustomVocabulary",
         back_populates="host",
         lazy="raise",
         cascade="all, delete-orphan",

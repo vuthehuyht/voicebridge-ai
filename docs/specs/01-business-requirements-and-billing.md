@@ -136,9 +136,9 @@ sequenceDiagram
 | Gói | Giá / tháng | Credit tháng (`plan_credits`) | Bonus Top-up lẻ | Chế độ & Hạn mức chính | Tính năng nổi bật mở rộng theo gói |
 | :--- | :---: | :---: | :---: | :--- | :--- |
 | **FREE** | `$0` | `0 Cr` *(+200 Cr 1 lần)* | `+0%` | `1-on-1`, 1 ngôn ngữ, 2 người, 1 phòng đồng thời *(tối đa 15p/phòng)* | Phụ đề realtime, xem biên bản online 7 ngày |
-| **PRO** | `$19` | `1.800 Cr` | `+5%` | `1-on-1` & `Broadcast`, 3 ngôn ngữ, 100 người, 1 phòng đồng thời | + TTS mặc định, Passcode, Lên lịch phòng (`Scheduled Room`), Lọc từ nhạy cảm (`Profanity Masking`), 2 bộ từ điển (50 từ), Export `.txt/.md` (30 ngày), AI Summary ngôn ngữ gốc, Auto Degrade TTS |
-| **BUSINESS** | `$59` | `6.000 Cr` | `+10%` | `1-on-1` & `Broadcast`, 6 ngôn ngữ, 300 người, **3 phòng đồng thời** | + Chọn giọng TTS Nam/Nữ, tối đa 3 Speakers (Co-Host), Custom Logo/Màu phòng nghe, 10 bộ từ điển (256 từ), Export full `.txt/.md/.srt/.vtt/.csv` (90 ngày) + Listener Download, AI Summary đa ngôn ngữ, Session Analytics (CSV), Auto Top-up & Hóa đơn VAT |
-| **ENTERPRISE** | `$199` | `21.000 Cr` | `+15%` | `1-on-1` & `Broadcast`, 10 ngôn ngữ, 1.000 người, **10 phòng đồng thời** | + Full White-label (ẩn watermark), tối đa 10 Speakers, Từ điển không giới hạn + Import CSV, lưu biên bản 365 ngày, Session Analytics PDF |
+| **PRO** | `$19` | `1.800 Cr` | `+5%` | `1-on-1` & `Broadcast`, 3 ngôn ngữ, 100 người, 1 phòng đồng thời | + TTS mặc định, Passcode, Lên lịch phòng (`Scheduled Room`), Lọc từ nhạy cảm (`Profanity Masking`), Export `.txt/.md` (30 ngày), AI Summary ngôn ngữ gốc, Auto Degrade TTS |
+| **BUSINESS** | `$59` | `6.000 Cr` | `+10%` | `1-on-1` & `Broadcast`, 6 ngôn ngữ, 300 người, **3 phòng đồng thời** | + Chọn giọng TTS Nam/Nữ, tối đa 3 Speakers (Co-Host), Custom Logo/Màu phòng nghe, Export full `.txt/.md/.srt/.vtt/.csv` (90 ngày) + Listener Download, AI Summary đa ngôn ngữ, Session Analytics (CSV), Auto Top-up & Hóa đơn VAT |
+| **ENTERPRISE** | `$199` | `21.000 Cr` | `+15%` | `1-on-1` & `Broadcast`, 10 ngôn ngữ, 1.000 người, **10 phòng đồng thời** | + Full White-label (ẩn watermark), tối đa 10 Speakers, lưu biên bản 365 ngày, Session Analytics PDF |
 
 - **3 Gói Nạp Credit Lẻ cố định (`credit_packs` — Không hết hạn)**:
   - `PACK_S`: `$10` -> `1.000 Cr` (+ `% Bonus` theo gói đang sở hữu)

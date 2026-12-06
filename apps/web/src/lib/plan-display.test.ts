@@ -43,8 +43,6 @@ const BUSINESS_PLAN: PlanItem = {
     allowTts: true,
     allowTtsVoiceSelection: true,
     allowProfanityFilter: true,
-    maxCustomVocabs: 10,
-    maxTermsPerVocab: 256,
     transcriptRetentionDays: 90,
     exportFormats: ["txt", "md", "srt", "vtt", "csv"],
     allowListenerDownload: true,
@@ -116,6 +114,9 @@ describe("plan-display", () => {
     expect(langRow?.values).toEqual(["1", "6"]);
     const vatRow = groups[3].rows.find((row) => row.label.includes("hóa đơn VAT"));
     expect(vatRow?.values).toEqual([false, false]);
+    // Custom vocabularies were removed from every plan, so the matrix must not advertise them.
+    const labels = groups.flatMap((group) => group.rows.map((row) => row.label));
+    expect(labels.some((label) => /từ điển/i.test(label))).toBe(false);
   });
 
   it("maps each plan code to a distinct badge color and falls back to FREE styling for unknown codes", () => {

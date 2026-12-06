@@ -411,7 +411,6 @@ class UserService:
         room_ids = await self.room_repo.list_all_room_ids_by_host(user_id)
         await self.room_repo.scrub_and_close_rooms_by_host(user_id, now)
         await self.room_repo.scrub_transcripts_by_room_ids(room_ids)
-        await self.user_repo.delete_vocabularies_by_host(user_id)
         # Anonymize before the upsert so an explicit write transaction is active for its savepoint.
         await self.user_repo.anonymize_user_account(user)
         await self.user_repo.upsert_deleted_account_record(

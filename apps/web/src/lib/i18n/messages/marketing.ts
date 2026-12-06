@@ -43,9 +43,6 @@ export type MarketingMessageKey =
   | "home.cap.transcripts.badge"
   | "home.cap.transcripts.title"
   | "home.cap.transcripts.desc"
-  | "home.cap.vocabularies.badge"
-  | "home.cap.vocabularies.title"
-  | "home.cap.vocabularies.desc"
   | "home.howItWorks.eyebrow"
   | "home.howItWorks.title"
   | "home.step1.title"
@@ -125,31 +122,6 @@ export type MarketingMessageKey =
   | "transcripts.line1.vi"
   | "transcripts.line2.vi"
   | "transcripts.line3.vi"
-  // Custom vocabularies product page
-  | "vocab.badge"
-  | "vocab.title"
-  | "vocab.subtitle"
-  | "vocab.tier.pro.quota"
-  | "vocab.tier.pro.note"
-  | "vocab.tier.business.quota"
-  | "vocab.tier.business.note"
-  | "vocab.tier.enterprise.quota"
-  | "vocab.tier.enterprise.note"
-  | "vocab.syncStatus"
-  | "vocab.termsLabel"
-  | "vocab.beforeLabel"
-  | "vocab.afterLabel"
-  | "vocab.uploadPrefix"
-  | "vocab.uploadSuffix"
-  | "vocab.domain.cloud.name"
-  | "vocab.domain.cloud.before"
-  | "vocab.domain.cloud.after"
-  | "vocab.domain.medical.name"
-  | "vocab.domain.medical.before"
-  | "vocab.domain.medical.after"
-  | "vocab.domain.finance.name"
-  | "vocab.domain.finance.before"
-  | "vocab.domain.finance.after"
   // Pricing & credits product page
   | "pricing.badge"
   | "pricing.title"
@@ -209,10 +181,6 @@ export type MarketingMessageKey =
   | "pricing.matrix.row.neuralTts"
   | "pricing.matrix.row.voiceGender"
   | "pricing.matrix.row.profanity"
-  | "pricing.matrix.row.vocabularies"
-  | "pricing.matrix.val.vocabPro"
-  | "pricing.matrix.val.vocabBusiness"
-  | "pricing.matrix.val.vocabEnterprise"
   | "pricing.matrix.group.transcripts"
   | "pricing.matrix.row.retention"
   | "pricing.matrix.val.days"
@@ -390,10 +358,6 @@ export const marketingMessages: LocaleMessages<MarketingMessageKey> = {
     "home.cap.transcripts.title": "Xuất phụ đề đa định dạng & tóm tắt thông minh",
     "home.cap.transcripts.desc":
       "Tự động đóng gói .TXT, .SRT, .VTT, .CSV lên S3 và tạo bản tóm tắt đa ngôn ngữ kèm mốc thời gian.",
-    "home.cap.vocabularies.badge": "Từ điển thuật ngữ",
-    "home.cap.vocabularies.title": "Chuẩn hóa tên thương hiệu & từ chuyên ngành",
-    "home.cap.vocabularies.desc":
-      "Đồng bộ danh sách thuật ngữ kỹ thuật, y khoa, tài chính trực tiếp sang Transcribe & Translate.",
     "home.howItWorks.eyebrow": "Quy trình 3 bước",
     "home.howItWorks.title": "Lên sóng hội thảo đa ngôn ngữ chỉ trong 30 giây",
     "home.step1.title": "Tạo phòng & Mic Check (0 Cr)",
@@ -495,38 +459,6 @@ export const marketingMessages: LocaleMessages<MarketingMessageKey> = {
     "transcripts.line3.vi":
       "Hãy chốt checklist triển khai Enterprise và kiểm thử tải 1.000 người nghe vào tuần tới.",
 
-    "vocab.badge": "Từ điển thuật ngữ",
-    "vocab.title": "Chuẩn hóa tên thương hiệu & thuật ngữ chuyên ngành",
-    "vocab.subtitle":
-      "Nâng cao độ chính xác nhận diện tên thương hiệu, thuật ngữ kỹ thuật, y khoa, tài chính và giữ nguyên bản dịch chuẩn cho toàn bộ sự kiện.",
-    "vocab.tier.pro.quota": "2 bộ từ điển · 50 từ/bộ",
-    "vocab.tier.pro.note": "Phù hợp nhóm dự án nhỏ",
-    "vocab.tier.business.quota": "10 bộ từ điển · 256 từ/bộ",
-    "vocab.tier.business.note": "Hội thảo & doanh nghiệp",
-    "vocab.tier.enterprise.quota": "Không giới hạn + Import CSV",
-    "vocab.tier.enterprise.note": "Đồng bộ tự động AWS",
-    "vocab.syncStatus": "AWS Sync Status: READY",
-    "vocab.termsLabel": "Từ khóa trong bộ \"{name}\":",
-    "vocab.beforeLabel": "Trước khi gắn từ điển (STT mặc định)",
-    "vocab.afterLabel": "Sau khi đồng bộ Custom Vocabulary",
-    "vocab.uploadPrefix": "Hỗ trợ tải lên file",
-    "vocab.uploadSuffix":
-      "(tối đa 256 thuật ngữ/bộ) và chọn nhanh ngay khi khởi tạo phòng dịch.",
-    "vocab.domain.cloud.name": "Công nghệ Cloud & AWS",
-    "vocab.domain.cloud.before":
-      "Hệ thống dùng Elastic Cash và App Sink trên pha ghết để truyền âm thanh qua Voice Brick.",
-    "vocab.domain.cloud.after":
-      "Hệ thống dùng ElastiCache và AppSync Events trên Fargate để truyền âm thanh qua VoiceBridge AI.",
-    "vocab.domain.medical.name": "Y khoa & dược phẩm",
-    "vocab.domain.medical.before":
-      "Bệnh nhân cần đo chỉ số hát bê a một xê và làm siêu âm tim ê cô trước khi dùng mét pho min.",
-    "vocab.domain.medical.after":
-      "Bệnh nhân cần đo chỉ số HbA1c và làm siêu âm tim Echocardiography trước khi dùng Metformin.",
-    "vocab.domain.finance.name": "Tài chính & ngân hàng",
-    "vocab.domain.finance.before":
-      "Cổng thanh toán tuân thủ pi xi ai đi ét ét và sinh mã việc quy rờ theo chuẩn na phát.",
-    "vocab.domain.finance.after":
-      "Cổng thanh toán tuân thủ PCI-DSS và sinh mã VietQR theo chuẩn NAPAS EMVCo.",
 
     "pricing.badge": "Bảng giá & gói cước",
     "pricing.title": "Bảng giá minh bạch, tính cước chính xác theo từng giây",
@@ -553,7 +485,7 @@ export const marketingMessages: LocaleMessages<MarketingMessageKey> = {
     "pricing.plan.enterprise.feat1":
       "Broadcast 10 ngôn ngữ, 1.000 người, 10 phòng song song",
     "pricing.plan.enterprise.feat2": "Full White-label + 10 Co-Host Speakers",
-    "pricing.plan.enterprise.feat3": "Từ điển không giới hạn + Import CSV",
+    "pricing.plan.enterprise.feat3": "Mọi tính năng Business + bonus nạp +15%",
     "pricing.plan.enterprise.feat4": "Lưu biên bản 365 ngày + Analytics PDF",
     "pricing.sim.title": "Bộ mô phỏng tốc độ tiêu thụ Credit (Burn Rate)",
     "pricing.sim.subtitle":
@@ -592,10 +524,6 @@ export const marketingMessages: LocaleMessages<MarketingMessageKey> = {
     "pricing.matrix.row.neuralTts": "Giọng đọc Neural TTS (Polly + Azure vi-VN)",
     "pricing.matrix.row.voiceGender": "Chọn giọng đọc Nam / Nữ theo ngôn ngữ",
     "pricing.matrix.row.profanity": "Lọc từ nhạy cảm (Profanity Masking)",
-    "pricing.matrix.row.vocabularies": "Bộ từ điển chuyên ngành",
-    "pricing.matrix.val.vocabPro": "2 bộ (50 từ)",
-    "pricing.matrix.val.vocabBusiness": "10 bộ (256 từ)",
-    "pricing.matrix.val.vocabEnterprise": "Không giới hạn + CSV",
     "pricing.matrix.group.transcripts": "Biên bản & hậu kỳ",
     "pricing.matrix.row.retention": "Thời gian lưu trữ biên bản trên S3",
     "pricing.matrix.val.days": "{count} ngày",
@@ -832,10 +760,6 @@ export const marketingMessages: LocaleMessages<MarketingMessageKey> = {
     "home.cap.transcripts.title": "Multi-format exports & smart AI summaries",
     "home.cap.transcripts.desc":
       "Automatically package .TXT, .SRT, .VTT, and .CSV to S3 and generate multilingual summaries with timestamps.",
-    "home.cap.vocabularies.badge": "Custom vocabularies",
-    "home.cap.vocabularies.title": "Standardize brand names & domain terms",
-    "home.cap.vocabularies.desc":
-      "Sync engineering, medical, and financial glossaries directly to Amazon Transcribe & Translate.",
     "home.howItWorks.eyebrow": "3-step workflow",
     "home.howItWorks.title": "Go live with multilingual events in 30 seconds",
     "home.step1.title": "Create room & Mic Check (0 Cr)",
@@ -938,38 +862,6 @@ export const marketingMessages: LocaleMessages<MarketingMessageKey> = {
     "transcripts.line3.vi":
       "Hãy chốt checklist triển khai Enterprise và kiểm thử tải 1.000 người nghe vào tuần tới.",
 
-    "vocab.badge": "Custom vocabularies",
-    "vocab.title": "Standardize brand names & domain terminology",
-    "vocab.subtitle":
-      "Boost recognition accuracy for brand names, engineering, medical, and financial terms and preserve consistent translations across every session.",
-    "vocab.tier.pro.quota": "2 vocabularies · 50 terms/set",
-    "vocab.tier.pro.note": "Ideal for small project teams",
-    "vocab.tier.business.quota": "10 vocabularies · 256 terms/set",
-    "vocab.tier.business.note": "Conferences & enterprises",
-    "vocab.tier.enterprise.quota": "Unlimited + CSV Import",
-    "vocab.tier.enterprise.note": "Automatic AWS synchronization",
-    "vocab.syncStatus": "AWS Sync Status: READY",
-    "vocab.termsLabel": "Terms in \"{name}\":",
-    "vocab.beforeLabel": "Before vocabulary (default STT)",
-    "vocab.afterLabel": "After Custom Vocabulary sync",
-    "vocab.uploadPrefix": "Supports uploading",
-    "vocab.uploadSuffix":
-      "(up to 256 terms/set) with quick selection when creating a room.",
-    "vocab.domain.cloud.name": "Cloud & AWS Engineering",
-    "vocab.domain.cloud.before":
-      "The system uses Elastic Cash and App Sink on far gate to stream audio via Voice Brick.",
-    "vocab.domain.cloud.after":
-      "The system uses ElastiCache and AppSync Events on Fargate to stream audio via VoiceBridge AI.",
-    "vocab.domain.medical.name": "Medical & Pharma",
-    "vocab.domain.medical.before":
-      "The patient needs an H B A one C test and an echo cardiogram before starting met four min.",
-    "vocab.domain.medical.after":
-      "The patient needs an HbA1c test and Echocardiography before starting Metformin.",
-    "vocab.domain.finance.name": "Finance & Banking",
-    "vocab.domain.finance.before":
-      "The payment gateway complies with P C I D S S and generates Viet Q R per na pass.",
-    "vocab.domain.finance.after":
-      "The payment gateway complies with PCI-DSS and generates VietQR per NAPAS EMVCo.",
 
     "pricing.badge": "Pricing & plans",
     "pricing.title": "Transparent pricing, billed accurately per second",
@@ -997,7 +889,7 @@ export const marketingMessages: LocaleMessages<MarketingMessageKey> = {
     "pricing.plan.enterprise.feat1":
       "Broadcast 10 languages, 1,000 seats, 10 concurrent rooms",
     "pricing.plan.enterprise.feat2": "Full White-label + 10 Co-Host Speakers",
-    "pricing.plan.enterprise.feat3": "Unlimited vocabularies + CSV Import",
+    "pricing.plan.enterprise.feat3": "Everything in Business + 15% top-up bonus",
     "pricing.plan.enterprise.feat4": "365-day retention + Analytics PDF",
     "pricing.sim.title": "Credit Burn Rate Simulator",
     "pricing.sim.subtitle":
@@ -1036,10 +928,6 @@ export const marketingMessages: LocaleMessages<MarketingMessageKey> = {
     "pricing.matrix.row.neuralTts": "Neural TTS voices (Polly + Azure vi-VN)",
     "pricing.matrix.row.voiceGender": "Male / Female voice selection",
     "pricing.matrix.row.profanity": "Profanity Masking",
-    "pricing.matrix.row.vocabularies": "Custom vocabularies",
-    "pricing.matrix.val.vocabPro": "2 sets (50 terms)",
-    "pricing.matrix.val.vocabBusiness": "10 sets (256 terms)",
-    "pricing.matrix.val.vocabEnterprise": "Unlimited + CSV",
     "pricing.matrix.group.transcripts": "Transcripts & post-session",
     "pricing.matrix.row.retention": "S3 transcript retention",
     "pricing.matrix.val.days": "{count} days",

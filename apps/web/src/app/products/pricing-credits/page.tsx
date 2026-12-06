@@ -147,15 +147,6 @@ export default function PricingCreditsProductPage() {
         { label: t("pricing.matrix.row.neuralTts"), values: [false, true, true, true] },
         { label: t("pricing.matrix.row.voiceGender"), values: [false, false, true, true] },
         { label: t("pricing.matrix.row.profanity"), values: [false, true, true, true] },
-        {
-          label: t("pricing.matrix.row.vocabularies"),
-          values: [
-            "0",
-            t("pricing.matrix.val.vocabPro"),
-            t("pricing.matrix.val.vocabBusiness"),
-            t("pricing.matrix.val.vocabEnterprise"),
-          ],
-        },
       ],
     },
     {

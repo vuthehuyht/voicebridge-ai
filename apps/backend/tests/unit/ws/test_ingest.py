@@ -96,7 +96,6 @@ async def test_start_billing_session_releases_billing_on_initialize_failure(
             allow_auto_degrade_tts=False,
             allow_listener_download=False,
             allow_ai_summary=False,
-            allow_custom_vocabulary=False,
             allow_vat_invoice=False,
         ),
         wallet=None,
@@ -288,7 +287,6 @@ async def test_websocket_audio_ingest_finally_releases_lock_before_cleanup(
             allow_auto_degrade_tts=False,
             allow_listener_download=False,
             allow_ai_summary=False,
-            allow_custom_vocabulary=False,
             allow_vat_invoice=False,
         ),
         wallet=SimpleNamespace(

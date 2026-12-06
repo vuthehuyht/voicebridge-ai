@@ -27,8 +27,8 @@ describe("SiteFooter", () => {
       screen.getByRole("link", { name: "Biên bản & tóm tắt AI" })
     ).toHaveAttribute("href", "/products/transcripts-ai-summary");
     expect(
-      screen.getByRole("link", { name: "Từ điển thuật ngữ" })
-    ).toHaveAttribute("href", "/products/custom-vocabularies");
+      document.querySelector('a[href="/products/custom-vocabularies"]')
+    ).toBeNull();
     expect(screen.queryByText("Nền tảng")).toBeNull();
     expect(screen.queryByRole("link", { name: "Host Dashboard" })).toBeNull();
     expect(screen.queryByRole("link", { name: "Khôi phục mật khẩu" })).toBeNull();

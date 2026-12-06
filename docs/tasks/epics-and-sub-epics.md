@@ -19,7 +19,7 @@ Quy ước trạng thái & mức độ ưu tiên:
 - **Trạng thái**: `DONE` (hoàn tất code + test + merge) | `IN_PROGRESS` (hoàn thiện một phần) | `TODO` (chưa triển khai).
 - **Phân tầng phát hành (Release Priority)**:
   - **`P0 (MVP v1.0)`**: Bắt buộc để ra mắt bản thương mại đầu tiên có luồng End-to-End thu phí được.
-  - **`P1 (Growth v1.1)`**: Tăng chuyển đổi & giữ chân khách (Social SSO, cả 2 cổng thanh toán, Auto Top-up, VAT PDF, AI Summary, Custom Vocabulary, Scheduled Room).
+  - **`P1 (Growth v1.1)`**: Tăng chuyển đổi & giữ chân khách (Social SSO, cả 2 cổng thanh toán, Auto Top-up, VAT PDF, AI Summary, Scheduled Room).
   - **`P2 (Enterprise v2.0)`**: Quy mô sự kiện lớn & vận hành chuẩn doanh nghiệp (White-label, 10 Speakers, Analytics PDF, Zero-Downtime 0ms Handover, Admin Portal đầy đủ).
 
 | Mã Epic | Tên Epic (Feature chính) | Số Sub-Epic | Tham chiếu Specs | Trạng thái |
@@ -27,11 +27,11 @@ Quy ước trạng thái & mức độ ưu tiên:
 | **EPIC-01** | Nền tảng Hạ tầng, Cơ sở dữ liệu & CI/CD | 4 | `DOC-03-SAD`, `DOC-04-API-UI` | `IN_PROGRESS` (3/4 Done) |
 | **EPIC-02** | Xác thực, Tài khoản, Hồ sơ & Quyền riêng tư Host | 5 | `MOD-01` (`FR-101`..`FR-105`, `FR-107`), `SCR-01` | `IN_PROGRESS` (4/5 Done) |
 | **EPIC-03** | Gói Dịch vụ, Ví Credit 3 Ngăn, Thanh toán & Lịch sử | 6 | `MOD-05` (`FR-501`..`FR-503`, `FR-508`..`FR-509`), `SCR-02`, `SCR-06` | `IN_PROGRESS` (5/6 Done; còn VietQR `EP03-S3`) |
-| **EPIC-04** | Từ điển Chuyên ngành, Vòng đời Phòng & Tính năng Theo Gói | 5 | `MOD-02` (`FR-201`..`FR-208`), `FR-106`, `SCR-02` | `IN_PROGRESS` (3/5 Done; `EP04-S2..S4` Done) |
+| **EPIC-04** | Vòng đời Phòng & Tính năng Theo Gói | 5 | `MOD-02` (`FR-201`..`FR-208`), `FR-106`, `SCR-02` | `IN_PROGRESS` (3/4 Done; `EP04-S2..S4` Done; `EP04-S1` đã hủy) |
 | **EPIC-05** | Thu âm Client & Tầng Ingest WebSocket Nhị phân | 3 | `MOD-03` (`FR-301`..`FR-302`), `SCR-03` | `DONE` (3/3 Done) |
 | **EPIC-06** | Pipeline AI Dịch thuật Realtime & Trải nghiệm Người nghe | 5 | `MOD-03` (`FR-303`..`FR-306`), `MOD-04` (`FR-401`..`FR-405`), `SCR-03`, `SCR-04` | `DONE` (5/5 Done) |
 | **EPIC-07** | Động cơ Tính cước Theo Từng Giây & Kiểm soát Cạn Credit | 3 | `MOD-05` (`FR-504`..`FR-507`) | `DONE` (3/3 Done) |
-| **EPIC-08** | Biên bản Dịch thuật, AI Tóm tắt, Chia sẻ & Session Analytics | 5 | `MOD-04` (`FR-402`, `FR-406`..`FR-409`), `SCR-05`, `SCR-07` | `IN_PROGRESS` (3/5 Done; `EP08-S1..S3` Done) |
+| **EPIC-08** | Biên bản Dịch thuật, AI Tóm tắt, Chia sẻ & Session Analytics | 5 | `MOD-04` (`FR-402`, `FR-406`..`FR-409`), `SCR-05`, `SCR-07` | `IN_PROGRESS` (4/5 Done; `EP08-S1..S3`, `EP08-S5` Done) |
 | **EPIC-09** | Độ sẵn sàng cao, Failover 0ms, Giám sát & Cổng Quản trị Admin (`ADM-01..06`) | 7 | `MOD-06` (`FR-601`..`FR-609`), `SCR-ADM-01..06` | `IN_PROGRESS` (0/7 Done; `EP09-S7` In Progress) |
 
 ---
@@ -43,7 +43,7 @@ flowchart TD
     E1["EPIC-01: Platform Foundation, DB & IaC"]
     E2["EPIC-02: Auth, Identity, Profile & Privacy"]
     E3["EPIC-03: Plans, 3-Bucket Credit Wallet & Payments"]
-    E4["EPIC-04: Vocabularies, Room Lifecycle & Tier Features"]
+    E4["EPIC-04: Room Lifecycle & Tier Features"]
     E5["EPIC-05: Client Audio & Binary WS Ingest"]
     E6["EPIC-06: Realtime AI Pipeline & Listener UX"]
     E7["EPIC-07: Per-Second Credit Billing & Quota Control"]
@@ -78,7 +78,7 @@ flowchart TD
 | Mã Sub-Epic | Tên Sub-Epic | Ưu tiên | Scope & Deliverables chính | Tasks liên quan | Trạng thái |
 | :--- | :--- | :---: | :--- | :--- | :---: |
 | **EP01-S1** | Backend Core & Clean Architecture | `P0` | FastAPI factory (`app/main.py`), Pydantic Settings (`core/config.py`), RFC 7807 exception handlers (`core/exceptions/`), Security/JWT helpers (`core/security.py`), `integrations/s3.py` (`AwsS3Client` + `MockS3Client`), `GET /api/v1/health`. | Nền tảng BE | `DONE` |
-| **EP01-S2** | PostgreSQL 16 Schema & Repositories | `P0` | 16 ORM models (`users`, `user_profiles`, `deleted_account_records`, `plans`, `subscriptions`, `credit_packs`, `credit_ledger`, `wallets`, `wallet_promo_grants`, `payment_transactions`, `custom_vocabularies`, `promo_codes`, `promo_redemptions`, `rooms`, `room_transcripts`, `usage_ledger`), Alembic migrations `0001`..`0009`, Async Repository layer (`UserRepository`, `PlanRepository`, `WalletRepository`, `RoomRepository`). | `TASK-DB-01..03` | `DONE` |
+| **EP01-S2** | PostgreSQL 16 Schema & Repositories | `P0` | 16 ORM models (`users`, `user_profiles`, `deleted_account_records`, `plans`, `subscriptions`, `credit_packs`, `credit_ledger`, `wallets`, `wallet_promo_grants`, `payment_transactions`, `promo_codes`, `promo_redemptions`, `rooms`, `room_transcripts`, `transcript_share_links`, `usage_ledger`), Alembic migrations `0001`..`0014`, Async Repository layer (`UserRepository`, `PlanRepository`, `WalletRepository`, `RoomRepository`). | `TASK-DB-01..03` | `DONE` |
 | **EP01-S3** | Frontend Next.js 15 Foundation & Public Pages | `P0` | Next.js 15 App Router (`output: "standalone"`), TailwindCSS, API Client (`lib/api-client.ts`, `lib/api-base.ts`), Vitest + Testing Library setup, cụm trang công khai Landing/Pricing/Products/Legal/Help (`/`, `/pricing`, `/products/*`, `/privacy`, `/terms`, `/help`) & `SiteFooter`. | Nền tảng FE | `DONE` |
 | **EP01-S4** | Terraform IaC & GitHub Actions CI/CD | `P0` | Terraform modules (`vpc`, `alb`, `ecs`, `ecr`, `rds`, `elasticache`, `cognito`, `appsync`, `s3_cloudfront` [đã bật CORS PUT], `iam`, `security`, `waf`, `dns_acm`, `amplify`, `ses`, `dev_box_ec2`) cho `local`/`dev`/`prod` (ECS `web` đã gỡ, FE chuyển sang AWS Amplify; Route 53 + ACM cho ALB/CloudFront); CI workflows (`backend-ci`, `frontend-ci`, `infra-ci`, `pr-check`). CD label-gated `deploy.yml` (matrix dev -> prod; OIDC: ECR `voicebridgeai/<env>/backend` IMMUTABLE + Alembic one-off task + ECS backend rollout có kiểm tra rollback, Amplify frontend; prod chờ dev; `workflow_dispatch` chỉ deploy commit trên `main` đã qua CI). Dev đã deploy thực tế (backend ECS qua CD; `dev.<root>`; FE là static export trên Amplify app không nối Git, CI tìm app theo tên rồi upload zip, nên Terraform tạo lại app không cần GitHub token). **Còn lại**: tạo Amplify prod (`make deploy-prod`, không cần token), bật Required reviewers cho Environment `prod` và required status checks cho `main`. | Hạ tầng & CI/CD | `IN_PROGRESS` |
 
@@ -115,14 +115,14 @@ flowchart TD
 
 ---
 
-### EPIC-04: Từ điển Chuyên ngành, Vòng đời Phòng & Tính năng Theo Gói (Vocabularies, Room Lifecycle & Tier Features)
+### EPIC-04: Vòng đời Phòng & Tính năng Theo Gói (Room Lifecycle & Tier Features)
 
-- **Mục tiêu**: Quản lý bộ từ điển thuật ngữ chuyên ngành đồng bộ AWS, toàn bộ vòng đời phòng dịch (`1-on-1` & `Broadcast`), Mic Check Lobby, kiểm tra `EntitlementGuard` + `maxConcurrentRooms`, cấp Ephemeral JWT cho Guest Listener và các tính năng nhỏ mở rộng theo gói.
+- **Mục tiêu**: Toàn bộ vòng đời phòng dịch (`1-on-1` & `Broadcast`), Mic Check Lobby, kiểm tra `EntitlementGuard` + `maxConcurrentRooms`, cấp Ephemeral JWT cho Guest Listener và các tính năng nhỏ mở rộng theo gói.
 - **Tham chiếu**: `MOD-02` (`FR-201`..`FR-208`), `FR-106`, `SCR-02`.
 
 | Mã Sub-Epic | Tên Sub-Epic | Ưu tiên | Scope & Deliverables chính | Tasks liên quan | Trạng thái |
 | :--- | :--- | :---: | :--- | :--- | :---: |
-| **EP04-S1** | CRUD Bộ Từ điển Chuyên ngành & Đồng bộ AWS | `P1` | APIs `/api/v1/vocabularies` (CRUD + Import CSV/TXT kiểm tra hạn mức gói `PRO`: 2×50, `BUSINESS`: 10×256, `ENTERPRISE`: không giới hạn); Background sync lên Amazon Transcribe & Amazon Translate *(mới có ORM model `CustomVocabulary`)*. | `TASK-VOC-01..08` | `TODO` |
+| **EP04-S1** | ~~CRUD Bộ Từ điển Chuyên ngành & Đồng bộ AWS~~ | — | **Đã hủy (2026-12-07)**: Amazon Transcribe chỉ cho `100` custom vocabulary mỗi tài khoản và đã bỏ `SoundsLike`/`IPA`, nên chi phí vận hành vượt giá trị. Đã gỡ trang marketing, dòng bảng giá, quyền lợi gói (`maxCustomVocabs`/`maxTermsPerVocab`), ORM model, bảng `custom_vocabularies` và cột `rooms.vocabulary_id` (migration `0014`). | `TASK-VOC-01..08` (hủy) | `CANCELLED` |
 | **EP04-S2** | Tạo Phòng, Entitlement/Balance Check, Mic Check Lobby & QR | `P0` | `EntitlementGuard` + balance check `>= 10 phút` (`402`), REST APIs `POST/GET /rooms`, `GET /rooms/{id}`, `GET /rooms/{id}/qr` (SVG/PNG via `segno`), Mic Check Lobby (`IDLE` `0 Cr`), nối API thật cho `/dashboard` (`CreateRoomCard`, `RecentRoomsList`) & `RoomShareQrModal`. | `TASK-ROOM-01..04, 12`, `TASK-UI-05..06, 08` | `DONE` |
 | **EP04-S3** | Guest Listener Join, Ephemeral Auth & Presence | `P0` | Public API `GET /rooms/check/{roomCode}`, `POST /rooms/join` (verify bcrypt passcode, kiểm tra `maxListeners` theo gói, ký Ephemeral JWT 4h chỉ Subscribe AppSync), `POST /rooms/{id}/heartbeat` (TTL `90s` [`LISTENER_PRESENCE_TTL_SECONDS = 90`] tự dọn sĩ số & `tts_count`), UI `/r/[roomCode]` kèm AI Consent Banner (`FR-107`) và gửi heartbeat ngay khi `visibilitychange === "visible"`. | `TASK-ROOM-05..06, 13` | `DONE` |
 | **EP04-S4** | Cấu hình phòng trước START (khóa sau START) & State Machine | `P0` | APIs `PATCH /rooms/{id}/languages` (check `maxTargetLangs`) và `PATCH /rooms/{id}/permissions` **chỉ ở `IDLE`, trả `409` sau `START`**, `POST /rooms/{id}/state` (`START`/`PAUSE`/`RESUME`/`END_ROOM`, giới hạn 15 phút cho gói `FREE`, định tuyến song công `1-on-1` burn rate x2; chuyển trạng thái và sửa cấu hình khoá dòng `rooms` bằng `SELECT … FOR NO KEY UPDATE`, `segmentStartedAt` được đọc-và-xoá nguyên tử bằng Lua nên `END_ROOM`/`PAUSE` đồng thời không cộng `total_duration_sec` hai lần; `PAUSE`/`END_ROOM` qua REST để phiên ingest chốt câu đang nói (chờ `Final` tối đa 4s) trước khi đóng), UI Host Control `/dashboard/rooms/[roomId]` (cấu hình chỉ xem sau START + khung phụ đề song ngữ `LiveTranscriptFeed`). | `TASK-ROOM-07..11` | `DONE` |
@@ -212,6 +212,6 @@ flowchart TD
    - Realtime AI Pipeline + Multi-Provider TTS `vi-VN` + Host Studio + Listener View (`EP06-S1..S5`)
    - Per-Second Credit Billing & Quota Control (`EP07-S1..S3`) + Live Sync & Export `.txt`/`.srt` (`EP08-S1..S2`) + CD (`EP01-S4`).
 2. **Release `v1.1` — Growth & Retention (`P1`)**:
-   - Stripe Subscription/Top-up (`EP03-S2`), Auto Top-up (`EP03-S4`), VAT Invoice PDF (`EP03-S5`), Social SSO (`EP02-S4`), GDPR Delete (`EP02-S5`/`EP08-S2`), Custom Vocabularies (`EP04-S1`), Scheduled Rooms + Profanity Filter + TTS Voice Selection (`EP04-S5`), Bedrock AI Summary (`EP08-S3..S4`), Deep Health Check (`EP09-S2`).
+   - Stripe Subscription/Top-up (`EP03-S2`), Auto Top-up (`EP03-S4`), VAT Invoice PDF (`EP03-S5`), Social SSO (`EP02-S4`), GDPR Delete (`EP02-S5`/`EP08-S2`), Scheduled Rooms + Profanity Filter + TTS Voice Selection (`EP04-S5`), Bedrock AI Summary (`EP08-S3..S4`), Deep Health Check (`EP09-S2`).
 3. **Release `v2.0` — Enterprise Scale (`P2`)**:
    - Multi-Speaker Co-Host & White-label Branding (`EP04-S5`), Session Analytics PDF (`EP08-S4`), Zero-Downtime 0ms `SIGTERM` Handover & Crash Replay (`EP09-S1`), CloudWatch Alarms (`EP09-S2`), System Admin Portal (`EP09-S3..S6`).

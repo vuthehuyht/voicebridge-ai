@@ -27,7 +27,7 @@ describe("HomePage (/)", () => {
     ).toHaveAttribute("href", "/register");
   });
 
-  it("renders a link into every capability section (pricing, realtime, transcripts, vocabularies)", () => {
+  it("renders a link into every capability section (pricing, realtime, transcripts)", () => {
     render(<HomePage />);
 
     expect(
@@ -39,9 +39,10 @@ describe("HomePage (/)", () => {
     expect(
       screen.getByRole("link", { name: /Xuất phụ đề đa định dạng/ })
     ).toHaveAttribute("href", "/products/transcripts-ai-summary");
+    // The custom vocabulary feature was removed, so the home page no longer links to it.
     expect(
-      screen.getByRole("link", { name: /Chuẩn hóa tên thương hiệu/ })
-    ).toHaveAttribute("href", "/products/custom-vocabularies");
+      document.querySelector('a[href="/products/custom-vocabularies"]')
+    ).toBeNull();
   });
 
   it("renders English hero and nav links when locale is set to en", () => {

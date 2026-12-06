@@ -116,19 +116,6 @@ function formatBrandingLevel(
   return false;
 }
 
-function formatVocabEntitlement(maxVocabs: number, maxTerms: number, locale: Locale): string {
-  if (maxVocabs <= 0) {
-    return "0";
-  }
-  if (maxVocabs >= 100) {
-    return translateFromDictionary(billingMessages, locale, "planDisplay.vocabUnlimited");
-  }
-  return translateFromDictionary(billingMessages, locale, "planDisplay.vocabLimited", {
-    maxVocabs,
-    maxTerms,
-  });
-}
-
 function formatExportFormats(formats: string[], locale: Locale): string {
   if (formats.length === 0) {
     return translateFromDictionary(billingMessages, locale, "planDisplay.exportOnlineOnly");
@@ -233,16 +220,6 @@ export function buildComparisonGroupsFromPlans(
         {
           label: t("planDisplay.rowProfanity"),
           values: ordered.map((p) => p.entitlements.allowProfanityFilter),
-        },
-        {
-          label: t("planDisplay.rowVocab"),
-          values: ordered.map((p) =>
-            formatVocabEntitlement(
-              p.entitlements.maxCustomVocabs,
-              p.entitlements.maxTermsPerVocab,
-              locale
-            )
-          ),
         },
       ],
     },

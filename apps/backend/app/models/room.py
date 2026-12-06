@@ -51,11 +51,6 @@ class Room(Base, TimestampMixin):
     source_language: Mapped[str] = mapped_column(String(16), default="vi-VN", nullable=False)
     target_languages: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
     max_listeners: Mapped[int] = mapped_column(Integer, default=2, nullable=False)
-    vocabulary_id: Mapped[uuid.UUID | None] = mapped_column(
-        PG_UUID(as_uuid=True),
-        ForeignKey("custom_vocabularies.id", ondelete="SET NULL"),
-        nullable=True,
-    )
     allow_listener_download: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     scheduled_start_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True

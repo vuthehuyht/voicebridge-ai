@@ -609,16 +609,14 @@ async def test_change_password_revokes_sessions_in_cognito_and_redis(
     await fake_redis.aclose()
 
 
-async def test_delete_account_cleans_up_idle_rooms_vocabularies_transcripts_and_redis(
+async def test_delete_account_cleans_up_idle_rooms_transcripts_and_redis(
     db_session: AsyncSession,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import fakeredis.aioredis
-    from sqlalchemy import select
 
     from app.integrations.s3 import get_s3_client
     from app.models.room import RoomTranscript
-    from app.models.vocabulary import CustomVocabulary
 
     fake_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
     user_repo = UserRepository(session=db_session)
@@ -651,14 +649,6 @@ async def test_delete_account_cleans_up_idle_rooms_vocabularies_transcripts_and_
             s3_key_txt="transcripts/rm-gdpr-ended/transcript.txt",
             summary_status="READY",
             summary_s3_key="transcripts/rm-gdpr-ended/summary.json",
-        )
-    )
-    db_session.add(
-        CustomVocabulary(
-            host_id="user-gdpr-all",
-            name="Internal Jargon",
-            language_code="vi-VN",
-            terms=["ProjectX", "Acme"],
         )
     )
     await db_session.commit()
@@ -699,16 +689,6 @@ async def test_delete_account_cleans_up_idle_rooms_vocabularies_transcripts_and_
     assert scrubbed_tr.s3_key_master is None
     assert scrubbed_tr.summary_s3_key is None
 
-    vocabs = (
-        (
-            await db_session.execute(
-                select(CustomVocabulary).where(CustomVocabulary.host_id == "user-gdpr-all")
-            )
-        )
-        .scalars()
-        .all()
-    )
-    assert vocabs == []
     assert await s3.object_exists("transcripts/rm-gdpr-ended/master.json") is False
     assert await s3.object_exists("tts/rm-gdpr-ended/seg1_en-US.mp3") is False
     assert await fake_redis.exists("room:{rm-gdpr-ended}:transcript_log") == 0
