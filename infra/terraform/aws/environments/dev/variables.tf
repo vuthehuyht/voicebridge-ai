@@ -106,3 +106,15 @@ variable "ses_sandbox_recipient_emails" {
   type        = list(string)
   default     = []
 }
+
+variable "bedrock_model_id" {
+  description = "Bedrock model or inference profile ID injected into ECS as BEDROCK_MODEL_ID"
+  type        = string
+  default     = "global.anthropic.claude-haiku-4-5-20251001-v1:0"
+}
+
+variable "bedrock_region" {
+  description = "Optional AWS region override for Bedrock injected into ECS as BEDROCK_REGION (empty falls back to AWS_REGION)"
+  type        = string
+  default     = ""
+}

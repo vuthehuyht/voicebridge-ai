@@ -132,6 +132,18 @@ variable "ses_sender_email" {
   default     = ""
 }
 
+variable "bedrock_model_id" {
+  description = "Bedrock model or inference profile ID injected as BEDROCK_MODEL_ID; empty keeps the app default"
+  type        = string
+  default     = ""
+}
+
+variable "bedrock_region" {
+  description = "Optional AWS region override for Bedrock injected as BEDROCK_REGION; empty falls back to AWS_REGION"
+  type        = string
+  default     = ""
+}
+
 variable "trusted_proxy_cidrs" {
   description = "Comma-separated CIDRs allowed to set X-Forwarded-* headers (the VPC CIDR where the ALB runs)"
   type        = string

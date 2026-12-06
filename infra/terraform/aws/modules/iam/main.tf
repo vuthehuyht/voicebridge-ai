@@ -104,7 +104,7 @@ resource "aws_iam_policy" "backend_ai_and_data_policy" {
           ]
           Resource = "*"
         },
-        # Amazon Bedrock (On-demand AI Meeting Summary via Claude 3.5 Haiku / Nova Lite)
+        # Amazon Bedrock (On-demand AI Meeting Summary via Foundation Model or Cross-Region Inference Profile)
         {
           Sid    = "AllowAmazonBedrock"
           Effect = "Allow"
@@ -112,8 +112,12 @@ resource "aws_iam_policy" "backend_ai_and_data_policy" {
             "bedrock:InvokeModel"
           ]
           Resource = [
-            "arn:aws:bedrock:*::foundation-model/anthropic.claude-3-5-haiku*",
-            "arn:aws:bedrock:*::foundation-model/amazon.nova-lite*"
+            "arn:aws:bedrock:*::foundation-model/anthropic.claude-*haiku*",
+            "arn:aws:bedrock:*::foundation-model/amazon.nova-lite*",
+            "arn:aws:bedrock:*:*:inference-profile/global.anthropic.claude-*haiku*",
+            "arn:aws:bedrock:*:*:inference-profile/apac.anthropic.claude-*haiku*",
+            "arn:aws:bedrock:*:*:inference-profile/apac.amazon.nova-lite*",
+            "arn:aws:bedrock:*:*:inference-profile/global.amazon.nova-2-lite*"
           ]
         },
         # S3: Media bucket read, write, and presigned URLs
