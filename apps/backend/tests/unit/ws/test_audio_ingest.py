@@ -25,6 +25,7 @@ from app.ws.audio_ingest import (
     ingest_state_hash_key,
     room_config_hash_key,
 )
+from app.ws.subtitle_bus import LocalSubtitlePublisher
 
 
 class _StubWebSocket:
@@ -957,7 +958,7 @@ async def test_session_commits_final_segment_to_store_appsync_and_subtitle_hub()
         translate_client=translate,
         live_transcript_store=store,
         appsync_client=appsync,
-        subtitle_hub=hub,
+        subtitle_publisher=LocalSubtitlePublisher(hub),
     )
     await session.run(ws)  # type: ignore[arg-type]
 
@@ -1484,7 +1485,7 @@ async def test_session_handles_graceful_degradation_and_quota_exhausted_safely()
         ack_interval_seconds=5.0,
         silence_timeout_seconds=60.0,
         transcribe_client=MockTranscribeClient(auto_emit_on_audio=False),
-        subtitle_hub=hub,
+        subtitle_publisher=LocalSubtitlePublisher(hub),
         appsync_client=appsync,
         billing_session=billing_session,
         billing_tick_interval_seconds=0.05,
@@ -1995,7 +1996,7 @@ async def test_client_disconnect_flushes_and_persists_final_even_after_host_sock
         transcribe_client=MockTranscribeClient(),
         translate_client=MockTranslateClient(),
         live_transcript_store=store,
-        subtitle_hub=hub,
+        subtitle_publisher=LocalSubtitlePublisher(hub),
     )
     await session.run(ws)  # type: ignore[arg-type]
 
@@ -2506,5 +2507,46 @@ async def test_process_segment_preserves_next_utterance_frames_when_final_arrive
     assert 3 not in session._clock._frame_ts
     assert 4 in session._clock._frame_ts
     assert 5 in session._clock._frame_ts
+    await text_redis.aclose()
+    await bin_redis.aclose()
+
+
+async def test_session_sends_subtitles_and_room_controls_through_the_bus_publisher() -> None:
+    class _RecordingPublisher:
+        def __init__(self) -> None:
+            self.segments: list[tuple[str, str, dict[str, object]]] = []
+            self.room_events: list[tuple[str, dict[str, object]]] = []
+
+        async def publish_segment(
+            self, room_id: str, target_lang: str, payload: dict[str, object]
+        ) -> None:
+            self.segments.append((room_id, target_lang, payload))
+
+        async def publish_room_event(self, room_id: str, payload: dict[str, object]) -> None:
+            self.room_events.append((room_id, payload))
+
+    text_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    bin_redis = fakeredis.aioredis.FakeRedis(decode_responses=False)
+    service = AudioIngestService(redis_client=text_redis, binary_redis_client=bin_redis)
+    publisher = _RecordingPublisher()
+    session = AudioIngestSession(
+        room_id="rm_bus",
+        ingest_service=service,
+        subtitle_publisher=publisher,  # type: ignore[arg-type]
+    )
+    ws = _StubWebSocket([])
+    segment = {"event": "SUBTITLE_SEGMENT", "isFinal": True}
+
+    await session._deliver_subtitle(ws, "en-US", segment)  # type: ignore[arg-type]
+    control = {"event": "GRACEFUL_DEGRADATION", "roomId": "rm_bus"}
+    await session._broadcast_room_control(
+        ws,  # type: ignore[arg-type]
+        event_type="GRACEFUL_DEGRADATION",
+        payload=control,
+    )
+
+    assert publisher.segments == [("rm_bus", "en-US", segment)]
+    assert publisher.room_events == [("rm_bus", control)]
+    assert ws.sent == [segment, control]
     await text_redis.aclose()
     await bin_redis.aclose()

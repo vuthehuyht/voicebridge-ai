@@ -26,6 +26,7 @@ from app.ws.handshake import (
     load_room_or_reject,
     reject_with_close_code,
 )
+from app.ws.subtitle_bus import get_subtitle_relay
 from app.ws.subtitle_hub import RoomSubtitleHub, SubtitleSubscriber, get_subtitle_hub
 
 router = APIRouter(tags=["WebSocket Subtitle Subscribe"])
@@ -33,6 +34,8 @@ router = APIRouter(tags=["WebSocket Subtitle Subscribe"])
 SendJson = Callable[[dict[str, object]], Awaitable[None]]
 LISTENER_PRESENCE_RECHECK_INTERVAL_SECONDS = 30.0
 SUBSCRIBE_SEND_TIMEOUT_SECONDS = 10.0
+# Cap on flushing already-queued subtitles before a bus-requested close (ROOM_ENDED, resync).
+SUBSCRIBE_CLOSE_DRAIN_TIMEOUT_SECONDS = 2.0
 
 
 def _resolve_subscribe_lang(
@@ -183,7 +186,11 @@ async def _serve_subtitle_subscriber(
 
     async def send_loop() -> None:
         while True:
-            await send_json(await subscriber.queue.get())
+            payload = await subscriber.queue.get()
+            try:
+                await send_json(payload)
+            finally:
+                subscriber.queue.task_done()
 
     async def recv_loop() -> None:
         while True:
@@ -196,10 +203,28 @@ async def _serve_subtitle_subscriber(
                     data, hub, subscriber, room_id, allowed_langs, send_json
                 )
 
+    async def close_on_request() -> None:
+        # The bus asks for a close on ROOM_ENDED (4409) or after a relay reconnect (1012).
+        await subscriber.close_requested.wait()
+        if subscriber.close_delay_seconds > 0:
+            # Spread resync reconnects (1012) so every listener does not return at once.
+            await asyncio.sleep(subscriber.close_delay_seconds)
+        # Deliver what is already queued (e.g. the last Finals before ROOM_ENDED) first.
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(
+                subscriber.queue.join(), timeout=SUBSCRIBE_CLOSE_DRAIN_TIMEOUT_SECONDS
+            )
+        async with send_lock:
+            with contextlib.suppress(RuntimeError, WebSocketDisconnect):
+                await websocket.close(
+                    code=subscriber.close_code or 1000, reason=subscriber.close_reason
+                )
+
     await send_json({"event": "SUBSCRIBED", "roomId": room_id, "lang": lang})
     tasks: set[asyncio.Task[None]] = {
         asyncio.create_task(send_loop(), name=f"ws-sub-send-{room_id}"),
         asyncio.create_task(recv_loop(), name=f"ws-sub-recv-{room_id}"),
+        asyncio.create_task(close_on_request(), name=f"ws-sub-close-{room_id}"),
     }
     if listener_id is not None:
         tasks.add(
@@ -276,7 +301,12 @@ async def websocket_subtitle_subscribe(
     if subscriber is None:
         return
 
+    relay = get_subtitle_relay()
     try:
+        if relay is not None:
+            # Send the room channel SUBSCRIBE before accepting. A Final published in the
+            # brief gap before Redis applies it is covered by the client's REST hydrate.
+            await relay.acquire_room(room_id)
         await websocket.accept()
         await _serve_subtitle_subscriber(
             websocket,
@@ -290,3 +320,5 @@ async def websocket_subtitle_subscribe(
         )
     finally:
         hub.unsubscribe(room_id, subscriber)
+        if relay is not None:
+            await relay.release_room(room_id)

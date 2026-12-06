@@ -46,7 +46,7 @@ from app.ws.handshake import (
     load_room_or_reject,
     reject_with_close_code,
 )
-from app.ws.subtitle_hub import get_subtitle_hub
+from app.ws.subtitle_bus import build_subtitle_publisher
 
 logger = logging.getLogger(__name__)
 
@@ -228,7 +228,7 @@ def _build_ingest_session(
             ttl_seconds=ingest_settings.transcript_ttl_seconds,
         ),
         appsync_client=get_appsync_client(),
-        subtitle_hub=get_subtitle_hub(),
+        subtitle_publisher=build_subtitle_publisher(redis_client),
         tts_pipeline=(
             RealtimeTtsPipeline(
                 tts_client=get_tts_client(),

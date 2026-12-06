@@ -921,3 +921,50 @@ async def test_ws_ingest_reconnect_with_last_committed_lt_last_received_replays_
                 break
         assert "SOURCE_TRANSCRIPT" in seen_events
         assert replayed_seqs == [1, 2]
+
+
+async def test_ws_subscribe_closes_with_4409_when_host_ends_room_over_rest(
+    ws_test_env: WsTestEnv,
+) -> None:
+    from collections.abc import AsyncGenerator
+
+    from app.core.db import get_db
+
+    client, text_redis, _bin_redis = ws_test_env
+    host_token = await _seed_host_and_room(
+        host_id="host_sub_end",
+        room_id="rm_sub_end",
+        room_code="SUB-END",
+        target_languages=["en-US"],
+        started_at=datetime.now(UTC),
+    )
+
+    async def override_get_db() -> AsyncGenerator[AsyncSession, None]:
+        async with TestSessionFactory() as session:
+            yield session
+
+    app.dependency_overrides[get_db] = override_get_db
+    listener_token = create_ephemeral_listener_token(
+        listener_id="lst_sub_end",
+        room_id="rm_sub_end",
+        display_name="End",
+        preferred_lang="en-US",
+    )
+    await text_redis.zadd("room:{rm_sub_end}:listeners", {"lst_sub_end": time.time()})
+
+    with client.websocket_connect(
+        f"/ws/v1/rooms/rm_sub_end/subscribe?token={listener_token}"
+    ) as sub_ws:
+        assert sub_ws.receive_json()["event"] == "SUBSCRIBED"
+
+        end_res = client.post(
+            "/api/v1/rooms/rm_sub_end/state",
+            json={"action": "END_ROOM"},
+            headers={"Authorization": f"Bearer {host_token}"},
+        )
+        assert end_res.status_code == 200
+
+        # ROOM_ENDED travels over the subtitle bus and closes every subscriber of the room.
+        with pytest.raises(WebSocketDisconnect) as exc_closed:
+            sub_ws.receive_json()
+        assert exc_closed.value.code == WS_CLOSE_CONFLICT

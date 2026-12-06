@@ -32,6 +32,11 @@ from app.integrations.stripe import close_stripe_client
 from app.integrations.translate import close_translate_client, init_translate_client
 from app.integrations.tts import close_tts_client, init_tts_client
 from app.workers.credit_sweep_worker import CreditSweepWorker
+from app.ws.subtitle_bus import (
+    start_subtitle_relay,
+    stop_subtitle_relay,
+    subtitle_bus_enabled,
+)
 from app.ws.v1.ingest import router as ws_ingest_router
 from app.ws.v1.subscribe import router as ws_subscribe_router
 
@@ -50,6 +55,9 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
             await init_translate_client()
             await init_tts_client()
             await init_s3_client()
+        if subtitle_bus_enabled(settings.env):
+            # Fan subtitles out across ECS tasks; local/test runs keep the in-process hub.
+            await start_subtitle_relay()
         if settings.env != "test" and settings.credit_sweep.enabled:
             redis_client = await get_redis()
             worker = CreditSweepWorker(
@@ -65,6 +73,7 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
                 await sweep_task
         logger.info("Shutting down %s, disposing database and Redis pools...", settings.app_name)
         for teardown_name, teardown_fn in (
+            ("subtitle relay", stop_subtitle_relay),
             ("tts", close_tts_client),
             ("s3", close_s3_client),
             ("translate", close_translate_client),
