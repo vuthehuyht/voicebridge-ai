@@ -53,9 +53,10 @@ resource "aws_s3_bucket_lifecycle_configuration" "media" {
     }
   }
 
-  # Compiled Transcripts (.txt, .srt, .vtt, .csv, .json) expire after 90 days
+  # Safety-net expiration matching ENTERPRISE 365d retention (summaries live under transcripts/{roomId}/summary/;
+  # CreditSweepWorker enforces per-plan 7/30/90/365d expiry via room_transcripts.expires_at).
   rule {
-    id     = "expire-transcripts-90d"
+    id     = "expire-transcripts-365d"
     status = "Enabled"
 
     filter {
@@ -63,21 +64,7 @@ resource "aws_s3_bucket_lifecycle_configuration" "media" {
     }
 
     expiration {
-      days = 90
-    }
-  }
-
-  # Bedrock AI Meeting Summaries expire after 90 days
-  rule {
-    id     = "expire-summaries-90d"
-    status = "Enabled"
-
-    filter {
-      prefix = "summaries/"
-    }
-
-    expiration {
-      days = 90
+      days = 365
     }
   }
 

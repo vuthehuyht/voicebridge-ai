@@ -351,5 +351,7 @@ module "ecs" {
   backend_memory           = "1024"
   use_fargate_spot         = true
   ses_sender_email         = local.ses_sender_email
+  bedrock_model_id         = var.bedrock_model_id
+  bedrock_region           = var.bedrock_region
   trusted_proxy_cidrs      = module.vpc.vpc_cidr_block
 }

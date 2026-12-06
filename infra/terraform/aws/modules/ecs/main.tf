@@ -94,6 +94,10 @@ resource "aws_ecs_task_definition" "backend" {
         ], var.ses_sender_email != "" ? [
         # Without this the backend falls back to an undeliverable *.local sender
         { name = "SES_SENDER_EMAIL", value = var.ses_sender_email }
+        ] : [], var.bedrock_model_id != "" ? [
+        { name = "BEDROCK_MODEL_ID", value = var.bedrock_model_id }
+        ] : [], var.bedrock_region != "" ? [
+        { name = "BEDROCK_REGION", value = var.bedrock_region }
       ] : [])
       secrets = local.backend_secrets
       logConfiguration = {
