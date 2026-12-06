@@ -38,7 +38,9 @@ _RECORD_SUMMARY_TOOL_SPEC: dict[str, Any] = {
                 "properties": {
                     "overview": {
                         "type": "string",
-                        "description": "Concise paragraph summarizing the meeting in the requested language.",
+                        "description": (
+                            "Concise paragraph summarizing the meeting in the requested language."
+                        ),
                     },
                     "keyTakeaways": {
                         "type": "array",
@@ -48,7 +50,9 @@ _RECORD_SUMMARY_TOOL_SPEC: dict[str, Any] = {
                             "properties": {
                                 "timestamp": {
                                     "type": "string",
-                                    "description": "Exact mm:ss or h:mm:ss clock copied from a transcript line prefix.",
+                                    "description": (
+                                        "Exact mm:ss or h:mm:ss clock from a transcript line."
+                                    ),
                                 },
                                 "topic": {"type": "string"},
                                 "summary": {"type": "string"},
@@ -138,7 +142,9 @@ class SummaryModelClient(ABC):
     """Interface for asynchronous AI meeting summary generation."""
 
     @abstractmethod
-    async def summarize(self, *, transcript: str, language: str, title: str) -> GeneratedSummary: ...
+    async def summarize(
+        self, *, transcript: str, language: str, title: str
+    ) -> GeneratedSummary: ...
 
     async def startup(self) -> None:
         """Warm up persistent HTTP/TLS client resources."""

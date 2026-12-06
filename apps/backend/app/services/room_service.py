@@ -848,22 +848,7 @@ class RoomService:
 
     @staticmethod
     def _require_ready_transcript(room: Room, current_time: datetime) -> RoomTranscript:
-        latest = room.transcripts[-1] if room.transcripts else None
-        if latest is None:
-            raise TranscriptNotFoundException()
-        if latest.export_status == "DELETED" or (
-            latest.expires_at is not None and ensure_utc(latest.expires_at) <= current_time
-        ):
-            raise TranscriptDeletedException()
-        if latest.export_status != "READY":
-            status_str = transcript_status_for(
-                latest,
-                max_attempts=get_settings().transcript_export.max_attempts,
-            )
-            raise TranscriptNotReadyException(details={"transcriptStatus": status_str})
-        if not latest.s3_key_master:
-            raise TranscriptArchiveMissingException()
-        return latest
+        return require_ready_transcript(room, current_time)
 
     async def transition_state(
         self,
@@ -1575,6 +1560,26 @@ class RoomService:
             max_listeners=room.max_listeners,
             is_full=active_listeners >= room.max_listeners,
         )
+
+
+def require_ready_transcript(room: Room, current_time: datetime) -> RoomTranscript:
+    """Return the room's READY transcript or raise 404/409/410."""
+    latest = room.transcripts[-1] if room.transcripts else None
+    if latest is None:
+        raise TranscriptNotFoundException()
+    if latest.export_status == "DELETED" or (
+        latest.expires_at is not None and ensure_utc(latest.expires_at) <= current_time
+    ):
+        raise TranscriptDeletedException()
+    if latest.export_status != "READY":
+        status_str = transcript_status_for(
+            latest,
+            max_attempts=get_settings().transcript_export.max_attempts,
+        )
+        raise TranscriptNotReadyException(details={"transcriptStatus": status_str})
+    if not latest.s3_key_master:
+        raise TranscriptArchiveMissingException()
+    return latest
 
 
 def transcript_status_for(
