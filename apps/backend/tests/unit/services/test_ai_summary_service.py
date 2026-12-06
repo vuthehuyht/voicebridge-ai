@@ -98,7 +98,9 @@ async def _seed_room_with_transcript(
     db_session.add(room)
     await db_session.flush()
 
-    master_key = s3_key_master if s3_key_master is not None else f"transcripts/{room_id}/master.json"
+    master_key = (
+        s3_key_master if s3_key_master is not None else f"transcripts/{room_id}/master.json"
+    )
     transcript = RoomTranscript(
         room_id=room_id,
         export_status=export_status,
@@ -172,7 +174,9 @@ async def test_generate_charges_once_and_stores_document(db_session: AsyncSessio
     assert res.document["creditsCharged"] == "15.00"
     assert list(res.document["summariesByLang"].keys()) == ["vi-VN"]
 
-    wallet = (await db_session.execute(select(Wallet).where(Wallet.host_id == user.id))).scalar_one()
+    wallet = (
+        await db_session.execute(select(Wallet).where(Wallet.host_id == user.id))
+    ).scalar_one()
     assert wallet.promo_credits == Decimal("45.00")
     assert wallet.total_credits == Decimal("85.00")
 
@@ -250,7 +254,9 @@ async def test_generate_returns_cached_without_charge(db_session: AsyncSession) 
     assert second.document == first.document
     assert len(model.calls) == 1
 
-    wallet = (await db_session.execute(select(Wallet).where(Wallet.host_id == user.id))).scalar_one()
+    wallet = (
+        await db_session.execute(select(Wallet).where(Wallet.host_id == user.id))
+    ).scalar_one()
     assert wallet.total_credits == Decimal("85.00")
 
 
@@ -334,7 +340,9 @@ async def test_generate_second_settle_does_not_double_charge(
     assert res.document == winner_doc
     assert uploaded_keys and uploaded_keys[0] not in s3.storage
 
-    wallet = (await db_session.execute(select(Wallet).where(Wallet.host_id == user.id))).scalar_one()
+    wallet = (
+        await db_session.execute(select(Wallet).where(Wallet.host_id == user.id))
+    ).scalar_one()
     assert wallet.total_credits == Decimal("100.00")  # Service did not deduct a second time.
 
 
@@ -398,7 +406,9 @@ async def test_generate_insufficient_balance(
     assert model.calls == []
 
     # Now give enough at claim time, then drop balance before settle.
-    wallet = (await db_session.execute(select(Wallet).where(Wallet.host_id == user.id))).scalar_one()
+    wallet = (
+        await db_session.execute(select(Wallet).where(Wallet.host_id == user.id))
+    ).scalar_one()
     wallet.promo_credits = Decimal("20.00")
     await db_session.commit()
 

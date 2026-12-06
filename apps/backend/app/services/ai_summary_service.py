@@ -89,8 +89,11 @@ def build_transcript_prompt(
         if not text:
             continue
         raw_ms = seg.get("startTimeMs")
-        is_num = isinstance(raw_ms, (int, float)) and not isinstance(raw_ms, bool)
-        start_ms = int(raw_ms) if is_num else 0
+        start_ms = (
+            int(raw_ms)
+            if isinstance(raw_ms, (int, float)) and not isinstance(raw_ms, bool)
+            else 0
+        )
         line = f"[{format_clock(start_ms)}] {text}"
         sep = 1 if lines else 0
         if total_chars + sep + len(line) > max_chars:

@@ -19,7 +19,9 @@ depends_on: str | Sequence[str] | None = None
 
 def upgrade() -> None:
     op.alter_column("room_transcripts", "summary_status", server_default="NONE")
-    op.execute("UPDATE room_transcripts SET summary_status = 'NONE' WHERE summary_status = 'PENDING'")
+    op.execute(
+        "UPDATE room_transcripts SET summary_status = 'NONE' WHERE summary_status = 'PENDING'"
+    )
     op.add_column(
         "room_transcripts",
         sa.Column("summary_started_at", sa.DateTime(timezone=True), nullable=True),

@@ -11,7 +11,9 @@ from app.core.config import get_settings
 
 
 class _StubBotoBedrock:
-    def __init__(self, response: dict[str, Any] | None = None, error: Exception | None = None) -> None:
+    def __init__(
+        self, response: dict[str, Any] | None = None, error: Exception | None = None
+    ) -> None:
         self.response = response or {}
         self.error = error
         self.calls: list[dict[str, Any]] = []
