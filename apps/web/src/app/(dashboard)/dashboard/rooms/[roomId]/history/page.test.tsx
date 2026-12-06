@@ -1,6 +1,6 @@
 import React from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { ApiError } from "@/lib/api-base";
 import {
   type RoomItem,
@@ -258,7 +258,9 @@ describe("RoomHistoryPage (/dashboard/rooms/[roomId]/history)", () => {
 
       await screen.findByRole("heading", { name: "Tech Summit Keynote" });
       expect(getRoomMock).toHaveBeenCalledTimes(1);
-      await vi.advanceTimersByTimeAsync(5_000);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5_000);
+      });
       await waitFor(() => expect(getRoomMock).toHaveBeenCalledTimes(2));
     } finally {
       vi.useRealTimers();

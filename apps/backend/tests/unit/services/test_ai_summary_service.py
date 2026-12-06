@@ -359,31 +359,33 @@ async def test_generate_aborts_when_transcript_deleted_meanwhile(
         host_id="h-sum-6",
         room_id="rm-sum-6",
     )
-    _seed_master(s3, room.id)
+    host_id = user.id
+    room_id = room.id
+    _seed_master(s3, room_id)
     service = _make_service(db_session, redis_client=redis, s3=s3)
 
     orig_generate = service._generate_document
 
     async def _delete_meanwhile(*args: Any, **kwargs: Any) -> Any:
         result = await orig_generate(*args, **kwargs)
-        await TranscriptRetentionService(db_session, s3, redis).purge(room.id)
+        await TranscriptRetentionService(db_session, s3, redis).purge(room_id)
         await db_session.commit()
         return result
 
     monkeypatch.setattr(service, "_generate_document", _delete_meanwhile)
 
     with pytest.raises(TranscriptDeletedException):
-        await service.generate(user, room.id)
+        await service.generate(user, room_id)
 
     ledgers = list(
         (
             await db_session.execute(
-                select(CreditLedger).where(CreditLedger.host_id == user.id)
+                select(CreditLedger).where(CreditLedger.host_id == host_id)
             )
         ).scalars()
     )
     assert ledgers == []
-    assert [k for k in s3.storage if k.startswith(f"transcripts/{room.id}/")] == []
+    assert [k for k in s3.storage if k.startswith(f"transcripts/{room_id}/")] == []
 
 
 async def test_generate_insufficient_balance(

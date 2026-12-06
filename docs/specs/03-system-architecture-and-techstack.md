@@ -333,7 +333,7 @@ Speaker Client gửi các frame âm thanh mỗi `100ms` (PCM 16kHz, 16-bit, Mono
 
 ### 3.3. Thiết kế Cơ sở Dữ liệu Quan hệ trên PostgreSQL 16 (16 Bảng ACID & S3 Offload)
 
-Cơ sở dữ liệu chính của hệ thống là **PostgreSQL 16**, kết nối bất đồng bộ qua **SQLAlchemy 2.0 Async (`asyncpg`)** và quản lý di trú lược đồ qua **Alembic** (`apps/backend/alembic/versions/0001`..`0011_transcript_export_formats.py`). Hiện tại ORM (`apps/backend/app/models/`) đã định nghĩa đầy đủ **16 bảng quan hệ** (`users`, `user_profiles`, `deleted_account_records`, `plans`, `subscriptions`, `credit_packs`, `credit_ledger`, `wallets`, `wallet_promo_grants`, `payment_transactions`, `custom_vocabularies`, `promo_codes`, `promo_redemptions`, `rooms`, `room_transcripts`, `usage_ledger`):
+Cơ sở dữ liệu chính của hệ thống là **PostgreSQL 16**, kết nối bất đồng bộ qua **SQLAlchemy 2.0 Async (`asyncpg`)** và quản lý di trú lược đồ qua **Alembic** (`apps/backend/alembic/versions/0001`..`0012_ai_summary.py`). Hiện tại ORM (`apps/backend/app/models/`) đã định nghĩa đầy đủ **16 bảng quan hệ** (`users`, `user_profiles`, `deleted_account_records`, `plans`, `subscriptions`, `credit_packs`, `credit_ledger`, `wallets`, `wallet_promo_grants`, `payment_transactions`, `custom_vocabularies`, `promo_codes`, `promo_redemptions`, `rooms`, `room_transcripts`, `usage_ledger`):
 
 1. **Bảng `users`** (`app/models/user.py`):
    - `id`: `VARCHAR(64)` Primary Key (khớp `sub` của Amazon Cognito User Pool)

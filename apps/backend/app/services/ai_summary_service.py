@@ -434,6 +434,7 @@ class AiSummaryService:
     ) -> SummaryResult:
         transcript = await self.room_repo.lock_transcript_for_update(room_id)
         if transcript is None or summary_status_for(transcript, now=now) == "DELETED":
+            await self.session.rollback()
             await self._delete_uploaded_quietly(artifact.s3_key)
             raise TranscriptDeletedException()
 
