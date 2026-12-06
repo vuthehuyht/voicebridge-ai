@@ -338,6 +338,41 @@ async def test_live_stripe_client_customer_exists_handles_missing_and_deleted() 
         await client.aclose()
 
 
+async def test_live_stripe_checkout_session_expires_after_minimum_window(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.integrations import stripe as stripe_mod
+
+    captured: dict[str, str] = {}
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/v1/checkout/sessions"
+        captured.update(dict(httpx.QueryParams(request.content.decode())))
+        return httpx.Response(200, json={"id": "cs_1", "url": "https://checkout.stripe.test/cs_1"})
+
+    monkeypatch.setattr(stripe_mod.time, "time", lambda: 1_800_000_000.4)
+    client = StripeClient(secret_key="sk_test_dummy", transport=httpx.MockTransport(_handler))
+    try:
+        await client.create_checkout_session(
+            customer_id="cus_1",
+            mode="payment",
+            price_id="price_1",
+            unit_amount_cents=1000,
+            product_name="PACK_S",
+            success_url="https://app.example.com/ok",
+            cancel_url="https://app.example.com/cancel",
+            metadata={},
+            client_reference_id="ref",
+        )
+    finally:
+        await client.aclose()
+
+    # Stripe rejects expires_at under 30 minutes after its own creation time, so the
+    # window is that floor plus a margin for request latency and clock skew.
+    assert stripe_mod.CHECKOUT_SESSION_TTL_SECONDS == 32 * 60
+    assert captured["expires_at"] == str(1_800_000_000 + 32 * 60)
+
+
 async def test_mock_stripe_customer_exists_respects_deleted_marker() -> None:
     client = MockStripeClient()
     cid = await client.create_customer(email="a@b.com", name=None, host_id="h1")

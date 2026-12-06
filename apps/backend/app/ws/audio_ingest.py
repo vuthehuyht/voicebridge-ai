@@ -106,6 +106,29 @@ if target > cur then
 end
 return cur
 """
+# Stream entry IDs are server-assigned, so the cut point is found by scanning each entry's
+# `seq` field. Entries arrive in seq order (lower seqs are deduplicated at ingest), so the
+# first entry past the watermark marks where the uncommitted tail starts.
+_LUA_TRIM_COMMITTED_FRAMES = """
+local committed = tonumber(ARGV[1])
+local entries = redis.call('XRANGE', KEYS[1], '-', '+')
+if #entries == 0 then
+  return 0
+end
+for _, entry in ipairs(entries) do
+  local fields = entry[2]
+  for i = 1, #fields, 2 do
+    if fields[i] == 'seq' then
+      local seq = tonumber(fields[i + 1])
+      if seq ~= nil and seq > committed then
+        return redis.call('XTRIM', KEYS[1], 'MINID', entry[1])
+      end
+      break
+    end
+  end
+end
+return redis.call('XTRIM', KEYS[1], 'MAXLEN', 0)
+"""
 
 
 def audio_buffer_stream_key(room_id: str) -> str:
@@ -351,7 +374,27 @@ class AudioIngestService:
             return fallback
 
     async def commit_segment(self, room_id: str, seq_end: int) -> int:
-        """Advance last_committed_seq monotonically when an STT segment reaches Final."""
+        """Advance last_committed_seq on Final and drop the frames it covers from the buffer."""
+        committed = await self._advance_committed_seq(room_id, seq_end)
+        await self._trim_committed_frames(room_id, committed)
+        return committed
+
+    async def _trim_committed_frames(self, room_id: str, committed_seq: int) -> None:
+        """Best-effort trim: a failure only leaves frames for the MAXLEN cap to evict."""
+        if committed_seq <= 0:
+            return
+        try:
+            await self._binary_redis.eval(
+                _LUA_TRIM_COMMITTED_FRAMES,
+                1,
+                audio_buffer_stream_key(room_id),
+                str(committed_seq),
+            )
+        except RedisError as exc:
+            logger.debug("Cannot trim audio buffer for room %s: %s", room_id, exc)
+
+    async def _advance_committed_seq(self, room_id: str, seq_end: int) -> int:
+        """Advance last_committed_seq monotonically, returning the resulting watermark."""
         state_key = ingest_state_hash_key(room_id)
         try:
             raw = await self._redis.eval(
