@@ -412,10 +412,10 @@ Cơ sở dữ liệu chính của hệ thống là **PostgreSQL 16**, kết nố
    - `export_attempts` (migration `0010`): `INTEGER` NOT NULL DEFAULT `0`; `next_retry_at`: `TIMESTAMPTZ` NULL; `export_error`: `VARCHAR(255)` NULL
    - `export_formats` (migration `0011`): `JSONB` NULL — snapshot `exportFormats` của gói tại thời điểm `END_ROOM`
    - `expires_at` (indexed `ix_room_transcripts_expires_at`, migration `0011`): `TIMESTAMPTZ` NULL (chốt retention theo gói lúc `END_ROOM`)
-   - `summary_status`: `VARCHAR(32)` NOT NULL DEFAULT `'PENDING'` (`PENDING` | `GENERATING` | `READY` | `FAILED`)
-   - `summary_s3_key`: `VARCHAR(512)` NULL
+   - `summary_status` (migration `0012`): `VARCHAR(32)` NOT NULL DEFAULT `'NONE'` (`NONE` | `PROCESSING` | `READY` | `FAILED` | `DELETED`)
+   - `summary_started_at` (migration `0012`): `TIMESTAMPTZ` NULL (mốc claim `PROCESSING` để reclaim sau 3 phút)
+   - `summary_s3_key`: `VARCHAR(512)` NULL (key `transcripts/{roomId}/summary/{generationId}.json`)
    - `summary_cost_usd`: `NUMERIC(8, 4)` NOT NULL DEFAULT `0.0000`
-   - `expires_at`: `TIMESTAMPTZ` NULL (chốt retention theo gói lúc `END_ROOM`)
    - `created_at` / `updated_at`: `TIMESTAMPTZ`
 
 10. **Bảng `usage_ledger`** (`app/models/room.py` — Sổ cái kiểm toán chi phí theo từng giây thực tế):
@@ -445,8 +445,8 @@ Cơ sở dữ liệu chính của hệ thống là **PostgreSQL 16**, kết nố
     - `last_accessed_at`: `TIMESTAMPTZ` NULL; `access_count`: `INTEGER` NOT NULL DEFAULT `0`
     - `created_at`: `TIMESTAMPTZ` NOT NULL
 
-> **Ghi chú Migration (`0001`..`0011` đã áp dụng; `0012+` Planned — xem [2026-11-19-credit-plans-and-billing-design.md](../superpowers/specs/2026-11-19-credit-plans-and-billing-design.md))**:
-> - Các bảng `plans`, `subscriptions`, `credit_packs`, `credit_ledger`, `deleted_account_records`, `wallet_promo_grants`, cùng `0006_wallet_version`, `0007_billing_ledger_uniqueness`, `0008_wallet_promo_grants`, `0009_usage_ledger_flush_token`, `0010_transcript_export_outbox`, `0011_transcript_export_formats` đã được áp dụng (tổng **16 bảng**). Phần còn lại ở migration `0012+` *(Planned)*: `pricing_configs`, `admin_audit_logs`, `transcript_share_links` và các cột room scheduling bổ sung.
+> **Ghi chú Migration (`0001`..`0012` đã áp dụng; `0013+` Planned — xem [2026-11-19-credit-plans-and-billing-design.md](../superpowers/specs/2026-11-19-credit-plans-and-billing-design.md))**:
+> - Các bảng `plans`, `subscriptions`, `credit_packs`, `credit_ledger`, `deleted_account_records`, `wallet_promo_grants`, cùng `0006_wallet_version`, `0007_billing_ledger_uniqueness`, `0008_wallet_promo_grants`, `0009_usage_ledger_flush_token`, `0010_transcript_export_outbox`, `0011_transcript_export_formats`, `0012_ai_summary` đã được áp dụng (tổng **16 bảng**). Phần còn lại ở migration `0013+` *(Planned)*: `pricing_configs`, `admin_audit_logs`, `transcript_share_links` và các cột room scheduling bổ sung.
 
 ---
 
@@ -491,8 +491,8 @@ Cơ sở dữ liệu chính của hệ thống là **PostgreSQL 16**, kết nố
 | **Machine Translation (MT)** | **Amazon Translate** | Real-time Text Translation API, tính phí theo số ký tự dịch. |
 | **Text-to-Speech (TTS)** | **Amazon Polly Neural** *(Primary)* + **Azure AI Speech Neural (`southeastasia`)** *(cho `vi-VN`, `th-TH`, `id-ID`)* | Bọc qua `TTSProviderAdapter` (`app/integrations/tts.py`); gọi Azure REST `cognitiveservices/v1` qua `httpx.AsyncClient` (không cài C++ SDK, đồng vùng Singapore `< 5ms`). Dùng gói **`F0` Free** (500k ký tự/tháng) cho `local`/`dev`, và gói **`S0` Standard** (`$16/1M ký tự`, commercial-use, high concurrency) cho `prod`. Voice `vi-VN`: `vi-VN-HoaiMyNeural` (Nữ) / `vi-VN-NamMinhNeural` (Nam). Key lưu trên AWS Secrets Manager (`AZURE_SPEECH_KEY`, `AZURE_SPEECH_REGION`); tự fallback `Text-only` (`0 Cr`) khi timeout/`5xx` hoặc chưa cấu hình key. |
 | **Email Notifications** | **Amazon SES** | Nội dung email render từ template **Jinja2** `app/templates/email/*.html.j2` (layout chung `base.html.j2`, HTML table + inline CSS tương thích Gmail/Outlook, autoescape, kèm bản plain-text); `PAYMENT_SUCCEEDED` chọn template theo `purchaseType` (`PLAN` nâng gói, `TOPUP` mua credit, `AUTO_TOPUP`), link CTA dựa trên `FRONTEND_BASE_URL`. Gửi OTP Cognito và 8 loại thông báo nghiệp vụ (Hóa đơn PDF, Nhắc gia hạn VietQR T-7/T-3/T-1, `PAST_DUE`, Promo sắp hết hạn, Biên bản/AI Summary sẵn sàng). Terraform module `ses`: mỗi env xác thực domain identity riêng (`dev.<root>` cho dev, `<root>` cho prod) để dùng chung 1 AWS account; Easy DKIM (3 CNAME Route 53, RSA 2048), custom MAIL FROM `mail.<mail_domain>` (MX + SPF `include:amazonses.com`), DMARC `_dmarc.<mail_domain>` (`p=none` mặc định). Sender `no-reply@<mail_domain>` được inject vào ECS qua env `SES_SENDER_EMAIL`; task role chỉ được `ses:SendEmail`/`ses:SendRawEmail` với điều kiện `ses:FromAddress` = sender (resource `identity/*` vì ở sandbox SES còn kiểm tra quyền trên identity người nhận). Khi account còn ở SES sandbox, người nhận phải là identity đã xác minh (`ses_sandbox_recipient_emails` trong `terraform.tfvars` gitignored); account-level suppression list bật cho `BOUNCE` + `COMPLAINT`. |
-| **AI Meeting Summary (LLM)** | **Amazon Bedrock** (`Claude 3.5 Haiku` / `Amazon Nova Lite`) | Gọi On-Demand khi Host bấm nút *"Tóm tắt nội dung AI"*, tính phí theo Input/Output Tokens và lưu cache kết quả trên S3 trong 90 ngày. |
-| **Primary Relational DB** | **Amazon RDS for PostgreSQL 16** (Local: PostgreSQL 16 Docker / DevBox) | Cơ sở dữ liệu quan hệ ACID chính (16 bảng), kết nối qua `asyncpg` & SQLAlchemy 2.0, migration qua Alembic (`0001`..`0008`). |
+| **AI Meeting Summary (LLM)** | **Amazon Bedrock** (`global.anthropic.claude-haiku-4-5-20251001-v1:0` / `apac.amazon.nova-lite-v1:0`) | Bọc qua `app/integrations/bedrock.py` (Converse API + forced tool use `record_summary`, cấu hình qua `BEDROCK_MODEL_ID` / `BEDROCK_REGION`). Gọi đồng bộ khi Host bấm *"Tóm tắt AI"*, tính phí theo Input/Output Tokens và lưu cache trong prefix `transcripts/{roomId}/summary/{generationId}.json` theo hạn `room_transcripts.expires_at` (S3 Lifecycle `365 ngày` làm lưới an toàn). |
+| **Primary Relational DB** | **Amazon RDS for PostgreSQL 16** (Local: PostgreSQL 16 Docker / DevBox) | Cơ sở dữ liệu quan hệ ACID chính (16 bảng), kết nối qua `asyncpg` & SQLAlchemy 2.0, migration qua Alembic (`0001`..`0012`). |
 | **Authentication** | **Amazon Cognito** | Quản lý tài khoản Host; Backend FastAPI trực tiếp xác thực Cognito JWT và cấp Ephemeral JWT cho người nghe. |
 | **Monitoring & Tracing** | **Amazon CloudWatch** + **AWS X-Ray** | Thu thập Container Logs, Custom Metrics (Latency STT/MT/TTS), cảnh báo lỗi và theo dõi cước phí. |
 

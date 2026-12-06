@@ -169,7 +169,7 @@ $$\text{Credits} = \left(\frac{S_{\text{audio}}}{60} \times R_{\text{stt}}\right
 | $C_{\text{mt}}$ | Số ký tự dịch máy của bản **`Final`** (ký tự dịch tạm `Partial` không tính phí) | `$0.015 / 1k ký tự` | **`3.5 Cr / 1.000 ký tự`** (Margin ~57%) |
 | $C_{\text{tts}}$ | Số ký tự tổng hợp giọng đọc Neural (`tts_count > 0`) | `$0.016 / 1k ký tự` | **`4.0 Cr / 1.000 ký tự`** (Margin ~60%) |
 | $S_{\text{listener}}$ | Tổng **người-giây** kết nối thực tế | `~$0.002 / 100 người / phút` | **`0.5 Cr / 100 người / phút`** |
-| $C_{\text{summary}}$ | Phí **AI Tóm tắt Nội dung** (On-Demand 1 lần/phòng) | `~$0.01 - $0.02 / phòng` | **`15 Cr`** (`PRO`) / **`25 Cr`** (`BUSINESS+`); xem lại từ cache = **`0 Cr`** |
+| $C_{\text{summary}}$ | Phí **AI Tóm tắt Nội dung** (On-Demand 1 lần/phòng) | `~$0.02 - $0.03 / phòng` *(Claude Haiku 4.5)* | **`15 Cr`** (`PRO`) / **`25 Cr`** (`BUSINESS+`); xem lại từ cache = **`0 Cr`** *(ghi `credit_ledger` `event_type = AI_SUMMARY`, tối đa 1 lần/phòng nhờ partial unique index `uq_credit_ledger_ai_summary`)* |
 
 > **Minh bạch chế độ `1-on-1` & Hiển thị Burn Rate**:
 > - Trên giao diện, hệ thống quy đổi sang **Tốc độ tiêu thụ (`Burn Rate Cr/phút`)** và **Số phút còn lại ước tính** cập nhật từng giây.
@@ -216,7 +216,7 @@ $$\text{Credits} = \left(\frac{S_{\text{audio}}}{60} \times R_{\text{stt}}\right
    - **Phân quyền tải xuống**: Host luôn được tải theo `exportFormats` của gói; Listener chỉ được tải nếu Host thuộc gói `BUSINESS+` và bật `allowListenerDownload = true`.
    - **Chia sẻ xem lại sau phiên (`FR-409`)**: Mọi gói đều tạo được link chia sẻ chỉ-xem (tối đa `10` link còn hiệu lực/phòng); hạn dùng của link không vượt quá hạn lưu trữ của biên bản. Tuỳ chọn cho tải file qua link (`allowDownload`) chỉ mở cho `BUSINESS+`, cùng điều kiện với `allowListenerDownload`. Xem biên bản và Tóm tắt AI qua link **không phát sinh Credit**; chỉ Host tạo được Tóm tắt AI. Xoá biên bản hoặc biên bản hết hạn sẽ thu hồi toàn bộ link.
 5. **Ma trận Thông báo Nghiệp vụ (Notification Matrix — Amazon SES & In-App)**:
-   - Gửi thông báo tự động cho 8 sự kiện: (1) OTP/Reset mật khẩu, (2) Thanh toán gói/Top-up thành công kèm PDF, (3) Nhắc gia hạn VietQR trước `7 / 3 / 1 ngày`, (4) Gia hạn Stripe lỗi (`PAST_DUE` — Grace Period 3 ngày), (5) Auto Top-up lỗi thẻ, (6) Promo Credit sắp hết hạn trước `3 ngày`, (7) Biên bản S3 sẵn sàng, (8) AI Summary sẵn sàng.
+   - Gửi thông báo tự động cho 7 sự kiện: (1) OTP/Reset mật khẩu, (2) Thanh toán gói/Top-up thành công kèm PDF, (3) Nhắc gia hạn VietQR trước `7 / 3 / 1 ngày`, (4) Gia hạn Stripe lỗi (`PAST_DUE` — Grace Period 3 ngày), (5) Auto Top-up lỗi thẻ, (6) Promo Credit sắp hết hạn trước `3 ngày`, (7) Biên bản S3 sẵn sàng. *(AI Summary chạy đồng bộ trong request `POST /summary` nên không gửi email `AI_SUMMARY_READY`; template giữ lại nếu mở xử lý bất đồng bộ sau này.)*
 6. **Quyền riêng tư, Thông báo Thu âm & Xóa dữ liệu (Privacy & GDPR/PDPA)**:
    - Màn hình Người nghe (`SCR-04`) và khách `1-on-1` luôn hiển thị banner minh bạch *"Phiên này đang được phiên dịch & lưu biên bản AI"*.
    - Host có quyền chủ động xóa biên bản của từng phòng (`DELETE /api/v1/rooms/{id}/transcripts`) hoặc yêu cầu xóa toàn bộ tài khoản & dữ liệu cá nhân (`DELETE /api/v1/users/me`).
