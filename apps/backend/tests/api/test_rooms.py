@@ -486,3 +486,258 @@ async def test_list_room_transcripts_for_host_and_listener(
     )
     assert after_del.status_code == 200
     assert after_del.json()["segments"] == []
+
+
+async def _setup_ended_ready_room(
+    async_client: AsyncClient,
+    db_session: AsyncSession,
+    *,
+    host_id: str,
+    email: str,
+    plan_code: str,
+    credits: Decimal,
+    allow_listener_download: bool = False,
+) -> tuple[dict[str, str], str, dict[str, str]]:
+    import json
+    from datetime import UTC, datetime, timedelta
+
+    from sqlalchemy import select
+
+    from app.integrations.s3 import MockS3Client, get_s3_client
+    from app.models.room import RoomTranscript
+
+    host_headers = await _create_authed_host(
+        db_session,
+        host_id=host_id,
+        plan_code=plan_code,
+        credits=credits,
+    )
+    create_res = await async_client.post(
+        "/api/v1/rooms",
+        json={
+            "title": "Summary API Room",
+            "mode": "1_ON_1" if plan_code == "FREE" else "BROADCAST",
+            "sourceLang": "vi-VN",
+            "targetLangs": ["en-US"],
+            "allowListenerDownload": allow_listener_download,
+        },
+        headers=host_headers,
+    )
+    assert create_res.status_code == 201
+    room_id = create_res.json()["roomId"]
+    room_code = create_res.json()["roomCode"]
+
+    join_res = await async_client.post(
+        "/api/v1/rooms/join",
+        json={"roomCode": room_code, "displayName": "Guest", "preferredLang": "en-US"},
+    )
+    assert join_res.status_code == 200
+    eph_headers = {"Authorization": f"Bearer {join_res.json()['ephemeralToken']}"}
+
+    await async_client.post(
+        f"/api/v1/rooms/{room_id}/state",
+        json={"action": "START"},
+        headers=host_headers,
+    )
+    await async_client.post(
+        f"/api/v1/rooms/{room_id}/state",
+        json={"action": "END_ROOM"},
+        headers=host_headers,
+    )
+
+    master_key = f"transcripts/{room_id}/master.json"
+    transcript = (
+        await db_session.execute(select(RoomTranscript).where(RoomTranscript.room_id == room_id))
+    ).scalar_one()
+    transcript.export_status = "READY"
+    transcript.s3_key_master = master_key
+    transcript.expires_at = datetime.now(UTC) + timedelta(days=30)
+    await db_session.commit()
+
+    s3 = get_s3_client()
+    assert isinstance(s3, MockS3Client)
+    s3.storage[master_key] = json.dumps(
+        {
+            "roomId": room_id,
+            "segments": [{"startTimeMs": 5000, "sourceText": "Noi dung cuoc hop."}],
+        }
+    ).encode("utf-8")
+    return host_headers, room_id, eph_headers
+
+
+async def test_post_summary_generates_then_serves_cache(
+    async_client: AsyncClient,
+    db_session: AsyncSession,
+) -> None:
+    host_headers, room_id, _ = await _setup_ended_ready_room(
+        async_client,
+        db_session,
+        host_id="host-sum-api-1",
+        email="sum_api_1@example.com",
+        plan_code="PRO",
+        credits=Decimal("500.00"),
+    )
+
+    first = await async_client.post(f"/api/v1/rooms/{room_id}/summary", headers=host_headers)
+    assert first.status_code == 200
+    body1 = first.json()
+    assert body1["cached"] is False
+    assert body1["creditsCharged"] == "15.00"
+    assert list(body1["summariesByLang"].keys()) == ["vi-VN"]
+
+    second = await async_client.post(f"/api/v1/rooms/{room_id}/summary", headers=host_headers)
+    assert second.status_code == 200
+    assert second.json()["cached"] is True
+
+    room_res = await async_client.get(f"/api/v1/rooms/{room_id}", headers=host_headers)
+    assert room_res.status_code == 200
+    assert room_res.json()["summaryStatus"] == "READY"
+
+
+async def test_post_summary_requires_host_and_plan(
+    async_client: AsyncClient,
+    db_session: AsyncSession,
+) -> None:
+    host_headers, room_id, eph_headers = await _setup_ended_ready_room(
+        async_client,
+        db_session,
+        host_id="host-sum-api-2",
+        email="sum_api_2@example.com",
+        plan_code="FREE",
+        credits=Decimal("200.00"),
+    )
+
+    listener_res = await async_client.post(f"/api/v1/rooms/{room_id}/summary", headers=eph_headers)
+    assert listener_res.status_code in (401, 403)
+
+    free_res = await async_client.post(f"/api/v1/rooms/{room_id}/summary", headers=host_headers)
+    assert free_res.status_code == 403
+    assert free_res.json()["error"]["code"] == "UPGRADE_REQUIRED"
+
+
+async def test_post_summary_while_processing_returns_409(
+    async_client: AsyncClient,
+    db_session: AsyncSession,
+) -> None:
+    from datetime import UTC, datetime
+
+    from sqlalchemy import select
+
+    from app.models.room import RoomTranscript
+
+    host_headers, room_id, _ = await _setup_ended_ready_room(
+        async_client,
+        db_session,
+        host_id="host-sum-api-3",
+        email="sum_api_3@example.com",
+        plan_code="PRO",
+        credits=Decimal("500.00"),
+    )
+    transcript = (
+        await db_session.execute(select(RoomTranscript).where(RoomTranscript.room_id == room_id))
+    ).scalar_one()
+    transcript.summary_status = "PROCESSING"
+    transcript.summary_started_at = datetime.now(UTC)
+    await db_session.commit()
+
+    res = await async_client.post(f"/api/v1/rooms/{room_id}/summary", headers=host_headers)
+    assert res.status_code == 409
+    assert res.json()["error"]["code"] == "SUMMARY_IN_PROGRESS"
+
+
+async def test_get_summary_404_before_generation_and_lang_filter(
+    async_client: AsyncClient,
+    db_session: AsyncSession,
+) -> None:
+    host_headers, room_id, _ = await _setup_ended_ready_room(
+        async_client,
+        db_session,
+        host_id="host-sum-api-4",
+        email="sum_api_4@example.com",
+        plan_code="BUSINESS",
+        credits=Decimal("500.00"),
+    )
+
+    before = await async_client.get(f"/api/v1/rooms/{room_id}/summary", headers=host_headers)
+    assert before.status_code == 404
+    assert before.json()["error"]["code"] == "SUMMARY_NOT_FOUND"
+
+    gen = await async_client.post(f"/api/v1/rooms/{room_id}/summary", headers=host_headers)
+    assert gen.status_code == 200
+
+    one_lang = await async_client.get(
+        f"/api/v1/rooms/{room_id}/summary?lang=vi-VN", headers=host_headers
+    )
+    assert one_lang.status_code == 200
+    assert list(one_lang.json()["summariesByLang"].keys()) == ["vi-VN"]
+
+    bad_lang = await async_client.get(
+        f"/api/v1/rooms/{room_id}/summary?lang=xx-XX", headers=host_headers
+    )
+    assert bad_lang.status_code == 400
+    assert bad_lang.json()["error"]["code"] == "SUMMARY_LANGUAGE_NOT_AVAILABLE"
+
+
+async def test_get_summary_listener_follows_allow_listener_download(
+    async_client: AsyncClient,
+    db_session: AsyncSession,
+) -> None:
+    host_headers, room_id, eph_headers = await _setup_ended_ready_room(
+        async_client,
+        db_session,
+        host_id="host-sum-api-5",
+        email="sum_api_5@example.com",
+        plan_code="PRO",
+        credits=Decimal("500.00"),
+        allow_listener_download=False,
+    )
+    await async_client.post(f"/api/v1/rooms/{room_id}/summary", headers=host_headers)
+
+    denied = await async_client.get(f"/api/v1/rooms/{room_id}/summary", headers=eph_headers)
+    assert denied.status_code == 403
+    assert denied.json()["error"]["code"] == "TRANSCRIPT_DOWNLOAD_NOT_ALLOWED"
+
+    host_headers2, room_id2, eph_headers2 = await _setup_ended_ready_room(
+        async_client,
+        db_session,
+        host_id="host-sum-api-5b",
+        email="sum_api_5b@example.com",
+        plan_code="BUSINESS",
+        credits=Decimal("500.00"),
+        allow_listener_download=True,
+    )
+    await async_client.post(f"/api/v1/rooms/{room_id2}/summary", headers=host_headers2)
+
+    allowed = await async_client.get(f"/api/v1/rooms/{room_id2}/summary", headers=eph_headers2)
+    assert allowed.status_code == 200
+    assert allowed.json()["cached"] is True
+
+
+async def test_delete_transcript_removes_summary(
+    async_client: AsyncClient,
+    db_session: AsyncSession,
+) -> None:
+    from app.integrations.s3 import MockS3Client, get_s3_client
+
+    host_headers, room_id, _ = await _setup_ended_ready_room(
+        async_client,
+        db_session,
+        host_id="host-sum-api-6",
+        email="sum_api_6@example.com",
+        plan_code="PRO",
+        credits=Decimal("500.00"),
+    )
+    gen = await async_client.post(f"/api/v1/rooms/{room_id}/summary", headers=host_headers)
+    assert gen.status_code == 200
+
+    del_res = await async_client.delete(
+        f"/api/v1/rooms/{room_id}/transcripts", headers=host_headers
+    )
+    assert del_res.status_code == 204
+
+    after = await async_client.get(f"/api/v1/rooms/{room_id}/summary", headers=host_headers)
+    assert after.status_code == 404
+
+    s3 = get_s3_client()
+    assert isinstance(s3, MockS3Client)
+    assert [k for k in s3.storage if k.startswith(f"transcripts/{room_id}/")] == []
