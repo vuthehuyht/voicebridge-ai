@@ -106,6 +106,13 @@ from app.core.exceptions.rooms import (
     UnsupportedQrFormatException,
     WalletBalanceExhaustedException,
 )
+from app.core.exceptions.summaries import (
+    SummaryGenerationFailedException,
+    SummaryInProgressException,
+    SummaryLanguageNotAvailableException,
+    SummaryNotFoundException,
+    SummaryTranscriptEmptyException,
+)
 from app.core.exceptions.users import (
     AccountDeletionSubscriptionCancelFailedException,
     AccountHasActiveRoomsException,
@@ -204,6 +211,11 @@ __all__ = [
     "SessionInvalidException",
     "StripeCustomerProfileMissingException",
     "SubscriptionAlreadyCancelledException",
+    "SummaryGenerationFailedException",
+    "SummaryInProgressException",
+    "SummaryLanguageNotAvailableException",
+    "SummaryNotFoundException",
+    "SummaryTranscriptEmptyException",
     "TargetLanguageIncludesSourceException",
     "TokenMissingSubjectException",
     "TokenRevokedException",
