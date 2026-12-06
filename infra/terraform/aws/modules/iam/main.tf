@@ -120,6 +120,15 @@ resource "aws_iam_policy" "backend_ai_and_data_policy" {
             "arn:aws:bedrock:*:*:inference-profile/global.amazon.nova-2-lite*"
           ]
         },
+        {
+          Sid    = "AllowBedrockMarketplaceSubscription"
+          Effect = "Allow"
+          Action = [
+            "aws-marketplace:ViewSubscriptions",
+            "aws-marketplace:Subscribe"
+          ]
+          Resource = "*"
+        },
         # S3: Media bucket read, write, and presigned URLs
         {
           Sid    = "AllowS3MediaOperations"
