@@ -4,7 +4,7 @@
 so dropping `ix_room_transcripts_room_id` and building `uq_room_transcripts_room_id` /
 `ix_room_transcripts_export_status` directly does not require CONCURRENTLY.
 
-Revision ID: 0010_room_transcripts_export_outbox
+Revision ID: 0010_transcript_export_outbox
 Revises: 0009_usage_ledger_flush_token
 Create Date: 2026-12-07 10:00:00.000000
 """
@@ -15,7 +15,7 @@ import sqlalchemy as sa
 from alembic import op
 
 # revision identifiers, used by Alembic.
-revision: str = "0010_room_transcripts_export_outbox"
+revision: str = "0010_transcript_export_outbox"
 down_revision: str | None = "0009_usage_ledger_flush_token"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
