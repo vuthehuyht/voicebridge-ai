@@ -151,6 +151,10 @@ async def test_rooms_full_e2e_lifecycle_api(
         )
         assert st_res.status_code == 200
         assert st_res.json()["status"] == expected
+        if action == "START":
+            assert st_res.json()["transcriptStatus"] == "NONE"
+        elif action == "END_ROOM":
+            assert st_res.json()["transcriptStatus"] == "PENDING"
         if action in ("START", "PAUSE", "END_ROOM"):
             # Config edits return 409 once started (ACTIVE, PAUSED, ENDED)
             locked_langs = await async_client.patch(
@@ -406,3 +410,39 @@ async def test_list_room_transcripts_for_host_and_listener(
     assert len(segs) == 1
     assert segs[0]["segmentId"] == "seg-2"
     assert segs[0]["translatedText"] == "See you again"
+
+    # End room and export via TranscriptExportWorker -> GET /transcripts reads S3 seamlessly
+    from datetime import UTC, datetime
+
+    from tests.conftest import TestSessionFactory
+
+    from app.integrations.s3 import get_s3_client
+    from app.integrations.ses import MockSesClient
+    from app.services.notification_service import NotificationService
+    from app.workers.transcript_export_worker import TranscriptExportWorker
+
+    end_res = await async_client.post(
+        f"/api/v1/rooms/{room_id}/state",
+        json={"action": "END_ROOM"},
+        headers=host_headers,
+    )
+    assert end_res.status_code == 200
+    assert end_res.json()["transcriptStatus"] == "PENDING"
+
+    worker = TranscriptExportWorker(
+        session_factory=TestSessionFactory,
+        redis_client=redis_client,
+        s3_client=get_s3_client(),
+        notification_service=NotificationService(
+            ses_client=MockSesClient(), redis_client=redis_client
+        ),
+    )
+    await worker.run_once(now=datetime.now(UTC))
+
+    after_export = await async_client.get(
+        f"/api/v1/rooms/{room_id}/transcripts?lang=en-US&afterSeq=1&limit=1",
+        headers=host_headers,
+    )
+    assert after_export.status_code == 200
+    assert len(after_export.json()["segments"]) == 1
+    assert after_export.json()["segments"][0]["seqStart"] == 3

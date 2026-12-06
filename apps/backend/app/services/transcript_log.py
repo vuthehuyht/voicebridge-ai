@@ -77,18 +77,13 @@ class TranscriptRecord:
         )
 
     @classmethod
-    def from_json(cls, raw: object) -> TranscriptRecord | None:
-        """Parse a JSON string/bytes payload into a TranscriptRecord, or None if invalid."""
-        text = _decode_str(raw)
-        if text is None:
-            return None
-        try:
-            parsed = json.loads(text)
-        except (TypeError, json.JSONDecodeError):
-            return None
-        if not isinstance(parsed, dict):
-            return None
-
+    def from_dict(
+        cls,
+        parsed: dict[str, object],
+        *,
+        default_source_lang: str = "",
+    ) -> TranscriptRecord | None:
+        """Build a TranscriptRecord from a decoded JSON object."""
         seq_start = _optional_int(parsed.get("seqStart")) or 0
         seq_end = _optional_int(parsed.get("seqEnd"))
         ts = _optional_int(parsed.get("ts")) or 0
@@ -103,13 +98,27 @@ class TranscriptRecord:
             segment_id=str(parsed.get("segmentId") or f"seg-{seq_start}"),
             seq_start=seq_start,
             seq_end=seq_end if seq_end is not None else seq_start,
-            source_lang=str(parsed.get("sourceLang") or ""),
+            source_lang=str(parsed.get("sourceLang") or default_source_lang),
             source_text=str(parsed.get("sourceText") or ""),
             translations=translations,
             ts=ts,
             start_time_ms=_optional_int(parsed.get("startTimeMs")),
             end_time_ms=_optional_int(parsed.get("endTimeMs")),
         )
+
+    @classmethod
+    def from_json(cls, raw: object) -> TranscriptRecord | None:
+        """Parse a JSON string/bytes payload into a TranscriptRecord, or None if invalid."""
+        text = _decode_str(raw)
+        if text is None:
+            return None
+        try:
+            parsed = json.loads(text)
+        except (TypeError, json.JSONDecodeError):
+            return None
+        if not isinstance(parsed, dict):
+            return None
+        return cls.from_dict(parsed)
 
     def to_segment(
         self,
@@ -225,6 +234,43 @@ class TranscriptLog:
             logger.warning("Failed to read transcript log for room %s: %s", room_id, exc)
             return []
         return [record.to_segment(room_id, lang, replay=False) for record in records]
+
+    async def read_all(
+        self,
+        room_id: str,
+        *,
+        page_size: int = 1000,
+    ) -> list[TranscriptRecord]:
+        """Page through all Final records in Redis (raises RedisError on failure)."""
+        if page_size <= 0:
+            return []
+        records: list[TranscriptRecord] = []
+        cursor = -1
+        while True:
+            batch = await self.list_records(room_id, after_seq=cursor, limit=page_size)
+            records.extend(batch)
+            if not batch or len(batch) < page_size:
+                break
+            cursor = batch[-1].seq_start
+        return records
+
+    async def exists(self, room_id: str) -> bool:
+        """Return True if either the ZSET or legacy List key exists (raises RedisError)."""
+        count = await self._redis.exists(
+            transcript_log_key(room_id),
+            legacy_live_transcripts_key(room_id),
+        )
+        return bool(count)
+
+    async def delete(self, room_id: str) -> None:
+        """Delete both ZSET and legacy List keys, swallowing and logging Redis errors."""
+        try:
+            await self._redis.delete(
+                transcript_log_key(room_id),
+                legacy_live_transcripts_key(room_id),
+            )
+        except RedisError as exc:
+            logger.warning("Failed to delete transcript log for room %s: %s", room_id, exc)
 
     @staticmethod
     def _parse_items(raw_items: Sequence[object], *, limit: int) -> list[TranscriptRecord]:

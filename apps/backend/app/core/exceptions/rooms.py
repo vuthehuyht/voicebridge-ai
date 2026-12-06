@@ -8,6 +8,7 @@ from app.core.exceptions.base import (
     ForbiddenException,
     GoneException,
     NotFoundException,
+    ServiceUnavailableException,
     TooManyRequestsException,
     UnauthorizedException,
 )
@@ -208,3 +209,13 @@ class InsufficientCreditsToOpenRoomException(PaymentRequiredException):
             details=details,
             error_code="INSUFFICIENT_CREDITS_TO_OPEN_ROOM",
         )
+
+
+class TranscriptArchiveMissingException(ServiceUnavailableException):
+    """Expected transcript master archive is missing from S3 (HTTP 503)."""
+
+    def __init__(
+        self,
+        message: str = "Transcript archive could not be found in storage",
+    ) -> None:
+        super().__init__(message=message, error_code="TRANSCRIPT_ARCHIVE_MISSING")

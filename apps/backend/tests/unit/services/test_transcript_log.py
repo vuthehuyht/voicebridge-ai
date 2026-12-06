@@ -181,3 +181,52 @@ async def test_round_trips_session_relative_timing_and_missing_timing() -> None:
     assert segments[1]["startTimeMs"] is None
     assert segments[1]["endTimeMs"] is None
     await redis.aclose()
+
+
+@pytest.mark.asyncio
+async def test_read_all_pages_through_the_whole_log() -> None:
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    log = TranscriptLog(redis_client=redis)
+
+    for seq in range(2500):
+        await log.upsert(
+            "rm_long",
+            _record(f"seg-{seq}", seq, seq, f"Line {seq}", {"vi-VN": f"Dòng {seq}"}),
+        )
+
+    records = await log.read_all("rm_long", page_size=1000)
+    assert len(records) == 2500
+    assert records[0].seq_start == 0
+    assert records[-1].seq_start == 2499
+    await redis.aclose()
+
+
+@pytest.mark.asyncio
+async def test_exists_and_delete_cover_both_keys() -> None:
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    log = TranscriptLog(redis_client=redis)
+
+    assert await log.exists("rm_ex") is False
+    await log.upsert("rm_ex", _record("seg-1", 1, 1, "Hi", {"vi-VN": "Chào"}))
+    assert await log.exists("rm_ex") is True
+
+    await log.delete("rm_ex")
+    assert await log.exists("rm_ex") is False
+    assert await redis.exists(legacy_live_transcripts_key("rm_ex")) == 0
+    await redis.aclose()
+
+
+@pytest.mark.asyncio
+async def test_read_all_zero_page_size_and_from_dict_default_source_lang() -> None:
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    log = TranscriptLog(redis_client=redis)
+    assert await log.read_all("rm_any", page_size=0) == []
+
+    rec = TranscriptRecord.from_dict(
+        {"seqStart": 0, "sourceText": "Hi", "ts": 100},
+        default_source_lang="en-US",
+    )
+    assert rec is not None
+    assert rec.source_lang == "en-US"
+    assert rec.segment_id == "seg-0"
+    await redis.aclose()

@@ -51,6 +51,9 @@ class S3Client(ABC):
     ) -> str: ...
 
     @abstractmethod
+    async def download_bytes(self, s3_key: str) -> bytes | None: ...
+
+    @abstractmethod
     async def delete_prefix(self, prefix: str) -> int:
         """Delete all objects stored under the given key prefix and return count deleted."""
 
@@ -113,6 +116,9 @@ class MockS3Client(S3Client):
         self.content_types[s3_key] = content_type
         logger.info("Mock S3 uploaded %d bytes to %s", len(data), s3_key)
         return self.build_cdn_url(s3_key)
+
+    async def download_bytes(self, s3_key: str) -> bytes | None:
+        return self.storage.get(s3_key)
 
     async def delete_prefix(self, prefix: str) -> int:
         if not prefix or not prefix.strip("/"):
@@ -275,6 +281,19 @@ class AwsS3Client(S3Client):
             logger.error("S3 put_object failed for %s: %s", s3_key, e)
             raise BadGatewayException("Storage service error") from e
         return self.build_cdn_url(s3_key)
+
+    async def download_bytes(self, s3_key: str) -> bytes | None:
+        client = await self._ensure_client()
+        try:
+            response = await client.get_object(Bucket=self.bucket_name, Key=s3_key)
+            body = response["Body"]
+            return bytes(await body.read())
+        except ClientError as e:
+            error_code = str(e.response.get("Error", {}).get("Code", ""))
+            if error_code in ("404", "NoSuchKey", "NotFound"):
+                return None
+            logger.error("S3 get_object failed for %s: %s", s3_key, e)
+            raise BadGatewayException("Storage service error") from e
 
     async def delete_prefix(self, prefix: str) -> int:
         if not prefix or not prefix.strip("/"):

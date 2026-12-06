@@ -3,10 +3,11 @@
 Provides data access methods for Room sessions, compiled Transcripts, and Usage Ledgers.
 """
 
+import uuid
 from collections.abc import Sequence
 from datetime import datetime
 
-from sqlalchemy import func, or_, select, update
+from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.room import Room, RoomTranscript, UsageLedger
@@ -217,6 +218,9 @@ class RoomRepository(BaseRepository[Room]):
                 s3_key_srt=None,
                 s3_key_vtt=None,
                 s3_key_csv=None,
+                export_status="DELETED",
+                next_retry_at=None,
+                export_error=None,
                 summary_s3_key=None,
                 summary_status="DELETED",
             )
@@ -232,3 +236,135 @@ class RoomRepository(BaseRepository[Room]):
         stmt = select(Room.id, Room.status).where(Room.id.in_(ids))
         result = await self.session.execute(stmt)
         return {str(row[0]): str(row[1]) for row in result.all()}
+
+    async def ensure_transcript_outbox(self, room_id: str, expires_at: datetime) -> None:
+        """Create a PENDING transcript outbox row for `room_id` if absent (caller locks room)."""
+        existing = await self.session.execute(
+            select(RoomTranscript.id).where(RoomTranscript.room_id == room_id)
+        )
+        if existing.scalar_one_or_none() is not None:
+            return
+        self.session.add(
+            RoomTranscript(
+                room_id=room_id,
+                export_status="PENDING",
+                expires_at=expires_at,
+            )
+        )
+        await self.session.flush()
+
+    async def claim_transcript_exports(
+        self,
+        now: datetime,
+        *,
+        limit: int,
+        max_attempts: int,
+        stale_before: datetime,
+    ) -> list[RoomTranscript]:
+        """Claim up to `limit` due/stale transcript export jobs via FOR UPDATE SKIP LOCKED."""
+        stmt = (
+            select(RoomTranscript)
+            .where(
+                or_(
+                    RoomTranscript.export_status == "PENDING",
+                    and_(
+                        RoomTranscript.export_status == "FAILED",
+                        RoomTranscript.export_attempts < max_attempts,
+                        RoomTranscript.next_retry_at <= now,
+                    ),
+                    and_(
+                        RoomTranscript.export_status == "PROCESSING",
+                        RoomTranscript.export_attempts < max_attempts,
+                        RoomTranscript.updated_at < stale_before,
+                    ),
+                )
+            )
+            .order_by(RoomTranscript.created_at)
+            .limit(limit)
+            .with_for_update(skip_locked=True)
+        )
+        rows = list((await self.session.execute(stmt)).scalars().all())
+        for row in rows:
+            row.export_status = "PROCESSING"
+            row.export_attempts = (row.export_attempts or 0) + 1
+            row.updated_at = now
+        await self.session.flush()
+        return rows
+
+    async def fail_exhausted_stale_transcript_exports(
+        self,
+        *,
+        max_attempts: int,
+        stale_before: datetime,
+    ) -> list[str]:
+        """Mark stale PROCESSING rows that exhausted retries as permanently FAILED."""
+        stmt = (
+            select(RoomTranscript)
+            .where(
+                RoomTranscript.export_status == "PROCESSING",
+                RoomTranscript.export_attempts >= max_attempts,
+                RoomTranscript.updated_at < stale_before,
+            )
+            .with_for_update(skip_locked=True)
+        )
+        rows = list((await self.session.execute(stmt)).scalars().all())
+        for row in rows:
+            row.export_status = "FAILED"
+            row.export_error = "WORKER_TIMEOUT"
+            row.next_retry_at = None
+        if rows:
+            await self.session.flush()
+        return [row.room_id for row in rows]
+
+    async def mark_transcript_ready(
+        self,
+        transcript_id: uuid.UUID,
+        *,
+        master: str,
+        txt: str,
+        srt_prefix: str,
+        vtt_prefix: str,
+        csv: str,
+    ) -> bool:
+        """Record uploaded S3 keys and mark PROCESSING row READY; False if concurrently scrubbed."""
+        stmt = (
+            update(RoomTranscript)
+            .where(
+                RoomTranscript.id == transcript_id,
+                RoomTranscript.export_status == "PROCESSING",
+            )
+            .values(
+                s3_key_master=master,
+                s3_key_txt=txt,
+                s3_key_srt=srt_prefix,
+                s3_key_vtt=vtt_prefix,
+                s3_key_csv=csv,
+                export_status="READY",
+                export_error=None,
+                next_retry_at=None,
+            )
+        )
+        result = await self.session.execute(stmt)
+        return bool(getattr(result, "rowcount", 0))
+
+    async def mark_transcript_failed(
+        self,
+        transcript_id: uuid.UUID,
+        *,
+        error: str,
+        next_retry_at: datetime | None,
+    ) -> None:
+        """Mark PROCESSING row FAILED with a bounded error string and optional retry time."""
+        stmt = (
+            update(RoomTranscript)
+            .where(
+                RoomTranscript.id == transcript_id,
+                RoomTranscript.export_status == "PROCESSING",
+            )
+            .values(
+                export_status="FAILED",
+                export_error=error[:255],
+                next_retry_at=next_retry_at,
+            )
+        )
+        await self.session.execute(stmt)

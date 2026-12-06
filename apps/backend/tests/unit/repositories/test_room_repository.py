@@ -3,6 +3,7 @@
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.room import Room, RoomTranscript, UsageLedger
@@ -467,3 +468,240 @@ async def test_get_statuses_returns_only_known_rooms(db_session: AsyncSession) -
     statuses = await repo.get_statuses(["rm-st-1", "rm-st-2", "rm-st-missing"])
     assert statuses == {"rm-st-1": "ACTIVE", "rm-st-2": "ENDED"}
     assert await repo.get_statuses([]) == {}
+
+
+async def test_ensure_transcript_outbox_is_idempotent(db_session: AsyncSession) -> None:
+    repo = RoomRepository(session=db_session)
+    db_session.add(User(id="host-outbox", email="outbox@example.com"))
+    await db_session.flush()
+    await repo.create(
+        Room(
+            id="rm-outbox-1",
+            host_id="host-outbox",
+            title="Outbox Room",
+            status="ENDED",
+            host_token_hash="hash-outbox",
+        )
+    )
+    first_exp = datetime.now(UTC) + timedelta(days=30)
+    second_exp = first_exp + timedelta(days=30)
+
+    await repo.ensure_transcript_outbox("rm-outbox-1", first_exp)
+    await repo.ensure_transcript_outbox("rm-outbox-1", second_exp)
+    await db_session.flush()
+
+    rows = (
+        (
+            await db_session.execute(
+                select(RoomTranscript).where(RoomTranscript.room_id == "rm-outbox-1")
+            )
+        )
+        .scalars()
+        .all()
+    )
+    assert len(rows) == 1
+    assert rows[0].export_status == "PENDING"
+    assert rows[0].expires_at is not None
+    assert rows[0].expires_at.replace(tzinfo=UTC) == first_exp
+
+
+async def test_claim_transcript_exports_picks_due_rows_only_and_respects_limit(
+    db_session: AsyncSession,
+) -> None:
+    repo = RoomRepository(session=db_session)
+    db_session.add(User(id="host-claim", email="claim@example.com"))
+    await db_session.flush()
+    now = datetime.now(UTC)
+
+    specs = [
+        ("rm-c-pending", "PENDING", 0, None, now - timedelta(minutes=1)),
+        ("rm-c-failed-due", "FAILED", 2, now - timedelta(seconds=10), now - timedelta(minutes=2)),
+        ("rm-c-failed-future", "FAILED", 1, now + timedelta(minutes=5), now - timedelta(minutes=2)),
+        ("rm-c-failed-max", "FAILED", 5, now - timedelta(minutes=1), now - timedelta(minutes=2)),
+        ("rm-c-stale", "PROCESSING", 1, None, now - timedelta(minutes=6)),
+        ("rm-c-stale-max", "PROCESSING", 5, None, now - timedelta(minutes=6)),
+        ("rm-c-fresh-proc", "PROCESSING", 1, None, now - timedelta(minutes=1)),
+    ]
+    for room_id, exp_status, attempts, retry_at, updated_at in specs:
+        await repo.create(
+            Room(
+                id=room_id,
+                host_id="host-claim",
+                title=room_id,
+                status="ENDED",
+                host_token_hash=f"hash-{room_id}",
+            )
+        )
+        db_session.add(
+            RoomTranscript(
+                room_id=room_id,
+                export_status=exp_status,
+                export_attempts=attempts,
+                next_retry_at=retry_at,
+                created_at=now - timedelta(hours=1),
+                updated_at=updated_at,
+            )
+        )
+    await db_session.flush()
+
+    # Respects limit=2 first
+    limited = await repo.claim_transcript_exports(
+        now, limit=2, max_attempts=5, stale_before=now - timedelta(minutes=5)
+    )
+    assert len(limited) == 2
+
+    # Claim remaining due row; total claimed across both calls = 3 (pending, failed-due, stale)
+    rest = await repo.claim_transcript_exports(
+        now, limit=10, max_attempts=5, stale_before=now - timedelta(minutes=5)
+    )
+    claimed_ids = {r.room_id for r in [*limited, *rest]}
+    assert claimed_ids == {"rm-c-pending", "rm-c-failed-due", "rm-c-stale"}
+    for row in [*limited, *rest]:
+        assert row.export_status == "PROCESSING"
+
+    # Re-claiming immediately returns []
+    assert (
+        await repo.claim_transcript_exports(
+            now, limit=10, max_attempts=5, stale_before=now - timedelta(minutes=5)
+        )
+        == []
+    )
+
+
+async def test_mark_transcript_ready_failed_and_gdpr_scrub(db_session: AsyncSession) -> None:
+    repo = RoomRepository(session=db_session)
+    db_session.add(User(id="host-mark", email="mark@example.com"))
+    await db_session.flush()
+    for room_id in ("rm-m-1", "rm-m-2"):
+        await repo.create(
+            Room(
+                id=room_id,
+                host_id="host-mark",
+                title=room_id,
+                status="ENDED",
+                host_token_hash=f"hash-{room_id}",
+            )
+        )
+    now = datetime.now(UTC)
+    t1 = RoomTranscript(room_id="rm-m-1", export_status="PROCESSING", next_retry_at=now)
+    t2 = RoomTranscript(room_id="rm-m-2", export_status="PROCESSING")
+    db_session.add_all([t1, t2])
+    await db_session.flush()
+
+    marked = await repo.mark_transcript_ready(
+        t1.id,
+        master="transcripts/rm-m-1/master.json",
+        txt="transcripts/rm-m-1/transcript.txt",
+        srt_prefix="transcripts/rm-m-1/srt/",
+        vtt_prefix="transcripts/rm-m-1/vtt/",
+        csv="transcripts/rm-m-1/transcript.csv",
+    )
+    assert marked is True
+    await repo.mark_transcript_failed(t2.id, error="x" * 300, next_retry_at=now)
+    await db_session.flush()
+
+    r1 = (
+        await db_session.execute(
+            select(RoomTranscript)
+            .where(RoomTranscript.id == t1.id)
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one()
+    r2 = (
+        await db_session.execute(
+            select(RoomTranscript)
+            .where(RoomTranscript.id == t2.id)
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one()
+    assert r1.export_status == "READY"
+    assert r1.next_retry_at is None
+    assert r1.s3_key_vtt == "transcripts/rm-m-1/vtt/"
+    assert r2.export_status == "FAILED"
+    assert r2.export_error is not None and len(r2.export_error) == 255
+
+    # GDPR scrub must mark export_status=DELETED and clear retry/error
+    await repo.scrub_transcripts_by_room_ids(["rm-m-2"])
+    r2_scrubbed = (
+        await db_session.execute(
+            select(RoomTranscript)
+            .where(RoomTranscript.id == t2.id)
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one()
+    assert r2_scrubbed.export_status == "DELETED"
+    assert r2_scrubbed.next_retry_at is None
+    assert r2_scrubbed.export_error is None
+
+    # Guard: DELETED row cannot be overwritten back to READY or FAILED
+    assert (
+        await repo.mark_transcript_ready(
+            t2.id,
+            master="m",
+            txt="t",
+            srt_prefix="s/",
+            vtt_prefix="v/",
+            csv="c",
+        )
+        is False
+    )
+    await repo.mark_transcript_failed(t2.id, error="late", next_retry_at=now)
+    r2_after = (
+        await db_session.execute(
+            select(RoomTranscript)
+            .where(RoomTranscript.id == t2.id)
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one()
+    assert r2_after.export_status == "DELETED"
+
+
+async def test_fail_exhausted_stale_transcript_exports_marks_worker_timeout(
+    db_session: AsyncSession,
+) -> None:
+    repo = RoomRepository(session=db_session)
+    db_session.add(User(id="host-stale-fail", email="stalefail@example.com"))
+    await db_session.flush()
+    now = datetime.now(UTC)
+
+    for room_id, attempts, updated_at in [
+        ("rm-sf-exhausted", 5, now - timedelta(minutes=6)),
+        ("rm-sf-retryable", 4, now - timedelta(minutes=6)),
+        ("rm-sf-fresh", 5, now - timedelta(minutes=1)),
+    ]:
+        await repo.create(
+            Room(
+                id=room_id,
+                host_id="host-stale-fail",
+                title=room_id,
+                status="ENDED",
+                host_token_hash=f"hash-{room_id}",
+            )
+        )
+        db_session.add(
+            RoomTranscript(
+                room_id=room_id,
+                export_status="PROCESSING",
+                export_attempts=attempts,
+                next_retry_at=now + timedelta(minutes=1),
+                created_at=now - timedelta(hours=1),
+                updated_at=updated_at,
+            )
+        )
+    await db_session.flush()
+
+    timed_out = await repo.fail_exhausted_stale_transcript_exports(
+        max_attempts=5, stale_before=now - timedelta(minutes=5)
+    )
+    assert timed_out == ["rm-sf-exhausted"]
+
+    exhausted = (
+        await db_session.execute(
+            select(RoomTranscript)
+            .where(RoomTranscript.room_id == "rm-sf-exhausted")
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one()
+    assert exhausted.export_status == "FAILED"
+    assert exhausted.export_error == "WORKER_TIMEOUT"
+    assert exhausted.next_retry_at is None
