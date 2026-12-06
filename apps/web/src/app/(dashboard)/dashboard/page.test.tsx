@@ -48,8 +48,9 @@ vi.mock("@/lib/plan-api", async () => {
 });
 
 const createRoomMock = vi.fn();
+const listRoomsMock = vi.fn();
 vi.mock("@/lib/room-api", () => ({
-  listRooms: vi.fn().mockResolvedValue({ items: [] }),
+  listRooms: () => listRoomsMock(),
   createRoom: (payload: unknown) => createRoomMock(payload),
 }));
 
@@ -97,14 +98,28 @@ vi.mock("@/components/dashboard/create-room-card", () => ({
 }));
 
 vi.mock("@/components/dashboard/recent-rooms-list", () => ({
-  RecentRoomsList: ({ rooms }: { rooms: unknown[] }) => (
-    <div data-testid="recent-rooms-list">count:{rooms.length}</div>
+  RecentRoomsList: ({
+    rooms,
+    onRoomAction,
+  }: {
+    rooms: { id: string; status: string }[];
+    onRoomAction: (room: { id: string; status: string }) => void;
+  }) => (
+    <div data-testid="recent-rooms-list">
+      count:{rooms.length}
+      {rooms.map((room) => (
+        <button key={room.id} type="button" onClick={() => onRoomAction(room)}>
+          open-{room.id}
+        </button>
+      ))}
+    </div>
   ),
 }));
 
 describe("DashboardPage (/dashboard)", () => {
   beforeEach(() => {
     listCreditPacksMock.mockResolvedValue({ topupBonusPct: 0, packs: [] });
+    listRoomsMock.mockResolvedValue({ items: [] });
   });
 
   afterEach(() => {
@@ -168,6 +183,32 @@ describe("DashboardPage (/dashboard)", () => {
     expect(createRoomMock).toHaveBeenCalledWith(
       expect.objectContaining({ title: "Town hall", sourceLang: "vi-VN" })
     );
+  });
+
+  it("opens the history screen for ended rooms and the studio for live ones", async () => {
+    // Rooms are applied only when GET /me succeeds (they load in the same Promise.all).
+    getMeMock.mockResolvedValue({ entitlements: DEFAULT_FREE_ENTITLEMENTS });
+    const baseRoom = {
+      title: "Room",
+      mode: "BROADCAST",
+      sourceLang: "vi-VN",
+      targetLangs: ["en-US"],
+      totalDurationSec: 0,
+      totalCreditsUsed: "0",
+    };
+    listRoomsMock.mockResolvedValue({
+      items: [
+        { ...baseRoom, roomId: "rm_ended", roomCode: "111-111", status: "ENDED" },
+        { ...baseRoom, roomId: "rm_live", roomCode: "222-222", status: "ACTIVE" },
+      ],
+    });
+
+    render(<DashboardPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "open-rm_ended" }));
+    fireEvent.click(screen.getByRole("button", { name: "open-rm_live" }));
+
+    expect(pushMock).toHaveBeenNthCalledWith(1, "/dashboard/rooms/rm_ended/history");
+    expect(pushMock).toHaveBeenNthCalledWith(2, "/dashboard/rooms/rm_live");
   });
 
   it("stays on the dashboard with a notice when room creation is rejected", async () => {

@@ -12,6 +12,7 @@ import {
   resolveTtsSegmentAudioUrl,
 } from "@/lib/adaptive-audio-queue";
 import { LanguageSwitcher } from "@/components/layout/language-switcher";
+import { ListenerTranscriptDownload } from "@/components/rooms/listener-transcript-download";
 import {
   LiveTranscriptFeed,
   type LiveTranscriptSegment,
@@ -586,6 +587,14 @@ export default function GuestRoomJoinPage() {
               className="mx-auto mt-2 max-w-[1600px] rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-900"
             >
               {roomEndedNotice}
+            </div>
+          )}
+          {roomEndedNotice && (
+            <div className="mx-auto mt-2 max-w-[1600px]">
+              <ListenerTranscriptDownload
+                roomId={joinedSession.roomId}
+                ephemeralToken={joinedSession.ephemeralToken}
+              />
             </div>
           )}
         </header>

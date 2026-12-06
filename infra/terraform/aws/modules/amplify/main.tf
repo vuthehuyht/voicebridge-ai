@@ -7,13 +7,19 @@
 locals {
   # Dynamic routes ship one placeholder page ("_", see apps/web/src/lib/route-segment.ts); every real
   # id is rewritten to it. `index.txt` is the RSC payload fetched on client-side navigation.
-  dynamic_route_prefixes = ["/dashboard/rooms", "/r"]
+  # `<id>` matches a single path segment, so a nested page under a dynamic segment (the SCR-05
+  # history screen) needs its own entry; nested entries come first to keep the list readable.
+  dynamic_routes = [
+    { prefix = "/dashboard/rooms", suffix = "/history" },
+    { prefix = "/dashboard/rooms", suffix = "" },
+    { prefix = "/r", suffix = "" },
+  ]
 
   dynamic_route_rules = flatten([
-    for prefix in local.dynamic_route_prefixes : [
-      { source = "${prefix}/<id>/index.txt", target = "${prefix}/_/index.txt" },
-      { source = "${prefix}/<id>/", target = "${prefix}/_/index.html" },
-      { source = "${prefix}/<id>", target = "${prefix}/_/index.html" },
+    for route in local.dynamic_routes : [
+      { source = "${route.prefix}/<id>${route.suffix}/index.txt", target = "${route.prefix}/_${route.suffix}/index.txt" },
+      { source = "${route.prefix}/<id>${route.suffix}/", target = "${route.prefix}/_${route.suffix}/index.html" },
+      { source = "${route.prefix}/<id>${route.suffix}", target = "${route.prefix}/_${route.suffix}/index.html" },
     ]
   ])
 

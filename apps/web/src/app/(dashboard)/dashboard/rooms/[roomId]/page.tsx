@@ -7,6 +7,7 @@ import { pathSegmentAt } from "@/lib/route-segment";
 import {
   ArrowLeft,
   Coins,
+  FileText,
   Loader2,
   Lock,
   Pause,
@@ -466,6 +467,15 @@ export default function HostRoomControlPage() {
               <Square className="h-3.5 w-3.5" />
               <span>{t("studio.endRoomButton")}</span>
             </button>
+          )}
+          {isEnded && (
+            <Link
+              href={`/dashboard/rooms/${encodeURIComponent(room.roomId)}/history`}
+              className="mt-2 inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-xl border border-border bg-card px-3 text-xs font-semibold text-foreground hover:bg-muted"
+            >
+              <FileText className="h-3.5 w-3.5" />
+              <span>{t("transcript.openHistory")}</span>
+            </Link>
           )}
         </section>
 

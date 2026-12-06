@@ -85,6 +85,10 @@ function roomControlPath(roomId: string): string {
   return `/dashboard/rooms/${encodeURIComponent(roomId)}`;
 }
 
+function roomHistoryPath(roomId: string): string {
+  return `${roomControlPath(roomId)}/history`;
+}
+
 function mapRoomToRecentItem(room: RoomItem): RecentRoomItem {
   const sourceShort = room.sourceLang.split("-")[0].toUpperCase();
   const targetPreview = room.targetLangs
@@ -252,7 +256,7 @@ export default function DashboardPage() {
   };
 
   const handleRoomAction = (room: RecentRoomItem) => {
-    router.push(roomControlPath(room.id));
+    router.push(room.status === "ENDED" ? roomHistoryPath(room.id) : roomControlPath(room.id));
   };
 
   return (

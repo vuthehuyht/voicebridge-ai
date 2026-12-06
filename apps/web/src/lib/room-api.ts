@@ -3,6 +3,17 @@ import type { RoomModeEntitlement } from "@/lib/plan-api";
 
 export type RoomStatus = "IDLE" | "ACTIVE" | "PAUSED" | "ENDED" | "CLOSED";
 export type RoomStateAction = "START" | "PAUSE" | "RESUME" | "END_ROOM";
+/** Public transcript lifecycle (spec 04 `GET /rooms/{roomId}` `transcriptStatus`). */
+export type TranscriptStatus = "NONE" | "PENDING" | "READY" | "FAILED" | "DELETED";
+
+/** Every format the export API knows; the Host's plan decides which ones it may download. */
+export const TRANSCRIPT_EXPORT_FORMATS = ["txt", "md", "srt", "vtt", "csv"] as const;
+export type TranscriptExportFormat = (typeof TRANSCRIPT_EXPORT_FORMATS)[number];
+
+/** Subtitle formats are exported once per language, so they need a `lang` query. */
+export function isPerLanguageExportFormat(format: TranscriptExportFormat): boolean {
+  return format === "srt" || format === "vtt";
+}
 
 export interface DuplexRoutingInfo {
   enabled: boolean;
@@ -34,7 +45,7 @@ export interface RoomItem {
   duplexRouting: DuplexRoutingInfo;
   totalCreditsUsed: string;
   totalDurationSec: number;
-  transcriptStatus: string;
+  transcriptStatus: TranscriptStatus;
   summaryStatus: string;
   startedAt: string | null;
   endedAt: string | null;
@@ -263,6 +274,53 @@ export async function getRoomTranscripts(
     auth: !ephemeralToken,
     headers: ephemeralToken ? { Authorization: `Bearer ${ephemeralToken}` } : undefined,
     skipAuthRefresh: Boolean(ephemeralToken),
+  });
+}
+
+/**
+ * Languages with an exported SRT/VTT file: every target plus the spoken source language
+ * (same-language captions). Targets come first because the export API defaults to the first one.
+ */
+export function transcriptExportLanguages(
+  room: Pick<RoomItem, "sourceLang" | "targetLangs">
+): string[] {
+  return Array.from(new Set([...room.targetLangs, room.sourceLang]));
+}
+
+export interface TranscriptDownloadResponse {
+  downloadUrl: string;
+  expiresInSec: number;
+}
+
+/**
+ * Ask for a presigned S3 URL of an exported transcript (FR-406). Listeners pass their ephemeral
+ * token and only succeed when the Host enabled `allowListenerDownload`.
+ */
+export async function getTranscriptDownloadUrl(
+  roomId: string,
+  options: { format: TranscriptExportFormat; lang?: string | null },
+  ephemeralToken?: string
+): Promise<TranscriptDownloadResponse> {
+  const params = new URLSearchParams({ format: options.format });
+  if (options.lang && isPerLanguageExportFormat(options.format)) {
+    params.set("lang", options.lang);
+  }
+  return apiRequest<TranscriptDownloadResponse>(
+    `/api/v1/rooms/${encodeURIComponent(roomId)}/transcripts/export?${params.toString()}`,
+    {
+      method: "GET",
+      auth: !ephemeralToken,
+      headers: ephemeralToken ? { Authorization: `Bearer ${ephemeralToken}` } : undefined,
+      skipAuthRefresh: Boolean(ephemeralToken),
+    }
+  );
+}
+
+/** Host-only permanent deletion of a room's transcript files (FR-107); repeat calls are no-ops. */
+export async function deleteRoomTranscripts(roomId: string): Promise<void> {
+  await apiRequest<void>(`/api/v1/rooms/${encodeURIComponent(roomId)}/transcripts`, {
+    method: "DELETE",
+    auth: true,
   });
 }
 

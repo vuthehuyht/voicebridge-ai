@@ -170,7 +170,46 @@ export type RoomsMessageKey =
   | "studio.lowBalanceWarning"
   | "studio.quickTopupButton"
   | "studio.degradationFallback"
-  | "studio.goToBillingButton";
+  | "studio.goToBillingButton"
+  // Transcript history, download and delete (SCR-05, FR-406, FR-107)
+  | "transcript.openHistory"
+  | "transcript.historyTitle"
+  | "transcript.backToRoom"
+  | "transcript.metaEnded"
+  | "transcript.metaDuration"
+  | "transcript.metaCredits"
+  | "transcript.statusLabel"
+  | "transcript.status.NONE"
+  | "transcript.status.PENDING"
+  | "transcript.status.READY"
+  | "transcript.status.FAILED"
+  | "transcript.status.DELETED"
+  | "transcript.hint.NONE"
+  | "transcript.hint.PENDING"
+  | "transcript.hint.FAILED"
+  | "transcript.hint.DELETED"
+  | "transcript.refreshButton"
+  | "transcript.fullTitle"
+  | "transcript.langLabel"
+  | "transcript.searchPlaceholder"
+  | "transcript.searchAria"
+  | "transcript.loading"
+  | "transcript.loadError"
+  | "transcript.empty"
+  | "transcript.noMatch"
+  | "transcript.downloadTitle"
+  | "transcript.subtitleLangLabel"
+  | "transcript.downloadAria"
+  | "transcript.downloadError"
+  | "transcript.formatLockedAria"
+  | "transcript.formatLockedHint"
+  | "transcript.deleteButton"
+  | "transcript.deleteTitle"
+  | "transcript.deleteDesc"
+  | "transcript.deleteConfirm"
+  | "transcript.deleteCancel"
+  | "transcript.deleteError"
+  | "transcript.deleteSuccess";
 
 export const roomsMessages: LocaleMessages<RoomsMessageKey> = {
   vi: {
@@ -349,6 +388,44 @@ export const roomsMessages: LocaleMessages<RoomsMessageKey> = {
     "studio.degradationFallback":
       "Số dư Credit dưới 1 phút. Hệ thống tự động tạm tắt giọng nói TTS và giữ phụ đề văn bản.",
     "studio.goToBillingButton": "Đi tới Ví & Thanh toán",
+    "transcript.openHistory": "Xem biên bản và tải xuống",
+    "transcript.historyTitle": "Lịch sử phiên dịch",
+    "transcript.backToRoom": "Quay lại phòng",
+    "transcript.metaEnded": "Kết thúc",
+    "transcript.metaDuration": "Thời lượng",
+    "transcript.metaCredits": "Credit đã dùng",
+    "transcript.statusLabel": "Biên bản",
+    "transcript.status.NONE": "Chưa có",
+    "transcript.status.PENDING": "Đang xử lý",
+    "transcript.status.READY": "Sẵn sàng",
+    "transcript.status.FAILED": "Lưu thất bại",
+    "transcript.status.DELETED": "Đã xoá",
+    "transcript.hint.NONE": "Biên bản được tạo sau khi phòng kết thúc.",
+    "transcript.hint.PENDING": "Biên bản đang được lưu, thường mất dưới một phút.",
+    "transcript.hint.FAILED": "Không lưu được biên bản. Vui lòng liên hệ bộ phận hỗ trợ.",
+    "transcript.hint.DELETED": "Biên bản đã bị xoá hoặc đã hết thời hạn lưu trữ của gói.",
+    "transcript.refreshButton": "Kiểm tra lại",
+    "transcript.fullTitle": "Biên bản đầy đủ",
+    "transcript.langLabel": "Ngôn ngữ",
+    "transcript.searchPlaceholder": "Tìm trong biên bản...",
+    "transcript.searchAria": "Tìm kiếm trong biên bản",
+    "transcript.loading": "Đang tải biên bản...",
+    "transcript.loadError": "Không thể tải biên bản.",
+    "transcript.empty": "Biên bản chưa có câu nào.",
+    "transcript.noMatch": "Không có câu nào khớp với từ khoá.",
+    "transcript.downloadTitle": "Tải biên bản",
+    "transcript.subtitleLangLabel": "Ngôn ngữ phụ đề (SRT/VTT)",
+    "transcript.downloadAria": "Tải biên bản định dạng {format}",
+    "transcript.downloadError": "Không thể tải biên bản. Vui lòng thử lại.",
+    "transcript.formatLockedAria": "Gói hiện tại không có định dạng này",
+    "transcript.formatLockedHint": "Định dạng có biểu tượng khoá không có trong gói hiện tại. Bạn vẫn tải được nếu gói tại thời điểm phiên kết thúc cho phép.",
+    "transcript.deleteButton": "Xoá biên bản",
+    "transcript.deleteTitle": "Xoá vĩnh viễn biên bản?",
+    "transcript.deleteDesc": "Mọi file biên bản và tóm tắt AI của phòng {room} sẽ bị xoá vĩnh viễn và không thể khôi phục.",
+    "transcript.deleteConfirm": "Xoá vĩnh viễn",
+    "transcript.deleteCancel": "Huỷ",
+    "transcript.deleteError": "Không thể xoá biên bản. Vui lòng thử lại.",
+    "transcript.deleteSuccess": "Đã xoá biên bản.",
   },
   en: {
     "feed.emptyIdle": "Room is in the lobby. Subtitles will appear once the Host starts.",
@@ -526,5 +603,43 @@ export const roomsMessages: LocaleMessages<RoomsMessageKey> = {
     "studio.degradationFallback":
       "Credit balance is below 1 minute. TTS audio paused; text subtitles remain active.",
     "studio.goToBillingButton": "Go to Wallet & Billing",
+    "transcript.openHistory": "View transcript and downloads",
+    "transcript.historyTitle": "Session history",
+    "transcript.backToRoom": "Back to room",
+    "transcript.metaEnded": "Ended",
+    "transcript.metaDuration": "Duration",
+    "transcript.metaCredits": "Credits used",
+    "transcript.statusLabel": "Transcript",
+    "transcript.status.NONE": "Not available",
+    "transcript.status.PENDING": "Processing",
+    "transcript.status.READY": "Ready",
+    "transcript.status.FAILED": "Export failed",
+    "transcript.status.DELETED": "Deleted",
+    "transcript.hint.NONE": "A transcript is created once the room ends.",
+    "transcript.hint.PENDING": "The transcript is being saved. This usually takes less than a minute.",
+    "transcript.hint.FAILED": "The transcript could not be saved. Please contact support.",
+    "transcript.hint.DELETED": "The transcript was deleted or its plan retention period has ended.",
+    "transcript.refreshButton": "Check again",
+    "transcript.fullTitle": "Full transcript",
+    "transcript.langLabel": "Language",
+    "transcript.searchPlaceholder": "Search the transcript...",
+    "transcript.searchAria": "Search the transcript",
+    "transcript.loading": "Loading transcript...",
+    "transcript.loadError": "Unable to load the transcript.",
+    "transcript.empty": "The transcript has no sentences yet.",
+    "transcript.noMatch": "No sentences match your search.",
+    "transcript.downloadTitle": "Download transcript",
+    "transcript.subtitleLangLabel": "Subtitle language (SRT/VTT)",
+    "transcript.downloadAria": "Download the transcript as {format}",
+    "transcript.downloadError": "Unable to download the transcript. Please try again.",
+    "transcript.formatLockedAria": "Your current plan does not include this format",
+    "transcript.formatLockedHint": "Formats with a lock are not in your current plan. You can still download them if your plan allowed them when the session ended.",
+    "transcript.deleteButton": "Delete transcript",
+    "transcript.deleteTitle": "Delete the transcript permanently?",
+    "transcript.deleteDesc": "All transcript files and the AI summary of room {room} will be deleted permanently and cannot be recovered.",
+    "transcript.deleteConfirm": "Delete permanently",
+    "transcript.deleteCancel": "Cancel",
+    "transcript.deleteError": "Unable to delete the transcript. Please try again.",
+    "transcript.deleteSuccess": "The transcript was deleted.",
   },
 };
