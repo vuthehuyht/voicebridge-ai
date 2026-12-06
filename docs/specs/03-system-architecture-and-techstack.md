@@ -113,6 +113,8 @@ Khi `ECS Task #1` đang xử lý câu nói dở dang của Speaker mà bị cras
 
 ### 2.4. Kịch bản 3: Fan-out Phụ đề qua nhiều ECS Task & Listener Reconnect không mất câu (Room Subtitle Bus — Giai đoạn 1)
 
+> **Trạng thái triển khai**: đã có **bus đa Task** (`app/ws/subtitle_bus.py`): `SubtitlePublisher` (`RedisSubtitlePublisher` / `LocalSubtitlePublisher`), `SubtitleRelay`, `ROOM_ENDED` → đóng `4409` (mục 2.4.4 bước 3–4). Bus chỉ chạy ở `dev`/`staging`/`production`; `local`/`test` chạy 1 process nên dùng hub cục bộ. **Chưa làm** (PR tiếp theo): `TranscriptLog` (`ZSET`) + thứ tự commit `MULTI` (bước 1–2), lấy bù phía server theo `afterSeq` + `CATCHUP_TRUNCATED` (mục 2.4.5), đóng `1013` khi hàng đợi đầy vì `Final` (bước 6). Trong lúc chờ, client lấy bù câu đã lỡ qua REST `GET /transcripts?afterSeq=` mỗi lần reconnect, và giới hạn `2` kết nối/`listener_id` (`FR-202`) mới chỉ tính trong từng Task.
+
 > Đây là giai đoạn 1 trong lộ trình "zero downtime, không mất data trong meeting": **(1) Subtitle Bus + Listener resume** → (2) Host ingest reconnect & bù âm thanh khi mất kết nối (mục 2.6) + handover `SIGTERM` → (3) Chốt data sau sự cố (billing, transcript, trạng thái phòng) → (4) Infra best-effort (ElastiCache replica + failover, ALB) → (5) Cắm AppSync Events vào `SubtitlePublisher` cho phòng Broadcast lớn. Trong giai đoạn 1–4, Listener nhận phụ đề qua WebSocket của backend (`/ws/v1/rooms/{roomId}/subscribe`); AppSync (mục 1.1) là đích đến của giai đoạn 5 và dùng lại nguyên phần log + resume dưới đây.
 
 #### 2.4.1. Vấn đề cần giải quyết
@@ -148,16 +150,16 @@ Khi `ECS Task #1` đang xử lý câu nói dở dang của Speaker mà bị cras
    - Task chết **sau** `MULTI`, trước khi publish: Listener không nhận realtime nhưng lấy bù được từ log.
    - Cắt bớt `audio_buffer` (trim stream) là dọn dẹp best-effort, chạy sau `MULTI`.
 3. **`SubtitlePublisher`** (interface) — `publish(room_id, event)`:
-   - Bản giai đoạn 1: `RedisPubSubSubtitlePublisher` → `PUBLISH room:{roomId}:subtitles <json>` (1 kênh/phòng, payload mang `targetLang`; Task lọc theo ngôn ngữ cục bộ).
+   - Bản giai đoạn 1: `RedisSubtitlePublisher` → `PUBLISH room:{roomId}:subtitles <json>` (1 kênh/phòng; envelope `{"kind": "segment", "targetLang", "payload"}` hoặc `{"kind": "room", "payload"}`; Task lọc theo ngôn ngữ cục bộ). `PUBLISH` lỗi (Redis gián đoạn) → giao thẳng cho hub cục bộ để Listener cùng Task vẫn nhận được. `local`/`test` dùng `LocalSubtitlePublisher` (giao thẳng hub).
    - Bản giai đoạn 5: `AppSyncSubtitlePublisher` → topic `rooms/{roomId}/lang/{langCode}`.
    - Client AppSync hiện tại (`integrations/appsync.py`, `get_appsync_client()`): `ENV=test` dùng `MockAppSyncClient`; môi trường khác dùng `AwsAppSyncEventsClient` khi cấu hình đủ `APPSYNC_ENDPOINT_URL` (`http`/`https`) và `APPSYNC_API_KEY`, nếu thiếu hoặc sai thì dùng `NoOpAppSyncClient` (không giữ event trong bộ nhớ). Terraform module `appsync` hiện vẫn tạo AppSync **GraphQL** API và ECS chưa nhận `APPSYNC_API_KEY`, nên dev/prod đang chạy no-op cho tới giai đoạn 5.
-   - Sự kiện đi qua bus: `SUBTITLE_SEGMENT` (Partial, Final, TTS follow-up) và sự kiện điều khiển `ROOM_ENDED`.
+   - Sự kiện đi qua bus: `SUBTITLE_SEGMENT` (Partial, Final, TTS follow-up), sự kiện điều khiển của ingest (`GRACEFUL_DEGRADATION`, `QUOTA_EXHAUSTED`) và sự kiện phòng do `RoomService` phát khi đổi trạng thái qua REST (`CONFIG_UPDATED`, `ROOM_STATE_CHANGED`, `ROOM_ENDED`, payload kèm `event` + `roomId`).
    - Session ingest **chỉ publish qua bus**, không publish thẳng vào hub cục bộ nữa (một đường giao duy nhất, kể cả Listener ở cùng Task, tránh gửi trùng).
 4. **`SubtitleRelay`** (1 instance/Task, khởi động trong lifespan):
-   - Giữ **một** kết nối Redis Pub/Sub cho cả Task. Hub cục bộ có subscriber đầu tiên của một phòng → `SUBSCRIBE room:{roomId}:subtitles`; subscriber cuối rời đi → `UNSUBSCRIBE` (đếm tham chiếu).
+   - Giữ **một** kết nối Redis Pub/Sub cho cả Task (client riêng, không `socket_timeout`, bật TCP keepalive). Relay tự gửi `PING` mỗi `10s` khi đang `SUBSCRIBE`; không nhận được tin hay `pong` nào trong `30s` thì coi là kết nối chết nửa vời (half-open) và reconnect. Lý do: health check của redis-py chỉ gửi `PING`, không chờ trả lời. `SUBSCRIBE` lỗi cũng ép reconnect để đăng ký lại đủ mọi phòng. `/subscribe` gọi `acquire_room` trước khi `accept` và `release_room` khi đóng. Hub cục bộ có subscriber đầu tiên của một phòng → `SUBSCRIBE room:{roomId}:subtitles`; subscriber cuối rời đi → `UNSUBSCRIBE` (đếm tham chiếu).
    - Nhận tin → `RoomSubtitleHub.publish(room, lang, payload)` để fan-out cho các WebSocket nối vào Task này. `RoomSubtitleHub` giữ vai trò fan-out cục bộ, không còn là nguồn phát.
    - Nhận `ROOM_ENDED` → đóng mọi subscriber cục bộ của phòng với mã `4409`.
-   - **Kết nối Pub/Sub bị rớt**: reconnect có backoff, `SUBSCRIBE` lại toàn bộ phòng đang có subscriber, rồi đẩy sự kiện nội bộ `RESYNC` tới mọi subscriber cục bộ → mỗi WebSocket tự lấy bù từ log theo `last_sent_final_seq` của nó (mục 2.4.5).
+   - **Kết nối Pub/Sub bị rớt**: reconnect có backoff (jitter, trần `10s`), `SUBSCRIBE` lại toàn bộ phòng đang có subscriber. *Hiện tại*: đóng mọi subscriber cục bộ với mã `1012` (Service Restart), mỗi socket trễ ngẫu nhiên trong `0–5s` để không dồn reconnect + REST cùng lúc, rồi client reconnect và lấy bù qua REST `afterSeq`. *Khi có `TranscriptLog`*: thay bằng đẩy sự kiện nội bộ `RESYNC` tới mọi subscriber cục bộ → mỗi WebSocket tự lấy bù từ log theo `last_sent_final_seq` của nó (mục 2.4.5).
 5. **State trong RAM của mỗi subscriber** (chấp nhận được vì gắn với chính kết nối đó; mất kết nối thì client đã có cursor riêng): `lang`, hàng đợi, `last_sent_final_seq`.
 6. **Listener chậm**: khi hàng đợi đầy, bỏ các `Partial` đang chờ trước; nếu vẫn đầy vì `Final` → đóng WebSocket với mã `1013 Try Again Later`. Client reconnect ngay và lấy bù, các Listener khác không bị ảnh hưởng.
 
@@ -184,13 +186,13 @@ Khi `ECS Task #1` đang xử lý câu nói dở dang của Speaker mà bị cras
 | Listener mất mạng vài giây đến vài phút | Reconnect có jitter, gửi `afterSeq` | Lấy bù đủ câu `Final` (trong TTL log, phòng chưa `ENDED`) |
 | Task đang phục vụ Listener chết hoặc deploy | WS đóng `1006`/`1001` → ALB đưa sang Task khác | Lấy bù đủ, không cần sticky session |
 | Task đang chạy ingest của Host chết | Host failover (mục 2.1); Listener ở Task khác giữ nguyên WS | Không mất câu nhờ thứ tự `MULTI` trước, publish sau |
-| Kết nối Pub/Sub của một Task bị rớt | Relay subscribe lại + `RESYNC` cục bộ | Server tự lấy bù cho từng Listener |
+| Kết nối Pub/Sub của một Task bị rớt (kể cả half-open) | Relay subscribe lại; *hiện tại* đóng `1012` (rải `0–5s`), *khi có `TranscriptLog`*: `RESYNC` cục bộ | *Hiện tại*: client reconnect + lấy bù qua REST `afterSeq`; *đích*: server tự lấy bù cho từng Listener |
 | Listener quá chậm | Đóng `1013` | Listener đó reconnect + lấy bù; người khác không bị ảnh hưởng |
 | Phòng `ENDED` trong lúc Listener mất kết nối | Reconnect nhận `4409` | Client tải bản chốt qua REST/S3 |
 | Redis sập toàn bộ | Ngoài phạm vi giai đoạn 1 (xem giai đoạn 4) | Phụ đề dừng; ingest trả `4503` như hiện tại |
 
 #### 2.4.8. Tham số mặc định & Kiểm thử
-- **Tham số** (đặt trong `core/config.py`): giới hạn lấy bù `500` câu/lần; TTL log `12h`; `PING` `20s` / timeout `45s`; trần backoff `10s`; hàng đợi subscriber `256`.
+- **Tham số** (đích là `core/config.py`; *hiện tại* tham số của relay là hằng số trong `app/ws/subtitle_bus.py`: liveness `PING` `10s` / timeout `30s`, trần backoff `10s`, rải đóng `1012` `5s`; drain trước khi đóng `2s` trong `app/ws/v1/subscribe.py`): giới hạn lấy bù `500` câu/lần; TTL log `12h`; `PING` `20s` / timeout `45s`; trần backoff `10s`; hàng đợi subscriber `256`.
 - **Kiểm thử bắt buộc**:
   - Đa instance: hai cặp `RoomSubtitleHub` + `SubtitleRelay` dùng chung một `fakeredis` (có Pub/Sub); Listener ở instance B nhận câu do session ingest ở instance A publish.
   - Reconnect kèm `afterSeq` nhận đủ, đúng thứ tự, không trùng các câu đã lỡ; trường hợp `CATCHUP_TRUNCATED`.
@@ -454,7 +456,7 @@ Cơ sở dữ liệu chính của hệ thống là **PostgreSQL 16**, kết nố
   - Framework & Ngôn ngữ: **Python 3.12+ (`FastAPI` + `asyncio` + `Uvicorn` với `uvloop`)** + **Pydantic v2**.
   - Đóng gói Docker multi-stage (`python:3.12-slim`), chạy trên ECS Fargate đằng sau ALB (toàn bộ traffic của `api(-dev).<domain>`: `/api/*` và `/ws/*`), đảm nhiệm đồng thời:
     1. **REST API (`/api/v1/*`)**: Quản lý phòng, cấp Ephemeral JWT cho người nghe, xử lý Webhook thanh toán, xuất file biên bản dịch và gọi AI Summary.
-    2. **Realtime Audio Ingest WebSocket (`/ws/v1/*`)**: Nhận luồng âm thanh nhị phân, ghi Redis Ring Buffer, điều phối STT -> MT -> TTS và fan-out phụ đề qua `RoomSubtitleHub` tới `/subscribe` (publisher AppSync Events đã có nhưng chưa có client nào nhận).
+    2. **Realtime Audio Ingest WebSocket (`/ws/v1/*`)**: Nhận luồng âm thanh nhị phân, ghi Redis Ring Buffer, điều phối STT -> MT -> TTS và fan-out phụ đề qua Subtitle Bus (Redis Pub/Sub `room:{roomId}:subtitles` → `SubtitleRelay` mỗi Task → `RoomSubtitleHub` → `/subscribe`, mục 2.4); publisher AppSync Events đã có nhưng chưa có client nào nhận.
     3. **Async Background Tasks (`asyncio.create_task`)**: Vòng lặp đo lường từng giây (1s Redis + 15s/Event ACID flush PostgreSQL `usage_ledger`/`credit_ledger`), đóng gói file `.txt`/`.srt`/`.vtt`/`.csv` lên S3 khi kết thúc phòng, Cron sweep hết hạn Credit/Subscription (kèm Grace Period 3 ngày) và gửi thông báo Amazon SES.
   - Thư viện bất đồng bộ (Non-blocking I/O):
     - **`sqlalchemy.ext.asyncio` + `asyncpg`**: Kết nối bất đồng bộ tới PostgreSQL 16 (Alembic migrations).

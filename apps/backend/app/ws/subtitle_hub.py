@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import random
 from dataclasses import dataclass, field
 
 DEFAULT_MAX_CONNECTIONS_PER_LISTENER = 2
@@ -23,6 +24,20 @@ class SubtitleSubscriber:
     queue: asyncio.Queue[dict[str, object]] = field(
         default_factory=lambda: asyncio.Queue(maxsize=256)
     )
+    # Set by `RoomSubtitleHub.request_close`; the WebSocket handler closes with this code.
+    close_code: int | None = None
+    close_reason: str = ""
+    close_delay_seconds: float = 0.0
+    close_requested: asyncio.Event = field(default_factory=asyncio.Event)
+
+    def request_close(self, code: int, reason: str, *, delay_seconds: float = 0.0) -> None:
+        """Ask the owning WebSocket handler to close; the first request wins."""
+        if self.close_requested.is_set():
+            return
+        self.close_code = code
+        self.close_reason = reason
+        self.close_delay_seconds = max(0.0, delay_seconds)
+        self.close_requested.set()
 
 
 class RoomSubtitleHub:
@@ -84,6 +99,31 @@ class RoomSubtitleHub:
         if not subs:
             self._rooms.pop(room_id, None)
 
+    def room_ids(self) -> list[str]:
+        """Rooms that currently have at least one local subscriber."""
+        return list(self._rooms)
+
+    def close_room(self, room_id: str, code: int, reason: str) -> int:
+        """Ask every local subscriber of `room_id` to close with `code`."""
+        subs = list(self._rooms.get(room_id, ()))
+        for sub in subs:
+            sub.request_close(code, reason)
+        return len(subs)
+
+    def close_all(self, code: int, reason: str, *, spread_seconds: float = 0.0) -> int:
+        """Ask every local subscriber of every room to close with `code`.
+
+        `spread_seconds` gives each socket a random close delay in `[0, spread_seconds]`, so
+        clients that reconnect right away do not all hit the API in the same instant.
+        """
+        closed = 0
+        for room_id in self.room_ids():
+            for sub in list(self._rooms.get(room_id, ())):
+                delay = random.uniform(0.0, spread_seconds) if spread_seconds > 0 else 0.0  # noqa: S311 - jitter, not security
+                sub.request_close(code, reason, delay_seconds=delay)
+                closed += 1
+        return closed
+
     async def publish(self, room_id: str, target_lang: str, payload: dict[str, object]) -> int:
         """Fan out `payload` to all subscribers in `room_id` watching `target_lang`."""
         subs = self._rooms.get(room_id)
@@ -120,6 +160,7 @@ class RoomSubtitleHub:
                     return False
                 with contextlib.suppress(asyncio.QueueEmpty):
                     sub.queue.get_nowait()
+                    sub.queue.task_done()
         try:
             sub.queue.put_nowait(payload)
             return True
@@ -130,15 +171,22 @@ class RoomSubtitleHub:
     def _evict_oldest_partial(cls, queue: asyncio.Queue[dict[str, object]]) -> bool:
         """Remove the oldest droppable Partial from a full queue, preserving Finals/controls."""
         buffered: list[dict[str, object]] = []
+        removed = 0
         evicted = False
         while not queue.empty():
             item = queue.get_nowait()
+            removed += 1
             if not evicted and cls._is_droppable_partial(item):
                 evicted = True
                 continue
             buffered.append(item)
         for item in buffered:
             queue.put_nowait(item)
+        # Mark removals done only after re-queueing the survivors: the unfinished count must
+        # never touch zero mid-shuffle, or a pending `queue.join()` (drain before close)
+        # would wake while Finals are still queued.
+        for _ in range(removed):
+            queue.task_done()
         return evicted
 
 

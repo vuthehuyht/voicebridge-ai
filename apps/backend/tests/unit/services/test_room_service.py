@@ -774,3 +774,118 @@ async def test_free_plan_15min_cap_across_multiple_pause_resume_cycles(
         )
 
     await redis.aclose()
+
+
+class _RecordingSubtitlePublisher:
+    """Captures room events RoomService sends over the subtitle bus."""
+
+    def __init__(self, *, fail: bool = False) -> None:
+        self.room_events: list[tuple[str, dict[str, object]]] = []
+        self._fail = fail
+
+    async def publish_segment(
+        self, room_id: str, target_lang: str, payload: dict[str, object]
+    ) -> None:
+        raise AssertionError("RoomService never publishes subtitle segments")
+
+    async def publish_room_event(self, room_id: str, payload: dict[str, object]) -> None:
+        if self._fail:
+            raise RuntimeError("bus down")
+        self.room_events.append((room_id, payload))
+
+
+@pytest.mark.parametrize("bus_fails", [False, True])
+async def test_room_events_reach_subtitle_bus_and_appsync(
+    db_session: AsyncSession, bus_fails: bool
+) -> None:
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    appsync = MockAppSyncClient()
+    publisher = _RecordingSubtitlePublisher(fail=bus_fails)
+    service = RoomService(
+        room_repo=RoomRepository(db_session),
+        wallet_repo=WalletRepository(db_session),
+        entitlement_guard=EntitlementGuard(
+            plan_repo=PlanRepository(db_session), redis_client=redis
+        ),
+        redis_client=redis,
+        appsync_client=appsync,
+        subtitle_publisher=publisher,  # type: ignore[arg-type]
+    )
+
+    await service._broadcast_room_event(
+        "rm_bus", event_type="ROOM_ENDED", payload={"status": "ENDED"}
+    )
+
+    if bus_fails:
+        assert publisher.room_events == []
+    else:
+        # Listeners on every ECS task get the event, tagged like ingest control events.
+        assert publisher.room_events == [
+            ("rm_bus", {"event": "ROOM_ENDED", "roomId": "rm_bus", "status": "ENDED"})
+        ]
+    # A bus failure never blocks the AppSync publish.
+    assert any(ev["eventType"] == "ROOM_ENDED" for ev in appsync.published_events)
+    await redis.aclose()
+
+
+def test_room_service_defaults_to_the_in_process_subtitle_publisher(
+    db_session: AsyncSession,
+) -> None:
+    from app.ws.subtitle_bus import LocalSubtitlePublisher
+
+    service = RoomService(
+        room_repo=RoomRepository(db_session),
+        wallet_repo=WalletRepository(db_session),
+        entitlement_guard=EntitlementGuard(plan_repo=PlanRepository(db_session)),
+    )
+    assert isinstance(service.subtitle_publisher, LocalSubtitlePublisher)
+
+
+async def test_room_ended_is_published_only_after_the_end_is_committed(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # ROOM_ENDED closes listeners with a non-retryable 4409, so it must never go out for
+    # an END that could still roll back.
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    order: list[str] = []
+
+    class _OrderPublisher(_RecordingSubtitlePublisher):
+        async def publish_room_event(self, room_id: str, payload: dict[str, object]) -> None:
+            order.append(f"publish:{payload['event']}")
+
+    service = RoomService(
+        room_repo=RoomRepository(db_session),
+        wallet_repo=WalletRepository(db_session),
+        entitlement_guard=EntitlementGuard(
+            plan_repo=PlanRepository(db_session), redis_client=redis
+        ),
+        redis_client=redis,
+        appsync_client=MockAppSyncClient(),
+        subtitle_publisher=_OrderPublisher(),  # type: ignore[arg-type]
+    )
+    host = await _seed_host(
+        db_session, host_id="host-end-order", plan_code="PRO", credits=Decimal("500.00")
+    )
+    room = await service.create_room(
+        host,
+        CreateRoomRequest(
+            title="Order Room", mode="1_ON_1", sourceLang="vi-VN", targetLangs=["en-US"]
+        ),
+    )
+    await service.transition_state(host, room.room_id, RoomStateActionRequest(action="START"))
+    real_commit = db_session.commit
+
+    async def recording_commit() -> None:
+        await real_commit()
+        order.append("commit")
+
+    monkeypatch.setattr(db_session, "commit", recording_commit)
+    order.clear()
+
+    await service.transition_state(
+        host, room.room_id, RoomStateActionRequest(action="END_ROOM")
+    )
+
+    assert "commit" in order
+    assert order.index("commit") < order.index("publish:ROOM_ENDED")
+    await redis.aclose()

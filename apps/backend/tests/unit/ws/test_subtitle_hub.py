@@ -150,3 +150,72 @@ async def test_subtitle_hub_queue_overflow_preserves_finals_and_control_events()
     assert len(after_final) == maxsize
     assert after_final[0]["seq"] == 1
     assert after_final[-1]["seq"] == 888
+
+
+def test_close_room_requests_close_for_that_room_only_and_first_request_wins() -> None:
+    hub = RoomSubtitleHub()
+    a1 = hub.subscribe("rm_a", "en")
+    a2 = hub.subscribe("rm_a", "ja")
+    b1 = hub.subscribe("rm_b", "en")
+
+    assert hub.close_room("rm_a", 4409, "Room has ended") == 2
+    assert hub.close_room("rm_missing", 4409, "x") == 0
+    assert a1.close_requested.is_set() and a2.close_requested.is_set()
+    assert not b1.close_requested.is_set()
+
+    # A later request never overrides the reason the client already has to act on.
+    a1.request_close(1012, "Subtitle bus reconnected")
+    assert (a1.close_code, a1.close_reason) == (4409, "Room has ended")
+
+
+def test_close_all_requests_close_for_every_room() -> None:
+    hub = RoomSubtitleHub()
+    subs = [hub.subscribe("rm_a", "en"), hub.subscribe("rm_b", "en")]
+
+    assert sorted(hub.room_ids()) == ["rm_a", "rm_b"]
+    assert hub.close_all(1012, "Subtitle bus reconnected") == 2
+    assert all(sub.close_code == 1012 for sub in subs)
+    assert all(sub.close_delay_seconds == 0.0 for sub in subs)
+
+
+def test_close_all_spreads_close_delays_within_the_window() -> None:
+    hub = RoomSubtitleHub()
+    subs = [hub.subscribe("rm", "en") for _ in range(10)]
+
+    assert hub.close_all(1012, "Subtitle bus reconnected", spread_seconds=3.0) == 10
+    assert all(0.0 <= sub.close_delay_seconds <= 3.0 for sub in subs)
+    assert all(sub.close_requested.is_set() for sub in subs)
+
+
+async def test_pending_join_does_not_wake_during_overflow_eviction() -> None:
+    import asyncio
+
+    hub = RoomSubtitleHub()
+    sub = hub.subscribe("rm", "en")
+    for i in range(256):
+        await hub.publish("rm", "en", {"isFinal": i != 0, "i": i})
+    waiter = asyncio.create_task(sub.queue.join())
+    await asyncio.sleep(0)
+
+    # Overflow evicts the one queued Partial; Finals are still pending, so join() must wait.
+    await hub.publish("rm", "en", {"isFinal": True, "i": 256})
+    await asyncio.sleep(0.01)
+
+    assert not waiter.done()
+    assert sub.queue.qsize() == 256
+    waiter.cancel()
+
+
+async def test_queue_join_completes_after_overflow_evictions() -> None:
+    import asyncio
+
+    hub = RoomSubtitleHub()
+    sub = hub.subscribe("rm", "en")
+    for i in range(300):
+        await hub.publish("rm", "en", {"isFinal": i % 2 == 0, "i": i})
+
+    # Drain like the WebSocket send loop; evicted items must not leave join() waiting.
+    while not sub.queue.empty():
+        sub.queue.get_nowait()
+        sub.queue.task_done()
+    await asyncio.wait_for(sub.queue.join(), timeout=1.0)

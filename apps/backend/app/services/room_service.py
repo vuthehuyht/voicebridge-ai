@@ -96,6 +96,7 @@ from app.services.listener_presence import (
 )
 from app.services.live_transcript_store import LiveTranscriptStore
 from app.utils.credits import TWO_DP
+from app.ws.subtitle_bus import SubtitlePublisher, build_subtitle_publisher
 
 logger = logging.getLogger(__name__)
 
@@ -236,12 +237,14 @@ class RoomService:
         entitlement_guard: EntitlementGuard,
         redis_client: aioredis.Redis | None = None,
         appsync_client: AppSyncClient | None = None,
+        subtitle_publisher: SubtitlePublisher | None = None,
     ) -> None:
         self.room_repo = room_repo
         self.wallet_repo = wallet_repo
         self.entitlement_guard = entitlement_guard
         self.redis = redis_client
         self.appsync = appsync_client or get_appsync_client()
+        self.subtitle_publisher = subtitle_publisher or build_subtitle_publisher(redis_client)
 
     # ------------------------------------------------------------------
     # Redis key helpers
@@ -1262,6 +1265,12 @@ class RoomService:
         event_type: str,
         payload: dict[str, Any],
     ) -> None:
+        # Listeners on every task learn about PAUSE/RESUME/END through the subtitle bus.
+        bus_payload: dict[str, object] = {"event": event_type, "roomId": room_id, **payload}
+        try:
+            await self.subtitle_publisher.publish_room_event(room_id, bus_payload)
+        except Exception as exc:
+            logger.warning("Subtitle bus %s failed for room %s: %s", event_type, room_id, exc)
         try:
             await self.appsync.publish_subtitle_event(
                 room_id=room_id,

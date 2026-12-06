@@ -39,7 +39,7 @@ from app.services.translation_pipeline import RealtimeTranslationPipeline
 from app.services.tts_pipeline import RealtimeTtsPipeline
 from app.ws.ingest_replay import REPLAY_FRAME_INTERVAL_SECONDS, UncommittedAudioReplay
 from app.ws.session_clock import SessionClock
-from app.ws.subtitle_hub import RoomSubtitleHub
+from app.ws.subtitle_bus import SubtitlePublisher
 
 logger = logging.getLogger(__name__)
 
@@ -506,7 +506,7 @@ class AudioIngestSession:
         translate_client: TranslateClient | None = None,
         live_transcript_store: LiveTranscriptStore | None = None,
         appsync_client: AppSyncClient | None = None,
-        subtitle_hub: RoomSubtitleHub | None = None,
+        subtitle_publisher: SubtitlePublisher | None = None,
         tts_pipeline: RealtimeTtsPipeline | None = None,
         session_started_at: datetime | None = None,
         billing_session: RoomBillingSession | None = None,
@@ -533,7 +533,8 @@ class AudioIngestSession:
         self._transcribe_client = transcribe_client
         self._live_transcript_store = live_transcript_store
         self._appsync_client = appsync_client
-        self._subtitle_hub = subtitle_hub
+        # Every subscriber, on this task or another, is reached through the bus publisher.
+        self._subtitle_publisher = subtitle_publisher
         self._tts_pipeline = tts_pipeline
         self._billing_session = billing_session
         self._billing_tick_interval_seconds = max(0.05, billing_tick_interval_seconds)
@@ -1050,11 +1051,11 @@ class AudioIngestSession:
     async def _deliver_subtitle(
         self, websocket: WebSocket, target_lang: str, payload: dict[str, object]
     ) -> Awaitable[bool] | None:
-        """Send to the Host and in-process subscribers; return the pending AppSync publish."""
+        """Send to the Host and the subtitle bus; return the pending AppSync publish."""
         with contextlib.suppress(WebSocketDisconnect, RuntimeError):
             await self._send_json(websocket, payload)
-        if self._subtitle_hub is not None:
-            await self._subtitle_hub.publish(self._room_id, target_lang, payload)
+        if self._subtitle_publisher is not None:
+            await self._subtitle_publisher.publish_segment(self._room_id, target_lang, payload)
         if self._appsync_client is None:
             return None
         return self._appsync_client.publish_subtitle_event(
@@ -1281,8 +1282,8 @@ class AudioIngestSession:
     ) -> None:
         with contextlib.suppress(Exception):
             await self._send_json(websocket, payload)
-        if self._subtitle_hub is not None:
-            await self._subtitle_hub.broadcast_room(self._room_id, payload)
+        if self._subtitle_publisher is not None:
+            await self._subtitle_publisher.publish_room_event(self._room_id, payload)
         if self._appsync_client is not None:
             with contextlib.suppress(Exception):
                 await self._appsync_client.publish_subtitle_event(
