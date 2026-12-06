@@ -9,7 +9,7 @@ Nền tảng dịch thuật giọng nói trực tiếp độ trễ thấp trên 
 - **Frontend (`apps/web`)**: Next.js 15 (App Router, TypeScript, `output: "standalone"`), TailwindCSS, Vitest, WebAudio API (`AudioWorklet` + Silero VAD), AWS AppSync Events WebSocket Client.
 - **Backend (`apps/backend`)**: Python 3.12+, **FastAPI**, **Uvicorn (`uvloop` + `httptools`)**, **Pydantic v2**, Clean Architecture (`api` / `services` / `repositories` / `models` / `integrations`), quản lý gói bằng **`uv`**.
 - **Database & In-Memory State**:
-  - **PostgreSQL 16 (Primary ACID Database — SQLAlchemy 2.0 Async + `asyncpg` + Alembic)**: 10 bảng quan hệ (`users`, `user_profiles`, `wallets`, `payment_transactions`, `promo_codes`, `promo_redemptions`, `custom_vocabularies`, `rooms`, `room_transcripts`, `usage_ledger`).
+  - **PostgreSQL 16 (Primary ACID Database — SQLAlchemy 2.0 Async + `asyncpg` + Alembic)**: các bảng quan hệ chính (`users`, `user_profiles`, `wallets`, `payment_transactions`, `promo_codes`, `promo_redemptions`, `rooms`, `room_transcripts`, `transcript_share_links`, `usage_ledger`; danh sách đầy đủ ở spec 03).
   - **Amazon ElastiCache for Redis (Single-AZ)**: Lưu đệm 10 giây âm thanh (`Audio Ring Buffer`) phục vụ Hot-Failover, đếm số người nghe bật loa (`tts_count`), Rate-limiting & Token Blocklist, và đồng bộ số dư ví thời gian thực.
   - **Amazon S3 + CloudFront CDN**: Lưu trữ biên bản dịch đa định dạng & AI Summary (90 ngày) và file âm thanh TTS (24 giờ).
 - **AWS AI & Fan-out Pipeline**:

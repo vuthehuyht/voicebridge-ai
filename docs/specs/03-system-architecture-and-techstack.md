@@ -55,7 +55,7 @@ flowchart TB
 
     subgraph Data_Storage["Tầng Persistent Data & Auth"]
         Cognito["Amazon Cognito\n(Host User Pool + JWKS RS256)"]
-        Postgres[("Amazon RDS PostgreSQL 16\n(16 bảng ACID: users, user_profiles, deleted_account_records,\nplans, subscriptions, credit_packs, credit_ledger,\nwallets, wallet_promo_grants, payment_transactions,\npromo_codes, promo_redemptions, custom_vocabularies,\nrooms, room_transcripts, usage_ledger)")]
+        Postgres[("Amazon RDS PostgreSQL 16\n(16 bảng ACID: users, user_profiles, deleted_account_records,\nplans, subscriptions, credit_packs, credit_ledger,\nwallets, wallet_promo_grants, payment_transactions,\npromo_codes, promo_redemptions,\nrooms, room_transcripts, transcript_share_links, usage_ledger)")]
     end
 
     %% Luồng Ingest & Web
@@ -333,7 +333,7 @@ Speaker Client gửi các frame âm thanh mỗi `100ms` (PCM 16kHz, 16-bit, Mono
 
 ### 3.3. Thiết kế Cơ sở Dữ liệu Quan hệ trên PostgreSQL 16 (16 Bảng ACID & S3 Offload)
 
-Cơ sở dữ liệu chính của hệ thống là **PostgreSQL 16**, kết nối bất đồng bộ qua **SQLAlchemy 2.0 Async (`asyncpg`)** và quản lý di trú lược đồ qua **Alembic** (`apps/backend/alembic/versions/0001`..`0012_ai_summary.py`). Hiện tại ORM (`apps/backend/app/models/`) đã định nghĩa đầy đủ **16 bảng quan hệ** (`users`, `user_profiles`, `deleted_account_records`, `plans`, `subscriptions`, `credit_packs`, `credit_ledger`, `wallets`, `wallet_promo_grants`, `payment_transactions`, `custom_vocabularies`, `promo_codes`, `promo_redemptions`, `rooms`, `room_transcripts`, `usage_ledger`):
+Cơ sở dữ liệu chính của hệ thống là **PostgreSQL 16**, kết nối bất đồng bộ qua **SQLAlchemy 2.0 Async (`asyncpg`)** và quản lý di trú lược đồ qua **Alembic** (`apps/backend/alembic/versions/0001`..`0014_drop_custom_vocabulary.py`). Hiện tại ORM (`apps/backend/app/models/`) định nghĩa **16 bảng quan hệ** (`users`, `user_profiles`, `deleted_account_records`, `plans`, `subscriptions`, `credit_packs`, `credit_ledger`, `wallets`, `wallet_promo_grants`, `payment_transactions`, `promo_codes`, `promo_redemptions`, `rooms`, `room_transcripts`, `transcript_share_links`, `usage_ledger`). Bảng `custom_vocabularies` và cột `rooms.vocabulary_id` của tính năng từ điển đã hủy (`FR-206`) đã bị xoá ở migration `0014_drop_custom_vocabulary`:
 
 1. **Bảng `users`** (`app/models/user.py`):
    - `id`: `VARCHAR(64)` Primary Key (khớp `sub` của Amazon Cognito User Pool)
@@ -389,8 +389,7 @@ Cơ sở dữ liệu chính của hệ thống là **PostgreSQL 16**, kết nố
    - `id`: `UUID` Primary Key, `promo_code_id` (`UUID` FK $\rightarrow$ `promo_codes.id`), `user_id` (`VARCHAR(64)` FK $\rightarrow$ `users.id`), `credit_amount` (`NUMERIC(12, 4)`), `redeemed_at` (`TIMESTAMPTZ`).
    - Ràng buộc `UNIQUE(promo_code_id, user_id)` (`uq_promo_code_user`) chống nhận trùng mã khuyến mãi.
 
-7. **Bảng `custom_vocabularies`** (`app/models/vocabulary.py` — `FR-206`):
-   - `id`: `UUID` Primary Key, `host_id` (`VARCHAR(64)` FK $\rightarrow$ `users.id`), `name` (`VARCHAR(128)`), `language_code` (`VARCHAR(16)` default `'vi-VN'`), `terms` (`JSON`), `aws_vocab_name` (`VARCHAR(128)` NULL), `sync_status` (`VARCHAR(32)` default `'PENDING'`), `created_at` / `updated_at`.
+7. ~~**Bảng `custom_vocabularies`**~~ *(Đã hủy cùng `FR-206`: bảng và cột `rooms.vocabulary_id` bị xoá ở migration `0014_drop_custom_vocabulary`).*
 
 8. **Bảng `rooms`** (`app/models/room.py`):
    - `id`: `VARCHAR(64)` Primary Key
@@ -402,7 +401,7 @@ Cơ sở dữ liệu chính của hệ thống là **PostgreSQL 16**, kết nố
    - `host_token_hash`: `VARCHAR(128)` NOT NULL
    - `listener_passcode`: `VARCHAR(64)` NULL
    - `started_at` / `ended_at` / `created_at` / `updated_at`: `TIMESTAMPTZ`
-   - *(Ghi chú mở rộng cho `EP04-S2`: sẽ bổ sung migration các cột `room_code`, `mode`, `max_listeners`, `vocabulary_id`, `allow_listener_download`, `total_cost`, `total_duration_sec`).*
+   - *(Ghi chú mở rộng cho `EP04-S2`: sẽ bổ sung migration các cột `room_code`, `mode`, `max_listeners`, `allow_listener_download`, `total_cost`, `total_duration_sec`).*
 
 9. **Bảng `room_transcripts`** (`app/models/room.py`):
    - `id`: `UUID` Primary Key
@@ -445,8 +444,8 @@ Cơ sở dữ liệu chính của hệ thống là **PostgreSQL 16**, kết nố
     - `last_accessed_at`: `TIMESTAMPTZ` NULL; `access_count`: `INTEGER` NOT NULL DEFAULT `0`
     - `created_at`: `TIMESTAMPTZ` NOT NULL
 
-> **Ghi chú Migration (`0001`..`0013` đã áp dụng; `0014+` Planned — xem [2026-11-19-credit-plans-and-billing-design.md](../superpowers/specs/2026-11-19-credit-plans-and-billing-design.md))**:
-> - Các bảng `plans`, `subscriptions`, `credit_packs`, `credit_ledger`, `deleted_account_records`, `wallet_promo_grants`, `transcript_share_links`, cùng `0006_wallet_version`, `0007_billing_ledger_uniqueness`, `0008_wallet_promo_grants`, `0009_usage_ledger_flush_token`, `0010_transcript_export_outbox`, `0011_transcript_export_formats`, `0012_ai_summary`, `0013_transcript_share_links` đã được áp dụng (tổng **17 bảng**). Phần còn lại ở migration `0014+` *(Planned)*: `pricing_configs`, `admin_audit_logs` và các cột room scheduling bổ sung.
+> **Ghi chú Migration (`0001`..`0014` đã áp dụng; `0015+` Planned — xem [2026-11-19-credit-plans-and-billing-design.md](../superpowers/specs/2026-11-19-credit-plans-and-billing-design.md))**:
+> - Các bảng `plans`, `subscriptions`, `credit_packs`, `credit_ledger`, `deleted_account_records`, `wallet_promo_grants`, `transcript_share_links`, cùng `0006_wallet_version`, `0007_billing_ledger_uniqueness`, `0008_wallet_promo_grants`, `0009_usage_ledger_flush_token`, `0010_transcript_export_outbox`, `0011_transcript_export_formats`, `0012_ai_summary`, `0013_transcript_share_links`, `0014_drop_custom_vocabulary` (xoá bảng `custom_vocabularies`, cột `rooms.vocabulary_id` và quyền lợi `maxCustomVocabs`/`maxTermsPerVocab` trong `plans.entitlements`) đã được áp dụng (tổng **16 bảng**). Phần còn lại ở migration `0015+` *(Planned)*: `pricing_configs`, `admin_audit_logs` và các cột room scheduling bổ sung.
 
 ---
 

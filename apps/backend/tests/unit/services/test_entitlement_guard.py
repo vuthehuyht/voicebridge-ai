@@ -192,3 +192,13 @@ async def test_entitlement_guard_redis_outage_fallback_and_cancelled_status(
     # Unknown feature key raises ValueError instead of silently asking for ENTERPRISE
     with pytest.raises(ValueError, match="Unknown boolean entitlement feature"):
         await guard.require_feature(u_pro.id, "nonExistentFlag")
+
+
+async def test_require_limit_rejects_removed_vocabulary_limits(
+    db_session: AsyncSession,
+) -> None:
+    guard = EntitlementGuard(plan_repo=PlanRepository(session=db_session), redis_client=None)
+
+    for removed_key in ("maxCustomVocabs", "maxTermsPerVocab"):
+        with pytest.raises(ValueError, match="Unknown numeric entitlement limit"):
+            await guard.require_limit("host-any", removed_key, 1)

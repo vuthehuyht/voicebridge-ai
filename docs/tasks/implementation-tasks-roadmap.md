@@ -19,7 +19,7 @@
 2. [Phân hệ 2: Hồ sơ Cá nhân, Doanh nghiệp & Quyền riêng tư GDPR (User Profile & Privacy)](#phân-hệ-2-hồ-sơ-cá-nhân--cài-đặt-doanh-nghiệp-user-profile--settings) (6 Tasks)
 3. [Phân hệ 3: Gói Dịch vụ, Entitlements, Ví Credit 3 Ngăn & Lịch sử (Plans, Credit Wallet & History)](#phân-hệ-3-quản-lý-ví-điện-tử-cá-nhân-crud-ví--quản-lý-tài-chính) (11 Tasks)
 4. [Phân hệ 4: Thanh toán Gói cố định, Top-up Pack, Stripe, VietQR & Promo](#phân-hệ-4-cổng-thanh-toán--nạp-tiền-top-up-stripe-vietqr--promo) (7 Tasks)
-5. [Phân hệ 5: Quản lý Bộ Từ điển Chuyên ngành (Custom Vocabularies CRUD & AWS Sync)](#phân-hệ-5-quản-lý-bộ-từ-điển-chuyên-ngành-custom-vocabularies-crud--aws-sync) (8 Tasks)
+5. [Phân hệ 5: Quản lý Bộ Từ điển Chuyên ngành (Custom Vocabularies CRUD & AWS Sync)](#phân-hệ-5-quản-lý-bộ-từ-điển-chuyên-ngành-custom-vocabularies-crud--aws-sync) (8 Tasks — **Đã hủy**)
 6. [Phân hệ 6: Quản lý Phòng, Mic Check & Tính năng Mở rộng Theo Gói (Room Lifecycle & Tier Features)](#phân-hệ-6-quản-lý-phòng--phiên-dịch-room--session-lifecycle) (15 Tasks)
 7. [Phân hệ 7: Thu âm & Giao thức Nhị phân (Audio Ingest & Worklets)](#phân-hệ-7-thu-âm--giao-thức-nhị-phân-audio-ingest--worklets) (8 Tasks)
 8. [Phân hệ 8: Nhận diện, Dịch thuật & Multi-Provider Neural TTS (Streaming AI Pipeline)](#phân-hệ-8-nhận-diện-dịch-thuật--tổng-hợp-giọng-nói-ai-streaming-ai-pipeline) (11 Tasks)
@@ -375,6 +375,8 @@
 
 ## Phân hệ 5: Quản lý Bộ Từ điển Chuyên ngành (Custom Vocabularies CRUD & AWS Sync)
 
+> **Đã hủy (2026-12-07, `EP04-S1`, `FR-206`)**: tính năng bị loại khỏi sản phẩm. Các task `TASK-VOC-01..08` bên dưới chỉ giữ lại để tham khảo lịch sử, không triển khai.
+
 ### `TASK-VOC-01`: Tạo mới Bộ Từ điển Chuyên ngành (Create Vocabulary)
 - **Mã chức năng**: `FR-206.1` | **Scope**: `Backend API`
 - **Nghiệp vụ chi tiết**:
@@ -696,7 +698,6 @@
   - Khởi tạo client `amazon-transcribe` bất đồng bộ:
     - `LanguageCode`: Theo `source_lang` của phòng (e.g. `vi-VN`, `en-US`).
     - `MediaSampleRateHertz`: 16000, `MediaEncoding`: `pcm`.
-    - Nếu có từ điển chuyên ngành: Gán `VocabularyName`.
   - Bơm các frame âm thanh có `vad_flag == 1` vào luồng HTTP/2 request stream.
 - **Tiêu chí nghiệm thu (AC)**: Dữ liệu âm thanh truyền liên tục không bị gián đoạn stream.
 
@@ -724,7 +725,6 @@
 - **Nghiệp vụ chi tiết**:
   - Với câu đã chốt `Final`:
     - Dùng `asyncio.gather(*tasks)` gọi Amazon Translate song song sang toàn bộ các ngôn ngữ trong `target_langs`.
-    - Nếu có thuật ngữ chuyên ngành: Truyền `TerminologyNames`.
     - Thu về Map bản dịch: `{"en-US": "Hello", "ja-JP": "こんにちは", "ko-KR": "안녕하세요"}`.
 - **Tiêu chí nghiệm thu (AC)**: Dịch song song sang 10 ngôn ngữ hoàn tất trong $< 150ms$.
 
@@ -1154,7 +1154,6 @@
     - Grid chọn tối đa 10 Ngôn ngữ đích kèm cờ quốc gia.
     - Ô nhập Mật khẩu phòng (tùy chọn).
     - Checkbox "Cho phép người nghe tải biên bản dịch" và "Tự động tắt TTS khi cạn ví".
-    - Dropdown chọn Bộ từ điển chuyên ngành.
     - **Thanh đo chi phí ước tính**: Hiển thị tốc độ đốt tiền ước tính ($/phút) và cảnh báo ngay nếu số dư ví không đủ 10 phút.
 - **Tiêu chí nghiệm thu (AC)**: Khóa nút "Mở phòng" nếu ví không đủ tiền và hiển thị nút nạp tiền trực tiếp.
 
@@ -1262,7 +1261,7 @@
      │
 [Chặng 3: 4 Gói cố định, Entitlements, Ví Credit 3 Ngăn & Thanh toán] (TASK-PLAN-01..04, TASK-WAL-01..07, TASK-PAY-01..07)
      │
-[Chặng 4: Từ điển, Quản lý Phòng, Mic Check & Tính năng Theo Gói] (TASK-VOC-01..08, TASK-ROOM-01..15)
+[Chặng 4: Quản lý Phòng, Mic Check & Tính năng Theo Gói] (TASK-ROOM-01..15)
      │
 [Chặng 5: Thu âm & WebSocket Nhị phân] (TASK-AUD-01..08)
      │

@@ -5,7 +5,6 @@ import Link from "next/link";
 import {
   ArrowRight,
   AudioWaveform,
-  BookOpen,
   CheckCircle2,
   Coins,
   FileText,
@@ -45,13 +44,6 @@ export function HomePageContent() {
       badge: t("home.cap.transcripts.badge"),
       title: t("home.cap.transcripts.title"),
       desc: t("home.cap.transcripts.desc"),
-    },
-    {
-      href: "/products/custom-vocabularies",
-      icon: BookOpen,
-      badge: t("home.cap.vocabularies.badge"),
-      title: t("home.cap.vocabularies.title"),
-      desc: t("home.cap.vocabularies.desc"),
     },
   ];
 
@@ -297,7 +289,7 @@ export function HomePageContent() {
               </h2>
             </div>
 
-            <div className="mt-8 grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-4">
+            <div className="mt-8 grid grid-cols-1 gap-5 sm:grid-cols-3">
               {capabilities.map((cap) => {
                 const Icon = cap.icon;
                 return (

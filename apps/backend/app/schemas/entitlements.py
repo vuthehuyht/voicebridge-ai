@@ -64,8 +64,6 @@ class PlanEntitlements(BaseModel):
     allow_tts: bool = Field(default=False, alias="allowTts")
     allow_tts_voice_selection: bool = Field(default=False, alias="allowTtsVoiceSelection")
     allow_profanity_filter: bool = Field(default=False, alias="allowProfanityFilter")
-    max_custom_vocabs: int = Field(default=0, ge=0, alias="maxCustomVocabs")
-    max_terms_per_vocab: int = Field(default=0, ge=0, alias="maxTermsPerVocab")
 
     # Transcripts & Post-session
     transcript_retention_days: int = Field(default=7, ge=1, alias="transcriptRetentionDays")
@@ -103,8 +101,6 @@ DEFAULT_PLANS_SEED: list[dict[str, Any]] = [
             "allowTts": False,
             "allowTtsVoiceSelection": False,
             "allowProfanityFilter": False,
-            "maxCustomVocabs": 0,
-            "maxTermsPerVocab": 0,
             "transcriptRetentionDays": 7,
             "exportFormats": [],
             "allowListenerDownload": False,
@@ -135,8 +131,6 @@ DEFAULT_PLANS_SEED: list[dict[str, Any]] = [
             "allowTts": True,
             "allowTtsVoiceSelection": False,
             "allowProfanityFilter": True,
-            "maxCustomVocabs": 2,
-            "maxTermsPerVocab": 50,
             "transcriptRetentionDays": 30,
             "exportFormats": ["txt", "md"],
             "allowListenerDownload": False,
@@ -167,8 +161,6 @@ DEFAULT_PLANS_SEED: list[dict[str, Any]] = [
             "allowTts": True,
             "allowTtsVoiceSelection": True,
             "allowProfanityFilter": True,
-            "maxCustomVocabs": 10,
-            "maxTermsPerVocab": 256,
             "transcriptRetentionDays": 90,
             "exportFormats": ["txt", "md", "srt", "vtt", "csv"],
             "allowListenerDownload": True,
@@ -199,8 +191,6 @@ DEFAULT_PLANS_SEED: list[dict[str, Any]] = [
             "allowTts": True,
             "allowTtsVoiceSelection": True,
             "allowProfanityFilter": True,
-            "maxCustomVocabs": 999,
-            "maxTermsPerVocab": 256,
             "transcriptRetentionDays": 365,
             "exportFormats": ["txt", "md", "srt", "vtt", "csv"],
             "allowListenerDownload": True,

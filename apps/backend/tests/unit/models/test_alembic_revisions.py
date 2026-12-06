@@ -66,3 +66,14 @@ def test_transcript_share_links_migration_creates_table(
 
     assert "CREATE TABLE transcript_share_links" in sql
     assert "token_hash" in sql
+
+
+def test_custom_vocabulary_migration_drops_table_column_and_entitlements(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    sql = _offline_upgrade_sql("0013_transcript_share_links:0014_drop_custom_vocabulary", capsys)
+
+    # Guarded so a retried upgrade after a partial run does not fail.
+    assert "ALTER TABLE rooms DROP COLUMN IF EXISTS vocabulary_id" in sql
+    assert "DROP TABLE IF EXISTS custom_vocabularies" in sql
+    assert "entitlements - 'maxCustomVocabs' - 'maxTermsPerVocab'" in sql

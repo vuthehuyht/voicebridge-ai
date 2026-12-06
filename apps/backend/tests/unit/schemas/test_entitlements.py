@@ -79,3 +79,15 @@ def test_settings_include_ses_anti_abuse_and_sweep_defaults() -> None:
     assert s.anti_abuse.register_ip_max_attempts == 5
     assert s.anti_abuse.register_ip_window_seconds == 86400
     assert s.credit_sweep.interval_seconds == 3600
+
+
+def test_custom_vocabulary_entitlements_are_removed() -> None:
+    # The custom vocabulary feature was dropped: no plan advertises it any more, and rows or
+    # Redis caches still holding the old keys must load without exposing them again.
+    removed = {"maxCustomVocabs", "maxTermsPerVocab"}
+    for plan in DEFAULT_PLANS_SEED:
+        assert removed.isdisjoint(plan["entitlements"])
+
+    legacy = {**DEFAULT_PLANS_SEED[1]["entitlements"], "maxCustomVocabs": 2, "maxTermsPerVocab": 50}
+    dumped = PlanEntitlements.model_validate(legacy).model_dump(by_alias=True)
+    assert removed.isdisjoint(dumped)

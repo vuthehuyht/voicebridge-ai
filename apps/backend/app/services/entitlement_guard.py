@@ -50,8 +50,6 @@ _NUMERIC_LIMIT_MAP: dict[str, str] = {
     "maxListeners": "max_listeners",
     "maxConcurrentRooms": "max_concurrent_rooms",
     "maxSpeakersPerRoom": "max_speakers_per_room",
-    "maxCustomVocabs": "max_custom_vocabs",
-    "maxTermsPerVocab": "max_terms_per_vocab",
 }
 
 

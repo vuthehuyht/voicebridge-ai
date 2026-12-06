@@ -11,7 +11,6 @@ export type CommonMessageKey =
   | "footer.productRealtime"
   | "footer.productPricing"
   | "footer.productTranscripts"
-  | "footer.productVocabularies"
   | "footer.sectionSupport"
   | "footer.helpCenter"
   | "footer.sectionLegal"
@@ -48,7 +47,6 @@ export const commonMessages: LocaleMessages<CommonMessageKey> = {
     "footer.productRealtime": "Phiên dịch trực tiếp",
     "footer.productPricing": "Bảng giá & gói cước",
     "footer.productTranscripts": "Biên bản & tóm tắt AI",
-    "footer.productVocabularies": "Từ điển thuật ngữ",
     "footer.sectionSupport": "Hỗ trợ",
     "footer.helpCenter": "Trung tâm trợ giúp",
     "footer.sectionLegal": "Pháp lý & bảo mật",
@@ -86,7 +84,6 @@ export const commonMessages: LocaleMessages<CommonMessageKey> = {
     "footer.productRealtime": "Live Translation",
     "footer.productPricing": "Pricing & Plans",
     "footer.productTranscripts": "Transcripts & AI Summary",
-    "footer.productVocabularies": "Custom Vocabularies",
     "footer.sectionSupport": "Support",
     "footer.helpCenter": "Help Center",
     "footer.sectionLegal": "Legal & Security",

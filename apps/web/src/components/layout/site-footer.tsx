@@ -12,7 +12,6 @@ const PRODUCT_FEATURES: ReadonlyArray<{ href: string; labelKey: CommonMessageKey
   { href: "/products/realtime-translation", labelKey: "footer.productRealtime" },
   { href: "/pricing", labelKey: "footer.productPricing" },
   { href: "/products/transcripts-ai-summary", labelKey: "footer.productTranscripts" },
-  { href: "/products/custom-vocabularies", labelKey: "footer.productVocabularies" },
 ];
 
 export function SiteFooter() {
