@@ -333,7 +333,7 @@ Speaker Client gửi các frame âm thanh mỗi `100ms` (PCM 16kHz, 16-bit, Mono
 
 ### 3.3. Thiết kế Cơ sở Dữ liệu Quan hệ trên PostgreSQL 16 (16 Bảng ACID & S3 Offload)
 
-Cơ sở dữ liệu chính của hệ thống là **PostgreSQL 16**, kết nối bất đồng bộ qua **SQLAlchemy 2.0 Async (`asyncpg`)** và quản lý di trú lược đồ qua **Alembic** (`apps/backend/alembic/versions/0001`..`0011_room_transcripts_export_formats.py`). Hiện tại ORM (`apps/backend/app/models/`) đã định nghĩa đầy đủ **16 bảng quan hệ** (`users`, `user_profiles`, `deleted_account_records`, `plans`, `subscriptions`, `credit_packs`, `credit_ledger`, `wallets`, `wallet_promo_grants`, `payment_transactions`, `custom_vocabularies`, `promo_codes`, `promo_redemptions`, `rooms`, `room_transcripts`, `usage_ledger`):
+Cơ sở dữ liệu chính của hệ thống là **PostgreSQL 16**, kết nối bất đồng bộ qua **SQLAlchemy 2.0 Async (`asyncpg`)** và quản lý di trú lược đồ qua **Alembic** (`apps/backend/alembic/versions/0001`..`0011_transcript_export_formats.py`). Hiện tại ORM (`apps/backend/app/models/`) đã định nghĩa đầy đủ **16 bảng quan hệ** (`users`, `user_profiles`, `deleted_account_records`, `plans`, `subscriptions`, `credit_packs`, `credit_ledger`, `wallets`, `wallet_promo_grants`, `payment_transactions`, `custom_vocabularies`, `promo_codes`, `promo_redemptions`, `rooms`, `room_transcripts`, `usage_ledger`):
 
 1. **Bảng `users`** (`app/models/user.py`):
    - `id`: `VARCHAR(64)` Primary Key (khớp `sub` của Amazon Cognito User Pool)
@@ -406,7 +406,7 @@ Cơ sở dữ liệu chính của hệ thống là **PostgreSQL 16**, kết nố
 
 9. **Bảng `room_transcripts`** (`app/models/room.py`):
    - `id`: `UUID` Primary Key
-   - `room_id`: `VARCHAR(64)` NOT NULL (FK $\rightarrow$ `rooms.id` ON DELETE CASCADE; **`UNIQUE`** — 1 dòng/phòng, migration `0010_room_transcripts_export_outbox`)
+   - `room_id`: `VARCHAR(64)` NOT NULL (FK $\rightarrow$ `rooms.id` ON DELETE CASCADE; **`UNIQUE`** — 1 dòng/phòng, migration `0010_transcript_export_outbox`)
    - `s3_key_master` / `s3_key_txt` / `s3_key_csv`: `VARCHAR(512)` NULL (key đầy đủ `transcripts/{roomId}/master.json`, `transcript.txt`, `transcript.csv`); `s3_key_srt` / `s3_key_vtt`: `VARCHAR(512)` NULL (**prefix** theo ngôn ngữ `transcripts/{roomId}/srt/`, `transcripts/{roomId}/vtt/`, mỗi ngôn ngữ lưu `{lang}.srt` / `{lang}.vtt`)
    - `export_status` (migration `0010`): `VARCHAR(32)` NOT NULL DEFAULT `'PENDING'` (`PENDING` | `PROCESSING` | `READY` | `FAILED` | `DELETED`) — outbox đóng gói biên bản (mục 2.5)
    - `export_attempts` (migration `0010`): `INTEGER` NOT NULL DEFAULT `0`; `next_retry_at`: `TIMESTAMPTZ` NULL; `export_error`: `VARCHAR(255)` NULL
@@ -446,7 +446,7 @@ Cơ sở dữ liệu chính của hệ thống là **PostgreSQL 16**, kết nố
     - `created_at`: `TIMESTAMPTZ` NOT NULL
 
 > **Ghi chú Migration (`0001`..`0011` đã áp dụng; `0012+` Planned — xem [2026-11-19-credit-plans-and-billing-design.md](../superpowers/specs/2026-11-19-credit-plans-and-billing-design.md))**:
-> - Các bảng `plans`, `subscriptions`, `credit_packs`, `credit_ledger`, `deleted_account_records`, `wallet_promo_grants`, cùng `0006_wallet_version`, `0007_billing_ledger_uniqueness`, `0008_wallet_promo_grants`, `0009_usage_ledger_flush_token`, `0010_room_transcripts_export_outbox`, `0011_room_transcripts_export_formats` đã được áp dụng (tổng **16 bảng**). Phần còn lại ở migration `0012+` *(Planned)*: `pricing_configs`, `admin_audit_logs`, `transcript_share_links` và các cột room scheduling bổ sung.
+> - Các bảng `plans`, `subscriptions`, `credit_packs`, `credit_ledger`, `deleted_account_records`, `wallet_promo_grants`, cùng `0006_wallet_version`, `0007_billing_ledger_uniqueness`, `0008_wallet_promo_grants`, `0009_usage_ledger_flush_token`, `0010_transcript_export_outbox`, `0011_transcript_export_formats` đã được áp dụng (tổng **16 bảng**). Phần còn lại ở migration `0012+` *(Planned)*: `pricing_configs`, `admin_audit_logs`, `transcript_share_links` và các cột room scheduling bổ sung.
 
 ---
 

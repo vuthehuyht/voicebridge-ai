@@ -1,7 +1,7 @@
 """Snapshot plan exportFormats onto room_transcripts and index expires_at.
 
-Revision ID: 0011_room_transcripts_export_formats
-Revises: 0010_room_transcripts_export_outbox
+Revision ID: 0011_transcript_export_formats
+Revises: 0010_transcript_export_outbox
 Create Date: 2026-12-07 11:00:00.000000
 """
 
@@ -12,8 +12,8 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 # revision identifiers, used by Alembic.
-revision: str = "0011_room_transcripts_export_formats"
-down_revision: str | None = "0010_room_transcripts_export_outbox"
+revision: str = "0011_transcript_export_formats"
+down_revision: str | None = "0010_transcript_export_outbox"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
