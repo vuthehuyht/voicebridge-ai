@@ -105,7 +105,9 @@ class AIServicesConfig(BaseModel):
     translate_default_target: str = "vi"
     polly_voice_id: str = "Joanna"
     polly_neural_engine: str = "neural"
-    bedrock_model_id: str = "anthropic.claude-3-5-haiku-20241022-v1:0"
+    bedrock_model_id: str = "global.anthropic.claude-haiku-4-5-20251001-v1:0"
+    bedrock_region: str | None = None
+    bedrock_max_output_tokens: int = 2048
 
 
 class SecurityConfig(BaseModel):
@@ -226,6 +228,11 @@ class Settings(BaseSettings):
     aws_endpoint_url: str | None = None
     aws_access_key_id: str | None = None
     aws_secret_access_key: str | None = None
+
+    # Amazon Bedrock (On-Demand AI Meeting Summary)
+    bedrock_model_id: str = "global.anthropic.claude-haiku-4-5-20251001-v1:0"
+    bedrock_region: str | None = None
+    bedrock_max_output_tokens: int = 2048
 
     # Azure AI Speech (Neural TTS for vi-VN, th-TH, id-ID)
     azure_speech_key: str | None = None
@@ -394,7 +401,11 @@ class Settings(BaseSettings):
 
     @property
     def ai(self) -> AIServicesConfig:
-        return AIServicesConfig()
+        return AIServicesConfig(
+            bedrock_model_id=self.bedrock_model_id,
+            bedrock_region=self.bedrock_region,
+            bedrock_max_output_tokens=self.bedrock_max_output_tokens,
+        )
 
     @property
     def ses(self) -> SesConfig:
