@@ -1,11 +1,11 @@
 """Authentication and Identity REST API Endpoints."""
 
-import ipaddress
 from typing import Annotated
 
 from fastapi import APIRouter, Body, Depends, Request, Response, status
 from fastapi.responses import JSONResponse
 
+from app.api.client_ip import extract_client_ip
 from app.api.cookies import (
     AUTH_COOKIE_PATH,
     REFRESH_COOKIE_NAME,
@@ -50,41 +50,6 @@ __all__ = [
 ]
 
 
-def _normalize_ip(raw_ip: str | None) -> str | None:
-    """Validate and canonicalize IPv4/IPv6 strings so equivalent IPv6 forms share one bucket."""
-    if not raw_ip:
-        return None
-    candidate = raw_ip.strip()
-    if not candidate:
-        return None
-    try:
-        return str(ipaddress.ip_address(candidate))
-    except ValueError:
-        return None
-
-
-def _extract_client_ip(request: Request) -> str | None:
-    """Extract the ALB-appended client IP (rightmost hop across all X-Forwarded-For headers).
-
-    AWS ALB appends the true client IP at the right end of X-Forwarded-For; using getlist()
-    and taking the rightmost valid IP prevents spoofing via leftmost entries or split headers.
-    """
-    xff_values = request.headers.getlist("x-forwarded-for")
-    if xff_values:
-        hops = [
-            hop.strip()
-            for header_val in xff_values
-            for hop in header_val.split(",")
-            if hop.strip()
-        ]
-        if hops:
-            normalized = _normalize_ip(hops[-1])
-            if normalized is not None:
-                return normalized
-    peer_host = request.client.host if request.client else None
-    return _normalize_ip(peer_host) or peer_host
-
-
 @router.post(
     "/register",
     response_model=RegisterResponse,
@@ -97,7 +62,7 @@ async def register(
     auth_service: Annotated[AuthService, Depends(get_auth_service)],
 ) -> RegisterResponse:
     """Register a new user account in Cognito and trigger OTP email delivery."""
-    return await auth_service.register(payload, client_ip=_extract_client_ip(request))
+    return await auth_service.register(payload, client_ip=extract_client_ip(request))
 
 
 @router.post(
@@ -176,7 +141,7 @@ async def login(
     auth_service: Annotated[AuthService, Depends(get_auth_service)],
 ) -> LoginResponse:
     """Authenticate email and password against Cognito and set HttpOnly refresh cookie."""
-    result = await auth_service.login(payload, client_ip=_extract_client_ip(request))
+    result = await auth_service.login(payload, client_ip=extract_client_ip(request))
     set_no_store_headers(response)
     set_refresh_cookies(
         response=response,

@@ -13,7 +13,7 @@ import {
 } from "@/lib/room-api";
 
 interface TranscriptDownloadPanelProps {
-  roomId: string;
+  roomId?: string;
   /** Languages offered for the per-language subtitle formats (SRT/VTT). */
   languages: string[];
   /**
@@ -24,32 +24,41 @@ interface TranscriptDownloadPanelProps {
   planFormats?: readonly string[];
   /** Listener ephemeral token; the Host uses its own session. */
   ephemeralToken?: string;
+  /** Explicit list of formats to show (SCR-07 public share page); hides Host lock UI. */
+  allowedFormats?: readonly TranscriptExportFormat[];
+  /** Custom download URL resolver (SCR-07 public share page). */
+  requestDownloadUrl?: (
+    format: TranscriptExportFormat,
+    lang: string | null
+  ) => Promise<{ downloadUrl: string }>;
 }
 
 export function TranscriptDownloadPanel({
-  roomId,
+  roomId = "",
   languages,
   planFormats,
   ephemeralToken,
+  allowedFormats,
+  requestDownloadUrl,
 }: TranscriptDownloadPanelProps) {
   const t = useDomainTranslator(roomsMessages);
   const [subtitleLang, setSubtitleLang] = useState(languages[0] ?? "");
   const [busyFormat, setBusyFormat] = useState<TranscriptExportFormat | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
+  const visibleFormats = allowedFormats ?? TRANSCRIPT_EXPORT_FORMATS;
   const isLocked = (format: TranscriptExportFormat) =>
-    planFormats !== undefined && !planFormats.includes(format);
-  const hasLockedFormat = TRANSCRIPT_EXPORT_FORMATS.some(isLocked);
+    !allowedFormats && planFormats !== undefined && !planFormats.includes(format);
+  const hasLockedFormat = visibleFormats.some(isLocked);
 
   const handleDownload = async (format: TranscriptExportFormat) => {
     setBusyFormat(format);
     setErrorMessage(null);
     try {
-      const { downloadUrl } = await getTranscriptDownloadUrl(
-        roomId,
-        { format, lang: subtitleLang || null },
-        ephemeralToken
-      );
+      const lang = subtitleLang || null;
+      const { downloadUrl } = requestDownloadUrl
+        ? await requestDownloadUrl(format, lang)
+        : await getTranscriptDownloadUrl(roomId, { format, lang }, ephemeralToken);
       startUrlDownload(downloadUrl);
     } catch (error) {
       setErrorMessage(apiErrorMessage(error, t("transcript.downloadError")));
@@ -80,7 +89,7 @@ export function TranscriptDownloadPanel({
       )}
 
       <div className="mt-3 flex flex-wrap gap-2">
-        {TRANSCRIPT_EXPORT_FORMATS.map((format) => {
+        {visibleFormats.map((format) => {
           const locked = isLocked(format);
           return (
             <button

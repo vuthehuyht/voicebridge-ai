@@ -201,6 +201,21 @@ export const ERROR_MESSAGES_VI: Record<ErrorCode, ErrorMessageFormatter> = {
     "Ngôn ngữ yêu cầu không có trong bản tóm tắt AI này.",
   [ERROR_CODES.SUMMARY_GENERATION_FAILED]:
     "Không thể tạo bản tóm tắt AI lúc này. Bạn chưa bị trừ Credit, vui lòng thử lại.",
+  [ERROR_CODES.ROOM_NOT_ENDED]:
+    "Chỉ có thể tạo link chia sẻ sau khi phòng dịch đã kết thúc.",
+  [ERROR_CODES.SHARE_LINK_NOT_FOUND]: "Link chia sẻ không tồn tại hoặc đã hết hạn.",
+  [ERROR_CODES.SHARE_LINK_LIMIT_REACHED]: (details) => {
+    const limit = readPositiveNumber(details, "limit");
+    return limit
+      ? `Mỗi phòng chỉ được tạo tối đa ${limit} link chia sẻ đang hoạt động.`
+      : "Đã đạt giới hạn số lượng link chia sẻ đang hoạt động cho phòng này.";
+  },
+  [ERROR_CODES.SHARE_LINK_RATE_LIMITED]: (details) => {
+    const retryAfter = readPositiveNumber(details, "retryAfter");
+    return retryAfter
+      ? `Bạn đã mở quá nhiều lần. Vui lòng thử lại sau ${formatRetryAfterVi(retryAfter)}.`
+      : "Bạn đã mở quá nhiều lần. Vui lòng thử lại sau ít phút.";
+  },
   [ERROR_CODES.WALLET_BALANCE_EXHAUSTED]:
     "Số dư ví Credit đã hết. Vui lòng nạp thêm Credit trước khi bắt đầu.",
   [ERROR_CODES.INSUFFICIENT_CREDITS_TO_RESUME]: (details) => {
@@ -499,6 +514,21 @@ export const ERROR_MESSAGES_EN: Record<ErrorCode, ErrorMessageFormatter> = {
     "Requested language is not available in this AI summary.",
   [ERROR_CODES.SUMMARY_GENERATION_FAILED]:
     "Could not generate AI summary right now. You were not charged; please try again.",
+  [ERROR_CODES.ROOM_NOT_ENDED]:
+    "Share links can only be created after the room has ended.",
+  [ERROR_CODES.SHARE_LINK_NOT_FOUND]: "Share link not found or expired.",
+  [ERROR_CODES.SHARE_LINK_LIMIT_REACHED]: (details) => {
+    const limit = readPositiveNumber(details, "limit");
+    return limit
+      ? `Maximum of ${limit} active share links reached for this room.`
+      : "Active share link limit reached for this room.";
+  },
+  [ERROR_CODES.SHARE_LINK_RATE_LIMITED]: (details) => {
+    const retryAfter = readPositiveNumber(details, "retryAfter");
+    return retryAfter
+      ? `Too many requests. Please retry after ${retryAfter}s.`
+      : "Too many requests. Please retry shortly.";
+  },
 
   // WebSocket ERROR codes
   [ERROR_CODES.STT_STREAM_ERROR]:

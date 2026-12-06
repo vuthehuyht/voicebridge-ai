@@ -1,6 +1,6 @@
 import React from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { ApiError } from "@/lib/api-base";
 import {
   type RoomItem,
@@ -25,6 +25,11 @@ vi.mock("@/lib/room-api", async (importOriginal) => ({
   getRoomSummary: vi.fn(),
 }));
 vi.mock("@/lib/user-api", () => ({ getMe: vi.fn() }));
+vi.mock("@/lib/share-link-api", () => ({
+  createShareLink: vi.fn(),
+  listShareLinks: vi.fn().mockResolvedValue({ items: [] }),
+  revokeShareLink: vi.fn(),
+}));
 
 const getRoomMock = vi.mocked(getRoom);
 const loadSegmentsMock = vi.mocked(getAllRoomTranscriptsAfter);
@@ -265,5 +270,21 @@ describe("RoomHistoryPage (/dashboard/rooms/[roomId]/history)", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("shows the share button when transcript is READY and hides it when DELETED", async () => {
+    mockLoaded({ transcriptStatus: "READY" });
+    render(<RoomHistoryPage />);
+    const shareBtn = await screen.findByRole("button", { name: "Chia sẻ" });
+    expect(shareBtn).toBeInTheDocument();
+    fireEvent.click(shareBtn);
+    expect(await screen.findByRole("dialog", { name: "Chia sẻ biên bản sau phiên" })).toBeInTheDocument();
+
+    vi.clearAllMocks();
+    cleanup();
+    mockLoaded({ transcriptStatus: "DELETED" });
+    render(<RoomHistoryPage />);
+    expect(await screen.findByText("Đã xoá")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Chia sẻ" })).not.toBeInTheDocument();
   });
 });

@@ -92,6 +92,12 @@ class Room(Base, TimestampMixin):
         lazy="selectin",
         cascade="all, delete-orphan",
     )
+    share_links: Mapped[list["TranscriptShareLink"]] = relationship(
+        "TranscriptShareLink",
+        back_populates="room",
+        lazy="select",
+        cascade="all, delete-orphan",
+    )
 
 
 class RoomTranscript(Base, TimestampMixin):
@@ -204,3 +210,44 @@ class UsageLedger(Base):
 
     # Relationships
     room: Mapped["Room"] = relationship("Room", back_populates="usage_ledgers", lazy="selectin")
+
+
+class TranscriptShareLink(Base):
+    """View-only post-session transcript share link created by the Host (FR-409)."""
+
+    __tablename__ = "transcript_share_links"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        PG_UUID(as_uuid=True),
+        primary_key=True,
+        default=uuid.uuid4,
+    )
+    room_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("rooms.id", ondelete="CASCADE"),
+        index=True,
+        nullable=False,
+    )
+    created_by: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    token_hint: Mapped[str] = mapped_column(String(8), nullable=False)
+    include_summary: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    allow_download: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_accessed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    access_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(UTC),
+        nullable=False,
+    )
+
+    # Relationships
+    room: Mapped["Room"] = relationship("Room", back_populates="share_links", lazy="select")

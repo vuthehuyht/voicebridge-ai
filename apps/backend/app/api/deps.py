@@ -43,6 +43,7 @@ from app.services.payment_service import PaymentService
 from app.services.plan_service import PlanService
 from app.services.receipt_service import ReceiptService
 from app.services.room_service import RoomService
+from app.services.share_link_service import ShareLinkService
 from app.services.user_service import UserService
 from app.services.wallet_service import WalletService
 
@@ -254,6 +255,25 @@ def get_ai_summary_service(
         session=session,
         entitlement_guard=entitlement_guard,
         redis_client=redis_client,
+    )
+
+
+def get_share_link_service(
+    session: Annotated[AsyncSession, Depends(get_db)],
+    room_repo: Annotated[RoomRepository, Depends(get_room_repository)],
+    entitlement_guard: Annotated[EntitlementGuard, Depends(get_entitlement_guard)],
+    redis_client: Annotated[aioredis.Redis, Depends(get_redis)],
+    room_service: Annotated[RoomService, Depends(get_room_service)],
+    summary_service: Annotated[AiSummaryService, Depends(get_ai_summary_service)],
+) -> ShareLinkService:
+    """Provide ShareLinkService wired with DB, entitlements, Redis, room, and summary services."""
+    return ShareLinkService(
+        session=session,
+        room_repo=room_repo,
+        entitlement_guard=entitlement_guard,
+        redis_client=redis_client,
+        room_service=room_service,
+        summary_service=summary_service,
     )
 
 

@@ -30,24 +30,28 @@ interface AiSummaryPanelProps {
   onJumpTo: (timeMs: number) => void;
 }
 
-interface SummaryReadyViewProps {
-  roomId: string;
+export interface SummaryReadyViewProps {
+  roomId?: string;
   roomTitle: string;
   langs: string[];
   activeLang: string;
   activeSummary: LanguageSummary;
   onSelectLang: (lang: string) => void;
   onJumpTo: (timeMs: number) => void;
+  allowDownload?: boolean;
+  downloadFilename?: string;
 }
 
-function SummaryReadyView({
-  roomId,
+export function SummaryReadyView({
+  roomId = "shared",
   roomTitle,
   langs,
   activeLang,
   activeSummary,
   onSelectLang,
   onJumpTo,
+  allowDownload = true,
+  downloadFilename,
 }: SummaryReadyViewProps) {
   const t = useDomainTranslator(roomsMessages);
   return (
@@ -69,20 +73,22 @@ function SummaryReadyView({
               ))}
             </select>
           )}
-          <button
-            type="button"
-            onClick={() => {
-              const md = renderSummaryMarkdown(activeSummary, roomTitle);
-              saveBlobAs(
-                new Blob([md], { type: "text/markdown" }),
-                `summary-${roomId}-${activeLang}.md`
-              );
-            }}
-            className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-border bg-background px-3 text-xs font-semibold text-foreground hover:bg-muted"
-          >
-            <Download className="h-3.5 w-3.5" />
-            <span>{t("summary.downloadMd")}</span>
-          </button>
+          {allowDownload && (
+            <button
+              type="button"
+              onClick={() => {
+                const md = renderSummaryMarkdown(activeSummary, roomTitle);
+                saveBlobAs(
+                  new Blob([md], { type: "text/markdown" }),
+                  downloadFilename ?? `summary-${roomId}-${activeLang}.md`
+                );
+              }}
+              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-border bg-background px-3 text-xs font-semibold text-foreground hover:bg-muted"
+            >
+              <Download className="h-3.5 w-3.5" />
+              <span>{t("summary.downloadMd")}</span>
+            </button>
+          )}
         </div>
       </div>
 

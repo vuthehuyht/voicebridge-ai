@@ -9,11 +9,13 @@ import { type RoomTranscriptSegment, getAllRoomTranscriptsAfter } from "@/lib/ro
 import { formatSessionElapsed } from "@/lib/transcript-time";
 
 interface TranscriptHistoryFeedProps {
-  roomId: string;
+  roomId?: string;
   /** Target languages of the room; each one is a separate translated view. */
   languages: string[];
   /** Optional session time (ms) to highlight and scroll into view (e.g. from AI summary). */
   focusTimeMs?: number | null;
+  /** Optional custom loader (used by SCR-07 public share page); must be memoized by caller. */
+  loadSegments?: (lang: string) => Promise<RoomTranscriptSegment[]>;
 }
 
 function findFocusSegmentId(
@@ -41,9 +43,10 @@ function matchesQuery(segment: RoomTranscriptSegment, query: string): boolean {
 
 /** Read-only full transcript of an ended room (SCR-05 tab 1), with language switch and search. */
 export function TranscriptHistoryFeed({
-  roomId,
+  roomId = "",
   languages,
   focusTimeMs = null,
+  loadSegments,
 }: TranscriptHistoryFeedProps) {
   const t = useDomainTranslator(roomsMessages);
   const [lang, setLang] = useState(languages[0] ?? "");
@@ -58,7 +61,10 @@ export function TranscriptHistoryFeed({
     let cancelled = false;
     setIsLoading(true);
     setErrorMessage(null);
-    getAllRoomTranscriptsAfter(roomId, { lang, afterSeq: 0 })
+    const fetcher = loadSegments
+      ? loadSegments(lang)
+      : getAllRoomTranscriptsAfter(roomId, { lang, afterSeq: 0 });
+    fetcher
       .then((items) => {
         if (!cancelled) {
           setSegments(items.filter((item) => item.isFinal));
@@ -78,7 +84,7 @@ export function TranscriptHistoryFeed({
     return () => {
       cancelled = true;
     };
-  }, [roomId, lang, t]);
+  }, [roomId, lang, loadSegments, t]);
 
   const normalizedQuery = query.trim().toLowerCase();
   const focusedSegmentId = useMemo(

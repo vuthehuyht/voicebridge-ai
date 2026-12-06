@@ -3,9 +3,10 @@
 import React, { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { ArrowLeft, Loader2, Trash2 } from "lucide-react";
+import { ArrowLeft, Loader2, Share2, Trash2 } from "lucide-react";
 import { AiSummaryPanel } from "@/components/rooms/ai-summary-panel";
 import { DeleteTranscriptDialog } from "@/components/rooms/delete-transcript-dialog";
+import { ShareTranscriptDialog } from "@/components/rooms/share-transcript-dialog";
 import { TranscriptDownloadPanel } from "@/components/rooms/transcript-download-panel";
 import { TranscriptHistoryFeed } from "@/components/rooms/transcript-history-feed";
 import {
@@ -47,11 +48,13 @@ export default function RoomHistoryPage() {
   const [room, setRoom] = useState<RoomItem | null>(null);
   const [planFormats, setPlanFormats] = useState<string[] | undefined>(undefined);
   const [aiSummaryLevel, setAiSummaryLevel] = useState<AiSummaryLevel | undefined>(undefined);
+  const [canAllowShareDownload, setCanAllowShareDownload] = useState(false);
   const [activeTab, setActiveTab] = useState<"transcript" | "summary">("transcript");
   const [focusTimeMs, setFocusTimeMs] = useState<number | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [isDeleteOpen, setIsDeleteOpen] = useState(false);
+  const [isShareOpen, setIsShareOpen] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [reloadNonce, setReloadNonce] = useState(0);
 
@@ -89,6 +92,7 @@ export default function RoomHistoryPage() {
       .then((me) => {
         setPlanFormats(me.entitlements?.exportFormats);
         setAiSummaryLevel(me.entitlements?.aiSummaryLevel ?? "NONE");
+        setCanAllowShareDownload(Boolean(me.entitlements?.allowListenerDownload));
       })
       .catch(() => setAiSummaryLevel("NONE"));
   }, []);
@@ -196,17 +200,30 @@ export default function RoomHistoryPage() {
           </dl>
         </div>
         {DELETABLE_STATUSES.includes(status) && (
-          <button
-            type="button"
-            onClick={() => {
-              setNotice(null);
-              setIsDeleteOpen(true);
-            }}
-            className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg border border-destructive/40 bg-background px-3 text-xs font-semibold text-destructive hover:bg-destructive/10"
-          >
-            <Trash2 className="h-3.5 w-3.5" />
-            <span>{t("transcript.deleteButton")}</span>
-          </button>
+          <div className="flex shrink-0 items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setNotice(null);
+                setIsShareOpen(true);
+              }}
+              className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg border border-border bg-background px-3 text-xs font-semibold text-foreground hover:bg-muted"
+            >
+              <Share2 className="h-3.5 w-3.5" />
+              <span>{t("share.openButton")}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setNotice(null);
+                setIsDeleteOpen(true);
+              }}
+              className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg border border-destructive/40 bg-background px-3 text-xs font-semibold text-destructive hover:bg-destructive/10"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              <span>{t("transcript.deleteButton")}</span>
+            </button>
+          </div>
         )}
       </header>
 
@@ -290,6 +307,14 @@ export default function RoomHistoryPage() {
           roomTitle={room.title}
           onClose={() => setIsDeleteOpen(false)}
           onDeleted={handleDeleted}
+        />
+      )}
+
+      {isShareOpen && (
+        <ShareTranscriptDialog
+          roomId={room.roomId}
+          canAllowDownload={canAllowShareDownload}
+          onClose={() => setIsShareOpen(false)}
         />
       )}
     </div>

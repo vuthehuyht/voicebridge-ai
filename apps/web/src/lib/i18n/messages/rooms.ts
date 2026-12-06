@@ -227,7 +227,49 @@ export type RoomsMessageKey =
   | "summary.overviewTitle"
   | "summary.takeawaysTitle"
   | "summary.actionItemsTitle"
-  | "summary.jumpAria";
+  | "summary.jumpAria"
+  | "share.openButton"
+  | "share.dialogTitle"
+  | "share.dialogDesc"
+  | "share.closeAria"
+  | "share.expiryLabel"
+  | "share.expiry1d"
+  | "share.expiry7d"
+  | "share.expiry30d"
+  | "share.expiryTranscript"
+  | "share.includeSummary"
+  | "share.allowDownload"
+  | "share.allowDownloadLocked"
+  | "share.createButton"
+  | "share.creating"
+  | "share.createError"
+  | "share.createdUrlLabel"
+  | "share.copyUrl"
+  | "share.copiedUrl"
+  | "share.listTitle"
+  | "share.listLoading"
+  | "share.listEmpty"
+  | "share.listError"
+  | "share.tokenHintPrefix"
+  | "share.accessCount"
+  | "share.lastAccessed"
+  | "share.neverAccessed"
+  | "share.expiresAt"
+  | "share.statusActive"
+  | "share.statusRevoked"
+  | "share.statusExpired"
+  | "share.revokeButton"
+  | "share.revokeError"
+  | "share.pageLoading"
+  | "share.pageNotFoundTitle"
+  | "share.pageNotFoundDesc"
+  | "share.pageRateLimitedTitle"
+  | "share.pageRetryButton"
+  | "share.pageLoadError"
+  | "share.pageBadge"
+  | "share.pageExpires"
+  | "share.pagePrivacyBanner"
+  | "share.pagePendingNotice";
 
 export const roomsMessages: LocaleMessages<RoomsMessageKey> = {
   vi: {
@@ -462,6 +504,48 @@ export const roomsMessages: LocaleMessages<RoomsMessageKey> = {
     "summary.takeawaysTitle": "Ý chính",
     "summary.actionItemsTitle": "Việc cần làm",
     "summary.jumpAria": "Nhảy tới mốc {time} trong biên bản",
+    "share.openButton": "Chia sẻ",
+    "share.dialogTitle": "Chia sẻ biên bản sau phiên",
+    "share.dialogDesc": "Tạo đường dẫn chỉ xem cho người khác đọc lại biên bản mà không cần tài khoản.",
+    "share.closeAria": "Đóng hộp thoại chia sẻ",
+    "share.expiryLabel": "Thời hạn hiệu lực",
+    "share.expiry1d": "1 ngày",
+    "share.expiry7d": "7 ngày",
+    "share.expiry30d": "30 ngày",
+    "share.expiryTranscript": "Đến khi biên bản hết hạn",
+    "share.includeSummary": "Kèm bản tóm tắt AI (nếu có)",
+    "share.allowDownload": "Cho phép tải xuống file biên bản",
+    "share.allowDownloadLocked": "Nâng cấp lên gói BUSINESS trở lên để cho phép người xem tải file.",
+    "share.createButton": "Tạo link chia sẻ",
+    "share.creating": "Đang tạo link...",
+    "share.createError": "Không thể tạo link chia sẻ.",
+    "share.createdUrlLabel": "Link chia sẻ (chỉ hiển thị một lần — hãy sao chép ngay)",
+    "share.copyUrl": "Sao chép",
+    "share.copiedUrl": "Đã chép",
+    "share.listTitle": "Danh sách link đã tạo",
+    "share.listLoading": "Đang tải danh sách link...",
+    "share.listEmpty": "Chưa có link chia sẻ nào.",
+    "share.listError": "Không thể tải danh sách link chia sẻ.",
+    "share.tokenHintPrefix": "Kết thúc bằng",
+    "share.accessCount": "{count} lượt mở",
+    "share.lastAccessed": "Mở gần nhất: {time}",
+    "share.neverAccessed": "Chưa có lượt mở",
+    "share.expiresAt": "Hết hạn: {time}",
+    "share.statusActive": "Đang hoạt động",
+    "share.statusRevoked": "Đã thu hồi",
+    "share.statusExpired": "Đã hết hạn",
+    "share.revokeButton": "Thu hồi",
+    "share.revokeError": "Không thể thu hồi link chia sẻ.",
+    "share.pageLoading": "Đang tải biên bản chia sẻ...",
+    "share.pageNotFoundTitle": "Link không tồn tại hoặc đã hết hạn",
+    "share.pageNotFoundDesc": "Đường dẫn này có thể đã bị thu hồi, hết hạn hoặc biên bản gốc đã bị xoá.",
+    "share.pageRateLimitedTitle": "Quá nhiều yêu cầu",
+    "share.pageRetryButton": "Thử lại",
+    "share.pageLoadError": "Không thể tải biên bản chia sẻ.",
+    "share.pageBadge": "Biên bản chia sẻ (chỉ xem)",
+    "share.pageExpires": "Link hết hạn",
+    "share.pagePrivacyBanner": "Biên bản này được tạo từ hệ thống phiên dịch & lưu trữ AI. Chỉ phục vụ xem lại theo quyền chia sẻ của Host.",
+    "share.pagePendingNotice": "Đang hoàn tất biên bản. Một số tệp tải xuống sẽ sẵn sàng sau ít phút.",
   },
   en: {
     "feed.emptyIdle": "Room is in the lobby. Subtitles will appear once the Host starts.",
@@ -695,5 +779,47 @@ export const roomsMessages: LocaleMessages<RoomsMessageKey> = {
     "summary.takeawaysTitle": "Key takeaways",
     "summary.actionItemsTitle": "Action items",
     "summary.jumpAria": "Jump to {time} in the transcript",
+    "share.openButton": "Share",
+    "share.dialogTitle": "Share session transcript",
+    "share.dialogDesc": "Create a view-only link so others can read the transcript without signing in.",
+    "share.closeAria": "Close share dialog",
+    "share.expiryLabel": "Link expiration",
+    "share.expiry1d": "1 day",
+    "share.expiry7d": "7 days",
+    "share.expiry30d": "30 days",
+    "share.expiryTranscript": "Until transcript expires",
+    "share.includeSummary": "Include AI summary (if available)",
+    "share.allowDownload": "Allow transcript file downloads",
+    "share.allowDownloadLocked": "Upgrade to BUSINESS or higher to allow file downloads via share links.",
+    "share.createButton": "Create share link",
+    "share.creating": "Creating link...",
+    "share.createError": "Unable to create share link.",
+    "share.createdUrlLabel": "Share link (shown once — copy it now)",
+    "share.copyUrl": "Copy",
+    "share.copiedUrl": "Copied",
+    "share.listTitle": "Created links",
+    "share.listLoading": "Loading share links...",
+    "share.listEmpty": "No share links created yet.",
+    "share.listError": "Unable to load share links.",
+    "share.tokenHintPrefix": "Ends with",
+    "share.accessCount": "{count} opens",
+    "share.lastAccessed": "Last opened: {time}",
+    "share.neverAccessed": "Not opened yet",
+    "share.expiresAt": "Expires: {time}",
+    "share.statusActive": "Active",
+    "share.statusRevoked": "Revoked",
+    "share.statusExpired": "Expired",
+    "share.revokeButton": "Revoke",
+    "share.revokeError": "Unable to revoke share link.",
+    "share.pageLoading": "Loading shared transcript...",
+    "share.pageNotFoundTitle": "Link does not exist or has expired",
+    "share.pageNotFoundDesc": "This link may have been revoked, expired, or the original transcript was deleted.",
+    "share.pageRateLimitedTitle": "Too many requests",
+    "share.pageRetryButton": "Retry",
+    "share.pageLoadError": "Unable to load shared transcript.",
+    "share.pageBadge": "Shared transcript (view-only)",
+    "share.pageExpires": "Link expires",
+    "share.pagePrivacyBanner": "This transcript was generated by AI translation and recording. Read-only access granted by the Host.",
+    "share.pagePendingNotice": "Finalizing transcript export. Download files will be ready shortly.",
   },
 };
