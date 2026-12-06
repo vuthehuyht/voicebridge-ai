@@ -1212,6 +1212,98 @@ def test_to_room_response_maps_transcript_export_statuses() -> None:
         assert res.transcript_status == expected
 
 
+def test_summary_status_for_maps_rows() -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from app.models.room import RoomTranscript
+    from app.services.room_service import summary_status_for
+
+    now = datetime(2026, 12, 8, 12, 0, tzinfo=UTC)
+    assert summary_status_for(None, now=now) == "NONE"
+    assert (
+        summary_status_for(
+            RoomTranscript(
+                room_id="rm-s",
+                export_status="READY",
+                summary_status="READY",
+                expires_at=now - timedelta(seconds=1),
+            ),
+            now=now,
+        )
+        == "DELETED"
+    )
+    assert (
+        summary_status_for(
+            RoomTranscript(room_id="rm-s", export_status="DELETED", summary_status="READY"),
+            now=now,
+        )
+        == "DELETED"
+    )
+    assert (
+        summary_status_for(
+            RoomTranscript(room_id="rm-s", export_status="READY", summary_status="PROCESSING"),
+            now=now,
+        )
+        == "PROCESSING"
+    )
+    assert (
+        summary_status_for(
+            RoomTranscript(room_id="rm-s", export_status="READY", summary_status="FAILED"),
+            now=now,
+        )
+        == "FAILED"
+    )
+    assert (
+        summary_status_for(
+            RoomTranscript(room_id="rm-s", export_status="READY", summary_status="PENDING"),
+            now=now,
+        )
+        == "NONE"
+    )
+
+
+def test_room_response_uses_summary_status_for() -> None:
+    from datetime import UTC, datetime
+    from types import SimpleNamespace
+    from typing import cast
+
+    from app.models.room import RoomTranscript
+
+    now = datetime.now(UTC)
+    room = Room(
+        id="rm-sum-map",
+        room_code="rm-sum-map",
+        host_id="h1",
+        title="Summary Status Map",
+        mode="BROADCAST",
+        status="ENDED",
+        source_language="en-US",
+        target_languages=["vi-VN"],
+        max_listeners=10,
+        allow_listener_download=False,
+        host_token_hash="hash",
+        total_credits_used=Decimal("0.00"),
+        total_duration_sec=0,
+        created_at=now,
+    )
+    room.transcripts = [
+        RoomTranscript(
+            room_id="rm-sum-map",
+            export_status="READY",
+            s3_key_master="transcripts/rm/master.json",
+            summary_status="PENDING",
+        )
+    ]
+    res = RoomService._to_room_response(
+        cast(RoomService, SimpleNamespace(_build_join_url=lambda code: f"https://example/{code}")),
+        room,
+        active_listeners=0,
+        allow_tts=True,
+        max_duration_minutes=None,
+    )
+    assert res.summary_status == "NONE"
+
+
 async def test_list_transcript_segments_reads_redis_then_s3_and_respects_deleted(
     db_session: AsyncSession,
 ) -> None:

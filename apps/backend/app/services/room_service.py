@@ -1519,7 +1519,7 @@ class RoomService:
             latest,
             max_attempts=get_settings().transcript_export.max_attempts,
         )
-        summary_status = latest.summary_status if latest is not None else "NONE"
+        summary_status = summary_status_for(latest)
 
         room_code = room.room_code or room.id
         return RoomResponse(
@@ -1600,6 +1600,24 @@ def transcript_status_for(
     if transcript.export_status in ("PENDING", "PROCESSING", "FAILED"):
         return "PENDING"
     return "READY" if transcript.s3_key_master else "PENDING"
+
+
+def summary_status_for(
+    transcript: RoomTranscript | None,
+    *,
+    now: datetime | None = None,
+) -> str:
+    """Map a RoomTranscript row to the public API `summaryStatus` enum."""
+    if transcript is None:
+        return "NONE"
+    if transcript.export_status == "DELETED":
+        return "DELETED"
+    current_time = ensure_utc(now) if now is not None else datetime.now(UTC)
+    if transcript.expires_at is not None and ensure_utc(transcript.expires_at) <= current_time:
+        return "DELETED"
+    if transcript.summary_status == "PENDING":
+        return "NONE"
+    return transcript.summary_status
 
 
 def _resolve_export_language(room: Room, fmt: str, lang: str | None) -> str | None:

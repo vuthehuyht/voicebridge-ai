@@ -124,7 +124,10 @@ class RoomTranscript(Base, TimestampMixin):
     next_retry_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     export_error: Mapped[str | None] = mapped_column(String(255), nullable=True)
     export_formats: Mapped[list[str] | None] = mapped_column(JSONB_TYPE, nullable=True)
-    summary_status: Mapped[str] = mapped_column(String(32), default="PENDING", nullable=False)
+    summary_status: Mapped[str] = mapped_column(String(32), default="NONE", nullable=False)
+    summary_started_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     summary_s3_key: Mapped[str | None] = mapped_column(String(512), nullable=True)
     summary_cost_usd: Mapped[Decimal] = mapped_column(
         Numeric(8, 4),

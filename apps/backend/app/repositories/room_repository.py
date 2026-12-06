@@ -223,6 +223,7 @@ class RoomRepository(BaseRepository[Room]):
                 export_error=None,
                 summary_s3_key=None,
                 summary_status="DELETED",
+                summary_started_at=None,
             )
         )
         await self.session.execute(stmt)
