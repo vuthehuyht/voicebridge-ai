@@ -21,9 +21,16 @@ from app.core.exceptions.rooms import (
     RoomNotFoundException,
     RoomNotOwnedByHostException,
     TargetLanguageIncludesSourceException,
+    TranscriptArchiveMissingException,
     UnsupportedQrFormatException,
     WalletBalanceExhaustedException,
 )
+
+
+def test_transcript_archive_missing_exception() -> None:
+    exc = TranscriptArchiveMissingException()
+    assert exc.status_code == 503
+    assert exc.error_code == "TRANSCRIPT_ARCHIVE_MISSING"
 
 
 def test_room_creation_conflict_matches_prior_conflict_exception() -> None:

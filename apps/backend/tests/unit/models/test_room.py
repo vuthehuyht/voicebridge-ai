@@ -213,3 +213,31 @@ async def test_usage_ledger_journal_seqs_round_trip(db_session: AsyncSession) ->
         {"session-a": 4},
         None,
     ]
+
+
+async def test_room_transcript_is_unique_per_room_and_has_export_defaults(
+    db_session: AsyncSession,
+) -> None:
+    user = User(id="host-tr-uq", email="tr_uq@example.com")
+    room = Room(
+        id="rm-tr-uq",
+        host_id=user.id,
+        title="Transcript Unique",
+        source_language="vi-VN",
+        target_languages=["en-US"],
+        status="ENDED",
+        host_token_hash="hash-tr-uq",
+    )
+    first = RoomTranscript(room_id=room.id)
+    db_session.add_all([user, room, first])
+    await db_session.flush()
+
+    assert first.export_status == "PENDING"
+    assert first.export_attempts == 0
+    assert first.next_retry_at is None
+    assert first.export_error is None
+
+    db_session.add(RoomTranscript(room_id=room.id))
+    with pytest.raises(IntegrityError):
+        await db_session.flush()
+    await db_session.rollback()

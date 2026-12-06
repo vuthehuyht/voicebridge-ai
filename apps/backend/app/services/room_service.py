@@ -19,7 +19,7 @@ import logging
 import secrets
 import time
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any, cast
 
@@ -52,6 +52,7 @@ from app.core.exceptions import (
     RoomNotOwnedByHostException,
     ServiceUnavailableException,
     TargetLanguageIncludesSourceException,
+    TranscriptArchiveMissingException,
     UnsupportedQrFormatException,
     WalletBalanceExhaustedException,
 )
@@ -62,7 +63,8 @@ from app.core.security import (
     verify_password,
 )
 from app.integrations.appsync import AppSyncClient, get_appsync_client
-from app.models.room import Room
+from app.integrations.s3 import S3Client, get_s3_client
+from app.models.room import Room, RoomTranscript
 from app.models.user import User
 from app.models.wallet import Wallet
 from app.repositories.room_repository import ENDED_ROOM_STATUSES, RoomRepository
@@ -95,6 +97,7 @@ from app.services.listener_presence import (
     prune_and_count_listeners_fallback,
     tts_count_key,
 )
+from app.services.transcript_archive import TranscriptArchive
 from app.services.transcript_log import TranscriptLog
 from app.utils.credits import TWO_DP
 from app.ws.subtitle_bus import SubtitlePublisher, build_subtitle_publisher
@@ -239,6 +242,7 @@ class RoomService:
         redis_client: aioredis.Redis | None = None,
         appsync_client: AppSyncClient | None = None,
         subtitle_publisher: SubtitlePublisher | None = None,
+        s3_client: S3Client | None = None,
     ) -> None:
         self.room_repo = room_repo
         self.wallet_repo = wallet_repo
@@ -246,6 +250,7 @@ class RoomService:
         self.redis = redis_client
         self.appsync = appsync_client or get_appsync_client()
         self.subtitle_publisher = subtitle_publisher or build_subtitle_publisher(redis_client)
+        self.s3 = s3_client or get_s3_client()
 
     # ------------------------------------------------------------------
     # Redis key helpers
@@ -418,14 +423,13 @@ class RoomService:
             )
         return RoomListResponse(items=items, total=total, limit=limit, offset=offset)
 
-    async def get_room_detail(
+    async def _require_authorized_room(
         self,
         room_id: str,
         *,
         host_id: str | None = None,
         listener_room_id: str | None = None,
-    ) -> RoomResponse:
-        """Fetch full room details for the owning Host or an authorized Listener."""
+    ) -> Room:
         room = await self._require_room(room_id)
         if host_id is not None:
             if room.host_id != host_id:
@@ -435,6 +439,21 @@ class RoomService:
                 raise ListenerNotAuthorizedForRoomException()
         else:
             raise RoomAuthenticationRequiredException()
+        return room
+
+    async def get_room_detail(
+        self,
+        room_id: str,
+        *,
+        host_id: str | None = None,
+        listener_room_id: str | None = None,
+    ) -> RoomResponse:
+        """Fetch full room details for the owning Host or an authorized Listener."""
+        room = await self._require_authorized_room(
+            room_id,
+            host_id=host_id,
+            listener_room_id=listener_room_id,
+        )
 
         resolved = await self.entitlement_guard.get_entitlements(room.host_id)
         active_count = (
@@ -713,6 +732,51 @@ class RoomService:
             max_duration_minutes=resolved.entitlements.max_room_duration_minutes,
         )
 
+    async def list_transcript_segments(
+        self,
+        room_id: str,
+        *,
+        host_id: str | None,
+        listener_room_id: str | None,
+        lang: str | None,
+        after_seq: int,
+        limit: int,
+    ) -> tuple[str, list[dict[str, object]]]:
+        """Return `(resolved_lang, segments)` from Redis (live/pending) or S3 (exported)."""
+        room = await self._require_authorized_room(
+            room_id,
+            host_id=host_id,
+            listener_room_id=listener_room_id,
+        )
+        target_langs = list(room.target_languages or [])
+        resolved_lang = lang or (target_langs[0] if target_langs else room.source_language)
+        latest = room.transcripts[-1] if room.transcripts else None
+        if latest is not None:
+            if latest.export_status == "DELETED":
+                return resolved_lang, []
+            if latest.export_status == "READY":
+                if not latest.s3_key_master:
+                    raise TranscriptArchiveMissingException()
+                segments = await TranscriptArchive(self.s3).read_segments(
+                    latest.s3_key_master,
+                    room_id=room_id,
+                    lang=resolved_lang,
+                    after_seq=after_seq,
+                    limit=limit,
+                )
+                return resolved_lang, segments
+
+        if self.redis is None:
+            return resolved_lang, []
+        store = TranscriptLog(redis_client=self.redis)
+        segments = await store.list_segments(
+            room_id,
+            lang=resolved_lang,
+            after_seq=after_seq,
+            limit=limit,
+        )
+        return resolved_lang, segments
+
     async def transition_state(
         self,
         host: User,
@@ -742,7 +806,12 @@ class RoomService:
             await self._ensure_can_resume(host.id, room, entitlements)
             await self._activate_room(host.id, room, now, action, max_duration_minutes)
         elif action == "END_ROOM":
-            await self._end_room(host.id, room, now)
+            await self._end_room(
+                host.id,
+                room,
+                now,
+                retention_days=entitlements.transcript_retention_days,
+            )
 
         await self._refresh_transcript_log_ttl(room.id)
 
@@ -827,12 +896,24 @@ class RoomService:
             },
         )
 
-    async def _end_room(self, host_id: str, room: Room, now: datetime) -> None:
+    async def _end_room(
+        self,
+        host_id: str,
+        room: Room,
+        now: datetime,
+        *,
+        retention_days: int = 7,
+    ) -> None:
         if room.status == "ACTIVE":
             await self._close_active_segment(room, now)
         room.status = "ENDED"
         room.ended_at = now
         await self.room_repo.update(room)
+        await self.room_repo.ensure_transcript_outbox(
+            room.id,
+            now + timedelta(days=retention_days),
+        )
+        await self.room_repo.session.refresh(room, attribute_names=["transcripts"])
         await self._finalize_billing_on_end(room.id, host_id)
         await self._cleanup_room_redis(room.id)
         await self._broadcast_room_event(
@@ -1342,12 +1423,12 @@ class RoomService:
             if room.mode == "1_ON_1"
             else DuplexRoutingInfo(enabled=False, pair=[], burn_rate_multiplier=1)
         )
-        transcript_status = "NONE"
-        summary_status = "NONE"
-        if room.transcripts:
-            latest = room.transcripts[-1]
-            transcript_status = "READY" if latest.s3_key_master else "PENDING"
-            summary_status = latest.summary_status
+        latest = room.transcripts[-1] if room.transcripts else None
+        transcript_status = transcript_status_for(
+            latest,
+            max_attempts=get_settings().transcript_export.max_attempts,
+        )
+        summary_status = latest.summary_status if latest is not None else "NONE"
 
         room_code = room.room_code or room.id
         return RoomResponse(
@@ -1403,6 +1484,27 @@ class RoomService:
             max_listeners=room.max_listeners,
             is_full=active_listeners >= room.max_listeners,
         )
+
+
+def transcript_status_for(
+    transcript: RoomTranscript | None,
+    *,
+    max_attempts: int = 5,
+) -> str:
+    """Map an outbox RoomTranscript row to the public API `transcriptStatus` enum."""
+    if transcript is None:
+        return "NONE"
+    if transcript.export_status == "READY":
+        return "READY"
+    if transcript.export_status == "DELETED":
+        return "DELETED"
+    if transcript.export_status == "FAILED" and (
+        (transcript.export_attempts or 0) >= max_attempts or transcript.next_retry_at is None
+    ):
+        return "FAILED"
+    if transcript.export_status in ("PENDING", "PROCESSING", "FAILED"):
+        return "PENDING"
+    return "READY" if transcript.s3_key_master else "PENDING"
 
 
 def _require_room_status(room: Room, expected: str, action: str) -> None:

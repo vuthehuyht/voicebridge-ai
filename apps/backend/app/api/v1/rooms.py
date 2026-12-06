@@ -2,7 +2,6 @@
 
 from typing import Annotated
 
-import redis.asyncio as aioredis
 from fastapi import APIRouter, Depends, Query, Request, Response, status
 
 from app.api.deps import (
@@ -10,7 +9,6 @@ from app.api.deps import (
     RoomActorContext,
     get_current_listener,
     get_current_user,
-    get_redis,
     get_room_actor,
     get_room_service,
 )
@@ -34,7 +32,6 @@ from app.schemas.responses.room import (
     TranscriptSegmentResponse,
 )
 from app.services.room_service import RoomService
-from app.services.transcript_log import TranscriptLog
 
 router = APIRouter(prefix="/rooms", tags=["rooms"])
 
@@ -229,22 +226,16 @@ async def list_room_transcripts(
     room_id: str,
     actor: Annotated[RoomActorContext, Depends(get_room_actor)],
     room_service: Annotated[RoomService, Depends(get_room_service)],
-    redis_client: Annotated[aioredis.Redis, Depends(get_redis)],
     lang: str | None = None,
     after_seq: Annotated[int, Query(alias="afterSeq", ge=0)] = 0,
     limit: Annotated[int, Query(ge=1, le=500)] = 200,
 ) -> RoomTranscriptListResponse:
-    """Return buffered Final segments from Redis for the requested target language."""
-    detail = await room_service.get_room_detail(
+    """Return buffered Final segments from Redis (live/pending) or S3 (after export)."""
+    resolved_lang, raw_segments = await room_service.list_transcript_segments(
         room_id,
         host_id=actor.host_id,
         listener_room_id=actor.listener_room_id,
-    )
-    resolved_lang = lang or (detail.target_langs[0] if detail.target_langs else detail.source_lang)
-    store = TranscriptLog(redis_client=redis_client)
-    raw_segments = await store.list_segments(
-        room_id,
-        lang=resolved_lang,
+        lang=lang,
         after_seq=after_seq,
         limit=limit,
     )

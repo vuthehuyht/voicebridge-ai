@@ -47,8 +47,8 @@ voicebridgeai/
 │       │   ├── utils/                # Pure helpers without business logic (billing_display: vi-VN Credit/USD/GMT+7 formatting & labels)
 │       │   ├── integrations/         # cognito, cognito_jwks, s3, ses, stripe, appsync (+ offline mocks)
 │       │   ├── ws/                   # v1/{ingest,subscribe}.py (WS routers), handshake.py, audio_ingest.py (WS Binary Audio Ingest, Redis Stream 10s, ACK 500ms, Auto-Pause), ingest_replay.py, subtitle_hub.py, session_clock.py (startTimeMs/endTimeMs + Host clock-skew) [DONE]
-│       │   └── workers/              # credit_sweep_worker.py [DONE], auto_topup_worker.py [DONE]; Per-Second Billing & S3 Compiler [Planned]
-│       ├── alembic/                  # Database Migrations (0001..0009_usage_ledger_flush_token)
+│       │   └── workers/              # credit_sweep_worker.py [DONE], auto_topup_worker.py [DONE], transcript_export_worker.py [DONE]; Per-Second Billing & Expiry Sweep [Planned]
+│       ├── alembic/                  # Database Migrations (0001..0010_room_transcripts_export_outbox)
 │       ├── tests/                    # Pytest-asyncio suite (api/ & unit/ mirroring app/)
 │       └── pyproject.toml
 │
@@ -115,7 +115,7 @@ Mọi phản hồi lỗi REST trả về cấu trúc JSON thống nhất:
 | `GET` | `/api/v1/rooms` | Host | `DONE` | Danh sách các phòng đã tạo của Host (phân trang `limit`/`offset`, lọc theo `status`). |
 | `GET` | `/api/v1/rooms/check/{roomCode}` | Public (Guest) | `DONE` | Kiểm tra mã phòng trước khi tham gia (`404` không tồn tại, `410` phòng đã kết thúc). |
 | `POST` | `/api/v1/rooms/join` | Public (Guest) | `DONE` | **Người nghe vào phòng** (`FR-106`, `FR-202`). Verify passcode (rate-limit 5 lần/5p), kiểm tra `maxListeners` nguyên tử (`429` khi đầy), cấp Ephemeral JWT 4h chỉ `SUBSCRIBE`.<br>- **Body**: `{"roomCode": "849-201", "passcode": null, "displayName": "Minh", "preferredLang": "ja-JP"}`<br>- **Response (`200`)**: `{"roomId": "rm_...", "listenerId": "lst_...", "ephemeralToken": "eyJ...", "appSyncEndpoint": "wss://...", "channelPrefix": "rooms/rm_.../lang/"}` |
-| `GET` | `/api/v1/rooms/{roomId}` | Host / Listener | `DONE` | Lấy chi tiết cấu hình phòng, trạng thái hiện tại, sĩ số online và trạng thái biên bản (`transcriptStatus`, `summaryStatus`). |
+| `GET` | `/api/v1/rooms/{roomId}` | Host / Listener | `DONE` | Lấy chi tiết cấu hình phòng, trạng thái hiện tại, sĩ số online và trạng thái biên bản (`transcriptStatus`: `NONE` \| `PENDING` \| `READY` \| `FAILED` \| `DELETED`; `summaryStatus`). |
 | `GET` | `/api/v1/rooms/{roomId}/qr` | Host | `DONE` | Sinh mã QR chia sẻ phòng (`?format=svg\|png` qua `segno`). |
 | `POST` | `/api/v1/rooms/{roomId}/heartbeat` | Listener | `DONE` | Duy trì hiện diện (TTL `90s` trên Redis ZSET để chịu được browser throttle ở tab nền), đồng bộ `tts_count` nguyên tử theo `entitlements.allowTts`. |
 | `PATCH` | `/api/v1/rooms/{roomId}/languages` | Host | `DONE` | Cập nhật danh sách `targetLangs` (`<= maxTargetLangs`) **chỉ khi phòng `IDLE`** (`409 Conflict` sau `START`), đồng bộ Redis & bắn `CONFIG_UPDATED` (`FR-203`). |
@@ -128,7 +128,7 @@ Mọi phản hồi lỗi REST trả về cấu trúc JSON thống nhất:
 
 | Method | Endpoint | Quyền | Trạng thái | Mô tả & Payload chính |
 | :---: | :--- | :---: | :---: | :--- |
-| `GET` | `/api/v1/rooms/{roomId}/transcripts` | Host / Listener | `DONE` *(Live Redis Buffer)* | **Đồng bộ lịch sử phụ đề** khi vào phòng muộn hoặc F5 trang (`FR-402`).<br>- **Query**: `?lang=ja-JP&afterSeq=0&limit=200`<br>- **Response (`200`)**: Danh sách các câu `Final` lấy từ Redis live buffer (khi phòng đang ACTIVE) hoặc từ `master.json` trên S3 (khi phòng đã kết thúc); mỗi câu kèm `startTimeMs`/`endTimeMs` tính từ lúc phiên bắt đầu (mục 3.2). |
+| `GET` | `/api/v1/rooms/{roomId}/transcripts` | Host / Listener | `DONE` *(Redis + S3 `master.json`)* | **Đồng bộ lịch sử phụ đề** khi vào phòng muộn hoặc F5 trang (`FR-402`).<br>- **Query**: `?lang=ja-JP&afterSeq=0&limit=200`<br>- **Response (`200`)**: Danh sách các câu `Final` lấy từ Redis `transcript_log` (khi phòng đang ACTIVE hoặc export chưa `READY`) hoặc từ `master.json` trên S3 (khi export `READY`; trả `[]` nếu `DELETED`); mỗi câu kèm `startTimeMs`/`endTimeMs` tính từ lúc phiên bắt đầu (mục 3.2). |
 | `GET` | `/api/v1/rooms/{roomId}/transcripts/export` | Host / Listener* | `TODO` | **Tải file biên bản dịch** (`FR-406`). *(Listener chỉ tải được nếu `allowListenerDownload == true`)*.<br>- **Query**: `?format=srt\|vtt\|txt\|md\|csv&lang=ja-JP`<br>- **Response (`200`)**: `{"downloadUrl": "https://s3.../presigned-url...", "expiresInSec": 3600}` |
 | `POST` | `/api/v1/rooms/{roomId}/summary` | **Chỉ Host** | `TODO` | **Kích hoạt AI Tóm tắt Nội dung** qua Amazon Bedrock (`FR-407`).<br>- Nếu đã có (`summaryStatus == READY`): Trả về ngay bản tóm tắt, không trừ tiền.<br>- Nếu chưa có: Gọi Bedrock sinh tóm tắt đa ngôn ngữ, lưu S3 `summary.json`, trừ phí 1 lần vào ví Host.<br>- **Response (`200`)**: Xem cấu trúc JSON ở **Mục 3.4**. |
 | `GET` | `/api/v1/rooms/{roomId}/summary` | Host / Listener* | `TODO` | **Xem bản Tóm tắt AI đã tạo** (`?lang=vi-VN`). Trả về `404` nếu Host chưa từng bấm tạo tóm tắt cho phòng này. |
@@ -348,6 +348,7 @@ Tất cả các endpoint ghi/sửa/xóa dưới đây bắt buộc gửi trườ
       "segmentId": "seg_00001",
       "seqStart": 1,
       "seqEnd": 28,
+      "ts": 1731160800500,
       "startTimeMs": 0,
       "endTimeMs": 2800,
       "speakerName": "Dr. Alex",

@@ -68,6 +68,14 @@ def test_nested_domain_properties() -> None:
     assert settings.billing.tick_interval_seconds == 1.0
     assert settings.billing.flush_interval_seconds == 15.0
 
+    # Transcript Export Worker (EP08-S2)
+    assert settings.transcript_export.enabled is True
+    assert settings.transcript_export.interval_seconds == 10
+    assert settings.transcript_export.batch_size == 5
+    assert settings.transcript_export.max_attempts == 5
+    assert settings.transcript_export.stale_after_seconds == 300
+    assert settings.transcript_export.retry_base_seconds == 30
+
 
 def test_custom_environment_variable_override() -> None:
     with mock.patch.dict(

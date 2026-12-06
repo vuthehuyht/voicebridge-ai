@@ -189,3 +189,37 @@ async def test_aws_s3_presigned_post_enforces_size_and_content_type_and_head_obj
     assert await s3.head_object("avatars/u1/missing.png") is None
     with pytest.raises(BadGatewayException, match="Storage service error"):
         await s3.head_object("avatars/u1/denied.png")
+
+
+async def test_mock_download_bytes_round_trip() -> None:
+    s3 = get_s3_client()
+    await s3.upload_bytes("transcripts/rm-1/master.json", b'{"ok":true}', "application/json")
+    assert await s3.download_bytes("transcripts/rm-1/master.json") == b'{"ok":true}'
+
+
+async def test_mock_download_bytes_missing_returns_none() -> None:
+    s3 = get_s3_client()
+    assert await s3.download_bytes("transcripts/rm-missing/master.json") is None
+
+
+async def test_aws_s3_download_bytes_handles_success_missing_and_error() -> None:
+    body = AsyncMock()
+    body.read = AsyncMock(return_value=b"hello-s3")
+    mock_boto = AsyncMock()
+    mock_boto.get_object.side_effect = [
+        {"Body": body},
+        ClientError({"Error": {"Code": "NoSuchKey", "Message": "Missing"}}, "GetObject"),
+        ClientError({"Error": {"Code": "AccessDenied", "Message": "Denied"}}, "GetObject"),
+    ]
+
+    s3 = AwsS3Client(bucket_name="live-bucket", region="ap-southeast-1")
+    ctx = MagicMock()
+    ctx.__aenter__ = AsyncMock(return_value=mock_boto)
+    ctx.__aexit__ = AsyncMock(return_value=False)
+    s3.session = MagicMock()
+    s3.session.client.return_value = ctx
+
+    assert await s3.download_bytes("k1") == b"hello-s3"
+    assert await s3.download_bytes("k-missing") is None
+    with pytest.raises(BadGatewayException, match="Storage service error"):
+        await s3.download_bytes("k-denied")

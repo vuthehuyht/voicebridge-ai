@@ -97,6 +97,7 @@ from app.core.exceptions.rooms import (
     RoomNotFoundException,
     RoomNotOwnedByHostException,
     TargetLanguageIncludesSourceException,
+    TranscriptArchiveMissingException,
     UnsupportedQrFormatException,
     WalletBalanceExhaustedException,
 )
@@ -202,6 +203,7 @@ __all__ = [
     "TokenMissingSubjectException",
     "TokenRevokedException",
     "TooManyRequestsException",
+    "TranscriptArchiveMissingException",
     "UnauthorizedException",
     "UnsupportedQrFormatException",
     "UpgradeRequiredException",

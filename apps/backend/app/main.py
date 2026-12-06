@@ -32,6 +32,7 @@ from app.integrations.stripe import close_stripe_client
 from app.integrations.translate import close_translate_client, init_translate_client
 from app.integrations.tts import close_tts_client, init_tts_client
 from app.workers.credit_sweep_worker import CreditSweepWorker
+from app.workers.transcript_export_worker import TranscriptExportWorker
 from app.ws.subtitle_bus import (
     start_subtitle_relay,
     stop_subtitle_relay,
@@ -49,7 +50,7 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
     settings = get_settings()
     logger.info("Starting up %s in '%s' environment", settings.app_name, settings.env)
 
-    sweep_task: asyncio.Task[None] | None = None
+    worker_tasks: list[asyncio.Task[None]] = []
     try:
         if settings.env != "test":
             await init_translate_client()
@@ -64,13 +65,24 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
                 session_factory=get_session_factory(),
                 redis_client=redis_client,
             )
-            sweep_task = asyncio.create_task(worker.run_forever(), name="credit-sweep-worker")
+            worker_tasks.append(
+                asyncio.create_task(worker.run_forever(), name="credit-sweep-worker")
+            )
+        if settings.env != "test" and settings.transcript_export.enabled:
+            redis_client = await get_redis()
+            export_worker = TranscriptExportWorker(
+                session_factory=get_session_factory(),
+                redis_client=redis_client,
+            )
+            worker_tasks.append(
+                asyncio.create_task(export_worker.run_forever(), name="transcript-export-worker")
+            )
         yield
     finally:
-        if sweep_task is not None:
-            sweep_task.cancel()
+        for task in worker_tasks:
+            task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
-                await sweep_task
+                await task
         logger.info("Shutting down %s, disposing database and Redis pools...", settings.app_name)
         for teardown_name, teardown_fn in (
             ("subtitle relay", stop_subtitle_relay),

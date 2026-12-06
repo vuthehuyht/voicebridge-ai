@@ -144,6 +144,17 @@ class CreditSweepConfig(BaseModel):
     lock_ttl_seconds: int = 3300
 
 
+class TranscriptExportConfig(BaseModel):
+    """Outbox worker polling ended rooms and exporting transcripts to S3."""
+
+    enabled: bool = True
+    interval_seconds: int = 10
+    batch_size: int = 5
+    max_attempts: int = 5
+    stale_after_seconds: int = 300
+    retry_base_seconds: int = 30
+
+
 class StripeConfig(BaseModel):
     """Stripe REST API and webhook verification settings."""
 
@@ -254,6 +265,14 @@ class Settings(BaseSettings):
     credit_sweep_enabled: bool = True
     credit_sweep_interval_seconds: int = 3600
     credit_sweep_lock_ttl_seconds: int = 3300
+
+    # Transcript Export Worker (EP08-S2)
+    transcript_export_enabled: bool = True
+    transcript_export_interval_seconds: int = 10
+    transcript_export_batch_size: int = 5
+    transcript_export_max_attempts: int = 5
+    transcript_export_stale_after_seconds: int = 300
+    transcript_export_retry_base_seconds: int = 30
 
     # Stripe Payment Gateway
     stripe_secret_key: str | None = None
@@ -394,6 +413,17 @@ class Settings(BaseSettings):
             enabled=self.credit_sweep_enabled,
             interval_seconds=self.credit_sweep_interval_seconds,
             lock_ttl_seconds=self.credit_sweep_lock_ttl_seconds,
+        )
+
+    @property
+    def transcript_export(self) -> TranscriptExportConfig:
+        return TranscriptExportConfig(
+            enabled=self.transcript_export_enabled,
+            interval_seconds=self.transcript_export_interval_seconds,
+            batch_size=self.transcript_export_batch_size,
+            max_attempts=self.transcript_export_max_attempts,
+            stale_after_seconds=self.transcript_export_stale_after_seconds,
+            retry_base_seconds=self.transcript_export_retry_base_seconds,
         )
 
     @property
