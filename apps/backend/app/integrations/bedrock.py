@@ -24,9 +24,9 @@ logger = logging.getLogger(__name__)
 
 _BEDROCK_BOTO_CONFIG = Config(connect_timeout=3, read_timeout=30, max_pool_connections=20)
 _TOOL_NAME = "record_summary"
-# Accept `mm:ss` (2-digit minutes) or `h:mm:ss` / `hh:mm:ss` (1-2 digit hours).
-_CLOCK_TIMESTAMP_RE = re.compile(r"^(?:\d{2}:\d{2}|\d{1,2}:\d{2}:\d{2})$")
-_PROMPT_LINE_TS_RE = re.compile(r"^\[(\d{2}:\d{2}|\d{1,2}:\d{2}:\d{2})\]")
+# Accept `mm:ss` (2-digit minutes 00-59) or `h:mm:ss` / `hh:mm:ss` (00-59 minutes/seconds).
+_CLOCK_TIMESTAMP_RE = re.compile(r"^(?:[0-5]\d:[0-5]\d|\d{1,2}:[0-5]\d:[0-5]\d)$")
+_PROMPT_LINE_TS_RE = re.compile(r"^\[([0-5]\d:[0-5]\d|\d{1,2}:[0-5]\d:[0-5]\d)\]")
 
 _RECORD_SUMMARY_TOOL_SPEC: dict[str, Any] = {
     "toolSpec": {

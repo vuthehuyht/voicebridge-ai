@@ -52,6 +52,7 @@ export function TranscriptHistoryFeed({
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const itemRefs = useRef<Record<string, HTMLLIElement | null>>({});
+  const lastClearedJumpRef = useRef<number | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -85,16 +86,26 @@ export function TranscriptHistoryFeed({
     [segments, focusTimeMs]
   );
 
-  // Clear active search filter if it would hide the jumped-to segment.
+  // Clear active search filter once per jump if it would hide the jumped-to segment.
   useEffect(() => {
-    if (!focusedSegmentId || !normalizedQuery) {
+    if (focusTimeMs === null || focusTimeMs === undefined || !focusedSegmentId) {
+      return;
+    }
+    if (lastClearedJumpRef.current === focusTimeMs) {
+      return;
+    }
+    lastClearedJumpRef.current = focusTimeMs;
+    const currentQuery = query.trim().toLowerCase();
+    if (!currentQuery) {
       return;
     }
     const target = segments.find((s) => s.segmentId === focusedSegmentId);
-    if (target && !matchesQuery(target, normalizedQuery)) {
+    if (target && !matchesQuery(target, currentQuery)) {
       setQuery("");
     }
-  }, [focusedSegmentId, normalizedQuery, segments]);
+    // Intentionally omit `query` so subsequent user typing is never wiped.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focusTimeMs, focusedSegmentId, segments]);
 
   useEffect(() => {
     if (isLoading || !focusedSegmentId) {

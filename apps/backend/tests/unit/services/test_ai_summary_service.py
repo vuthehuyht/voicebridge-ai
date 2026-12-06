@@ -243,6 +243,7 @@ async def test_generate_returns_cached_without_charge(db_session: AsyncSession) 
         room_id="rm-sum-3",
         plan_code="PRO",
     )
+    host_id = user.id
     _seed_master(s3, room.id)
 
     service = _make_service(db_session, redis_client=redis, s3=s3, model=model)
@@ -255,7 +256,7 @@ async def test_generate_returns_cached_without_charge(db_session: AsyncSession) 
     assert len(model.calls) == 1
 
     wallet = (
-        await db_session.execute(select(Wallet).where(Wallet.host_id == user.id))
+        await db_session.execute(select(Wallet).where(Wallet.host_id == host_id))
     ).scalar_one()
     assert wallet.total_credits == Decimal("85.00")
 
@@ -295,6 +296,7 @@ async def test_generate_second_settle_does_not_double_charge(
         host_id="h-sum-5",
         room_id="rm-sum-5",
     )
+    host_id = user.id
     _seed_master(s3, room.id)
     service = _make_service(db_session, redis_client=redis, s3=s3)
 
@@ -341,7 +343,7 @@ async def test_generate_second_settle_does_not_double_charge(
     assert uploaded_keys and uploaded_keys[0] not in s3.storage
 
     wallet = (
-        await db_session.execute(select(Wallet).where(Wallet.host_id == user.id))
+        await db_session.execute(select(Wallet).where(Wallet.host_id == host_id))
     ).scalar_one()
     assert wallet.total_credits == Decimal("100.00")  # Service did not deduct a second time.
 
@@ -566,3 +568,43 @@ async def test_read_filters_language_and_guards_listeners(db_session: AsyncSessi
 
     listener_doc = await service.read(room.id, host_id=None, listener_room_id=room.id, lang=None)
     assert set(listener_doc["summariesByLang"].keys()) == {"vi-VN", "en-US"}
+
+
+async def test_stale_request_failure_does_not_clobber_reclaimed_processing(
+    db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    s3 = MockS3Client()
+    failing_model = MockBedrockClient(fail_with=SummaryModelError("stale failure"))
+    t0 = datetime(2026, 12, 8, 10, 0, tzinfo=UTC)
+    t1 = t0 + timedelta(minutes=4)
+    user, room, transcript = await _seed_room_with_transcript(
+        db_session,
+        host_id="h-sum-stale",
+        room_id="rm-sum-stale",
+    )
+    room_id = room.id
+    _seed_master(s3, room_id)
+    service = _make_service(db_session, redis_client=redis, s3=s3, model=failing_model)
+
+    orig_summarize = failing_model.summarize
+
+    async def _reclaimed_before_fail(**kwargs: Any) -> Any:
+        # Simulate another worker reclaiming the stale PROCESSING lock at T1.
+        transcript.summary_status = "PROCESSING"
+        transcript.summary_started_at = t1
+        await db_session.commit()
+        return await orig_summarize(**kwargs)
+
+    monkeypatch.setattr(failing_model, "summarize", _reclaimed_before_fail)
+
+    with pytest.raises(SummaryGenerationFailedException):
+        await service.generate(user, room_id, now=t0)
+
+    refreshed = (
+        await db_session.execute(select(RoomTranscript).where(RoomTranscript.room_id == room_id))
+    ).scalar_one()
+    assert refreshed.summary_status == "PROCESSING"
+    assert refreshed.summary_started_at is not None
+    assert refreshed.summary_started_at.replace(tzinfo=UTC) == t1

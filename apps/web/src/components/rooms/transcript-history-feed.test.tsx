@@ -85,5 +85,13 @@ describe("TranscriptHistoryFeed", () => {
     expect(targetItem).toHaveAttribute("data-focused", "true");
     expect(scrollMock).toHaveBeenCalledTimes(1);
     expect(scrollMock).toHaveBeenCalledWith({ block: "center" });
+
+    // Typing a search query after a jump must still filter segments without getting cleared.
+    fireEvent.change(screen.getByLabelText("Tìm kiếm trong biên bản"), {
+      target: { value: "Closing" },
+    });
+    expect(screen.getByLabelText("Tìm kiếm trong biên bản")).toHaveValue("Closing");
+    expect(screen.queryByText("Budget")).not.toBeInTheDocument();
+    expect(screen.getByText("Closing")).toBeInTheDocument();
   });
 });

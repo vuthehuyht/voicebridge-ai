@@ -54,7 +54,7 @@ from app.services.entitlement_guard import EntitlementGuard
 from app.services.room_service import require_ready_transcript, summary_status_for
 from app.services.transcript_formats import format_clock
 from app.services.wallet_service import WalletService
-from app.utils.credits import ledger_bucket_breakdown
+from app.utils.credits import ZERO_CREDITS, ledger_bucket_breakdown
 from app.utils.time import ensure_utc
 
 logger = logging.getLogger(__name__)
@@ -126,7 +126,8 @@ class SummaryResult:
 
 @dataclass(frozen=True, slots=True)
 class _ClaimOutcome:
-    cached_document: dict[str, object] | None
+    cached_s3_key: str | None
+    started_at: datetime
     room_code: str | None
     room_title: str
     source_lang: str
@@ -175,11 +176,15 @@ class AiSummaryService:
         """Generate an AI summary (charged once) or return the cached READY summary for free."""
         current_time = ensure_utc(now) if now is not None else datetime.now(UTC)
         claim = await self._claim(host, room_id, now=current_time)
-        if claim.cached_document is not None:
-            return SummaryResult(document=claim.cached_document, cached=True)
+        if claim.cached_s3_key is not None:
+            cached_doc = await self._read_stored_document(claim.cached_s3_key)
+            if cached_doc is None:
+                raise SummaryNotFoundException()
+            return SummaryResult(document=cached_doc, cached=True)
 
         artifact = await self._generate_document(room_id, claim, now=current_time)
-        return await self._settle(host, room_id, claim, artifact, now=current_time)
+        settle_time = ensure_utc(now) if now is not None else datetime.now(UTC)
+        return await self._settle(host, room_id, claim, artifact, now=settle_time)
 
     async def read(
         self,
@@ -233,17 +238,18 @@ class AiSummaryService:
         transcript = locked or latest
 
         if summary_status_for(transcript, now=now) == "READY" and transcript.summary_s3_key:
-            cached_doc = await self._read_stored_document(transcript.summary_s3_key)
-            if cached_doc is not None:
-                return _ClaimOutcome(
-                    cached_document=cached_doc,
-                    room_code=room.room_code,
-                    room_title=room.title,
-                    source_lang=room.source_language,
-                    languages=[],
-                    master_key=transcript.s3_key_master or "",
-                    price=Decimal("0.00"),
-                )
+            cached_key = transcript.summary_s3_key
+            await self.session.rollback()
+            return _ClaimOutcome(
+                cached_s3_key=cached_key,
+                started_at=now,
+                room_code=None,
+                room_title="",
+                source_lang="",
+                languages=[],
+                master_key="",
+                price=ZERO_CREDITS,
+            )
 
         if (
             transcript.summary_status == "PROCESSING"
@@ -273,7 +279,8 @@ class AiSummaryService:
         await self.room_repo.claim_summary(transcript, now=now)
         await self.session.commit()
         return _ClaimOutcome(
-            cached_document=None,
+            cached_s3_key=None,
+            started_at=now,
             room_code=room.room_code,
             room_title=room.title,
             source_lang=room.source_language,
@@ -328,16 +335,22 @@ class AiSummaryService:
                 cost_usd=_compute_cost_usd(generated),
             )
         except SummaryTranscriptEmptyException:
-            await self._reset_transcript_status(room_id, status="NONE")
+            await self._reset_transcript_status(
+                room_id, expected_started_at=claim.started_at, status="NONE"
+            )
             raise
         except TranscriptArchiveMissingException:
-            await self._reset_transcript_status(room_id, status="FAILED")
+            await self._reset_transcript_status(
+                room_id, expected_started_at=claim.started_at, status="FAILED"
+            )
             raise
         except (SummaryModelError, Exception) as exc:
             logger.warning("AI summary generation failed for room %s: %s", room_id, exc)
             if uploaded_key is not None:
                 await self._delete_uploaded_quietly(uploaded_key)
-            await self._reset_transcript_status(room_id, status="FAILED")
+            await self._reset_transcript_status(
+                room_id, expected_started_at=claim.started_at, status="FAILED"
+            )
             raise SummaryGenerationFailedException() from exc
 
     async def _build_summaries_by_lang(
@@ -425,10 +438,13 @@ class AiSummaryService:
             raise TranscriptDeletedException()
 
         if transcript.summary_status == "READY" and transcript.summary_s3_key:
+            winner_key = transcript.summary_s3_key
+            await self.session.rollback()
             await self._delete_uploaded_quietly(artifact.s3_key)
-            cached = await self._read_stored_document(transcript.summary_s3_key)
+            cached = await self._read_stored_document(winner_key)
             if cached is not None:
                 return SummaryResult(document=cached, cached=True)
+            raise SummaryNotFoundException()
 
         try:
             async with self.session.begin_nested():
@@ -456,16 +472,26 @@ class AiSummaryService:
                     cost_usd=artifact.cost_usd,
                 )
         except IntegrityError:
+            await self.session.rollback()
             await self._delete_uploaded_quietly(artifact.s3_key)
             refreshed = await self.room_repo.get_transcript_by_room_id(room_id)
-            if refreshed and refreshed.summary_s3_key:
-                cached = await self._read_stored_document(refreshed.summary_s3_key)
+            refreshed_key = refreshed.summary_s3_key if refreshed else None
+            await self.session.rollback()
+            if refreshed_key:
+                cached = await self._read_stored_document(refreshed_key)
                 if cached is not None:
                     return SummaryResult(document=cached, cached=True)
             raise SummaryGenerationFailedException() from None
         except InsufficientWalletBalanceException:
-            await self.room_repo.reset_summary(transcript, status="NONE")
-            await self.session.commit()
+            if (
+                transcript.summary_status == "PROCESSING"
+                and transcript.summary_started_at is not None
+                and ensure_utc(transcript.summary_started_at) == claim.started_at
+            ):
+                await self.room_repo.reset_summary(transcript, status="NONE")
+                await self.session.commit()
+            else:
+                await self.session.rollback()
             await self._delete_uploaded_quietly(artifact.s3_key)
             raise
 
@@ -484,12 +510,25 @@ class AiSummaryService:
             )
         return SummaryResult(document=artifact.document, cached=False)
 
-    async def _reset_transcript_status(self, room_id: str, *, status: str) -> None:
+    async def _reset_transcript_status(
+        self,
+        room_id: str,
+        *,
+        expected_started_at: datetime,
+        status: str,
+    ) -> None:
         transcript = await self.room_repo.lock_transcript_for_update(room_id)
-        if transcript is not None and transcript.summary_status == "PROCESSING":
+        if (
+            transcript is not None
+            and transcript.summary_status == "PROCESSING"
+            and transcript.summary_started_at is not None
+            and ensure_utc(transcript.summary_started_at) == expected_started_at
+        ):
             target: Any = status
             await self.room_repo.reset_summary(transcript, status=target)
             await self.session.commit()
+        else:
+            await self.session.rollback()
 
     async def _read_stored_document(self, s3_key: str) -> dict[str, object] | None:
         raw = await self.s3.download_bytes(s3_key)

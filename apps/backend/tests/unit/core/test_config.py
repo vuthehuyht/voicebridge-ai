@@ -255,3 +255,20 @@ def test_resolve_env_files_includes_env_dev_for_local_outside_pytest() -> None:
         resolved_prod = _resolve_env_files()
         assert ".env.dev" not in resolved_prod
         assert resolved_prod == (".env", ".env.production", ".env.local", ".env.custom")
+
+
+def test_bedrock_settings_map_to_ai_config() -> None:
+    with mock.patch.dict(
+        os.environ,
+        {
+            "BEDROCK_MODEL_ID": "apac.amazon.nova-lite-v1:0",
+            "BEDROCK_REGION": "us-east-1",
+            "BEDROCK_MAX_OUTPUT_TOKENS": "4096",
+        },
+        clear=False,
+    ):
+        settings = Settings()
+
+    assert settings.ai.bedrock_model_id == "apac.amazon.nova-lite-v1:0"
+    assert settings.ai.bedrock_region == "us-east-1"
+    assert settings.ai.bedrock_max_output_tokens == 4096
