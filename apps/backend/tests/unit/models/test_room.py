@@ -137,3 +137,79 @@ async def test_usage_ledger_interval_index_is_unique_per_room(db_session: AsyncS
     with pytest.raises(IntegrityError):
         await db_session.flush()
     await db_session.rollback()
+
+
+async def test_usage_ledger_flush_token_is_unique_but_optional(db_session: AsyncSession) -> None:
+    user = User(id="host-flush-token", email="flush_token@example.com")
+    room = Room(
+        id="rm-flush-token",
+        host_id=user.id,
+        title="Flush token uniqueness",
+        source_language="vi-VN",
+        target_languages=["en-US"],
+        status="ACTIVE",
+        host_token_hash="hash-ft",
+    )
+
+    def _row(index: int, token: str | None) -> UsageLedger:
+        now = datetime.now(UTC)
+        return UsageLedger(
+            room_id=room.id,
+            interval_index=index,
+            flush_token=token,
+            start_time=now,
+            end_time=now,
+            audio_seconds=Decimal("1.00"),
+            total_cost=Decimal("0.000100"),
+        )
+
+    # Rows written before the usage journal have no token, and any number of them may exist.
+    db_session.add_all([user, room, _row(1, None), _row(2, None), _row(3, "claim-a")])
+    await db_session.flush()
+
+    # A second row for the same journal claim would bill that usage twice.
+    db_session.add(_row(4, "claim-a"))
+    with pytest.raises(IntegrityError):
+        await db_session.flush()
+    await db_session.rollback()
+
+
+async def test_usage_ledger_journal_seqs_round_trip(db_session: AsyncSession) -> None:
+    user = User(id="host-journal-seqs", email="journal_seqs@example.com")
+    room = Room(
+        id="rm-journal-seqs",
+        host_id=user.id,
+        title="Journal seqs",
+        source_language="vi-VN",
+        target_languages=["en-US"],
+        status="ACTIVE",
+        host_token_hash="hash-js",
+    )
+    now = datetime.now(UTC)
+    common = {
+        "room_id": room.id,
+        "start_time": now,
+        "end_time": now,
+        "audio_seconds": Decimal("1.00"),
+        "total_cost": Decimal("0.000100"),
+    }
+    db_session.add_all(
+        [
+            user,
+            room,
+            UsageLedger(interval_index=1, journal_seqs={"session-a": 4}, **common),
+            UsageLedger(interval_index=2, **common),
+        ]
+    )
+    await db_session.flush()
+    db_session.expire_all()
+
+    stmt = (
+        select(UsageLedger.journal_seqs)
+        .where(UsageLedger.room_id == "rm-journal-seqs")
+        .order_by(UsageLedger.interval_index)
+    )
+    assert list((await db_session.execute(stmt)).scalars()) == [
+        {"session-a": 4},
+        None,
+    ]

@@ -9,6 +9,7 @@ import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 from tests.conftest import TestSessionFactory
 
+from app.core.config import BillingConfig
 from app.core.exceptions import (
     BadRequestException,
     ConflictException,
@@ -889,3 +890,179 @@ async def test_room_ended_is_published_only_after_the_end_is_committed(
     assert "commit" in order
     assert order.index("commit") < order.index("publish:ROOM_ENDED")
     await redis.aclose()
+
+
+async def _room_with_crashed_ingest_journal(
+    db_session: AsyncSession, host_id: str
+) -> tuple[RoomService, User, str, fakeredis.aioredis.FakeRedis]:
+    """A started room whose ingest task died after journaling 0.55 Cr it never flushed."""
+    from datetime import UTC, datetime
+
+    from app.services.billing_engine import RedisWalletLedger
+    from app.services.usage_journal import JournalBatch
+
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    service = RoomService(
+        room_repo=RoomRepository(db_session),
+        wallet_repo=WalletRepository(db_session),
+        entitlement_guard=EntitlementGuard(
+            plan_repo=PlanRepository(db_session), redis_client=redis
+        ),
+        redis_client=redis,
+        appsync_client=MockAppSyncClient(),
+    )
+    host = await _seed_host(db_session, host_id=host_id, plan_code="PRO", credits=Decimal("500.00"))
+    room = await service.create_room(
+        host,
+        CreateRoomRequest(
+            title="Crashed Room", mode="1_ON_1", sourceLang="vi-VN", targetLangs=["en-US"]
+        ),
+    )
+    await service.transition_state(host, room.room_id, RoomStateActionRequest(action="START"))
+    now = datetime.now(UTC)
+    await RedisWalletLedger(redis).deduct_and_journal(
+        host.id,
+        room.room_id,
+        "crashed-session",
+        JournalBatch(
+            seq=1,
+            started_at=now,
+            ended_at=now,
+            credits=Decimal("0.55"),
+            audio_seconds=Decimal("6.0"),
+            mt_chars=0,
+            mt_partial_chars=0,
+            tts_chars=0,
+            listener_seconds=0,
+            fanout_events=0,
+        ),
+    )
+    # Each REST request commits its own transaction; the recovery uses its own session.
+    await db_session.commit()
+    return service, host, room.room_id, redis
+
+
+async def test_end_room_recovers_usage_a_crashed_ingest_session_journaled(
+    db_session: AsyncSession,
+) -> None:
+    from sqlalchemy import select
+
+    from app.models.plan import CreditLedger
+    from app.models.room import UsageLedger
+
+    service, host, room_id, redis = await _room_with_crashed_ingest_journal(
+        db_session, "host-end-recover"
+    )
+
+    await service.transition_state(host, room_id, RoomStateActionRequest(action="END_ROOM"))
+
+    rows = (
+        (await db_session.execute(select(UsageLedger).where(UsageLedger.room_id == room_id)))
+        .scalars()
+        .all()
+    )
+    assert [row.credits_deducted for row in rows] == [Decimal("0.55")]
+    # The session summary includes the recovered usage.
+    summary = (
+        await db_session.execute(
+            select(CreditLedger).where(
+                CreditLedger.reference_id == room_id, CreditLedger.event_type == "ROOM_USAGE"
+            )
+        )
+    ).scalar_one()
+    assert summary.credits_delta == Decimal("-0.55")
+    await redis.aclose()
+
+
+async def _usage_rows_for(db_session: AsyncSession, room_id: str) -> list[Decimal]:
+    from sqlalchemy import select
+
+    from app.models.room import UsageLedger
+
+    rows = await db_session.execute(
+        select(UsageLedger.credits_deducted).where(UsageLedger.room_id == room_id)
+    )
+    return list(rows.scalars())
+
+
+async def test_end_room_right_after_a_crash_recovers_despite_the_stale_owner_lock(
+    db_session: AsyncSession,
+) -> None:
+    from app.services.usage_journal import usage_journal_key
+
+    service, host, room_id, redis = await _room_with_crashed_ingest_journal(
+        db_session, "host-end-stale-owner"
+    )
+    # The dead task's ingest_owner lock outlives it by up to 15s.
+    await redis.set(f"room:{{{room_id}}}:ingest_owner", "dead-task")
+
+    await service.transition_state(host, room_id, RoomStateActionRequest(action="END_ROOM"))
+
+    assert await _usage_rows_for(db_session, room_id) == [Decimal("0.55")]
+    assert not await redis.exists(usage_journal_key(host.id, room_id))
+    await redis.aclose()
+
+
+async def test_end_room_still_ends_when_journal_recovery_fails(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from redis.exceptions import ConnectionError as RedisConnectionError
+
+    from app.services.usage_journal import UsageJournal
+
+    service, host, room_id, redis = await _room_with_crashed_ingest_journal(
+        db_session, "host-end-redis-down"
+    )
+
+    async def _redis_down(*_args: object, **_kwargs: object) -> bool:
+        raise RedisConnectionError("redis unavailable")
+
+    monkeypatch.setattr(UsageJournal, "has_unflushed", _redis_down)
+
+    # The request session (and the host loaded in it) is untouched by the failed recovery.
+    ended = await service.transition_state(
+        host, room_id, RoomStateActionRequest(action="END_ROOM")
+    )
+
+    assert ended.status == "ENDED"
+    assert await _usage_rows_for(db_session, room_id) == []
+    await redis.aclose()
+
+
+async def test_end_room_succeeds_when_another_task_committed_the_claim_first(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.services.billing_engine import commit_journal_claim
+    from app.services.usage_journal import UsageJournal
+
+    service, host, room_id, redis = await _room_with_crashed_ingest_journal(
+        db_session, "host-end-race"
+    )
+    # The room's new ingest session claimed and committed the journal but has not acked yet.
+    journal = UsageJournal(redis)
+    claim = await journal.claim(host.id, room_id)
+    assert claim is not None
+    real_ack = UsageJournal.ack
+    monkeypatch.setattr(UsageJournal, "ack", lambda *_args, **_kwargs: _noop())
+    await commit_journal_claim(
+        journal,
+        TestSessionFactory,
+        claim,
+        host_id=host.id,
+        room_id=room_id,
+        pricing=BillingConfig(),
+        cap_to_balance=True,
+    )
+    monkeypatch.setattr(UsageJournal, "ack", real_ack)
+
+    ended = await service.transition_state(
+        host, room_id, RoomStateActionRequest(action="END_ROOM")
+    )
+
+    assert ended.status == "ENDED"
+    assert await _usage_rows_for(db_session, room_id) == [Decimal("0.55")]
+    await redis.aclose()
+
+
+async def _noop() -> None:
+    return None

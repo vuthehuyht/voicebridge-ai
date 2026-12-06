@@ -27,6 +27,7 @@ import redis.asyncio as aioredis
 import segno
 from redis.exceptions import RedisError, ResponseError
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.core.exceptions import (
@@ -719,6 +720,8 @@ class RoomService:
         payload: RoomStateActionRequest,
     ) -> RoomResponse:
         """Execute strict room state transitions: START, PAUSE, RESUME, END_ROOM (FR-205)."""
+        # Before the room row lock: the recovery flush locks the wallet, then the room.
+        await self._recover_usage_journal(host.id, room_id)
         room = await self._require_owned_room(host.id, room_id, for_update=True)
         entitlements = (await self.entitlement_guard.get_entitlements(host.id)).entitlements
         max_duration_minutes = entitlements.max_room_duration_minutes
@@ -884,6 +887,38 @@ class RoomService:
             )
         except RedisError as exc:
             logger.warning("Failed to seed Redis billing wallet for host %s: %s", host_id, exc)
+
+    async def _recover_usage_journal(self, host_id: str, room_id: str) -> None:
+        """Flush usage a crashed ingest session journaled in Redis but never flushed.
+
+        Runs on every state change, so START/RESUME seed the live wallet from a PostgreSQL
+        balance that includes it and END_ROOM bills it before the room closes. Recovering next
+        to a live ingest session is safe: a claim is billed once whoever writes it. The journal
+        key embeds the host id, so a caller who does not own the room finds nothing.
+        """
+        if self.redis is None:
+            return
+        from app.services.billing_engine import flush_usage_journal
+        from app.services.usage_journal import UsageJournal
+
+        journal = UsageJournal(self.redis)
+        try:
+            if not await journal.has_unflushed(host_id, room_id):
+                return
+            # A separate session on the same engine: the recovery commits on its own and a
+            # failure must not roll back (and expire) the request's session.
+            bind = self.room_repo.session.bind
+            await flush_usage_journal(
+                journal,
+                lambda: AsyncSession(bind=bind, expire_on_commit=False),
+                host_id=host_id,
+                room_id=room_id,
+                pricing=get_settings().billing,
+                cap_to_balance=True,
+            )
+        except Exception as exc:
+            # Changing the room state must not fail on this; the journal stays for later.
+            logger.warning("Recovering journaled usage failed for room %s: %s", room_id, exc)
 
     async def _finalize_billing_on_end(self, room_id: str, host_id: str) -> None:
         from app.services.billing_engine import RedisWalletLedger, write_room_usage_credit_ledger

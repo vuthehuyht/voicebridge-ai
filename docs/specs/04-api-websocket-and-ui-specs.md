@@ -48,7 +48,7 @@ voicebridgeai/
 │       │   ├── integrations/         # cognito, cognito_jwks, s3, ses, stripe, appsync (+ offline mocks)
 │       │   ├── ws/                   # v1/{ingest,subscribe}.py (WS routers), handshake.py, audio_ingest.py (WS Binary Audio Ingest, Redis Stream 10s, ACK 500ms, Auto-Pause), ingest_replay.py, subtitle_hub.py, session_clock.py (startTimeMs/endTimeMs + Host clock-skew) [DONE]
 │       │   └── workers/              # credit_sweep_worker.py [DONE], auto_topup_worker.py [DONE]; Per-Second Billing & S3 Compiler [Planned]
-│       ├── alembic/                  # Database Migrations (0001..0008_wallet_promo_grants)
+│       ├── alembic/                  # Database Migrations (0001..0009_usage_ledger_flush_token)
 │       ├── tests/                    # Pytest-asyncio suite (api/ & unit/ mirroring app/)
 │       └── pyproject.toml
 │

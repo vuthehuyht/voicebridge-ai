@@ -133,6 +133,7 @@ class UsageLedger(Base):
     __tablename__ = "usage_ledger"
     __table_args__ = (
         UniqueConstraint("room_id", "interval_index", name="uq_usage_ledger_room_interval"),
+        UniqueConstraint("flush_token", name="uq_usage_ledger_flush_token"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
@@ -147,6 +148,12 @@ class UsageLedger(Base):
         nullable=False,
     )
     interval_index: Mapped[int] = mapped_column(Integer, nullable=False)
+    # Token of the Redis usage-journal claim this row flushed: unique, so a claim retried
+    # after a crash or written by two tasks at once is billed once (NULL for older rows).
+    flush_token: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # Highest journal batch seq the claim held per billing session id: a session whose
+    # journal Redis lost reads it to skip batches already billed before it rewrites the rest.
+    journal_seqs: Mapped[dict[str, int] | None] = mapped_column(JSONB_TYPE, nullable=True)
     start_time: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     end_time: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     duration_seconds: Mapped[Decimal] = mapped_column(

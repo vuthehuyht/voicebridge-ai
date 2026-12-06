@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import dataclasses
 import logging
 import time
+import uuid
 from collections import deque
 from collections.abc import Awaitable, Callable
+from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import ROUND_DOWN, ROUND_HALF_UP, Decimal
@@ -16,6 +19,7 @@ from typing import Literal
 import redis.asyncio as aioredis
 from redis.exceptions import RedisError, ResponseError, WatchError
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import BillingConfig, get_settings
@@ -30,6 +34,14 @@ from app.services.listener_presence import (
     prune_and_count_listeners,
     rebuild_tts_count_from_listeners,
     tts_count_key,
+)
+from app.services.usage_journal import (
+    USAGE_JOURNAL_TTL_SECONDS,
+    JournalBatch,
+    JournalClaim,
+    UsageJournal,
+    usage_journal_key,
+    usage_journal_seq_key,
 )
 from app.services.wallet_service import (
     WALLET_SEED_FLOOR_TTL_SECONDS,
@@ -68,10 +80,8 @@ WarningLevel = Literal[
 # An empty reply means the wallet key is missing (eviction, TTL lapse, node replacement): the
 # caller must reseed from PostgreSQL instead of treating the absent hash as a 0.00 Cr balance.
 # Never create the key here, otherwise an all-zero hash would block the reseed.
-_LUA_DEDUCT_THREE_BUCKETS = """
-local key = KEYS[1]
-local amount = tonumber(ARGV[1])
-local ttl = tonumber(ARGV[2])
+_LUA_DEDUCT_FUNCTION = """
+local function deduct(key, amount, ttl)
 if redis.call('EXISTS', key) == 0 then
   return {}
 end
@@ -117,7 +127,46 @@ return {
   string.format('%.2f', n_topup),
   string.format('%.2f', n_total)
 }
+end
 """
+
+_LUA_DEDUCT_THREE_BUCKETS = (
+    _LUA_DEDUCT_FUNCTION + "return deduct(KEYS[1], tonumber(ARGV[1]), tonumber(ARGV[2]))"
+)
+
+# KEYS: wallet, usage journal, journal seq. ARGV: amount, wallet TTL, billing session id,
+# batch seq, journal TTL, batch start, batch end, then `field, increment` pairs.
+# The journal write and the deduction are one script, so a crash can never deduct usage that
+# is not journaled. A batch at or below the session's last applied seq was already applied
+# (its reply was lost): skip both halves and only read the balance back. The journal is
+# written even when the wallet key is missing; the caller reseeds net of it. The reply ends
+# with two values: '1' when the session had no seq recorded yet (expected on its first batch,
+# later it means Redis lost the journal holding its earlier batches), then the highest seq
+# of the session that a claim has taken (`claimed:<sessionId>`, see `usage_journal`).
+_LUA_DEDUCT_AND_JOURNAL = (
+    _LUA_DEDUCT_FUNCTION
+    + """
+local amount = tonumber(ARGV[1])
+local ttl = tonumber(ARGV[5])
+local prev = redis.call('HGET', KEYS[3], ARGV[3])
+if tonumber(ARGV[4]) <= tonumber(prev or '0') then
+  amount = 0
+else
+  redis.call('HSET', KEYS[3], ARGV[3], ARGV[4])
+  redis.call('EXPIRE', KEYS[3], ttl)
+  redis.call('HSETNX', KEYS[2], 'started_at', ARGV[6])
+  redis.call('HSET', KEYS[2], 'last_at', ARGV[7], 's:' .. ARGV[3], ARGV[4])
+  for i = 8, #ARGV, 2 do
+    redis.call('HINCRBY', KEYS[2], ARGV[i], ARGV[i + 1])
+  end
+  redis.call('EXPIRE', KEYS[2], ttl)
+end
+local res = deduct(KEYS[1], amount, tonumber(ARGV[2]))
+table.insert(res, prev and '0' or '1')
+table.insert(res, redis.call('HGET', KEYS[3], 'claimed:' .. ARGV[3]) or '0')
+return res
+"""
+)
 
 
 # KEYS: active_rooms set, live wallet hash, seed floor. ARGV: room id, floor TTL.
@@ -221,7 +270,11 @@ def compute_usage_cost(snapshot: UsageSnapshot, pricing: BillingConfig) -> Usage
 
 
 class RoomUsageAccumulator:
-    """In-memory per-second & per-flush usage meter with sub-cent carry-over precision."""
+    """In-memory usage meter between journal batches, with sub-cent carry-over precision.
+
+    Usage leaves memory at most ~1s after it is metered: every tick hands it to the Redis
+    usage journal as a `JournalBatch` together with the matching wallet deduction.
+    """
 
     def __init__(
         self,
@@ -237,9 +290,8 @@ class RoomUsageAccumulator:
         mono = time.monotonic() if monotonic_now is None else monotonic_now
         self._session_started_mono = mono
         self._window_started_at = start_dt
-        self._window_started_mono = mono
 
-        # Unflushed DB window counters
+        # Usage metered since the last journal batch
         self._win_audio_seconds = Decimal("0.00")
         self._win_mt_chars = 0
         self._win_mt_partial_chars = 0
@@ -253,9 +305,9 @@ class RoomUsageAccumulator:
         self._tick_tts_chars = 0
         self._tick_listener_seconds = 0
 
-        # Sub-cent carry-over keeps 1s Redis deductions aligned with 15s PG flushes.
+        # Sub-cent carry-over keeps 1s Redis deductions aligned with the journaled credits.
         self._carry_credits = Decimal("0.000000")
-        self._unflushed_deducted_credits = ZERO_CREDITS
+        self._unjournaled_credits = ZERO_CREDITS
         self._session_credits_exact = Decimal("0.000000")
         self._rolling_ticks: deque[tuple[float, Decimal]] = deque()
 
@@ -265,9 +317,9 @@ class RoomUsageAccumulator:
         return self._session_credits_exact.quantize(TWO_DP, rounding=ROUND_HALF_UP)
 
     @property
-    def unflushed_deducted_credits(self) -> Decimal:
-        """Credits already deducted in Redis but not yet flushed to PostgreSQL."""
-        return self._unflushed_deducted_credits
+    def unjournaled_credits(self) -> Decimal:
+        """Whole cents metered by ticks that are not in a journal batch yet."""
+        return self._unjournaled_credits
 
     def record_audio_seconds(self, seconds: float | Decimal) -> None:
         """Record speech audio duration (only called when vad_flag=1 and STT succeeded)."""
@@ -332,7 +384,7 @@ class RoomUsageAccumulator:
         available = self._carry_credits + cost.credits_exact
         deductible = available.quantize(TWO_DP, rounding=ROUND_DOWN)
         self._carry_credits = available - deductible
-        self._unflushed_deducted_credits += deductible
+        self._unjournaled_credits += deductible
 
         self._rolling_ticks.append((mono, cost.credits_exact))
         cutoff = mono - float(self._pricing.burn_rate_window_seconds)
@@ -357,31 +409,26 @@ class RoomUsageAccumulator:
         per_min = (rolling_sum / Decimal(str(window_span))) * SECONDS_PER_MINUTE
         return per_min.quantize(TWO_DP, rounding=ROUND_HALF_UP)
 
-    def pop_flush_snapshot(
+    def take_journal_batch(
         self,
         *,
+        seq: int,
         final: bool = False,
         now_utc: datetime | None = None,
-        monotonic_now: float | None = None,
-    ) -> tuple[UsageSnapshot, Decimal, Decimal] | None:
-        """Extract window metrics and exact credits to flush to PostgreSQL.
+    ) -> JournalBatch | None:
+        """Hand usage metered since the last batch to the journal, or None when there is none.
 
-        Returns `(snapshot, credits_to_flush, final_carry_deduction)`.
-        Periodic 15s flushes (`final=False`) flush the exact sum of 1s Redis deductions so
-        per-window rounding never drifts from Redis. Only `final=True` quantizes the remaining
-        sub-cent carry-over (`ROUND_HALF_UP`) for both Redis and PostgreSQL.
+        `credits` is the exact sum of the 1s whole-cent deductions, so journaled credits never
+        drift from Redis. Only `final=True` also rounds the sub-cent carry-over (`ROUND_HALF_UP`),
+        which Redis deducts together with the batch.
         """
         end_dt = now_utc or datetime.now(UTC)
-        mono = time.monotonic() if monotonic_now is None else monotonic_now
-        duration_sec = Decimal(str(round(max(0.0, mono - self._window_started_mono), 2))).quantize(
-            TWO_DP, rounding=ROUND_HALF_UP
-        )
         final_carry = ZERO_CREDITS
         if final and self._carry_credits > Decimal("0"):
             final_carry = self._carry_credits.quantize(TWO_DP, rounding=ROUND_HALF_UP)
             self._carry_credits = Decimal("0.000000")
 
-        credits_to_flush = (self._unflushed_deducted_credits + final_carry).quantize(
+        credits = (self._unjournaled_credits + final_carry).quantize(
             TWO_DP, rounding=ROUND_HALF_UP
         )
         has_usage = (
@@ -390,56 +437,32 @@ class RoomUsageAccumulator:
             or self._win_mt_partial_chars > 0
             or self._win_tts_chars > 0
             or self._win_listener_seconds > 0
-            or credits_to_flush > ZERO_CREDITS
+            or credits > ZERO_CREDITS
         )
         if not has_usage:
             return None
 
-        snapshot = UsageSnapshot(
-            start_time=self._window_started_at,
-            end_time=end_dt,
-            duration_seconds=duration_sec,
-            audio_seconds=self._win_audio_seconds.quantize(TWO_DP, rounding=ROUND_HALF_UP),
+        batch = JournalBatch(
+            seq=seq,
+            started_at=self._window_started_at,
+            ended_at=end_dt,
+            credits=credits,
+            audio_seconds=self._win_audio_seconds,
             mt_chars=self._win_mt_chars,
+            mt_partial_chars=self._win_mt_partial_chars,
             tts_chars=self._win_tts_chars,
             listener_seconds=self._win_listener_seconds,
             fanout_events=self._win_fanout_events,
-            mt_partial_chars=self._win_mt_partial_chars,
         )
         self._window_started_at = end_dt
-        self._window_started_mono = mono
         self._win_audio_seconds = Decimal("0.00")
         self._win_mt_chars = 0
         self._win_mt_partial_chars = 0
         self._win_tts_chars = 0
         self._win_listener_seconds = 0
         self._win_fanout_events = 0
-        self._unflushed_deducted_credits = ZERO_CREDITS
-        return snapshot, credits_to_flush, final_carry
-
-    def restore_flush_snapshot(
-        self,
-        snapshot: UsageSnapshot,
-        deducted_credits: Decimal,
-        *,
-        carry: Decimal = ZERO_CREDITS,
-    ) -> None:
-        """Merge a popped window back after its flush failed, so the next flush bills it.
-
-        `deducted_credits` is what Redis already deducted (owed to PostgreSQL); `carry` is the
-        final sub-cent carry that Redis has NOT deducted yet. Usage metered since the pop stays,
-        and the window restarts at the failed window's start so the retry covers both.
-        """
-        self._window_started_at = snapshot.start_time
-        self._window_started_mono -= float(snapshot.duration_seconds)
-        self._win_audio_seconds += snapshot.audio_seconds
-        self._win_mt_chars += snapshot.mt_chars
-        self._win_mt_partial_chars += snapshot.mt_partial_chars
-        self._win_tts_chars += snapshot.tts_chars
-        self._win_listener_seconds += snapshot.listener_seconds
-        self._win_fanout_events += snapshot.fanout_events
-        self._unflushed_deducted_credits += deducted_credits
-        self._carry_credits += carry
+        self._unjournaled_credits = ZERO_CREDITS
+        return batch
 
 
 def _deduct_in_flush_order(wallet: Wallet, amount: Decimal) -> tuple[Decimal, Decimal, Decimal]:
@@ -491,6 +514,28 @@ async def seed_live_wallet_from_postgres(
         ):
             return True
     return False
+
+
+def _wallet_state_from_reply(res: list[object] | None) -> RedisWalletState | None:
+    if not res:
+        return None
+    return RedisWalletState(
+        promo=Decimal(str(res[0])),
+        plan=Decimal(str(res[1])),
+        topup=Decimal(str(res[2])),
+    )
+
+
+@dataclass(frozen=True)
+class JournalWrite:
+    """Reply of one deduct-and-journal call."""
+
+    # Live wallet after the deduction; None when its key is missing (reseed it).
+    state: RedisWalletState | None
+    # The session had no seq recorded before this batch.
+    seq_missing: bool
+    # Highest seq of the session any claim has taken so far.
+    claimed_seq: int
 
 
 class RedisWalletLedger:
@@ -577,17 +622,47 @@ class RedisWalletLedger:
                 f"{normalized:.2f}",
                 str(WALLET_REDIS_TTL_SECONDS),
             )
-            if not res:
-                return None
-            return RedisWalletState(
-                promo=Decimal(str(res[0])),
-                plan=Decimal(str(res[1])),
-                topup=Decimal(str(res[2])),
-            )
+            return _wallet_state_from_reply(res)
         except ResponseError as exc:
             if "unknown command" not in str(exc).lower():
                 raise
             return await self._deduct_watch_fallback(key, normalized)
+
+    async def deduct_and_journal(
+        self,
+        host_id: str,
+        room_id: str,
+        session_id: str,
+        batch: JournalBatch,
+        *,
+        deduct: bool = True,
+    ) -> JournalWrite:
+        """Deduct `batch.credits` and add the batch to the room's usage journal atomically.
+
+        Resending a batch whose reply was lost is safe: the script skips a `seq` the billing
+        session already applied. `deduct=False` only journals (rewriting a lost journal).
+        """
+        res = await self._redis.eval(
+            _LUA_DEDUCT_AND_JOURNAL,
+            3,
+            wallet_redis_key(host_id),
+            usage_journal_key(host_id, room_id),
+            usage_journal_seq_key(host_id, room_id),
+            f"{batch.credits:.2f}" if deduct else "0.00",
+            str(WALLET_REDIS_TTL_SECONDS),
+            session_id,
+            str(batch.seq),
+            str(USAGE_JOURNAL_TTL_SECONDS),
+            batch.started_at.isoformat(),
+            batch.ended_at.isoformat(),
+            *batch.increments(),
+        )
+        *wallet, seq_missing, claimed = res
+        return JournalWrite(
+            state=_wallet_state_from_reply(wallet),
+            seq_missing=seq_missing in ("1", b"1"),
+            claimed_seq=int(claimed),
+        )
 
     async def _deduct_watch_fallback(self, key: str, amount: Decimal) -> RedisWalletState | None:
         """WATCH/MULTI/EXEC fallback when Lua EVAL is unavailable (e.g. fakeredis)."""
@@ -739,6 +814,200 @@ async def write_room_usage_credit_ledger(
     return await plan_repo.record_credit_ledger(entry)
 
 
+def _claim_snapshot(claim: JournalClaim) -> UsageSnapshot:
+    duration = Decimal(str((claim.end_time - claim.start_time).total_seconds()))
+    return UsageSnapshot(
+        start_time=claim.start_time,
+        end_time=claim.end_time,
+        duration_seconds=duration.quantize(TWO_DP, rounding=ROUND_HALF_UP),
+        audio_seconds=claim.audio_seconds.quantize(TWO_DP, rounding=ROUND_HALF_UP),
+        mt_chars=claim.mt_chars,
+        tts_chars=claim.tts_chars,
+        listener_seconds=claim.listener_seconds,
+        fanout_events=claim.fanout_events,
+        mt_partial_chars=claim.mt_partial_chars,
+    )
+
+
+async def write_usage_window(
+    db: AsyncSession,
+    *,
+    host_id: str,
+    room_id: str,
+    snapshot: UsageSnapshot,
+    credits_to_flush: Decimal,
+    cap_to_balance: bool,
+    pricing: BillingConfig,
+    flush_token: str,
+    journal_seqs: dict[str, int] | None = None,
+) -> UsageLedger:
+    """Stage one flush window (wallet, usage_ledger, room total) in the caller's transaction."""
+    cost = compute_usage_cost(snapshot, pricing)
+    wallet_repo = WalletRepository(session=db)
+    room_repo = RoomRepository(session=db)
+    if credits_to_flush > ZERO_CREDITS:
+        _, breakdown = await wallet_repo.deduct_credits_atomic(
+            host_id,
+            credits_to_flush,
+            cap_to_balance=cap_to_balance,
+        )
+    else:
+        breakdown = {
+            "promo": ZERO_CREDITS,
+            "plan": ZERO_CREDITS,
+            "topup": ZERO_CREDITS,
+        }
+    actual_deducted = (breakdown["promo"] + breakdown["plan"] + breakdown["topup"]).quantize(
+        TWO_DP, rounding=ROUND_HALF_UP
+    )
+
+    # Locked after the wallet (the order every flush takes) so concurrent sessions of one
+    # room never both take max + 1.
+    await room_repo.lock_for_update(room_id)
+    interval_index = await wallet_repo.get_next_usage_interval_index(room_id)
+    ledger = UsageLedger(
+        room_id=room_id,
+        interval_index=interval_index,
+        flush_token=flush_token,
+        journal_seqs=journal_seqs or None,
+        start_time=snapshot.start_time,
+        end_time=snapshot.end_time,
+        duration_seconds=snapshot.duration_seconds,
+        listener_seconds=snapshot.listener_seconds,
+        audio_seconds=snapshot.audio_seconds,
+        stt_cost=cost.stt_cost_usd,
+        mt_character_count=snapshot.mt_chars,
+        mt_cost=cost.mt_cost_usd,
+        tts_character_count=snapshot.tts_chars,
+        tts_cost=cost.tts_cost_usd,
+        fanout_event_count=snapshot.fanout_events,
+        fanout_cost=cost.fanout_cost_usd,
+        total_cost=cost.total_cost_usd,
+        credits_deducted=actual_deducted,
+        deducted_breakdown={
+            "promo": f"{breakdown['promo']:.2f}",
+            "plan": f"{breakdown['plan']:.2f}",
+            "topup": f"{breakdown['topup']:.2f}",
+        },
+    )
+    saved_ledger = await room_repo.record_usage_ledger(ledger)
+
+    room = await room_repo.get_by_id(room_id)
+    if room is not None:
+        room.total_credits_used = (
+            Decimal(room.total_credits_used or ZERO_CREDITS) + actual_deducted
+        ).quantize(TWO_DP, rounding=ROUND_HALF_UP)
+
+    return saved_ledger
+
+
+OpenDb = Callable[[], AbstractAsyncContextManager[AsyncSession]]
+
+
+async def _commit_claim(
+    open_db: OpenDb,
+    claim: JournalClaim,
+    *,
+    host_id: str,
+    room_id: str,
+    pricing: BillingConfig,
+    cap_to_balance: bool,
+) -> UsageLedger | None:
+    """Commit a claim's `usage_ledger` row once; None when an earlier attempt already did."""
+    async with open_db() as db:
+        room_repo = RoomRepository(session=db)
+        if await room_repo.usage_ledger_exists_for_flush_token(claim.token):
+            return None
+        try:
+            row = await write_usage_window(
+                db,
+                host_id=host_id,
+                room_id=room_id,
+                snapshot=_claim_snapshot(claim),
+                credits_to_flush=claim.credits,
+                cap_to_balance=cap_to_balance,
+                pricing=pricing,
+                flush_token=claim.token,
+                journal_seqs=claim.session_seqs,
+            )
+            await db.commit()
+            return row
+        except IntegrityError:
+            await db.rollback()
+            # Another task flushing the same claim committed first: nothing left to bill.
+            if await room_repo.usage_ledger_exists_for_flush_token(claim.token):
+                return None
+            raise
+
+
+async def commit_journal_claim(
+    journal: UsageJournal,
+    open_db: OpenDb,
+    claim: JournalClaim,
+    *,
+    host_id: str,
+    room_id: str,
+    pricing: BillingConfig,
+    cap_to_balance: bool,
+) -> UsageLedger | None:
+    """Commit a claim to PostgreSQL, then ack it; a failure leaves it in Redis for a retry."""
+    row = await _commit_claim(
+        open_db,
+        claim,
+        host_id=host_id,
+        room_id=room_id,
+        pricing=pricing,
+        cap_to_balance=cap_to_balance,
+    )
+    await journal.ack(host_id, room_id, claim.token)
+    return row
+
+
+@dataclass(frozen=True)
+class JournalFlushResult:
+    """Claims a journal flush committed (or found committed) and the last row it wrote."""
+
+    claims: tuple[JournalClaim, ...]
+    last_row: UsageLedger | None
+
+
+async def flush_usage_journal(
+    journal: UsageJournal,
+    open_db: OpenDb,
+    *,
+    host_id: str,
+    room_id: str,
+    pricing: BillingConfig,
+    cap_to_balance: bool,
+) -> JournalFlushResult:
+    """Move a room's journaled usage into PostgreSQL.
+
+    A claim an earlier flush left behind (crash, failed or cancelled commit) is finished first,
+    then the live journal. Each claim is acked only after its row is committed, so a failure
+    anywhere leaves the usage in Redis for the next flush instead of losing it.
+    """
+    claims: list[JournalClaim] = []
+    last_row: UsageLedger | None = None
+    for _ in range(2):
+        claim = await journal.claim(host_id, room_id)
+        if claim is None:
+            break
+        row = await commit_journal_claim(
+            journal,
+            open_db,
+            claim,
+            host_id=host_id,
+            room_id=room_id,
+            pricing=pricing,
+            cap_to_balance=cap_to_balance,
+        )
+        claims.append(claim)
+        last_row = row or last_row
+        if not claim.resumed:
+            break
+    return JournalFlushResult(claims=tuple(claims), last_row=last_row)
+
+
 def compute_warning_level(
     *,
     total_credits: Decimal,
@@ -765,7 +1034,12 @@ def compute_warning_level(
 
 
 class RoomBillingSession:
-    """Coordinates 1s Redis metering/deduction, 15s ACID PG flushes, and Auto Top-up."""
+    """Coordinates 1s Redis metering/deduction, 15s ACID PG flushes, and Auto Top-up.
+
+    Every tick journals its usage in Redis (see `app.services.usage_journal`), so a crashed
+    task loses at most the usage metered since its last tick; the room's next session recovers
+    the rest before it starts billing.
+    """
 
     def __init__(
         self,
@@ -791,6 +1065,20 @@ class RoomBillingSession:
         self._session_factory = session_factory
         self._pricing = pricing or get_settings().billing
         self._ledger = RedisWalletLedger(redis_client)
+        self._journal = UsageJournal(redis_client)
+        # Batches are numbered per session so a batch resent after a lost reply is skipped.
+        self._session_id = uuid.uuid4().hex
+        self._journal_seq = 0
+        self._unsent_batch: JournalBatch | None = None
+        # Batches this session journaled that no claim has taken yet: the session's copy of
+        # its journal, rewritten if Redis loses the journal (data loss). Claimed batches are
+        # dropped, because whoever holds the claim bills them (any session, or END_ROOM).
+        self._unflushed_batches: list[JournalBatch] = []
+        self._claimed_seq = 0
+        # Batches with a lower seq were lost by Redis and still have to be checked against
+        # PostgreSQL and rewritten (0: nothing pending). Kept until the repair succeeds.
+        self._journal_lost_before = 0
+        self._journal_lock = asyncio.Lock()
         self._accumulator = RoomUsageAccumulator(
             pricing=self._pricing,
             baseline_burn_rate_per_min=baseline_burn_rate_per_min,
@@ -842,9 +1130,14 @@ class RoomBillingSession:
         """Ensure live Redis wallet cache is initialized for this Host and room.
 
         The balances are the wallet as read at row `version`; if a newer change missed the
-        live wallet meanwhile, the cache is seeded from a fresh PostgreSQL read instead.
+        live wallet meanwhile, the cache is seeded from a fresh PostgreSQL read instead. Usage
+        a crashed session journaled for this room is flushed first; the given balances predate
+        that flush, so the cache is then seeded from PostgreSQL too.
         """
         await self._hydrate_tts_degraded_state()
+        if await self._recover_usage_journal():
+            await self._seed_redis_wallet_from_db()
+            return
         if await self._ledger.ensure_initialized(
             host_id=self.host_id,
             room_id=self.room_id,
@@ -855,6 +1148,47 @@ class RoomBillingSession:
         ):
             return
         await self._seed_redis_wallet_from_db()
+
+    async def _recover_usage_journal(self) -> bool:
+        """Flush usage an earlier session journaled but never flushed; True if any was found.
+
+        Any claim found means the caller's balances may predate its deduction in PostgreSQL,
+        even when another task committed it first, so the wallet is reseeded from PG.
+        """
+        try:
+            result = await flush_usage_journal(
+                self._journal,
+                self._session_factory,
+                host_id=self.host_id,
+                room_id=self.room_id,
+                pricing=self._pricing,
+                cap_to_balance=True,
+            )
+        except Exception as exc:
+            # Never block the room from starting; the journal stays for the next attempt.
+            logger.warning(
+                "Recovering journaled usage failed for room %s (host %s): %s",
+                self.room_id,
+                self.host_id,
+                exc,
+            )
+            return False
+        if result.claims:
+            logger.warning(
+                "Recovered unflushed usage of room %s (host %s): %s Cr",
+                self.room_id,
+                self.host_id,
+                sum((claim.credits for claim in result.claims), ZERO_CREDITS),
+            )
+        return bool(result.claims)
+
+    def _unflushed_credits(self) -> Decimal:
+        """Credits this session deducted in Redis that PostgreSQL has not received yet."""
+        batches = [*self._unflushed_batches]
+        if self._unsent_batch is not None:
+            batches.append(self._unsent_batch)
+        journaled = sum((batch.credits for batch in batches), ZERO_CREDITS)
+        return journaled + self._accumulator.unjournaled_credits
 
     async def _reseed_redis_wallet_from_db(self) -> None:
         """Rebuild a lost Redis wallet cache from PostgreSQL minus this room's unflushed usage.
@@ -880,7 +1214,7 @@ class RoomBillingSession:
             host_id=self.host_id,
             room_id=self.room_id,
             load_wallet=load_wallet,
-            unflushed=self._accumulator.unflushed_deducted_credits,
+            unflushed=self._unflushed_credits(),
         )
 
     def record_audio_seconds(self, seconds: float | Decimal) -> None:
@@ -911,13 +1245,15 @@ class RoomBillingSession:
     async def tick_once(self) -> dict[str, object]:
         """Run one 1-second metering + Redis deduction cycle and build BILLING_TICK payload."""
         active_listeners = await self._count_active_listeners()
-        deductible, burn_rate = self._accumulator.consume_tick_delta(
+        _, burn_rate = self._accumulator.consume_tick_delta(
             active_listeners=active_listeners,
         )
-        wallet_state = await self._ledger.deduct_atomic(self.host_id, deductible)
+        wallet_state = await self._journal_usage()
         if wallet_state is None:
-            # The reseed already subtracts this tick's deductible (it is part of the unflushed
-            # amount), so only read the balance back instead of deducting it a second time.
+            # A missing wallet usually means Redis lost data; the journal may be gone too.
+            await self._restore_lost_journal()
+            # The reseed already subtracts this tick's deductible (it is in the journal), so
+            # only read the balance back instead of deducting it a second time.
             await self._reseed_redis_wallet_from_db()
             wallet_state = await self._ledger.deduct_atomic(self.host_id, ZERO_CREDITS)
         if wallet_state is None:
@@ -968,6 +1304,109 @@ class RoomBillingSession:
             "estimatedRemainingMinutes": rem_min,
             "warningLevel": warning_level,
         }
+
+    async def _journal_usage(self, *, final: bool = False) -> RedisWalletState | None:
+        """Deduct and journal the usage metered since the last batch; returns the live wallet.
+
+        A batch whose reply was lost (Redis error, cancel) is resent first with the same `seq`,
+        which the script skips if it was applied. The lock keeps batches in `seq` order.
+        """
+        async with self._journal_lock:
+            return await self._journal_usage_locked(final=final)
+
+    async def _journal_usage_locked(self, *, final: bool = False) -> RedisWalletState | None:
+        await self._repair_lost_journal()
+        if self._unsent_batch is not None:
+            await self._send_batch(self._unsent_batch)
+        self._journal_seq += 1
+        batch = self._accumulator.take_journal_batch(seq=self._journal_seq, final=final)
+        if batch is None:
+            return await self._ledger.deduct_atomic(self.host_id, ZERO_CREDITS)
+        return await self._send_batch(batch)
+
+    async def _send_batch(self, batch: JournalBatch) -> RedisWalletState | None:
+        self._unsent_batch = batch
+        write = await self._ledger.deduct_and_journal(
+            self.host_id, self.room_id, self._session_id, batch
+        )
+        self._unsent_batch = None
+        self._unflushed_batches = [*self._unflushed_batches, batch]
+        self._note_claimed(write.claimed_seq)
+        if write.seq_missing:
+            # The seq hash is gone, so Redis lost every batch journaled before this one.
+            self._journal_lost_before = max(self._journal_lost_before, batch.seq)
+            await self._repair_lost_journal()
+        return write.state
+
+    def _note_claimed(self, claimed_seq: int) -> None:
+        """Drop batches a claim has taken; whoever holds that claim bills them."""
+        if claimed_seq > self._claimed_seq:
+            self._claimed_seq = claimed_seq
+            self._unflushed_batches = [
+                b for b in self._unflushed_batches if b.seq > claimed_seq
+            ]
+
+    async def _restore_lost_journal(self) -> None:
+        """Rewrite the journal if Redis lost it while no batch was sent (e.g. a silent tick).
+
+        The per-session seq hash only disappears with the journal it guards (its TTL is
+        refreshed on every batch), so its absence means the journal is gone as well.
+        """
+        async with self._journal_lock:
+            if self._unflushed_batches and not await self._redis.hexists(
+                usage_journal_seq_key(self.host_id, self.room_id), self._session_id
+            ):
+                self._journal_lost_before = self._journal_seq + 1
+                await self._repair_lost_journal()
+
+    async def _repair_lost_journal(self) -> None:
+        """Rewrite the batches Redis lost, minus those a committed flush already billed.
+
+        The `claimed:` markers that would have dropped claimed batches were lost with the
+        journal, so PostgreSQL (`usage_ledger.journal_seqs`) decides instead. Only claims made
+        before the loss count: they hold seqs below the boundary, later claims hold newer ones.
+        A failed check keeps the repair pending for the next batch.
+        """
+        boundary = self._journal_lost_before
+        if not any(batch.seq < boundary for batch in self._unflushed_batches):
+            self._journal_lost_before = 0
+            return
+        try:
+            async with self._session_factory() as db:
+                committed = await RoomRepository(session=db).max_flushed_journal_seq(
+                    self.room_id, self._session_id, below=boundary
+                )
+        except Exception as exc:
+            logger.warning(
+                "Checking flushed usage of room %s failed; journal repair retries: %s",
+                self.room_id,
+                exc,
+            )
+            return
+        self._note_claimed(committed)
+        lost = [batch for batch in self._unflushed_batches if batch.seq < boundary]
+        if lost:
+            await self._rewrite_lost_batches(lost)
+        self._journal_lost_before = 0
+
+    async def _rewrite_lost_batches(self, lost: list[JournalBatch]) -> None:
+        """Journal batches Redis lost again, without deducting the wallet a second time."""
+        logger.error(
+            "Usage journal of room %s (host %s) was lost in Redis; rewriting %s Cr",
+            self.room_id,
+            self.host_id,
+            sum((batch.credits for batch in lost), ZERO_CREDITS),
+        )
+        for old in lost:
+            self._journal_seq += 1
+            batch = dataclasses.replace(old, seq=self._journal_seq)
+            await self._ledger.deduct_and_journal(
+                self.host_id, self.room_id, self._session_id, batch, deduct=False
+            )
+            # Swapped one at a time so a Redis error mid-way never rewrites a batch twice.
+            self._unflushed_batches = [
+                batch if pending is old else pending for pending in self._unflushed_batches
+            ]
 
     async def _sync_tts_degradation_state(self, warning_level: WarningLevel) -> None:
         state_key = f"room:{{{self.room_id}}}:state"
@@ -1034,108 +1473,26 @@ class RoomBillingSession:
         cap_to_balance: bool = False,
         final: bool = False,
     ) -> UsageLedger | None:
-        """Atomically flush accumulated usage to PostgreSQL wallets, usage_ledger, and rooms.
+        """Journal the remaining usage, then flush the room's journal to PostgreSQL.
 
-        A flush that fails or is cancelled before its commit puts its window back into the
-        accumulator before re-raising, so a later flush bills it instead of the usage already
-        deducted in Redis never reaching PostgreSQL.
+        Returns the last `usage_ledger` row written. A flush that fails or is cancelled leaves
+        its window in the Redis journal, and the next flush (of this or any later session of
+        the room) writes it exactly once thanks to the claim's unique `flush_token`.
         """
         async with self._flush_lock:
-            popped = self._accumulator.pop_flush_snapshot(final=final)
-            if popped is None:
-                return None
-            snapshot, credits_to_flush, final_carry = popped
-            try:
-                if final_carry > ZERO_CREDITS:
-                    # A cancel landing after Redis ran the deduction re-deducts at most 0.01 Cr
-                    # on retry; accepted rather than tracking the Lua outcome separately.
-                    await self._ledger.deduct_atomic(self.host_id, final_carry)
-            except BaseException:
-                self._accumulator.restore_flush_snapshot(
-                    snapshot, credits_to_flush - final_carry, carry=final_carry
-                )
-                raise
-            committed = False
-            try:
-                async with self._session_factory() as db:
-                    saved_ledger = await self._write_flush(
-                        db, snapshot, credits_to_flush, cap_to_balance=cap_to_balance
-                    )
-                    await db.commit()
-                    committed = True
-                return saved_ledger
-            except BaseException:
-                # Before the commit the transaction rolls back, so nothing was billed. After it
-                # (e.g. a cancel re-raised while the session closes) the window is in PostgreSQL
-                # and restoring it would bill it twice.
-                if not committed:
-                    self._accumulator.restore_flush_snapshot(snapshot, credits_to_flush)
-                raise
-
-    async def _write_flush(
-        self,
-        db: AsyncSession,
-        snapshot: UsageSnapshot,
-        credits_to_flush: Decimal,
-        *,
-        cap_to_balance: bool,
-    ) -> UsageLedger:
-        """Stage one flush window (wallet, usage_ledger, room total) in the caller's transaction."""
-        cost = compute_usage_cost(snapshot, self._pricing)
-        wallet_repo = WalletRepository(session=db)
-        room_repo = RoomRepository(session=db)
-        if credits_to_flush > ZERO_CREDITS:
-            _, breakdown = await wallet_repo.deduct_credits_atomic(
-                self.host_id,
-                credits_to_flush,
+            await self._journal_usage(final=final)
+            result = await flush_usage_journal(
+                self._journal,
+                self._session_factory,
+                host_id=self.host_id,
+                room_id=self.room_id,
+                pricing=self._pricing,
                 cap_to_balance=cap_to_balance,
             )
-        else:
-            breakdown = {
-                "promo": ZERO_CREDITS,
-                "plan": ZERO_CREDITS,
-                "topup": ZERO_CREDITS,
-            }
-        actual_deducted = (breakdown["promo"] + breakdown["plan"] + breakdown["topup"]).quantize(
-            TWO_DP, rounding=ROUND_HALF_UP
-        )
-
-        # Locked after the wallet (the order every flush takes) so concurrent sessions of one
-        # room never both take max + 1.
-        await room_repo.lock_for_update(self.room_id)
-        interval_index = await wallet_repo.get_next_usage_interval_index(self.room_id)
-        ledger = UsageLedger(
-            room_id=self.room_id,
-            interval_index=interval_index,
-            start_time=snapshot.start_time,
-            end_time=snapshot.end_time,
-            duration_seconds=snapshot.duration_seconds,
-            listener_seconds=snapshot.listener_seconds,
-            audio_seconds=snapshot.audio_seconds,
-            stt_cost=cost.stt_cost_usd,
-            mt_character_count=snapshot.mt_chars,
-            mt_cost=cost.mt_cost_usd,
-            tts_character_count=snapshot.tts_chars,
-            tts_cost=cost.tts_cost_usd,
-            fanout_event_count=snapshot.fanout_events,
-            fanout_cost=cost.fanout_cost_usd,
-            total_cost=cost.total_cost_usd,
-            credits_deducted=actual_deducted,
-            deducted_breakdown={
-                "promo": f"{breakdown['promo']:.2f}",
-                "plan": f"{breakdown['plan']:.2f}",
-                "topup": f"{breakdown['topup']:.2f}",
-            },
-        )
-        saved_ledger = await room_repo.record_usage_ledger(ledger)
-
-        room = await room_repo.get_by_id(self.room_id)
-        if room is not None:
-            room.total_credits_used = (
-                Decimal(room.total_credits_used or ZERO_CREDITS) + actual_deducted
-            ).quantize(TWO_DP, rounding=ROUND_HALF_UP)
-
-        return saved_ledger
+            async with self._journal_lock:
+                for claim in result.claims:
+                    self._note_claimed(claim.session_seqs.get(self._session_id, 0))
+            return result.last_row
 
     async def release(
         self,
@@ -1150,13 +1507,15 @@ class RoomBillingSession:
         try:
             await self.flush_to_db(cap_to_balance=True, final=True)
         except Exception as exc:
-            # Nothing flushes after release, so leave a trail for manual reconciliation.
+            # The usage stays journaled in Redis until the room's next ingest session or
+            # REST END_ROOM recovers it; leave a trail in case neither ever happens.
+            unflushed = self._unflushed_credits()
             logger.error(
                 "Final billing flush failed for room %s (host %s): %s Cr deducted in Redis "
-                "never reached PostgreSQL",
+                "stay in the usage journal until the room is recovered",
                 self.room_id,
                 self.host_id,
-                self._accumulator.unflushed_deducted_credits,
+                unflushed,
             )
             flush_error = exc
 

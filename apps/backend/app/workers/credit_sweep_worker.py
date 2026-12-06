@@ -1,6 +1,6 @@
 """Hourly Credit & Subscription Expiration Sweep Worker (FR-509.3).
 
-Executes 4 idempotent maintenance steps guarded by a Redis distributed lock across ECS tasks:
+Executes 5 idempotent maintenance steps guarded by a Redis distributed lock across ECS tasks:
 1. Expire overdue promo_credits -> 0.00 + credit_ledger (preserves 100% of topup_credits).
 2. Downgrade expired paid subscriptions (cancel_at_period_end or VIETQR) to FREE & reset
    plan_credits.
@@ -8,6 +8,9 @@ Executes 4 idempotent maintenance steps guarded by a Redis distributed lock acro
    plan_credits.
 4. Send deduplicated VietQR renewal reminders (T-7/T-3/T-1) & Promo expiry reminders (T-3)
    AFTER releasing the database session back to the pool.
+5. Flush Redis usage journals (FR-502) a crashed ingest worker left behind for rooms that are
+   still ACTIVE/PAUSED, or ended within the journal TTL, so no one has to change the room's
+   state before the usage reaches PostgreSQL.
 
 Each host mutation commits in its own short transaction to prevent AB-BA deadlocks between
 Step 1 (Wallet) and Step 2/3 (Subscription -> Wallet) and minimize lock duration against live
@@ -32,9 +35,12 @@ from app.core.config import get_settings
 from app.models.plan import CreditLedger, Plan, Subscription
 from app.models.wallet import Wallet
 from app.repositories.plan_repository import PlanRepository
+from app.repositories.room_repository import RoomRepository
 from app.repositories.wallet_repository import WalletRepository
+from app.services.billing_engine import flush_usage_journal
 from app.services.entitlement_guard import EntitlementGuard
 from app.services.notification_service import NotificationEvent, NotificationService
+from app.services.usage_journal import USAGE_JOURNAL_TTL_SECONDS, UsageJournal
 from app.services.wallet_service import WalletService
 from app.utils.credits import ZERO_CREDITS, ledger_bucket_breakdown
 from app.utils.time import ensure_utc
@@ -55,6 +61,7 @@ class SweepSummary:
     past_due_downgraded: int = 0
     vietqr_reminders_sent: int = 0
     promo_reminders_sent: int = 0
+    recovered_usage_journals: int = 0
     skipped_lock_held: bool = False
 
 
@@ -326,6 +333,7 @@ class CreditSweepWorker:
             for host_id in downgraded:
                 await deps.guard.invalidate(host_id)
             await self._dispatch_notifications(pending, summary)
+            await self._recover_usage_journals(current_time, summary)
             return summary
         finally:
             if use_lock:
@@ -511,6 +519,38 @@ class CreditSweepWorker:
                 summary.vietqr_reminders_sent += 1
             elif item.event == NotificationEvent.PROMO_EXPIRING_SOON:
                 summary.promo_reminders_sent += 1
+
+    async def _recover_usage_journals(self, current_time: datetime, summary: SweepSummary) -> None:
+        """Step 5: flush usage journals no live session or room transition has recovered.
+
+        A live session's journal may be claimed here too; the claim protocol makes that an
+        early flush, never a double charge, and the session drops the claimed batches.
+        """
+        if self.redis is None:
+            return
+        ended_since = current_time - timedelta(seconds=USAGE_JOURNAL_TTL_SECONDS)
+        async with self.session_factory() as session:
+            rooms = await RoomRepository(session).list_room_hosts_open_or_ended_since(ended_since)
+        journal = UsageJournal(self.redis)
+        pricing = get_settings().billing
+        for room_id, host_id in rooms:
+            try:
+                if not await journal.has_unflushed(host_id, room_id):
+                    continue
+                result = await flush_usage_journal(
+                    journal,
+                    self.session_factory,
+                    host_id=host_id,
+                    room_id=room_id,
+                    pricing=pricing,
+                    cap_to_balance=True,
+                )
+            except Exception as exc:
+                # One room's failure must not stop the others; its journal stays for next time.
+                logger.warning("Sweeping usage journal of room %s failed: %s", room_id, exc)
+                continue
+            if result.claims:
+                summary.recovered_usage_journals += 1
 
     async def run_forever(self) -> None:
         """Run the sweep loop continuously until cancelled on application shutdown."""

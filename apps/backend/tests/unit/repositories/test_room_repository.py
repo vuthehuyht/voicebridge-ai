@@ -1,6 +1,6 @@
 """Unit tests for RoomRepository (app.repositories.room_repository)."""
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -343,3 +343,105 @@ async def test_room_repository_gdpr_list_scrub_and_close_isolated_by_host(
     assert tr_a.s3_key_master is None and tr_a.summary_s3_key is None
     assert tr_b is not None and tr_b.summary_status == "READY"
     assert tr_b.s3_key_master == "transcripts/rm-gdpr-b-idle/master.json"
+
+
+async def test_usage_ledger_exists_for_flush_token(db_session: AsyncSession) -> None:
+    repo = RoomRepository(session=db_session)
+    db_session.add(User(id="room-host-token", email="room_token@example.com"))
+    await db_session.flush()
+    await repo.create(
+        Room(
+            id="room-token",
+            host_id="room-host-token",
+            title="Token lookup",
+            source_language="vi-VN",
+            target_languages=["en-US"],
+            status="ACTIVE",
+            host_token_hash="hash-token",
+        )
+    )
+    now = datetime.now(UTC)
+    await repo.record_usage_ledger(
+        UsageLedger(
+            room_id="room-token",
+            interval_index=1,
+            flush_token="claim-123",
+            start_time=now,
+            end_time=now,
+            audio_seconds=Decimal("1.00"),
+            total_cost=Decimal("0.000100"),
+        )
+    )
+
+    assert await repo.usage_ledger_exists_for_flush_token("claim-123") is True
+    assert await repo.usage_ledger_exists_for_flush_token("claim-unknown") is False
+
+
+async def test_max_flushed_journal_seq_only_counts_the_session_below_the_boundary(
+    db_session: AsyncSession,
+) -> None:
+    repo = RoomRepository(session=db_session)
+    db_session.add(User(id="room-host-seqs", email="room_seqs@example.com"))
+    await db_session.flush()
+    await repo.create(
+        Room(
+            id="room-seqs",
+            host_id="room-host-seqs",
+            title="Journal seqs",
+            source_language="vi-VN",
+            target_languages=["en-US"],
+            status="ACTIVE",
+            host_token_hash="hash-seqs",
+        )
+    )
+    now = datetime.now(UTC)
+    for index, seqs in enumerate(({"s1": 3, "s2": 9}, {"s1": 7}, None), start=1):
+        await repo.record_usage_ledger(
+            UsageLedger(
+                room_id="room-seqs",
+                interval_index=index,
+                journal_seqs=seqs,
+                start_time=now,
+                end_time=now,
+                audio_seconds=Decimal("1.00"),
+                total_cost=Decimal("0.000100"),
+            )
+        )
+
+    assert await repo.max_flushed_journal_seq("room-seqs", "s1", below=10) == 7
+    # Claims made after the data loss hold seqs at or above the boundary.
+    assert await repo.max_flushed_journal_seq("room-seqs", "s1", below=7) == 3
+    assert await repo.max_flushed_journal_seq("room-seqs", "s3", below=10) == 0
+
+
+async def test_list_room_hosts_open_or_ended_since(db_session: AsyncSession) -> None:
+    repo = RoomRepository(session=db_session)
+    db_session.add(User(id="room-host-open", email="room_open@example.com"))
+    await db_session.flush()
+    now = datetime.now(UTC)
+    for room_id, status, ended_at in (
+        ("rm-open-active", "ACTIVE", None),
+        ("rm-open-paused", "PAUSED", None),
+        ("rm-open-idle", "IDLE", None),
+        ("rm-open-ended-new", "ENDED", now - timedelta(days=1)),
+        ("rm-open-ended-old", "ENDED", now - timedelta(days=8)),
+    ):
+        await repo.create(
+            Room(
+                id=room_id,
+                host_id="room-host-open",
+                title=room_id,
+                source_language="vi-VN",
+                target_languages=["en-US"],
+                status=status,
+                ended_at=ended_at,
+                host_token_hash=f"hash-{room_id}",
+            )
+        )
+
+    rooms = await repo.list_room_hosts_open_or_ended_since(now - timedelta(days=7))
+    assert sorted(rooms) == [
+        ("rm-open-active", "room-host-open"),
+        ("rm-open-ended-new", "room-host-open"),
+        ("rm-open-paused", "room-host-open"),
+    ]

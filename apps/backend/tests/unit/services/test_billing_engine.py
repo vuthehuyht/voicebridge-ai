@@ -30,11 +30,14 @@ from app.services.billing_engine import (
     RedisWalletLedger,
     RoomBillingSession,
     RoomUsageAccumulator,
+    UsageSnapshot,
+    commit_journal_claim,
     compute_usage_cost,
     compute_warning_level,
     write_room_usage_credit_ledger,
 )
 from app.services.tts_pipeline import RealtimeTtsPipeline
+from app.services.usage_journal import JournalBatch, UsageJournal
 from app.services.wallet_service import (
     WalletService,
     wallet_active_rooms_key,
@@ -82,6 +85,20 @@ async def _seed_host_and_room(
         await db.commit()
 
 
+def _batch_snapshot(batch: JournalBatch) -> UsageSnapshot:
+    return UsageSnapshot(
+        start_time=batch.started_at,
+        end_time=batch.ended_at,
+        duration_seconds=Decimal("1.00"),
+        audio_seconds=batch.audio_seconds,
+        mt_chars=batch.mt_chars,
+        tts_chars=batch.tts_chars,
+        listener_seconds=batch.listener_seconds,
+        fanout_events=batch.fanout_events,
+        mt_partial_chars=batch.mt_partial_chars,
+    )
+
+
 def test_accumulator_per_second_formula_and_subcent_carry_over() -> None:
     pricing = BillingConfig()
     acc = RoomUsageAccumulator(
@@ -101,48 +118,47 @@ def test_accumulator_per_second_formula_and_subcent_carry_over() -> None:
         assert burn > Decimal("0.00")
 
     assert acc.session_credits_used == Decimal("0.28")
-    popped = acc.pop_flush_snapshot(final=True, monotonic_now=130.0)
-    assert popped is not None
-    snap, credits_to_flush, final_carry = popped
-    assert snap.audio_seconds == Decimal("3.00")
-    assert credits_to_flush == Decimal("0.28")
-    assert final_carry == Decimal("0.01")
-    cost = compute_usage_cost(snap, pricing)
+    assert acc.unjournaled_credits == Decimal("0.27")
+    batch = acc.take_journal_batch(seq=1, final=True)
+    assert batch is not None
+    assert batch.seq == 1
+    assert batch.audio_seconds == Decimal("3.0")
+    # The final batch also rounds the 0.005 carry up to 0.01 Cr.
+    assert batch.credits == Decimal("0.28")
+    assert acc.unjournaled_credits == ZERO
+    cost = compute_usage_cost(_batch_snapshot(batch), pricing)
     assert cost.credits_rounded == Decimal("0.28")
     assert cost.total_cost_usd > Decimal("0")
 
 
-def test_accumulator_restore_merges_failed_window_into_next_flush() -> None:
-    pricing = BillingConfig()
+def test_journal_batch_hands_over_the_window_and_starts_the_next_one() -> None:
     acc = RoomUsageAccumulator(
-        pricing=pricing,
+        pricing=BillingConfig(),
         baseline_burn_rate_per_min=Decimal("6.90"),
         monotonic_now=100.0,
     )
     acc.record_audio_seconds(Decimal("6.0"))
     acc.record_mt_chars(100)
     acc.consume_tick_delta(active_listeners=2, fanout_events=3, monotonic_now=101.0)
-    popped = acc.pop_flush_snapshot(monotonic_now=115.0)
-    assert popped is not None
-    failed_snap, failed_credits, _ = popped
+    first = acc.take_journal_batch(seq=1)
+    assert first is not None
+    assert (first.audio_seconds, first.mt_chars, first.listener_seconds, first.fanout_events) == (
+        Decimal("6.0"),
+        100,
+        2,
+        3,
+    )
+    assert first.credits == Decimal("0.90")
 
-    # Usage keeps arriving while the failed PostgreSQL write is in flight.
     acc.record_tts_chars(50)
-    acc.consume_tick_delta(active_listeners=1, monotonic_now=116.0)
-    acc.restore_flush_snapshot(failed_snap, failed_credits)
-
-    retried = acc.pop_flush_snapshot(monotonic_now=130.0)
-    assert retried is not None
-    snap, credits_to_flush, _ = retried
-    assert snap.start_time == failed_snap.start_time
-    assert snap.duration_seconds == Decimal("30.00")
-    assert snap.audio_seconds == Decimal("6.00")
-    assert snap.mt_chars == 100
-    assert snap.tts_chars == 50
-    assert snap.listener_seconds == 3
-    assert snap.fanout_events == 3
-    assert credits_to_flush > failed_credits
-    assert acc.pop_flush_snapshot(monotonic_now=131.0) is None
+    acc.consume_tick_delta(active_listeners=1, monotonic_now=102.0)
+    second = acc.take_journal_batch(seq=2)
+    assert second is not None
+    # Each batch only carries what was metered after the previous one.
+    assert second.started_at == first.ended_at
+    assert (second.audio_seconds, second.mt_chars, second.tts_chars) == (Decimal("0.00"), 0, 50)
+    assert second.listener_seconds == 1
+    assert acc.take_journal_batch(seq=3) is None
 
 
 def test_partial_mt_chars_count_as_cogs_but_are_never_billed() -> None:
@@ -158,40 +174,33 @@ def test_partial_mt_chars_count_as_cogs_but_are_never_billed() -> None:
 
     acc.record_mt_chars(1000)
     acc.consume_tick_delta(active_listeners=0, monotonic_now=102.0)
-    popped = acc.pop_flush_snapshot(final=True, monotonic_now=103.0)
-    assert popped is not None
-    snap, credits_to_flush, _ = popped
+    batch = acc.take_journal_batch(seq=1, final=True)
+    assert batch is not None
 
-    assert snap.mt_chars == 1000
-    assert snap.mt_partial_chars == 2000
+    assert batch.mt_chars == 1000
+    assert batch.mt_partial_chars == 2000
     # Credits: only the 1,000 Final chars at 3.5 Cr / 1k.
-    assert credits_to_flush == Decimal("3.50")
-    cost = compute_usage_cost(snap, pricing)
+    assert batch.credits == Decimal("3.50")
+    cost = compute_usage_cost(_batch_snapshot(batch), pricing)
     assert cost.credits_rounded == Decimal("3.50")
     # COGS: every character actually sent to Amazon Translate ($0.015 / 1k).
     assert cost.mt_cost_usd == Decimal("0.045000")
 
 
-def test_partial_only_window_is_still_flushed_for_cogs_and_survives_restore() -> None:
+def test_partial_only_window_is_still_journaled_for_cogs() -> None:
     acc = RoomUsageAccumulator(
         pricing=BillingConfig(),
         baseline_burn_rate_per_min=Decimal("6.90"),
         monotonic_now=100.0,
     )
     acc.record_mt_partial_chars(500)
-    popped = acc.pop_flush_snapshot(monotonic_now=115.0)
-    assert popped is not None
-    snap, credits_to_flush, _ = popped
-    assert credits_to_flush == ZERO
-    assert snap.mt_partial_chars == 500
-
-    acc.restore_flush_snapshot(snap, credits_to_flush)
-    retried = acc.pop_flush_snapshot(monotonic_now=130.0)
-    assert retried is not None
-    assert retried[0].mt_partial_chars == 500
+    batch = acc.take_journal_batch(seq=1)
+    assert batch is not None
+    assert batch.credits == ZERO
+    assert batch.mt_partial_chars == 500
 
 
-def test_accumulator_restore_returns_undeducted_final_carry() -> None:
+def test_sub_cent_carry_is_only_rounded_into_the_final_batch() -> None:
     acc = RoomUsageAccumulator(
         pricing=BillingConfig(),
         baseline_burn_rate_per_min=Decimal("6.90"),
@@ -200,16 +209,14 @@ def test_accumulator_restore_returns_undeducted_final_carry() -> None:
     # 0.1s of speech = 0.009166 Cr: nothing deducted per second, all of it is carry.
     acc.record_audio_seconds(Decimal("0.1"))
     acc.consume_tick_delta(active_listeners=0, monotonic_now=101.0)
-    popped = acc.pop_flush_snapshot(final=True, monotonic_now=102.0)
-    assert popped is not None
-    snap, credits_to_flush, final_carry = popped
-    assert (credits_to_flush, final_carry) == (Decimal("0.01"), Decimal("0.01"))
+    periodic = acc.take_journal_batch(seq=1)
+    assert periodic is not None
+    assert periodic.credits == ZERO
 
-    acc.restore_flush_snapshot(snap, credits_to_flush - final_carry, carry=final_carry)
-
-    retried = acc.pop_flush_snapshot(final=True, monotonic_now=103.0)
-    assert retried is not None
-    assert retried[1:] == (Decimal("0.01"), Decimal("0.01"))
+    final = acc.take_journal_batch(seq=2, final=True)
+    assert final is not None
+    assert final.credits == Decimal("0.01")
+    assert acc.take_journal_batch(seq=3, final=True) is None
 
 
 def test_accumulator_burn_rate_falls_back_during_warmup_and_silence() -> None:
@@ -543,10 +550,13 @@ async def test_failed_pg_flush_keeps_the_window_for_the_next_flush(
     await session.tick_once()
     ledger_row = await session.flush_to_db(cap_to_balance=True)
 
+    # The failed window is written first (it stayed claimed in Redis), then the new usage.
     assert ledger_row is not None
-    assert ledger_row.credits_deducted == Decimal("0.90")
-    assert ledger_row.audio_seconds == Decimal("6.00")
-    assert ledger_row.mt_character_count == 100
+    assert ledger_row.credits_deducted == Decimal("0.35")
+    rows = sorted(await _usage_rows("rm-b2-pg"), key=lambda row: row.interval_index)
+    assert [row.credits_deducted for row in rows] == [Decimal("0.55"), Decimal("0.35")]
+    assert [row.audio_seconds for row in rows] == [Decimal("6.00"), Decimal("0.00")]
+    assert [row.mt_character_count for row in rows] == [0, 100]
     async with TestSessionFactory() as db:
         wallet = await WalletRepository(session=db).get_by_host_id("host-b2-pg")
         assert wallet is not None
@@ -617,7 +627,7 @@ async def test_failed_final_carry_deduction_is_retried_once_by_the_next_final_fl
         raise ConnectionError("redis unavailable")
 
     with monkeypatch.context() as patched:
-        patched.setattr(RedisWalletLedger, "deduct_atomic", _redis_fails)
+        patched.setattr(RedisWalletLedger, "deduct_and_journal", _redis_fails)
         with pytest.raises(ConnectionError):
             await session.flush_to_db(cap_to_balance=True, final=True)
 
@@ -2065,12 +2075,12 @@ async def test_sequential_and_locked_flushes_assign_unique_interval_indices(
     await s2.initialize(
         promo_credits=Decimal("50.00"), plan_credits=ZERO, topup_credits=ZERO, version=0
     )
+    # Sessions of one room share its journal, so each flush claims what was journaled before it.
     s1.record_mt_chars(100)
-    s2.record_mt_chars(100)
     await s1.tick_once()
-    await s2.tick_once()
-
     l1 = await s1.flush_to_db(cap_to_balance=True)
+    s2.record_mt_chars(100)
+    await s2.tick_once()
     l2 = await s2.flush_to_db(cap_to_balance=True)
     assert l1 is not None and l2 is not None
     assert [l1.interval_index, l2.interval_index] == [1, 2]
@@ -2080,4 +2090,229 @@ async def test_sequential_and_locked_flushes_assign_unique_interval_indices(
         "lock:rm-idx-uniq",
         "next:rm-idx-uniq",
     ]
+    await redis_client.aclose()
+
+
+def _journal_session(room_id: str, host_id: str, redis_client: Any) -> RoomBillingSession:
+    return RoomBillingSession(
+        room_id=room_id,
+        host_id=host_id,
+        redis_client=redis_client,
+        session_factory=TestSessionFactory,
+        baseline_burn_rate_per_min=Decimal("6.90"),
+    )
+
+
+@pytest.mark.asyncio
+async def test_next_session_recovers_usage_a_crashed_session_never_flushed() -> None:
+    session, redis_client = await _start_flush_failure_session("host-crash", "rm-crash")
+    session.record_audio_seconds(Decimal("6.0"))  # 0.55 Cr
+    await session.tick_once()
+    # The task dies here: no flush, no release. The usage only lives in the Redis journal.
+    del session
+
+    successor = _journal_session("rm-crash", "host-crash", redis_client)
+    # Stale balances read before the recovery: the cache must be seeded from PG instead.
+    await successor.initialize(
+        promo_credits=ZERO, plan_credits=Decimal("20.00"), topup_credits=ZERO, version=0
+    )
+
+    rows = await _usage_rows("rm-crash")
+    assert [row.credits_deducted for row in rows] == [Decimal("0.55")]
+    assert rows[0].audio_seconds == Decimal("6.00")
+    assert rows[0].flush_token is not None
+    async with TestSessionFactory() as db:
+        wallet = await WalletRepository(session=db).get_by_host_id("host-crash")
+        assert wallet is not None and wallet.plan_credits == Decimal("19.45")
+    live = await RedisWalletLedger(redis_client).read_state("host-crash")
+    assert live is not None and live.plan == Decimal("19.45")
+
+    # Nothing is left to bill twice.
+    assert await successor.flush_to_db(cap_to_balance=True) is None
+    assert len(await _usage_rows("rm-crash")) == 1
+    await redis_client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_two_tasks_flushing_the_same_claim_bill_it_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session, redis_client = await _start_flush_failure_session("host-race", "rm-race")
+    session.record_audio_seconds(Decimal("6.0"))  # 0.55 Cr
+    await session.tick_once()
+    journal = UsageJournal(redis_client)
+    claim = await journal.claim("host-race", "rm-race")
+    assert claim is not None
+    kwargs: dict[str, Any] = {
+        "host_id": "host-race",
+        "room_id": "rm-race",
+        "pricing": BillingConfig(),
+        "cap_to_balance": True,
+    }
+    first = await commit_journal_claim(journal, TestSessionFactory, claim, **kwargs)
+    assert first is not None
+
+    # The other task checked before the first one committed, so it reaches the unique index.
+    real_exists = RoomRepository.usage_ledger_exists_for_flush_token
+    checks = 0
+
+    async def _stale_first_check(self: RoomRepository, token: str) -> bool:
+        nonlocal checks
+        checks += 1
+        return False if checks == 1 else await real_exists(self, token)
+
+    monkeypatch.setattr(RoomRepository, "usage_ledger_exists_for_flush_token", _stale_first_check)
+    second = await commit_journal_claim(journal, TestSessionFactory, claim, **kwargs)
+
+    assert second is None
+    assert [row.credits_deducted for row in await _usage_rows("rm-race")] == [Decimal("0.55")]
+    async with TestSessionFactory() as db:
+        wallet = await WalletRepository(session=db).get_by_host_id("host-race")
+        assert wallet is not None and wallet.plan_credits == Decimal("19.45")
+    await redis_client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_losing_only_the_wallet_key_does_not_rewrite_the_journal() -> None:
+    session, redis_client = await _start_flush_failure_session("host-evict", "rm-evict")
+    session.record_audio_seconds(Decimal("6.0"))  # 0.55 Cr
+    await session.tick_once()
+
+    # Only the wallet cache disappears (e.g. evicted); the journal is intact.
+    await redis_client.delete(wallet_redis_key("host-evict"))
+    tick = await session.tick_once()
+    assert tick["totalCredits"] == 19.45
+
+    await session.flush_to_db(cap_to_balance=True)
+    assert [row.credits_deducted for row in await _usage_rows("rm-evict")] == [Decimal("0.55")]
+    await redis_client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_journal_lost_with_redis_is_rewritten_when_the_next_tick_has_usage() -> None:
+    session, redis_client = await _start_flush_failure_session("host-wipe-busy", "rm-wipe-busy")
+    session.record_audio_seconds(Decimal("6.0"))  # 0.55 Cr
+    await session.tick_once()
+
+    await redis_client.flushall()
+    session.record_mt_chars(100)  # 0.35 Cr metered right after the wipe
+    tick = await session.tick_once()
+
+    # PG holds 20.00; both the lost 0.55 and the new 0.35 are still owed.
+    assert tick["totalCredits"] == 19.10
+    await session.flush_to_db(cap_to_balance=True)
+    rows = await _usage_rows("rm-wipe-busy")
+    assert sum((row.credits_deducted for row in rows), ZERO) == Decimal("0.90")
+    async with TestSessionFactory() as db:
+        wallet = await WalletRepository(session=db).get_by_host_id("host-wipe-busy")
+        assert wallet is not None and wallet.plan_credits == Decimal("19.10")
+    await redis_client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_batches_claimed_elsewhere_are_not_rewritten_after_redis_data_loss() -> None:
+    session, redis_client = await _start_flush_failure_session("host-wipe-claim", "rm-wipe-claim")
+    session.record_audio_seconds(Decimal("6.0"))  # 0.55 Cr
+    await session.tick_once()
+
+    # Another task (REST END_ROOM, the room's next ingest session) claims the journal and is
+    # still writing it to PostgreSQL when Redis loses its data.
+    journal = UsageJournal(redis_client)
+    claim = await journal.claim("host-wipe-claim", "rm-wipe-claim")
+    assert claim is not None
+    session.record_mt_chars(100)  # 0.35 Cr; this tick's reply reports the claim
+    await session.tick_once()
+    await redis_client.flushall()
+    session.record_tts_chars(100)  # 0.40 Cr metered after the data loss
+    await session.tick_once()
+
+    await commit_journal_claim(
+        journal,
+        TestSessionFactory,
+        claim,
+        host_id="host-wipe-claim",
+        room_id="rm-wipe-claim",
+        pricing=BillingConfig(),
+        cap_to_balance=True,
+    )
+    await session.flush_to_db(cap_to_balance=True)
+
+    # 0.55 billed once by the claimer, plus the session's own 0.35 + 0.40.
+    rows = await _usage_rows("rm-wipe-claim")
+    assert sum((row.credits_deducted for row in rows), ZERO) == Decimal("1.30")
+    async with TestSessionFactory() as db:
+        wallet = await WalletRepository(session=db).get_by_host_id("host-wipe-claim")
+        assert wallet is not None and wallet.plan_credits == Decimal("18.70")
+    await redis_client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_batches_a_committed_claim_billed_are_not_rewritten_after_redis_data_loss() -> None:
+    session, redis_client = await _start_flush_failure_session("host-wipe-pg", "rm-wipe-pg")
+    session.record_audio_seconds(Decimal("6.0"))  # 0.55 Cr
+    await session.tick_once()
+
+    # Another task claims and commits the journal, then Redis loses its data before the
+    # session's next tick could read the `claimed:` marker.
+    journal = UsageJournal(redis_client)
+    claim = await journal.claim("host-wipe-pg", "rm-wipe-pg")
+    assert claim is not None
+    row = await commit_journal_claim(
+        journal,
+        TestSessionFactory,
+        claim,
+        host_id="host-wipe-pg",
+        room_id="rm-wipe-pg",
+        pricing=BillingConfig(),
+        cap_to_balance=True,
+    )
+    assert row is not None and row.journal_seqs == claim.session_seqs
+    await redis_client.flushall()
+    session.record_mt_chars(100)  # 0.35 Cr metered after the data loss
+    tick = await session.tick_once()
+
+    # PostgreSQL shows the 0.55 is billed, so only the new 0.35 is still owed.
+    assert tick["totalCredits"] == 19.10
+    await session.flush_to_db(cap_to_balance=True)
+    rows = await _usage_rows("rm-wipe-pg")
+    assert sum((row.credits_deducted for row in rows), ZERO) == Decimal("0.90")
+    async with TestSessionFactory() as db:
+        wallet = await WalletRepository(session=db).get_by_host_id("host-wipe-pg")
+        assert wallet is not None and wallet.plan_credits == Decimal("19.10")
+    await redis_client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_journal_repair_retries_when_the_postgres_check_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session, redis_client = await _start_flush_failure_session("host-wipe-retry", "rm-wipe-retry")
+    session.record_audio_seconds(Decimal("6.0"))  # 0.55 Cr
+    await session.tick_once()
+
+    real_check = RoomRepository.max_flushed_journal_seq
+    calls = 0
+
+    async def _flaky_check(self: RoomRepository, *args: Any, **kwargs: Any) -> int:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise ConnectionError("postgres unavailable")
+        return await real_check(self, *args, **kwargs)
+
+    monkeypatch.setattr(RoomRepository, "max_flushed_journal_seq", _flaky_check)
+    await redis_client.flushall()
+    session.record_mt_chars(100)  # 0.35 Cr, journaled although the repair has to wait
+    await session.tick_once()
+    session.record_tts_chars(100)  # 0.40 Cr; this batch retries the repair first
+    await session.tick_once()
+    await session.flush_to_db(cap_to_balance=True)
+
+    assert calls == 2
+    # The lost 0.55 is rewritten once; batches journaled after the loss are never rewritten.
+    rows = await _usage_rows("rm-wipe-retry")
+    assert sum((row.credits_deducted for row in rows), ZERO) == Decimal("1.30")
+    async with TestSessionFactory() as db:
+        wallet = await WalletRepository(session=db).get_by_host_id("host-wipe-retry")
+        assert wallet is not None and wallet.plan_credits == Decimal("18.70")
     await redis_client.aclose()
