@@ -29,6 +29,8 @@ from app.schemas.responses.room import (
     RoomListResponse,
     RoomResponse,
     RoomTranscriptListResponse,
+    TranscriptDownloadResponse,
+    TranscriptExportFormat,
     TranscriptSegmentResponse,
 )
 from app.services.room_service import RoomService
@@ -241,3 +243,41 @@ async def list_room_transcripts(
     )
     segments = [TranscriptSegmentResponse.model_validate(item) for item in raw_segments]
     return RoomTranscriptListResponse(room_id=room_id, lang=resolved_lang, segments=segments)
+
+
+@router.get(
+    "/{room_id}/transcripts/export",
+    response_model=TranscriptDownloadResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Generate presigned S3 download URL for exported transcript (FR-406)",
+)
+async def export_room_transcript(
+    room_id: str,
+    actor: Annotated[RoomActorContext, Depends(get_room_actor)],
+    room_service: Annotated[RoomService, Depends(get_room_service)],
+    fmt: Annotated[TranscriptExportFormat, Query(alias="format")],
+    lang: str | None = None,
+) -> TranscriptDownloadResponse:
+    """Return a 3600s presigned download URL for the requested transcript format."""
+    return await room_service.create_transcript_download(
+        room_id,
+        host_id=actor.host_id,
+        listener_room_id=actor.listener_room_id,
+        fmt=fmt,
+        lang=lang,
+    )
+
+
+@router.delete(
+    "/{room_id}/transcripts",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Delete exported transcripts and AI summary from S3 (FR-107 GDPR/PDPA)",
+)
+async def delete_room_transcripts(
+    room_id: str,
+    current_user: Annotated[User, Depends(get_current_user)],
+    room_service: Annotated[RoomService, Depends(get_room_service)],
+) -> Response:
+    """Host-only endpoint to permanently delete transcript artifacts and mark DELETED."""
+    await room_service.delete_transcript(current_user, room_id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)

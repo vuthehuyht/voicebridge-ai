@@ -182,6 +182,16 @@ export const ERROR_MESSAGES_VI: Record<ErrorCode, ErrorMessageFormatter> = {
     "Phiên dịch đã đạt thời lượng tối đa của gói dịch vụ.",
   [ERROR_CODES.ROOM_NOT_OWNED_BY_HOST]:
     "Chỉ chủ phòng (Host) mới có quyền thực hiện thao tác này.",
+  [ERROR_CODES.TRANSCRIPT_ARCHIVE_MISSING]:
+    "Không tìm thấy tệp biên bản trên hệ thống lưu trữ. Vui lòng thử lại sau.",
+  [ERROR_CODES.TRANSCRIPT_NOT_FOUND]: "Phòng dịch này chưa có biên bản.",
+  [ERROR_CODES.TRANSCRIPT_NOT_READY]:
+    "Biên bản đang được xử lý. Vui lòng thử lại sau ít phút.",
+  [ERROR_CODES.TRANSCRIPT_DELETED]: "Biên bản đã bị xóa hoặc đã hết hạn lưu trữ.",
+  [ERROR_CODES.TRANSCRIPT_DOWNLOAD_NOT_ALLOWED]:
+    "Chủ phòng chưa bật quyền tải biên bản cho người nghe.",
+  [ERROR_CODES.TRANSCRIPT_LANGUAGE_NOT_AVAILABLE]:
+    "Ngôn ngữ phụ đề yêu cầu không có trong phòng dịch này.",
   [ERROR_CODES.WALLET_BALANCE_EXHAUSTED]:
     "Số dư ví Credit đã hết. Vui lòng nạp thêm Credit trước khi bắt đầu.",
   [ERROR_CODES.INSUFFICIENT_CREDITS_TO_RESUME]: (details) => {
@@ -461,6 +471,16 @@ export const ERROR_MESSAGES_EN: Record<ErrorCode, ErrorMessageFormatter> = {
     "Insufficient credit balance for this transaction.",
   [ERROR_CODES.DELETED_HOST_SUBSCRIPTION_CANCEL_FAILED]:
     "Could not cancel the subscription for a deleted account.",
+  [ERROR_CODES.TRANSCRIPT_ARCHIVE_MISSING]:
+    "Transcript archive could not be found in storage. Please try again shortly.",
+  [ERROR_CODES.TRANSCRIPT_NOT_FOUND]: "Transcript not found for this room.",
+  [ERROR_CODES.TRANSCRIPT_NOT_READY]:
+    "Transcript export is still in progress. Please try again shortly.",
+  [ERROR_CODES.TRANSCRIPT_DELETED]: "This transcript has been deleted or has expired.",
+  [ERROR_CODES.TRANSCRIPT_DOWNLOAD_NOT_ALLOWED]:
+    "Transcript download is not enabled for listeners in this room.",
+  [ERROR_CODES.TRANSCRIPT_LANGUAGE_NOT_AVAILABLE]:
+    "Requested subtitle language is not available in this room.",
 
   // WebSocket ERROR codes
   [ERROR_CODES.STT_STREAM_ERROR]:

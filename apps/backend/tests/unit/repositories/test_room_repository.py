@@ -1,5 +1,6 @@
 """Unit tests for RoomRepository (app.repositories.room_repository)."""
 
+import uuid
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
@@ -705,3 +706,83 @@ async def test_fail_exhausted_stale_transcript_exports_marks_worker_timeout(
     assert exhausted.export_status == "FAILED"
     assert exhausted.export_error == "WORKER_TIMEOUT"
     assert exhausted.next_retry_at is None
+
+
+async def test_ensure_transcript_outbox_saves_export_formats(db_session: AsyncSession) -> None:
+    repo = RoomRepository(session=db_session)
+    db_session.add(User(id="host-outbox-fmt", email="outbox_fmt@example.com"))
+    await db_session.flush()
+    await repo.create(
+        Room(
+            id="rm-outbox-fmt",
+            host_id="host-outbox-fmt",
+            title="Outbox Fmt",
+            status="ENDED",
+            host_token_hash="hash-ofmt",
+        )
+    )
+    await repo.ensure_transcript_outbox(
+        "rm-outbox-fmt", datetime.now(UTC) + timedelta(days=30), export_formats=["txt", "md"]
+    )
+    row = (
+        await db_session.execute(
+            select(RoomTranscript).where(RoomTranscript.room_id == "rm-outbox-fmt")
+        )
+    ).scalar_one()
+    assert row.export_formats == ["txt", "md"]
+
+
+async def test_list_expired_transcript_room_ids(db_session: AsyncSession) -> None:
+    repo = RoomRepository(session=db_session)
+    db_session.add(User(id="host-exp-q", email="expq@example.com"))
+    await db_session.flush()
+    now = datetime.now(UTC)
+
+    specs = [
+        ("rm-eq-old-ready", "READY", now - timedelta(days=2)),
+        ("rm-eq-deleted", "DELETED", now - timedelta(days=3)),
+        ("rm-eq-failed", "FAILED", now - timedelta(days=1)),
+        ("rm-eq-future", "READY", now + timedelta(days=1)),
+    ]
+    for room_id, status, exp in specs:
+        await repo.create(
+            Room(
+                id=room_id,
+                host_id="host-exp-q",
+                title=room_id,
+                status="ENDED",
+                host_token_hash=f"hash-{room_id}",
+            )
+        )
+        db_session.add(RoomTranscript(room_id=room_id, export_status=status, expires_at=exp))
+    await db_session.flush()
+
+    assert await repo.list_expired_transcript_room_ids(now, limit=10) == [
+        "rm-eq-old-ready",
+        "rm-eq-failed",
+    ]
+    assert await repo.list_expired_transcript_room_ids(now, limit=1) == ["rm-eq-old-ready"]
+
+
+async def test_lock_transcript_for_update_and_export_status(db_session: AsyncSession) -> None:
+    repo = RoomRepository(session=db_session)
+    db_session.add(User(id="host-lock-tr", email="lock_tr@example.com"))
+    await db_session.flush()
+    await repo.create(
+        Room(
+            id="rm-lock-tr",
+            host_id="host-lock-tr",
+            title="Lock transcript",
+            status="ENDED",
+            host_token_hash="hash-locktr",
+        )
+    )
+    assert await repo.lock_transcript_for_update("rm-lock-tr") is None
+
+    await repo.ensure_transcript_outbox(
+        "rm-lock-tr", datetime.now(UTC) + timedelta(days=7), export_formats=[]
+    )
+    locked = await repo.lock_transcript_for_update("rm-lock-tr")
+    assert locked is not None and locked.export_status == "PENDING"
+    assert await repo.get_transcript_export_status(locked.id) == "PENDING"
+    assert await repo.get_transcript_export_status(uuid.uuid4()) is None

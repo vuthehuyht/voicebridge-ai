@@ -494,3 +494,94 @@ async def test_inflight_gdpr_scrub_prevents_ready_overwrite_and_skips_email(
     ).scalar_one()
     assert row.export_status == "DELETED"
     await redis.aclose()
+
+
+async def test_worker_removes_uploaded_files_when_row_was_deleted_mid_export(
+    db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.services.transcript_retention import TranscriptRetentionService
+
+    now = datetime.now(UTC)
+    room_id = "rm-exp-del-mid"
+    await _seed_ended_room(
+        db_session,
+        room_id=room_id,
+        host_id="h-exp-delmid",
+        email="delmid@example.com",
+        ended_at=now,
+    )
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    await TranscriptLog(redis).upsert(room_id, _sample_record(0))
+    s3 = MockS3Client()
+    ses = MockSesClient()
+    worker = TranscriptExportWorker(
+        session_factory=TestSessionFactory,
+        redis_client=redis,
+        s3_client=s3,
+        notification_service=NotificationService(ses_client=ses, redis_client=redis),
+    )
+
+    real_write = worker._archive.write
+
+    async def _delete_then_upload(*args: object, **kwargs: object) -> object:
+        async with TestSessionFactory() as s:
+            await TranscriptRetentionService(s, s3, redis).purge(room_id, summary_s3_key=None)
+            await s.commit()
+        return await real_write(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(worker._archive, "write", _delete_then_upload)
+    summary = await worker.run_once(now=now)
+    assert summary.exported == 0
+    assert not [k for k in s3.storage if k.startswith(f"transcripts/{room_id}/")]
+    assert await TranscriptLog(redis).exists(room_id) is False
+    assert len(ses.sent_emails) == 0
+    await redis.aclose()
+
+
+async def test_worker_keeps_files_when_another_worker_marked_ready_first(
+    db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from sqlalchemy import update
+
+    from app.models.room import RoomTranscript
+
+    now = datetime.now(UTC)
+    room_id = "rm-exp-ready-race"
+    await _seed_ended_room(
+        db_session,
+        room_id=room_id,
+        host_id="h-exp-readyrace",
+        email="readyrace@example.com",
+        ended_at=now,
+    )
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    await TranscriptLog(redis).upsert(room_id, _sample_record(0))
+    s3 = MockS3Client()
+    worker = TranscriptExportWorker(
+        session_factory=TestSessionFactory,
+        redis_client=redis,
+        s3_client=s3,
+        notification_service=NotificationService(ses_client=MockSesClient(), redis_client=redis),
+    )
+    real_write = worker._archive.write
+
+    async def _other_worker_finishes_first(*args: object, **kwargs: object) -> object:
+        # A worker that reclaimed this row as stale finished first and marked it READY.
+        keys = await real_write(*args, **kwargs)  # type: ignore[arg-type]
+        async with TestSessionFactory() as s:
+            await s.execute(
+                update(RoomTranscript)
+                .where(RoomTranscript.room_id == room_id)
+                .values(export_status="READY", s3_key_master=keys.master)
+            )
+            await s.commit()
+        return keys
+
+    monkeypatch.setattr(worker._archive, "write", _other_worker_finishes_first)
+    summary = await worker.run_once(now=now)
+
+    assert summary.exported == 0
+    assert f"transcripts/{room_id}/master.json" in s3.storage
+    await redis.aclose()

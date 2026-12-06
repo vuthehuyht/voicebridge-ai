@@ -22,6 +22,11 @@ from app.core.exceptions.rooms import (
     RoomNotOwnedByHostException,
     TargetLanguageIncludesSourceException,
     TranscriptArchiveMissingException,
+    TranscriptDeletedException,
+    TranscriptDownloadNotAllowedException,
+    TranscriptLanguageNotAvailableException,
+    TranscriptNotFoundException,
+    TranscriptNotReadyException,
     UnsupportedQrFormatException,
     WalletBalanceExhaustedException,
 )
@@ -31,6 +36,27 @@ def test_transcript_archive_missing_exception() -> None:
     exc = TranscriptArchiveMissingException()
     assert exc.status_code == 503
     assert exc.error_code == "TRANSCRIPT_ARCHIVE_MISSING"
+
+
+def test_transcript_download_and_retention_exceptions() -> None:
+    assert TranscriptNotFoundException().status_code == 404
+    assert TranscriptNotFoundException().error_code == "TRANSCRIPT_NOT_FOUND"
+
+    not_ready = TranscriptNotReadyException(details={"transcriptStatus": "PENDING"})
+    assert not_ready.status_code == 409
+    assert not_ready.error_code == "TRANSCRIPT_NOT_READY"
+    assert not_ready.details == {"transcriptStatus": "PENDING"}
+
+    assert TranscriptDeletedException().status_code == 410
+    assert TranscriptDeletedException().error_code == "TRANSCRIPT_DELETED"
+
+    assert TranscriptDownloadNotAllowedException().status_code == 403
+    assert TranscriptDownloadNotAllowedException().error_code == "TRANSCRIPT_DOWNLOAD_NOT_ALLOWED"
+
+    assert TranscriptLanguageNotAvailableException().status_code == 400
+    assert (
+        TranscriptLanguageNotAvailableException().error_code == "TRANSCRIPT_LANGUAGE_NOT_AVAILABLE"
+    )
 
 
 def test_room_creation_conflict_matches_prior_conflict_exception() -> None:

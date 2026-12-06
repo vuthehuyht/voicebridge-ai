@@ -237,7 +237,12 @@ class RoomRepository(BaseRepository[Room]):
         result = await self.session.execute(stmt)
         return {str(row[0]): str(row[1]) for row in result.all()}
 
-    async def ensure_transcript_outbox(self, room_id: str, expires_at: datetime) -> None:
+    async def ensure_transcript_outbox(
+        self,
+        room_id: str,
+        expires_at: datetime,
+        export_formats: Sequence[str] = (),
+    ) -> None:
         """Create a PENDING transcript outbox row for `room_id` if absent (caller locks room)."""
         existing = await self.session.execute(
             select(RoomTranscript.id).where(RoomTranscript.room_id == room_id)
@@ -249,9 +254,53 @@ class RoomRepository(BaseRepository[Room]):
                 room_id=room_id,
                 export_status="PENDING",
                 expires_at=expires_at,
+                export_formats=list(export_formats),
             )
         )
         await self.session.flush()
+
+    async def list_expired_transcript_room_ids(
+        self,
+        now: datetime,
+        *,
+        limit: int,
+    ) -> list[str]:
+        """Return room_ids whose transcript retention expired and has not been DELETED."""
+        if limit <= 0:
+            return []
+        stmt = (
+            select(RoomTranscript.room_id)
+            .where(
+                RoomTranscript.expires_at.is_not(None),
+                RoomTranscript.expires_at <= now,
+                RoomTranscript.export_status != "DELETED",
+            )
+            .order_by(RoomTranscript.expires_at)
+            .limit(limit)
+        )
+        return list((await self.session.execute(stmt)).scalars().all())
+
+    async def lock_transcript_for_update(self, room_id: str) -> RoomTranscript | None:
+        """Row-lock a room's transcript so a running export cannot mark it READY meanwhile.
+
+        The export worker's `UPDATE ... WHERE export_status = 'PROCESSING'` waits on this lock
+        and, once the purge commits, matches no row; the worker then removes what it uploaded.
+        """
+        stmt = (
+            select(RoomTranscript)
+            .where(RoomTranscript.room_id == room_id)
+            .with_for_update()
+        )
+        return (await self.session.execute(stmt)).scalar_one_or_none()
+
+    async def get_transcript_export_status(self, transcript_id: uuid.UUID) -> str | None:
+        """Current `export_status` of a transcript row, or None if it no longer exists."""
+        stmt = select(RoomTranscript.export_status).where(RoomTranscript.id == transcript_id)
+        return (await self.session.execute(stmt)).scalar_one_or_none()
+
+    async def mark_transcript_deleted(self, room_id: str) -> None:
+        """Mark a single room's transcript record DELETED and clear S3/retry fields."""
+        await self.scrub_transcripts_by_room_ids([room_id])
 
     async def claim_transcript_exports(
         self,

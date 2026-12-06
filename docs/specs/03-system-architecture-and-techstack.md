@@ -217,7 +217,7 @@ Khi `ECS Task #1` đang xử lý câu nói dở dang của Speaker mà bị cras
    - Lỗi: `export_status = 'FAILED'`, `export_error`, `next_retry_at = now() + 30s × 2^attempts`. Sau `5` lần thất bại thì dừng retry và log mức `ERROR` để cảnh báo vận hành.
    - Phòng không có câu nào (log rỗng nhưng `now - ended_at <= transcript TTL` `12h`) → vẫn `READY` với `master.json` có `totalSegments = 0`. Log Redis không tồn tại và đã quá `transcript TTL` → `FAILED` vĩnh viễn với `export_error = 'LOG_EXPIRED'` (`next_retry_at = NULL`).
 4. **Đọc biên bản liền mạch**: `GET /transcripts` của phòng `ENDED` đọc `master.json` khi `READY` (trả `[]` ngay nếu `DELETED`); trước đó đọc thẳng `transcript_log` (vẫn còn trên Redis), nên không có khoảng trống giữa lúc kết thúc phòng và lúc đóng gói xong.
-5. **Hết hạn & Xoá *(Planned)***: một vòng quét hằng ngày chọn `expires_at < now()` (đã tính 14 ngày ân hạn khi hạ gói) → xoá prefix S3 → `export_status = 'DELETED'` → thu hồi mọi link chia sẻ (`FR-409`). `DELETE /rooms/{id}/transcripts` (`FR-107`) làm đúng các bước này ngay lập tức. S3 Lifecycle `380 ngày` chỉ là lưới an toàn (365 ngày của `ENTERPRISE` + 14 ngày ân hạn), không phải cơ chế retention chính. *(Phần đã xong ở `EP08-S1`/`EP08-S2`: bước 1–4 + `GET /transcripts`; phần còn lại ở bước 5, `GET /transcripts/export`, `DELETE /transcripts` vẫn Planned).*
+5. **Hết hạn & Xoá**: bước 6 của `CreditSweepWorker` (chạy mỗi giờ dưới sweep lock) chọn `expires_at <= now()` → xoá prefix S3 (`raise_on_partial_error=True`) + `summary_s3_key` (nếu nằm ngoài prefix) → xoá log Redis → `export_status = 'DELETED'`. `DELETE /rooms/{id}/transcripts` (`FR-107`) dùng chung `TranscriptRetentionService.purge` để xoá ngay lập tức (idempotent `204`). Đường đọc (`/transcripts`, `GET /rooms/{id}`) và tải (`/transcripts/export`) coi biên bản đã quá `expires_at` là đã xoá kể cả khi vòng quét chưa chạy tới. *(Riêng thu hồi `transcript_share_links` thuộc `EP08-S5` vẫn Planned).* S3 Lifecycle `380 ngày` chỉ là lưới an toàn, không phải cơ chế retention chính.
 
 #### 2.5.3. Kiểm thử bắt buộc
 - `END_ROOM` và outbox cùng commit/rollback; gọi `END_ROOM` lặp lại không tạo 2 dòng `room_transcripts`.
@@ -333,7 +333,7 @@ Speaker Client gửi các frame âm thanh mỗi `100ms` (PCM 16kHz, 16-bit, Mono
 
 ### 3.3. Thiết kế Cơ sở Dữ liệu Quan hệ trên PostgreSQL 16 (16 Bảng ACID & S3 Offload)
 
-Cơ sở dữ liệu chính của hệ thống là **PostgreSQL 16**, kết nối bất đồng bộ qua **SQLAlchemy 2.0 Async (`asyncpg`)** và quản lý di trú lược đồ qua **Alembic** (`apps/backend/alembic/versions/0001`..`0010_room_transcripts_export_outbox.py`). Hiện tại ORM (`apps/backend/app/models/`) đã định nghĩa đầy đủ **16 bảng quan hệ** (`users`, `user_profiles`, `deleted_account_records`, `plans`, `subscriptions`, `credit_packs`, `credit_ledger`, `wallets`, `wallet_promo_grants`, `payment_transactions`, `custom_vocabularies`, `promo_codes`, `promo_redemptions`, `rooms`, `room_transcripts`, `usage_ledger`):
+Cơ sở dữ liệu chính của hệ thống là **PostgreSQL 16**, kết nối bất đồng bộ qua **SQLAlchemy 2.0 Async (`asyncpg`)** và quản lý di trú lược đồ qua **Alembic** (`apps/backend/alembic/versions/0001`..`0011_room_transcripts_export_formats.py`). Hiện tại ORM (`apps/backend/app/models/`) đã định nghĩa đầy đủ **16 bảng quan hệ** (`users`, `user_profiles`, `deleted_account_records`, `plans`, `subscriptions`, `credit_packs`, `credit_ledger`, `wallets`, `wallet_promo_grants`, `payment_transactions`, `custom_vocabularies`, `promo_codes`, `promo_redemptions`, `rooms`, `room_transcripts`, `usage_ledger`):
 
 1. **Bảng `users`** (`app/models/user.py`):
    - `id`: `VARCHAR(64)` Primary Key (khớp `sub` của Amazon Cognito User Pool)
@@ -410,6 +410,8 @@ Cơ sở dữ liệu chính của hệ thống là **PostgreSQL 16**, kết nố
    - `s3_key_master` / `s3_key_txt` / `s3_key_csv`: `VARCHAR(512)` NULL (key đầy đủ `transcripts/{roomId}/master.json`, `transcript.txt`, `transcript.csv`); `s3_key_srt` / `s3_key_vtt`: `VARCHAR(512)` NULL (**prefix** theo ngôn ngữ `transcripts/{roomId}/srt/`, `transcripts/{roomId}/vtt/`, mỗi ngôn ngữ lưu `{lang}.srt` / `{lang}.vtt`)
    - `export_status` (migration `0010`): `VARCHAR(32)` NOT NULL DEFAULT `'PENDING'` (`PENDING` | `PROCESSING` | `READY` | `FAILED` | `DELETED`) — outbox đóng gói biên bản (mục 2.5)
    - `export_attempts` (migration `0010`): `INTEGER` NOT NULL DEFAULT `0`; `next_retry_at`: `TIMESTAMPTZ` NULL; `export_error`: `VARCHAR(255)` NULL
+   - `export_formats` (migration `0011`): `JSONB` NULL — snapshot `exportFormats` của gói tại thời điểm `END_ROOM`
+   - `expires_at` (indexed `ix_room_transcripts_expires_at`, migration `0011`): `TIMESTAMPTZ` NULL (chốt retention theo gói lúc `END_ROOM`)
    - `summary_status`: `VARCHAR(32)` NOT NULL DEFAULT `'PENDING'` (`PENDING` | `GENERATING` | `READY` | `FAILED`)
    - `summary_s3_key`: `VARCHAR(512)` NULL
    - `summary_cost_usd`: `NUMERIC(8, 4)` NOT NULL DEFAULT `0.0000`
@@ -443,8 +445,8 @@ Cơ sở dữ liệu chính của hệ thống là **PostgreSQL 16**, kết nố
     - `last_accessed_at`: `TIMESTAMPTZ` NULL; `access_count`: `INTEGER` NOT NULL DEFAULT `0`
     - `created_at`: `TIMESTAMPTZ` NOT NULL
 
-> **Ghi chú Migration (`0001`..`0010` đã áp dụng; `0011+` Planned — xem [2026-11-19-credit-plans-and-billing-design.md](../superpowers/specs/2026-11-19-credit-plans-and-billing-design.md))**:
-> - Các bảng `plans`, `subscriptions`, `credit_packs`, `credit_ledger`, `deleted_account_records`, `wallet_promo_grants`, cùng `0006_wallet_version`, `0007_billing_ledger_uniqueness`, `0008_wallet_promo_grants`, `0009_usage_ledger_flush_token`, `0010_room_transcripts_export_outbox` đã được áp dụng (tổng **16 bảng**). Phần còn lại ở migration `0011+` *(Planned)*: `pricing_configs`, `admin_audit_logs`, `transcript_share_links` và các cột room scheduling bổ sung.
+> **Ghi chú Migration (`0001`..`0011` đã áp dụng; `0012+` Planned — xem [2026-11-19-credit-plans-and-billing-design.md](../superpowers/specs/2026-11-19-credit-plans-and-billing-design.md))**:
+> - Các bảng `plans`, `subscriptions`, `credit_packs`, `credit_ledger`, `deleted_account_records`, `wallet_promo_grants`, cùng `0006_wallet_version`, `0007_billing_ledger_uniqueness`, `0008_wallet_promo_grants`, `0009_usage_ledger_flush_token`, `0010_room_transcripts_export_outbox`, `0011_room_transcripts_export_formats` đã được áp dụng (tổng **16 bảng**). Phần còn lại ở migration `0012+` *(Planned)*: `pricing_configs`, `admin_audit_logs`, `transcript_share_links` và các cột room scheduling bổ sung.
 
 ---
 

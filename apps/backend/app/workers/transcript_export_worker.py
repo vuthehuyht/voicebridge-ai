@@ -151,6 +151,23 @@ class TranscriptExportWorker:
             )
             await session.commit()
 
+    async def _remove_files_if_deleted(self, job: _ExportJob) -> None:
+        """Drop what this run uploaded when the transcript was deleted during the export.
+
+        A row that is not PROCESSING any more may also be READY (another worker reclaimed it
+        as stale and finished first, writing the same keys); its files must stay.
+        """
+        try:
+            async with self._session_factory() as session:
+                status = await RoomRepository(session).get_transcript_export_status(
+                    job.transcript_id
+                )
+            if status not in (None, "DELETED"):
+                return
+            await self._s3.delete_prefix(f"transcripts/{job.room_id}/")
+        except Exception as exc:
+            logger.warning("Failed to clean orphaned S3 files for room %s: %s", job.room_id, exc)
+
     async def _notify_host(self, job: _ExportJob) -> None:
         if not job.host_email:
             return
@@ -193,6 +210,7 @@ class TranscriptExportWorker:
                 await session.commit()
             await self._log.delete(job.room_id)
             if not marked:
+                await self._remove_files_if_deleted(job)
                 logger.info(
                     "Skipped READY transition for room %s (no longer PROCESSING)",
                     job.room_id,

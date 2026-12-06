@@ -241,3 +241,42 @@ async def test_room_transcript_is_unique_per_room_and_has_export_defaults(
     with pytest.raises(IntegrityError):
         await db_session.flush()
     await db_session.rollback()
+
+
+async def test_room_transcript_export_formats_round_trip(db_session: AsyncSession) -> None:
+    user = User(id="host-tr-fmt", email="tr_fmt@example.com")
+    r1 = Room(
+        id="rm-tr-fmt-1",
+        host_id=user.id,
+        title="Fmt 1",
+        source_language="vi-VN",
+        target_languages=["en-US"],
+        status="ENDED",
+        host_token_hash="hash-f1",
+    )
+    r2 = Room(
+        id="rm-tr-fmt-2",
+        host_id=user.id,
+        title="Fmt 2",
+        source_language="vi-VN",
+        target_languages=["en-US"],
+        status="ENDED",
+        host_token_hash="hash-f2",
+    )
+    t1 = RoomTranscript(room_id=r1.id, export_formats=["txt", "md"])
+    t2 = RoomTranscript(room_id=r2.id, export_formats=None)
+    db_session.add_all([user, r1, r2, t1, t2])
+    await db_session.flush()
+    r1_id, r2_id = r1.id, r2.id
+    db_session.expire_all()
+
+    rows = list(
+        (
+            await db_session.execute(
+                select(RoomTranscript.export_formats)
+                .where(RoomTranscript.room_id.in_([r1_id, r2_id]))
+                .order_by(RoomTranscript.room_id)
+            )
+        ).scalars()
+    )
+    assert rows == [["txt", "md"], None]

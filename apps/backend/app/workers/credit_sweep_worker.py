@@ -11,6 +11,8 @@ Executes 5 idempotent maintenance steps guarded by a Redis distributed lock acro
 5. Flush Redis usage journals (FR-502) a crashed ingest worker left behind for rooms that are
    still ACTIVE/PAUSED, or ended within the journal TTL, so no one has to change the room's
    state before the usage reaches PostgreSQL.
+6. Purge expired transcript/summary S3 artifacts whose `room_transcripts.expires_at` has passed
+   and mark their rows `DELETED` via TranscriptRetentionService.
 
 Each host mutation commits in its own short transaction to prevent AB-BA deadlocks between
 Step 1 (Wallet) and Step 2/3 (Subscription -> Wallet) and minimize lock duration against live
@@ -29,10 +31,13 @@ from typing import Any
 
 import redis.asyncio as aioredis
 from redis.exceptions import RedisError, WatchError
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import get_settings
+from app.integrations.s3 import S3Client, get_s3_client
 from app.models.plan import CreditLedger, Plan, Subscription
+from app.models.room import RoomTranscript
 from app.models.wallet import Wallet
 from app.repositories.plan_repository import PlanRepository
 from app.repositories.room_repository import RoomRepository
@@ -40,6 +45,7 @@ from app.repositories.wallet_repository import WalletRepository
 from app.services.billing_engine import flush_usage_journal
 from app.services.entitlement_guard import EntitlementGuard
 from app.services.notification_service import NotificationEvent, NotificationService
+from app.services.transcript_retention import TranscriptRetentionService
 from app.services.usage_journal import USAGE_JOURNAL_TTL_SECONDS, UsageJournal
 from app.services.wallet_service import WalletService
 from app.utils.credits import ZERO_CREDITS, ledger_bucket_breakdown
@@ -50,6 +56,7 @@ logger = logging.getLogger(__name__)
 SWEEP_LOCK_KEY = "lock:cron:credit_sweep"
 STRIPE_PAST_DUE_GRACE_DAYS = 3
 VIETQR_REMINDER_MILESTONES = (1, 3, 7)
+EXPIRED_TRANSCRIPT_BATCH = 100
 
 
 @dataclass(slots=True)
@@ -62,6 +69,7 @@ class SweepSummary:
     vietqr_reminders_sent: int = 0
     promo_reminders_sent: int = 0
     recovered_usage_journals: int = 0
+    expired_transcripts_deleted: int = 0
     skipped_lock_held: bool = False
 
 
@@ -211,12 +219,14 @@ class CreditSweepWorker:
         session_factory: async_sessionmaker[AsyncSession],
         redis_client: aioredis.Redis | None = None,
         notification_service: NotificationService | None = None,
+        s3_client: S3Client | None = None,
     ) -> None:
         self.session_factory = session_factory
         self.redis = redis_client
         self.notification_service = notification_service or NotificationService(
             redis_client=redis_client
         )
+        self.s3 = s3_client or get_s3_client()
 
     async def _acquire_lock(self, owner_id: str, ttl_seconds: int) -> bool:
         if self.redis is None:
@@ -334,6 +344,7 @@ class CreditSweepWorker:
                 await deps.guard.invalidate(host_id)
             await self._dispatch_notifications(pending, summary)
             await self._recover_usage_journals(current_time, summary)
+            await self._purge_expired_transcripts(current_time, summary)
             return summary
         finally:
             if use_lock:
@@ -551,6 +562,36 @@ class CreditSweepWorker:
                 continue
             if result.claims:
                 summary.recovered_usage_journals += 1
+
+    async def _purge_expired_transcripts(
+        self,
+        current_time: datetime,
+        summary: SweepSummary,
+    ) -> None:
+        """Delete expired transcript/summary S3 packages and mark rows DELETED."""
+        async with self.session_factory() as session:
+            room_ids = await RoomRepository(session).list_expired_transcript_room_ids(
+                current_time, limit=EXPIRED_TRANSCRIPT_BATCH
+            )
+        for room_id in room_ids:
+            try:
+                async with self.session_factory() as session:
+                    row = (
+                        await session.execute(
+                            select(RoomTranscript).where(RoomTranscript.room_id == room_id)
+                        )
+                    ).scalar_one_or_none()
+                    if row is None or row.export_status == "DELETED":
+                        continue
+                    if row.expires_at is None or ensure_utc(row.expires_at) > current_time:
+                        continue
+                    await TranscriptRetentionService(session, self.s3, self.redis).purge(
+                        room_id, summary_s3_key=row.summary_s3_key
+                    )
+                    await session.commit()
+                    summary.expired_transcripts_deleted += 1
+            except Exception as exc:
+                logger.warning("Purging expired transcript for room %s failed: %s", room_id, exc)
 
     async def run_forever(self) -> None:
         """Run the sweep loop continuously until cancelled on application shutdown."""

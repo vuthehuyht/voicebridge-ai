@@ -5,6 +5,7 @@ Evaluates DB-driven plan entitlements without hard-coding plan checks across rou
 
 import json
 import logging
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -217,13 +218,23 @@ class EntitlementGuard:
             )
         return resolved
 
-    async def require_export_format(self, host_id: str, fmt: str) -> ResolvedEntitlements:
-        """Ensure the host's plan allows exporting transcripts in the requested format."""
+    async def require_export_format(
+        self,
+        host_id: str,
+        fmt: str,
+        *,
+        granted_at_end: Sequence[str] | None = None,
+    ) -> ResolvedEntitlements:
+        """Ensure the host's current plan or END_ROOM snapshot allows the requested format."""
         normalized_fmt = fmt.strip().lower()
         if normalized_fmt not in _VALID_EXPORT_FORMATS:
             raise ValueError(f"Unknown transcript export format: {fmt}")
         resolved = await self.get_entitlements(host_id)
-        if normalized_fmt not in resolved.entitlements.export_formats:
+        normalized_granted = {f.strip().lower() for f in (granted_at_end or ())}
+        if (
+            normalized_fmt not in resolved.entitlements.export_formats
+            and normalized_fmt not in normalized_granted
+        ):
             required = self._find_required_plan(
                 lambda ent: normalized_fmt in ent.export_formats
             )

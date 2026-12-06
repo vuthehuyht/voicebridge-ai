@@ -661,3 +661,78 @@ async def test_credit_sweep_flushes_usage_journals_left_by_crashed_sessions(
     await fake_redis.delete("wallet:{sw-journal-host}:journal:sw-rm-broken")
     assert (await worker.run_sweep_once(now=now)).recovered_usage_journals == 0
     await fake_redis.aclose()
+
+
+async def test_credit_sweep_purges_expired_transcripts_and_isolates_failures() -> None:
+    from app.core.exceptions import BadGatewayException
+    from app.integrations.s3 import MockS3Client
+    from app.models.room import Room, RoomTranscript
+
+    now = datetime.now(UTC)
+    async with TestSessionFactory() as session:
+        session.add(User(id="sw-tr-host", email="sw_tr@example.com"))
+        await session.flush()
+        specs = [
+            ("sw-tr-exp-ready", "READY", now - timedelta(days=1)),
+            ("sw-tr-exp-failed", "FAILED", now - timedelta(hours=2)),
+            ("sw-tr-exp-err", "READY", now - timedelta(hours=3)),
+            ("sw-tr-valid", "READY", now + timedelta(days=5)),
+        ]
+        for room_id, st, exp in specs:
+            session.add(
+                Room(
+                    id=room_id,
+                    host_id="sw-tr-host",
+                    title=room_id,
+                    status="ENDED",
+                    host_token_hash=f"hash-{room_id}",
+                )
+            )
+            session.add(
+                RoomTranscript(
+                    room_id=room_id,
+                    export_status=st,
+                    s3_key_master=f"transcripts/{room_id}/master.json",
+                    expires_at=exp,
+                )
+            )
+        await session.commit()
+
+    class _PartialFailS3(MockS3Client):
+        async def delete_prefix(
+            self, prefix: str, *, raise_on_partial_error: bool = False
+        ) -> int:
+            if "sw-tr-exp-err" in prefix:
+                raise BadGatewayException("S3 error on sw-tr-exp-err")
+            return await super().delete_prefix(
+                prefix, raise_on_partial_error=raise_on_partial_error
+            )
+
+    s3 = _PartialFailS3()
+    for room_id in ("sw-tr-exp-ready", "sw-tr-exp-err", "sw-tr-valid"):
+        await s3.upload_bytes(f"transcripts/{room_id}/master.json", b"{}")
+
+    fake_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    worker = CreditSweepWorker(
+        session_factory=TestSessionFactory,
+        redis_client=fake_redis,
+        notification_service=NotificationService(
+            ses_client=MockSesClient(), redis_client=fake_redis
+        ),
+        s3_client=s3,
+    )
+    summary = await worker.run_sweep_once(now=now)
+    assert summary.expired_transcripts_deleted == 2
+    assert await s3.object_exists("transcripts/sw-tr-exp-ready/master.json") is False
+    assert await s3.object_exists("transcripts/sw-tr-valid/master.json") is True
+
+    async with TestSessionFactory() as session:
+        rows = {
+            r.room_id: r.export_status
+            for r in (await session.execute(select(RoomTranscript))).scalars().all()
+        }
+    assert rows["sw-tr-exp-ready"] == "DELETED"
+    assert rows["sw-tr-exp-failed"] == "DELETED"
+    assert rows["sw-tr-exp-err"] == "READY"
+    assert rows["sw-tr-valid"] == "READY"
+    await fake_redis.aclose()

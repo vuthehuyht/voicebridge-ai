@@ -2,8 +2,11 @@
 
 from datetime import datetime
 from decimal import Decimal
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
+
+TranscriptExportFormat = Literal["txt", "md", "srt", "vtt", "csv"]
 
 
 class DuplexRoutingInfo(BaseModel):
@@ -137,5 +140,14 @@ class RoomTranscriptListResponse(BaseModel):
     room_id: str = Field(alias="roomId")
     lang: str
     segments: list[TranscriptSegmentResponse]
+
+    model_config = ConfigDict(populate_by_name=True, serialize_by_alias=True)
+
+
+class TranscriptDownloadResponse(BaseModel):
+    """Presigned S3 download URL for an exported room transcript."""
+
+    download_url: str = Field(alias="downloadUrl")
+    expires_in_sec: int = Field(alias="expiresInSec")
 
     model_config = ConfigDict(populate_by_name=True, serialize_by_alias=True)
