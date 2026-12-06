@@ -59,4 +59,25 @@ describe("TranscriptDownloadPanel", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("Biên bản đã bị xóa hoặc đã hết hạn lưu trữ.");
     expect(startDownloadMock).not.toHaveBeenCalled();
   });
+
+  it("renders only allowedFormats and uses requestDownloadUrl when provided", async () => {
+    const customRequest = vi
+      .fn()
+      .mockResolvedValue({ downloadUrl: "https://cdn.example/shared.srt" });
+    render(
+      <TranscriptDownloadPanel
+        languages={["vi-VN"]}
+        allowedFormats={["txt", "srt"]}
+        requestDownloadUrl={customRequest}
+      />
+    );
+
+    expect(screen.getByRole("button", { name: "Tải biên bản định dạng TXT" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Tải biên bản định dạng SRT" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Tải biên bản định dạng CSV" })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Tải biên bản định dạng SRT" }));
+    await waitFor(() => expect(customRequest).toHaveBeenCalledWith("srt", "vi-VN"));
+    expect(startDownloadMock).toHaveBeenCalledWith("https://cdn.example/shared.srt");
+  });
 });

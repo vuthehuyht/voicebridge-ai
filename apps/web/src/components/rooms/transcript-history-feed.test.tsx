@@ -94,4 +94,12 @@ describe("TranscriptHistoryFeed", () => {
     expect(screen.queryByText("Budget")).not.toBeInTheDocument();
     expect(screen.getByText("Closing")).toBeInTheDocument();
   });
+
+  it("uses injected loadSegments loader when provided", async () => {
+    const customLoader = vi.fn().mockResolvedValue([segment("s9", "Custom", "Tùy chỉnh", 0)]);
+    render(<TranscriptHistoryFeed languages={["vi-VN"]} loadSegments={customLoader} />);
+    expect(await screen.findByText("Tùy chỉnh")).toBeInTheDocument();
+    expect(customLoader).toHaveBeenCalledWith("vi-VN");
+    expect(loadMock).not.toHaveBeenCalled();
+  });
 });

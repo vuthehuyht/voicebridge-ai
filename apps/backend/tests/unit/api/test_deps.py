@@ -594,3 +594,30 @@ async def test_authenticate_ws_host_raises_when_account_missing(
 
     with pytest.raises(UserAccountMissingException):
         await deps.authenticate_ws_host("ws-token", mock.Mock(), user_repo)
+
+
+def test_get_share_link_service_wires_dependencies() -> None:
+    from app.services.share_link_service import ShareLinkService
+
+    db = mock.Mock()
+    room_repo = mock.Mock(spec=RoomRepository)
+    guard = mock.Mock(spec=EntitlementGuard)
+    redis_client = mock.Mock()
+    room_service = mock.Mock(spec=RoomService)
+    summary_service = mock.Mock()
+
+    svc = deps.get_share_link_service(
+        session=db,
+        room_repo=room_repo,
+        entitlement_guard=guard,
+        redis_client=redis_client,
+        room_service=room_service,
+        summary_service=summary_service,
+    )
+    assert isinstance(svc, ShareLinkService)
+    assert svc.session is db
+    assert svc.room_repo is room_repo
+    assert svc.entitlement_guard is guard
+    assert svc.redis is redis_client
+    assert svc.room_service is room_service
+    assert svc.summary_service is summary_service

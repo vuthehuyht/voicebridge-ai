@@ -13,6 +13,7 @@ locals {
     { prefix = "/dashboard/rooms", suffix = "/history" },
     { prefix = "/dashboard/rooms", suffix = "" },
     { prefix = "/r", suffix = "" },
+    { prefix = "/s", suffix = "" },
   ]
 
   dynamic_route_rules = flatten([
@@ -62,7 +63,16 @@ locals {
   ]
 
   custom_headers = yamlencode({
-    customHeaders = [{ pattern = "**", headers = local.security_headers }]
+    customHeaders = [
+      { pattern = "**", headers = local.security_headers },
+      {
+        pattern = "/s/**"
+        headers = [
+          { key = "Referrer-Policy", value = "no-referrer" },
+          { key = "X-Robots-Tag", value = "noindex, nofollow" },
+        ]
+      },
+    ]
   })
 }
 

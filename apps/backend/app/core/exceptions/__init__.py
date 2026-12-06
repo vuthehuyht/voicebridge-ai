@@ -94,6 +94,7 @@ from app.core.exceptions.rooms import (
     RoomCreationConflictException,
     RoomDurationLimitReachedException,
     RoomEndedException,
+    RoomNotEndedException,
     RoomNotFoundException,
     RoomNotOwnedByHostException,
     TargetLanguageIncludesSourceException,
@@ -105,6 +106,11 @@ from app.core.exceptions.rooms import (
     TranscriptNotReadyException,
     UnsupportedQrFormatException,
     WalletBalanceExhaustedException,
+)
+from app.core.exceptions.share_links import (
+    ShareLinkLimitReachedException,
+    ShareLinkNotFoundException,
+    ShareLinkRateLimitedException,
 )
 from app.core.exceptions.summaries import (
     SummaryGenerationFailedException,
@@ -205,10 +211,14 @@ __all__ = [
     "RoomCreationConflictException",
     "RoomDurationLimitReachedException",
     "RoomEndedException",
+    "RoomNotEndedException",
     "RoomNotFoundException",
     "RoomNotOwnedByHostException",
     "ServiceUnavailableException",
     "SessionInvalidException",
+    "ShareLinkLimitReachedException",
+    "ShareLinkNotFoundException",
+    "ShareLinkRateLimitedException",
     "StripeCustomerProfileMissingException",
     "SubscriptionAlreadyCancelledException",
     "SummaryGenerationFailedException",

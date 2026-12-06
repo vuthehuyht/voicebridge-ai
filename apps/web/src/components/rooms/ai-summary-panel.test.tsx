@@ -4,7 +4,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { ApiError } from "@/lib/api-base";
 import { saveBlobAs } from "@/lib/download";
 import { type RoomSummary, generateRoomSummary, getRoomSummary } from "@/lib/room-api";
-import { AiSummaryPanel } from "./ai-summary-panel";
+import { AiSummaryPanel, SummaryReadyView } from "./ai-summary-panel";
 
 vi.mock("@/lib/room-api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/room-api")>()),
@@ -178,5 +178,25 @@ describe("AiSummaryPanel", () => {
 
     expect(screen.getByText(/chưa bị trừ Credit/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "✨ Tóm tắt AI (15 Cr)" })).toBeInTheDocument();
+  });
+
+  it("hides the .md download button in SummaryReadyView when allowDownload is false", () => {
+    render(
+      <SummaryReadyView
+        roomTitle="Shared Room"
+        langs={["vi-VN"]}
+        activeLang="vi-VN"
+        activeSummary={{
+          overview: "Tóm tắt nội dung",
+          keyTakeaways: [],
+          actionItems: [],
+        }}
+        onSelectLang={vi.fn()}
+        onJumpTo={vi.fn()}
+        allowDownload={false}
+      />
+    );
+    expect(screen.getByText("Tóm tắt nội dung")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Tải .md" })).not.toBeInTheDocument();
   });
 });

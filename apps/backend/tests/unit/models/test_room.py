@@ -362,3 +362,48 @@ async def test_credit_ledger_ai_summary_unique_per_room(db_session: AsyncSession
         ]
     )
     await db_session.flush()
+
+
+async def test_transcript_share_link_defaults_and_cascade_delete(
+    db_session: AsyncSession,
+) -> None:
+    from datetime import timedelta
+
+    from app.models.room import TranscriptShareLink
+
+    now = datetime.now(UTC)
+    user = User(id="host-share-model-1", email="share_model@example.com")
+    room = Room(
+        id="rm-share-model-1",
+        host_id=user.id,
+        title="Share Model Room",
+        source_language="en-US",
+        target_languages=["vi-VN"],
+        status="ENDED",
+        host_token_hash="hash-share-model",
+    )
+    link = TranscriptShareLink(
+        room_id=room.id,
+        created_by=user.id,
+        token_hash="a" * 64,
+        token_hint="wxyz",
+        expires_at=now + timedelta(days=7),
+    )
+    db_session.add_all([user, room, link])
+    await db_session.flush()
+
+    assert link.include_summary is True
+    assert link.allow_download is False
+    assert link.access_count == 0
+    assert link.revoked_at is None
+    assert link.last_accessed_at is None
+
+    await db_session.delete(room)
+    await db_session.flush()
+
+    remaining = (
+        await db_session.execute(
+            select(TranscriptShareLink).where(TranscriptShareLink.room_id == room.id)
+        )
+    ).scalar_one_or_none()
+    assert remaining is None

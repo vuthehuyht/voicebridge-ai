@@ -162,3 +162,28 @@ async def test_purge_locks_the_transcript_row_before_deleting_files(
 
     # An export finishing meanwhile waits on the lock instead of committing READY.
     assert calls[:2] == ["lock", "delete_prefix"]
+
+
+async def test_purge_revokes_active_share_links(db_session: AsyncSession) -> None:
+    from app.models.room import TranscriptShareLink
+
+    room_id = "rm-ret-share"
+    await _seed_room_with_transcript(db_session, room_id=room_id)
+    now = datetime.now(UTC)
+    link = TranscriptShareLink(
+        room_id=room_id,
+        created_by=f"host-{room_id}",
+        token_hash="9" * 64,
+        token_hint="ret9",
+        expires_at=now + timedelta(days=7),
+    )
+    db_session.add(link)
+    await db_session.commit()
+
+    await TranscriptRetentionService(db_session, MockS3Client(), None).purge(
+        room_id, summary_s3_key=None
+    )
+    await db_session.commit()
+
+    await db_session.refresh(link)
+    assert link.revoked_at is not None

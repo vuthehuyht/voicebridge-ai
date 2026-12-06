@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
+
 import redis.asyncio as aioredis
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.integrations.s3 import S3Client
 from app.repositories.room_repository import RoomRepository
+from app.repositories.share_link_repository import ShareLinkRepository
 from app.services.transcript_log import TranscriptLog
 
 
@@ -38,4 +41,7 @@ class TranscriptRetentionService:
             await self._s3.delete_object(summary_s3_key)
         if self._redis is not None:
             await TranscriptLog(self._redis).delete(room_id)
+        await ShareLinkRepository(self._session).revoke_all_for_room(
+            room_id, datetime.now(UTC)
+        )
         await repo.mark_transcript_deleted(room_id)

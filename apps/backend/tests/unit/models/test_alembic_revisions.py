@@ -57,3 +57,12 @@ def test_flush_token_migration_can_rerun_after_partial_commit(
     assert "conname = 'uq_usage_ledger_flush_token'" in sql
     # A crashed CONCURRENTLY build leaves an INVALID index that IF NOT EXISTS would keep.
     assert "indisvalid" in sql
+
+
+def test_transcript_share_links_migration_creates_table(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    sql = _offline_upgrade_sql("0012_ai_summary:0013_transcript_share_links", capsys)
+
+    assert "CREATE TABLE transcript_share_links" in sql
+    assert "token_hash" in sql

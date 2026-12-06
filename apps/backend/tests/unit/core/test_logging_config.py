@@ -51,6 +51,22 @@ def restore_loggers() -> Iterator[None]:
         (f'"WebSocket /x?TOKEN={JWT}" [accepted]', '"WebSocket /x?TOKEN=<redacted>" [accepted]'),
         ("/api/v1/rooms/rm_1/transcripts?lang=en-US", "/api/v1/rooms/rm_1/transcripts?lang=en-US"),
         ("/api/v1/x?mytoken=keep", "/api/v1/x?mytoken=keep"),
+        (
+            "/api/v1/shared/secret-share-token-abc",
+            "/api/v1/shared/<redacted>",
+        ),
+        (
+            "/api/v1/shared/secret-share-token-abc/transcripts?lang=vi-VN",
+            "/api/v1/shared/<redacted>/transcripts?lang=vi-VN",
+        ),
+        (
+            "/api/v1/shared/secret-share-token-abc/summary",
+            "/api/v1/shared/<redacted>/summary",
+        ),
+        (
+            "/api/v1/shared/secret-share-token-abc/export?format=txt",
+            "/api/v1/shared/<redacted>/export?format=txt",
+        ),
     ],
 )
 def test_redact_query_secrets(raw: str, expected: str) -> None:

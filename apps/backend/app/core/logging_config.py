@@ -17,11 +17,14 @@ _SECRET_QUERY_PARAM = re.compile(
     r"(?P<key>[?&](?:token|access_token|id_token|refresh_token)=)[^&\s\"']+",
     re.IGNORECASE,
 )
+# Public share links put the raw bearer-like token in the URL path.
+_SHARE_LINK_PATH = re.compile(r"(/api/v1/shared/)[^/?\s\"']+")
 
 
 def redact_query_secrets(text: str) -> str:
-    """Replace the value of every token-like query parameter in `text`."""
-    return _SECRET_QUERY_PARAM.sub(rf"\g<key>{REDACTED}", text)
+    """Replace token-like query parameter values and `/api/v1/shared/<token>` segments."""
+    redacted = _SECRET_QUERY_PARAM.sub(rf"\g<key>{REDACTED}", text)
+    return _SHARE_LINK_PATH.sub(rf"\g<1>{REDACTED}", redacted)
 
 
 class RedactQuerySecretsFilter(logging.Filter):

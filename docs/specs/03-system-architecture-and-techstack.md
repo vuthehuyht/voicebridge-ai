@@ -217,7 +217,7 @@ Khi `ECS Task #1` đang xử lý câu nói dở dang của Speaker mà bị cras
    - Lỗi: `export_status = 'FAILED'`, `export_error`, `next_retry_at = now() + 30s × 2^attempts`. Sau `5` lần thất bại thì dừng retry và log mức `ERROR` để cảnh báo vận hành.
    - Phòng không có câu nào (log rỗng nhưng `now - ended_at <= transcript TTL` `12h`) → vẫn `READY` với `master.json` có `totalSegments = 0`. Log Redis không tồn tại và đã quá `transcript TTL` → `FAILED` vĩnh viễn với `export_error = 'LOG_EXPIRED'` (`next_retry_at = NULL`).
 4. **Đọc biên bản liền mạch**: `GET /transcripts` của phòng `ENDED` đọc `master.json` khi `READY` (trả `[]` ngay nếu `DELETED`); trước đó đọc thẳng `transcript_log` (vẫn còn trên Redis), nên không có khoảng trống giữa lúc kết thúc phòng và lúc đóng gói xong.
-5. **Hết hạn & Xoá**: bước 6 của `CreditSweepWorker` (chạy mỗi giờ dưới sweep lock) chọn `expires_at <= now()` → xoá prefix S3 (`raise_on_partial_error=True`) + `summary_s3_key` (nếu nằm ngoài prefix) → xoá log Redis → `export_status = 'DELETED'`. `DELETE /rooms/{id}/transcripts` (`FR-107`) dùng chung `TranscriptRetentionService.purge` để xoá ngay lập tức (idempotent `204`). Đường đọc (`/transcripts`, `GET /rooms/{id}`) và tải (`/transcripts/export`) coi biên bản đã quá `expires_at` là đã xoá kể cả khi vòng quét chưa chạy tới. *(Riêng thu hồi `transcript_share_links` thuộc `EP08-S5` vẫn Planned).* S3 Lifecycle `380 ngày` chỉ là lưới an toàn, không phải cơ chế retention chính.
+5. **Hết hạn & Xoá**: bước 6 của `CreditSweepWorker` (chạy mỗi giờ dưới sweep lock) chọn `expires_at <= now()` → xoá prefix S3 (`raise_on_partial_error=True`) + `summary_s3_key` (nếu nằm ngoài prefix) → xoá log Redis → thu hồi toàn bộ `transcript_share_links` → `export_status = 'DELETED'`. `DELETE /rooms/{id}/transcripts` (`FR-107`) dùng chung `TranscriptRetentionService.purge` để xoá ngay lập tức (idempotent `204`). Đường đọc (`/transcripts`, `GET /rooms/{id}`) và tải (`/transcripts/export`) coi biên bản đã quá `expires_at` là đã xoá kể cả khi vòng quét chưa chạy tới. S3 Lifecycle `380 ngày` chỉ là lưới an toàn, không phải cơ chế retention chính.
 
 #### 2.5.3. Kiểm thử bắt buộc
 - `END_ROOM` và outbox cùng commit/rollback; gọi `END_ROOM` lặp lại không tạo 2 dòng `room_transcripts`.
@@ -433,7 +433,7 @@ Cơ sở dữ liệu chính của hệ thống là **PostgreSQL 16**, kết nố
     - `total_cost`: `NUMERIC(10, 6)` NOT NULL
     - `created_at`: `TIMESTAMPTZ` NOT NULL
 
-11. **Bảng `transcript_share_links`** *(Planned — migration `0009+`, `FR-409`)* (`app/models/room.py` — Link xem lại biên bản do Host tạo):
+11. **Bảng `transcript_share_links`** *(Migration `0013_transcript_share_links`, `FR-409`)* (`app/models/room.py` — Link xem lại biên bản do Host tạo):
     - `id`: `UUID` Primary Key
     - `room_id`: `VARCHAR(64)` NOT NULL (FK $\rightarrow$ `rooms.id` ON DELETE CASCADE, Indexed)
     - `created_by`: `VARCHAR(64)` NOT NULL (FK $\rightarrow$ `users.id` ON DELETE CASCADE)
@@ -445,8 +445,8 @@ Cơ sở dữ liệu chính của hệ thống là **PostgreSQL 16**, kết nố
     - `last_accessed_at`: `TIMESTAMPTZ` NULL; `access_count`: `INTEGER` NOT NULL DEFAULT `0`
     - `created_at`: `TIMESTAMPTZ` NOT NULL
 
-> **Ghi chú Migration (`0001`..`0012` đã áp dụng; `0013+` Planned — xem [2026-11-19-credit-plans-and-billing-design.md](../superpowers/specs/2026-11-19-credit-plans-and-billing-design.md))**:
-> - Các bảng `plans`, `subscriptions`, `credit_packs`, `credit_ledger`, `deleted_account_records`, `wallet_promo_grants`, cùng `0006_wallet_version`, `0007_billing_ledger_uniqueness`, `0008_wallet_promo_grants`, `0009_usage_ledger_flush_token`, `0010_transcript_export_outbox`, `0011_transcript_export_formats`, `0012_ai_summary` đã được áp dụng (tổng **16 bảng**). Phần còn lại ở migration `0013+` *(Planned)*: `pricing_configs`, `admin_audit_logs`, `transcript_share_links` và các cột room scheduling bổ sung.
+> **Ghi chú Migration (`0001`..`0013` đã áp dụng; `0014+` Planned — xem [2026-11-19-credit-plans-and-billing-design.md](../superpowers/specs/2026-11-19-credit-plans-and-billing-design.md))**:
+> - Các bảng `plans`, `subscriptions`, `credit_packs`, `credit_ledger`, `deleted_account_records`, `wallet_promo_grants`, `transcript_share_links`, cùng `0006_wallet_version`, `0007_billing_ledger_uniqueness`, `0008_wallet_promo_grants`, `0009_usage_ledger_flush_token`, `0010_transcript_export_outbox`, `0011_transcript_export_formats`, `0012_ai_summary`, `0013_transcript_share_links` đã được áp dụng (tổng **17 bảng**). Phần còn lại ở migration `0014+` *(Planned)*: `pricing_configs`, `admin_audit_logs` và các cột room scheduling bổ sung.
 
 ---
 

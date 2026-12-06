@@ -18,6 +18,7 @@ from app.api.v1.auth import router as auth_router
 from app.api.v1.health import router as health_router
 from app.api.v1.plans import router as plans_router
 from app.api.v1.rooms import router as rooms_router
+from app.api.v1.share_links import router as share_links_router
 from app.api.v1.subscriptions import router as subscriptions_router
 from app.api.v1.users import router as users_router
 from app.api.v1.wallets import router as wallets_router
@@ -131,6 +132,7 @@ def create_app() -> FastAPI:
     application.include_router(users_router, prefix="/api/v1")
     application.include_router(plans_router, prefix="/api/v1")
     application.include_router(rooms_router, prefix="/api/v1")
+    application.include_router(share_links_router, prefix="/api/v1")
     application.include_router(subscriptions_router, prefix="/api/v1")
     application.include_router(wallets_router, prefix="/api/v1")
     application.include_router(webhooks_router, prefix="/api/v1")

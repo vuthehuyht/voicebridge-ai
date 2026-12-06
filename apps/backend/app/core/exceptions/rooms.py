@@ -271,3 +271,13 @@ class TranscriptLanguageNotAvailableException(BadRequestException):
         message: str = "Requested language is not available in this room",
     ) -> None:
         super().__init__(message=message, error_code="TRANSCRIPT_LANGUAGE_NOT_AVAILABLE")
+
+
+class RoomNotEndedException(ConflictException):
+    """Action requires the room to be in ENDED state (HTTP 409)."""
+
+    def __init__(
+        self,
+        message: str = "Share links can only be created after the room has ended",
+    ) -> None:
+        super().__init__(message=message, error_code="ROOM_NOT_ENDED")
