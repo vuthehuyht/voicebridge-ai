@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { renderHook } from "@testing-library/react";
-import type { TranscriptStatus } from "@/lib/room-api";
 import {
   MAX_PENDING_TRANSCRIPT_POLLS,
   PENDING_TRANSCRIPT_POLL_INTERVAL_MS,
@@ -18,7 +17,7 @@ describe("usePendingTranscriptPoll", () => {
 
   it("refreshes every interval while PENDING and stops after the poll budget", () => {
     const refresh = vi.fn();
-    renderHook(() => usePendingTranscriptPoll("PENDING", refresh));
+    renderHook(() => usePendingTranscriptPoll(true, refresh));
 
     vi.advanceTimersByTime(PENDING_TRANSCRIPT_POLL_INTERVAL_MS);
     expect(refresh).toHaveBeenCalledTimes(1);
@@ -30,13 +29,13 @@ describe("usePendingTranscriptPoll", () => {
   it("stops polling once the status leaves PENDING and never polls other statuses", () => {
     const refresh = vi.fn();
     const { rerender } = renderHook(
-      ({ status }: { status: TranscriptStatus }) => usePendingTranscriptPoll(status, refresh),
-      { initialProps: { status: "PENDING" as TranscriptStatus } }
+      ({ isPending }: { isPending: boolean }) => usePendingTranscriptPoll(isPending, refresh),
+      { initialProps: { isPending: true } }
     );
     vi.advanceTimersByTime(PENDING_TRANSCRIPT_POLL_INTERVAL_MS);
     expect(refresh).toHaveBeenCalledTimes(1);
 
-    rerender({ status: "READY" });
+    rerender({ isPending: false });
     vi.advanceTimersByTime(PENDING_TRANSCRIPT_POLL_INTERVAL_MS * 3);
     expect(refresh).toHaveBeenCalledTimes(1);
   });
@@ -45,7 +44,7 @@ describe("usePendingTranscriptPoll", () => {
     const first = vi.fn();
     const second = vi.fn();
     const { rerender } = renderHook(
-      ({ refresh }: { refresh: () => void }) => usePendingTranscriptPoll("PENDING", refresh),
+      ({ refresh }: { refresh: () => void }) => usePendingTranscriptPoll(true, refresh),
       { initialProps: { refresh: first } }
     );
     vi.advanceTimersByTime(PENDING_TRANSCRIPT_POLL_INTERVAL_MS);

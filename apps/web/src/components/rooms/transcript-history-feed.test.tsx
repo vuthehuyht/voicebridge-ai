@@ -68,4 +68,22 @@ describe("TranscriptHistoryFeed", () => {
     render(<TranscriptHistoryFeed roomId="rm_1" languages={["en-US"]} />);
     expect(await screen.findByRole("alert")).toHaveTextContent("Không thể tải biên bản.");
   });
+
+  it("focuses the segment at the requested time", async () => {
+    const scrollMock = vi.fn();
+    Element.prototype.scrollIntoView = scrollMock;
+    loadMock.mockResolvedValue([
+      segment("s0", "Mở đầu", "Opening", 0),
+      segment("s1", "Ngân sách", "Budget", 65_000),
+      segment("s2", "Kết thúc", "Closing", 130_000),
+    ]);
+
+    render(<TranscriptHistoryFeed roomId="rm_1" languages={["en-US"]} focusTimeMs={70_000} />);
+
+    expect(await screen.findByText("Budget")).toBeInTheDocument();
+    const targetItem = screen.getByText("Budget").closest("li");
+    expect(targetItem).toHaveAttribute("data-focused", "true");
+    expect(scrollMock).toHaveBeenCalledTimes(1);
+    expect(scrollMock).toHaveBeenCalledWith({ block: "center" });
+  });
 });

@@ -209,7 +209,25 @@ export type RoomsMessageKey =
   | "transcript.deleteConfirm"
   | "transcript.deleteCancel"
   | "transcript.deleteError"
-  | "transcript.deleteSuccess";
+  | "transcript.deleteSuccess"
+  | "history.tab.transcript"
+  | "history.tab.summary"
+  | "summary.title"
+  | "summary.generateButton"
+  | "summary.generating"
+  | "summary.upgradeHint"
+  | "summary.upgradeLink"
+  | "summary.waitingTranscript"
+  | "summary.failedHint"
+  | "summary.deletedHint"
+  | "summary.loadError"
+  | "summary.generateError"
+  | "summary.langLabel"
+  | "summary.downloadMd"
+  | "summary.overviewTitle"
+  | "summary.takeawaysTitle"
+  | "summary.actionItemsTitle"
+  | "summary.jumpAria";
 
 export const roomsMessages: LocaleMessages<RoomsMessageKey> = {
   vi: {
@@ -426,6 +444,24 @@ export const roomsMessages: LocaleMessages<RoomsMessageKey> = {
     "transcript.deleteCancel": "Huỷ",
     "transcript.deleteError": "Không thể xoá biên bản. Vui lòng thử lại.",
     "transcript.deleteSuccess": "Đã xoá biên bản.",
+    "history.tab.transcript": "Nội dung bản dịch",
+    "history.tab.summary": "Tóm tắt AI",
+    "summary.title": "Tóm tắt cuộc họp bằng AI",
+    "summary.generateButton": "✨ Tóm tắt AI ({price} Cr)",
+    "summary.generating": "Đang tạo bản tóm tắt AI…",
+    "summary.upgradeHint": "Gói hiện tại chưa hỗ trợ Tóm tắt AI. Nâng cấp lên PRO trở lên để sử dụng.",
+    "summary.upgradeLink": "Nâng cấp gói",
+    "summary.waitingTranscript": "Cần hoàn tất biên bản trước khi tạo bản tóm tắt AI.",
+    "summary.failedHint": "Lần tạo trước không thành công; bạn chưa bị trừ Credit.",
+    "summary.deletedHint": "Biên bản và bản tóm tắt AI của phòng này đã bị xoá.",
+    "summary.loadError": "Không thể tải bản tóm tắt AI.",
+    "summary.generateError": "Không thể tạo bản tóm tắt AI.",
+    "summary.langLabel": "Ngôn ngữ tóm tắt",
+    "summary.downloadMd": "Tải .md",
+    "summary.overviewTitle": "Tổng quan",
+    "summary.takeawaysTitle": "Ý chính",
+    "summary.actionItemsTitle": "Việc cần làm",
+    "summary.jumpAria": "Nhảy tới mốc {time} trong biên bản",
   },
   en: {
     "feed.emptyIdle": "Room is in the lobby. Subtitles will appear once the Host starts.",
@@ -641,5 +677,23 @@ export const roomsMessages: LocaleMessages<RoomsMessageKey> = {
     "transcript.deleteCancel": "Cancel",
     "transcript.deleteError": "Unable to delete the transcript. Please try again.",
     "transcript.deleteSuccess": "The transcript was deleted.",
+    "history.tab.transcript": "Full transcript",
+    "history.tab.summary": "AI summary",
+    "summary.title": "AI meeting summary",
+    "summary.generateButton": "✨ AI summary ({price} Cr)",
+    "summary.generating": "Generating AI summary…",
+    "summary.upgradeHint": "Your current plan does not include AI Summary. Upgrade to PRO or higher.",
+    "summary.upgradeLink": "Upgrade plan",
+    "summary.waitingTranscript": "The transcript must finish exporting before generating an AI summary.",
+    "summary.failedHint": "The previous attempt failed; you were not charged.",
+    "summary.deletedHint": "The transcript and AI summary for this room were deleted.",
+    "summary.loadError": "Unable to load AI summary.",
+    "summary.generateError": "Unable to generate AI summary.",
+    "summary.langLabel": "Summary language",
+    "summary.downloadMd": "Download .md",
+    "summary.overviewTitle": "Overview",
+    "summary.takeawaysTitle": "Key takeaways",
+    "summary.actionItemsTitle": "Action items",
+    "summary.jumpAria": "Jump to {time} in the transcript",
   },
 };
