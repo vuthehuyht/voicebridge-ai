@@ -5,8 +5,9 @@ tasks behind the ALB, a Listener can land on a task other than the one running t
 ingest session, so every subtitle and room control event is published once on the room
 channel `room:{roomId}:subtitles` and each task's `SubtitleRelay` hands it to its local hub.
 
-Delivery is at-most-once: a message missed during a Pub/Sub outage is recovered by the
-client, which reconnects and re-reads Finals over REST `GET /transcripts?afterSeq=`.
+Delivery is at-most-once: a message missed during a Pub/Sub outage is recovered via
+server-side `RESYNC` from `TranscriptLog` (`ZSET room:{roomId}:transcript_log`) or
+client `afterSeq` catch-up on reconnect.
 """
 
 from __future__ import annotations
@@ -17,7 +18,7 @@ import json
 import logging
 import random
 from abc import ABC, abstractmethod
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 import redis.asyncio as aioredis
@@ -25,11 +26,16 @@ from redis.asyncio.client import PubSub
 from redis.exceptions import RedisError
 
 from app.core.config import get_settings
+from app.core.db import get_session_factory
+from app.repositories.room_repository import ENDED_ROOM_STATUSES, RoomRepository
 from app.ws.subtitle_hub import RoomSubtitleHub, get_subtitle_hub
 
 logger = logging.getLogger(__name__)
 
 ROOM_ENDED_EVENT = "ROOM_ENDED"
+RoomStatusLoader = Callable[[list[str]], Awaitable[dict[str, str]]]
+
+
 class RelayConnectionLostError(ConnectionError):
     """The relay must drop its Pub/Sub connection and rebuild every subscription."""
 
@@ -37,10 +43,8 @@ class RelayConnectionLostError(ConnectionError):
 # Same code as `handshake.WS_CLOSE_CONFLICT`; not imported because handshake depends on
 # `app.api.deps`, which builds RoomService, which publishes through this module.
 WS_CLOSE_ROOM_ENDED = 4409
-# RFC 6455 "Service Restart": the client reconnects and resyncs missed Finals over REST.
-WS_CLOSE_SERVICE_RESTART = 1012
 ROOM_ENDED_CLOSE_REASON = "Room has ended"
-RELAY_RESYNC_CLOSE_REASON = "Subtitle bus reconnected"
+RELAY_ROOM_STATUS_TIMEOUT_SECONDS = 5.0
 
 RELAY_POLL_TIMEOUT_SECONDS = 1.0
 # redis-py's health check only *sends* a PING and never checks the reply, so a half-open
@@ -49,9 +53,6 @@ RELAY_POLL_TIMEOUT_SECONDS = 1.0
 RELAY_LIVENESS_PING_INTERVAL_SECONDS = 10.0
 RELAY_LIVENESS_TIMEOUT_SECONDS = 30.0
 RELAY_LIVENESS_PING_MESSAGE = "subtitle-relay-liveness"
-# After a relay reconnect, local sockets close (1012) at random times within this window
-# so their reconnect + REST resync does not land on the API all at once.
-RELAY_RESYNC_CLOSE_SPREAD_SECONDS = 5.0
 RELAY_BACKOFF_BASE_SECONDS = 0.5
 RELAY_BACKOFF_MAX_SECONDS = 10.0
 
@@ -177,18 +178,18 @@ class SubtitleRelay:
         poll_timeout_seconds: float = RELAY_POLL_TIMEOUT_SECONDS,
         liveness_ping_interval_seconds: float = RELAY_LIVENESS_PING_INTERVAL_SECONDS,
         liveness_timeout_seconds: float = RELAY_LIVENESS_TIMEOUT_SECONDS,
-        resync_close_spread_seconds: float = RELAY_RESYNC_CLOSE_SPREAD_SECONDS,
         backoff_base_seconds: float = RELAY_BACKOFF_BASE_SECONDS,
         backoff_max_seconds: float = RELAY_BACKOFF_MAX_SECONDS,
+        room_status_loader: RoomStatusLoader | None = None,
     ) -> None:
         self._redis_factory = redis_factory
         self._hub = hub
         self._poll_timeout_seconds = poll_timeout_seconds
         self._liveness_ping_interval_seconds = liveness_ping_interval_seconds
         self._liveness_timeout_seconds = liveness_timeout_seconds
-        self._resync_close_spread_seconds = resync_close_spread_seconds
         self._backoff_base_seconds = backoff_base_seconds
         self._backoff_max_seconds = backoff_max_seconds
+        self._room_status_loader = room_status_loader
         self._room_refs: dict[str, int] = {}
         self._pubsub: PubSub | None = None
         # Set when a SUBSCRIBE fails: the pump drops the connection so `_connect` rebuilds
@@ -259,14 +260,8 @@ class SubtitleRelay:
             pubsub = None
             try:
                 pubsub = await self._connect()
-                if has_connected_before:
-                    # Events published while the connection was down are gone: make local
-                    # clients reconnect so they re-read missed Finals over REST.
-                    self._hub.close_all(
-                        WS_CLOSE_SERVICE_RESTART,
-                        RELAY_RESYNC_CLOSE_REASON,
-                        spread_seconds=self._resync_close_spread_seconds,
-                    )
+                if has_connected_before or attempt > 0:
+                    await self._resync_local_subscribers()
                 has_connected_before = True
                 attempt = 0
                 await self._pump(pubsub)
@@ -282,6 +277,27 @@ class SubtitleRelay:
                         await pubsub.aclose()  # type: ignore[no-untyped-call]  # redis-py stub gap
             attempt += 1
             await asyncio.sleep(self._backoff_delay(attempt))
+
+    async def _resync_local_subscribers(self) -> None:
+        """Close ended rooms (4409) and trigger server RESYNC for active rooms."""
+        rooms = self._hub.room_ids()
+        if not rooms:
+            return
+        statuses: dict[str, str] = {}
+        if self._room_status_loader is not None:
+            try:
+                statuses = await asyncio.wait_for(
+                    self._room_status_loader(rooms),
+                    timeout=RELAY_ROOM_STATUS_TIMEOUT_SECONDS,
+                )
+            except Exception as exc:
+                logger.warning("Subtitle relay room status lookup failed: %s", exc)
+                statuses = {}
+        for room_id in rooms:
+            if statuses.get(room_id) in ENDED_ROOM_STATUSES:
+                self._hub.close_room(room_id, WS_CLOSE_ROOM_ENDED, ROOM_ENDED_CLOSE_REASON)
+            else:
+                self._hub.request_resync(room_id)
 
     async def _connect(self) -> PubSub:
         if self._redis is None:
@@ -376,11 +392,21 @@ def get_subtitle_relay() -> SubtitleRelay | None:
     return _subtitle_relay
 
 
+async def _load_room_statuses(room_ids: list[str]) -> dict[str, str]:
+    session_factory = get_session_factory()
+    async with session_factory() as db:
+        return await RoomRepository(db).get_statuses(room_ids)
+
+
 async def start_subtitle_relay() -> SubtitleRelay:
     """Start the task-wide relay (FastAPI lifespan, outside `ENV=test`)."""
     global _subtitle_relay
     if _subtitle_relay is None:
-        _subtitle_relay = SubtitleRelay(redis_factory=_relay_redis_factory, hub=get_subtitle_hub())
+        _subtitle_relay = SubtitleRelay(
+            redis_factory=_relay_redis_factory,
+            hub=get_subtitle_hub(),
+            room_status_loader=_load_room_statuses,
+        )
         await _subtitle_relay.start()
     return _subtitle_relay
 

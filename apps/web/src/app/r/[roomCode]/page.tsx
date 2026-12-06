@@ -24,7 +24,7 @@ import {
   type JoinRoomResponse,
   type RoomCheckResponse,
   checkRoomCode,
-  getRoomTranscripts,
+  getAllRoomTranscriptsAfter,
   isRoomGoneError,
   joinRoom,
   sendListenerHeartbeat,
@@ -166,20 +166,25 @@ export default function GuestRoomJoinPage() {
         options?.tokenOverride || ephemeralTokenRef.current || joinedSession.ephemeralToken;
       const reqId = ++historyReqIdRef.current;
       try {
-        const history = await getRoomTranscripts(
+        const segments = await getAllRoomTranscriptsAfter(
           joinedSession.roomId,
-          {
-            lang: targetLang,
-            ...(options?.afterSeq && options.afterSeq > 0 ? { afterSeq: options.afterSeq } : {}),
-          },
+          { lang: targetLang, afterSeq: options?.afterSeq ?? 0 },
           token
         );
         if (!isMountedRef.current || reqId !== historyReqIdRef.current) {
           return;
         }
-        setLiveSegments((prev) =>
-          mergeTranscriptSegments(prev, history.segments.map(toLiveTranscriptSegment))
+        if (segments.length > 0) {
+          const maxSeq = segments.reduce((acc, seg) => Math.max(acc, seg.seqStart), 0);
+          subscriberRef.current?.noteFinalSeq(maxSeq);
+        }
+        const normalized = segments.map((seg) =>
+          toLiveTranscriptSegment({
+            ...seg,
+            translatedText: seg.translatedText || seg.sourceText,
+          })
         );
+        setLiveSegments((prev) => mergeTranscriptSegments(prev, normalized));
       } catch {
         // Non-fatal: live WebSocket subtitles continue even if history sync fails.
       }
@@ -236,11 +241,16 @@ export default function GuestRoomJoinPage() {
           }
         },
         onSubscribed: (_lang, info) => {
-          if (info?.isReconnect) {
+          if (info?.isReconnect && !info.serverCatchUp) {
             void hydrateHistory(preferredLangRef.current || initialLang, {
               afterSeq: info.afterSeq,
             });
           }
+        },
+        onCatchUpTruncated: (nextAfterSeq) => {
+          void hydrateHistory(preferredLangRef.current || initialLang, {
+            afterSeq: nextAfterSeq,
+          });
         },
         onSubtitleSegment: (payload) => {
           upsertLiveSegment(payload);

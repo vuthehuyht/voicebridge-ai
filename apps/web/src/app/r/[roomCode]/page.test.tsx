@@ -664,4 +664,248 @@ describe("GuestRoomJoinPage (/r/[roomCode])", () => {
       globalThis.Audio = originalAudio;
     }
   });
+
+  it("skips REST on serverCatchUp, hydrates on fallback or CATCHUP_TRUNCATED, falls back REST empty translation, and skips TTS on replay", async () => {
+    const originalWebSocket = globalThis.WebSocket;
+    const originalAudio = globalThis.Audio;
+    const transcriptUrls: string[] = [];
+    const audioPlaySpy = vi.fn().mockResolvedValue(undefined);
+    let latestSocket: {
+      readyState: number;
+      onopen: (() => void) | null;
+      onmessage: ((e: MessageEvent) => void) | null;
+      onclose: ((e: CloseEvent) => void) | null;
+    } | null = null;
+
+    const recordSocket = (sock: {
+      readyState: number;
+      onopen: (() => void) | null;
+      onmessage: ((e: MessageEvent) => void) | null;
+      onclose: ((e: CloseEvent) => void) | null;
+    }) => {
+      latestSocket = sock;
+    };
+
+    class MockWS {
+      readyState = 0;
+      close = vi.fn();
+      send = vi.fn();
+      onopen: (() => void) | null = null;
+      onmessage: ((e: MessageEvent) => void) | null = null;
+      onerror: ((e: Event) => void) | null = null;
+      onclose: ((e: CloseEvent) => void) | null = null;
+      constructor() {
+        recordSocket(this);
+      }
+    }
+    globalThis.WebSocket = MockWS as unknown as typeof WebSocket;
+    globalThis.Audio = vi.fn(() => ({
+      src: "",
+      volume: 1,
+      playbackRate: 1,
+      preload: "auto",
+      play: audioPlaySpy,
+      pause: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    })) as unknown as typeof Audio;
+
+    let transcriptCall = 0;
+    vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
+      const url = String(input);
+      if (url.includes("/api/v1/rooms/check/")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              roomId: "rm_catchup_fe",
+              roomCode: "849-201",
+              title: "Catchup Room",
+              mode: "BROADCAST",
+              status: "ACTIVE",
+              sourceLang: "vi-VN",
+              targetLangs: [{ code: "en-US", ttsSupported: true }],
+              requiresPasscode: false,
+              activeListeners: 1,
+              maxListeners: 100,
+              isFull: false,
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          )
+        );
+      }
+      if (url.endsWith("/api/v1/rooms/join")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              roomId: "rm_catchup_fe",
+              roomCode: "849-201",
+              listenerId: "lst_cu",
+              displayName: "Lan",
+              preferredLang: "en-US",
+              ephemeralToken: "eph-cu-1",
+              expiresIn: 14400,
+              appSyncEndpoint: "wss://mock/appsync",
+              channelPrefix: "rooms/rm_catchup_fe/lang/",
+              room: {
+                roomId: "rm_catchup_fe",
+                roomCode: "849-201",
+                title: "Catchup Room",
+                mode: "BROADCAST",
+                status: "ACTIVE",
+                sourceLang: "vi-VN",
+                targetLangs: [{ code: "en-US", ttsSupported: true }],
+                activeListeners: 1,
+              },
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          )
+        );
+      }
+      if (url.includes("/transcripts")) {
+        transcriptUrls.push(url);
+        transcriptCall += 1;
+        const segments =
+          transcriptCall === 1
+            ? [
+                {
+                  segmentId: "seg-rest-1",
+                  seqStart: 5,
+                  seqEnd: 6,
+                  isFinal: true,
+                  sourceLang: "vi-VN",
+                  sourceText: "Câu gốc chưa dịch",
+                  targetLang: "en-US",
+                  translatedText: null,
+                  ttsAudioUrl: null,
+                  startTimeMs: 1000,
+                  endTimeMs: 2000,
+                  ts: 1000,
+                },
+              ]
+            : [
+                {
+                  segmentId: "seg-rest-2",
+                  seqStart: 12,
+                  seqEnd: 13,
+                  isFinal: true,
+                  sourceLang: "vi-VN",
+                  sourceText: "Câu bù thêm",
+                  targetLang: "en-US",
+                  translatedText: "Extra catchup",
+                  ttsAudioUrl: null,
+                  startTimeMs: 2000,
+                  endTimeMs: 3000,
+                  ts: 2000,
+                },
+              ];
+        return Promise.resolve(
+          new Response(JSON.stringify({ roomId: "rm_catchup_fe", lang: "en-US", segments }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          })
+        );
+      }
+      return Promise.resolve(
+        new Response(JSON.stringify({ activeListeners: 1, ttsEnabled: true }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        })
+      );
+    });
+
+    try {
+      render(<GuestRoomJoinPage />);
+      await screen.findByText("Catchup Room");
+      fireEvent.change(screen.getByLabelText("Tên hiển thị của bạn"), { target: { value: "Lan" } });
+      fireEvent.click(screen.getByRole("button", { name: "Tham gia phòng ngay" }));
+
+      await waitFor(() => expect(transcriptUrls).toHaveLength(1));
+      // REST segment with translatedText=null falls back to sourceText (no stuck "Đang dịch...")
+      expect(await screen.findAllByText("Câu gốc chưa dịch")).toHaveLength(2);
+
+      // Enable TTS, then receive a replayed segment -> must NOT enqueue TTS audio
+      fireEvent.click(screen.getByRole("button", { name: /đang tắt loa/i }));
+      await waitFor(() => {
+        expect(screen.getByRole("button", { name: /đang bật loa/i })).toBeInTheDocument();
+      });
+      const playCallsAfterUnlock = audioPlaySpy.mock.calls.length;
+
+      act(() => {
+        latestSocket!.readyState = 1;
+        latestSocket!.onopen?.();
+        latestSocket!.onmessage?.({
+          data: JSON.stringify({ event: "SUBSCRIBED", lang: "en-US", lastSeq: 5 }),
+        } as MessageEvent);
+        latestSocket!.onmessage?.({
+          data: JSON.stringify({
+            event: "SUBTITLE_SEGMENT",
+            roomId: "rm_catchup_fe",
+            segmentId: "seg-replay-1",
+            seqStart: 6,
+            seqEnd: 7,
+            isFinal: true,
+            replay: true,
+            sourceLang: "vi-VN",
+            sourceText: "Câu replay",
+            targetLang: "en-US",
+            translatedText: "Replayed line",
+            ttsAudioUrl: "https://cdn.example.com/should-not-play.mp3",
+            ts: 1500,
+          }),
+        } as MessageEvent);
+      });
+      expect(screen.getByText("Replayed line")).toBeInTheDocument();
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+      expect(audioPlaySpy).toHaveBeenCalledTimes(playCallsAfterUnlock);
+
+      // Reconnect with serverCatchUp=true (catchUpCount present) -> must NOT call REST
+      act(() => {
+        latestSocket!.onclose?.({ code: 1006, reason: "Drop" } as CloseEvent);
+      });
+      await waitFor(() => expect(latestSocket!.readyState).toBe(0), { timeout: 2000 });
+      act(() => {
+        latestSocket!.readyState = 1;
+        latestSocket!.onopen?.();
+        latestSocket!.onmessage?.({
+          data: JSON.stringify({
+            event: "SUBSCRIBED",
+            lang: "en-US",
+            lastSeq: 6,
+            catchUpCount: 0,
+          }),
+        } as MessageEvent);
+      });
+      expect(transcriptUrls).toHaveLength(1);
+
+      // CATCHUP_TRUNCATED triggers REST hydrate with afterSeq=nextAfterSeq
+      act(() => {
+        latestSocket!.onmessage?.({
+          data: JSON.stringify({ event: "CATCHUP_TRUNCATED", nextAfterSeq: 10 }),
+        } as MessageEvent);
+      });
+      await waitFor(() => expect(transcriptUrls).toHaveLength(2));
+      expect(transcriptUrls[1]).toContain("afterSeq=10");
+      expect(await screen.findByText("Extra catchup")).toBeInTheDocument();
+
+      // Reconnect with serverCatchUp=false (old server) -> calls REST with afterSeq=12
+      act(() => {
+        latestSocket!.onclose?.({ code: 1006, reason: "Drop" } as CloseEvent);
+      });
+      await waitFor(() => expect(latestSocket!.readyState).toBe(0), { timeout: 2000 });
+      act(() => {
+        latestSocket!.readyState = 1;
+        latestSocket!.onopen?.();
+        latestSocket!.onmessage?.({
+          data: JSON.stringify({ event: "SUBSCRIBED", lang: "en-US" }),
+        } as MessageEvent);
+      });
+      await waitFor(() => expect(transcriptUrls).toHaveLength(3));
+      expect(transcriptUrls[2]).toContain("afterSeq=12");
+    } finally {
+      globalThis.WebSocket = originalWebSocket;
+      globalThis.Audio = originalAudio;
+    }
+  });
 });

@@ -668,6 +668,7 @@ async def test_delete_account_cleans_up_idle_rooms_vocabularies_transcripts_and_
         "transcripts/rm-gdpr-ended/master.json", b"{}", content_type="application/json"
     )
     await s3.upload_bytes("tts/rm-gdpr-ended/seg1_en-US.mp3", b"mp3", content_type="audio/mpeg")
+    await fake_redis.zadd("room:{rm-gdpr-ended}:transcript_log", {'{"text":"secret"}': 1})
     await fake_redis.rpush("room:{rm-gdpr-ended}:live_transcripts", '{"text":"secret"}')
 
     monkeypatch.setattr(get_cognito_client(), "authenticate", AsyncMock())
@@ -710,6 +711,7 @@ async def test_delete_account_cleans_up_idle_rooms_vocabularies_transcripts_and_
     assert vocabs == []
     assert await s3.object_exists("transcripts/rm-gdpr-ended/master.json") is False
     assert await s3.object_exists("tts/rm-gdpr-ended/seg1_en-US.mp3") is False
+    assert await fake_redis.exists("room:{rm-gdpr-ended}:transcript_log") == 0
     assert await fake_redis.exists("room:{rm-gdpr-ended}:live_transcripts") == 0
     await fake_redis.aclose()
 

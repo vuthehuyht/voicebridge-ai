@@ -445,3 +445,25 @@ async def test_list_room_hosts_open_or_ended_since(db_session: AsyncSession) -> 
         ("rm-open-ended-new", "room-host-open"),
         ("rm-open-paused", "room-host-open"),
     ]
+
+
+async def test_get_statuses_returns_only_known_rooms(db_session: AsyncSession) -> None:
+    repo = RoomRepository(session=db_session)
+    db_session.add(User(id="host-statuses", email="statuses@example.com"))
+    await db_session.flush()
+    for room_id, status in (("rm-st-1", "ACTIVE"), ("rm-st-2", "ENDED")):
+        await repo.create(
+            Room(
+                id=room_id,
+                host_id="host-statuses",
+                title=room_id,
+                source_language="vi-VN",
+                target_languages=["en-US"],
+                status=status,
+                host_token_hash=f"hash-{room_id}",
+            )
+        )
+
+    statuses = await repo.get_statuses(["rm-st-1", "rm-st-2", "rm-st-missing"])
+    assert statuses == {"rm-st-1": "ACTIVE", "rm-st-2": "ENDED"}
+    assert await repo.get_statuses([]) == {}

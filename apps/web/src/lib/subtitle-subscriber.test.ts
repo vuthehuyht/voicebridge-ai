@@ -66,7 +66,11 @@ describe("SubtitleSubscriber", () => {
     expect(sockets[0].url).toContain("/ws/v1/rooms/rm_sub_1/subscribe?token=eph_tok_1&lang=en-US");
     sockets[0].emitOpen();
     sockets[0].emitJson({ event: "SUBSCRIBED", roomId: "rm_sub_1", lang: "en-US" });
-    expect(onSubscribed).toHaveBeenCalledWith("en-US", { isReconnect: false, afterSeq: 0 });
+    expect(onSubscribed).toHaveBeenCalledWith("en-US", {
+      isReconnect: false,
+      afterSeq: 0,
+      serverCatchUp: false,
+    });
 
     sockets[0].emitJson({
       event: "SUBTITLE_SEGMENT",
@@ -251,6 +255,7 @@ describe("SubtitleSubscriber", () => {
       lang: "en-US",
       wsBaseUrl: "ws://localhost:8000",
       reconnectBaseDelayMs: 100,
+      random: () => 1,
       webSocketFactory: (url) => {
         const ws = new FakeWebSocket(url);
         sockets.push(ws);
@@ -262,7 +267,11 @@ describe("SubtitleSubscriber", () => {
     subscriber.connect();
     sockets[0].emitOpen();
     sockets[0].emitJson({ event: "SUBSCRIBED", roomId: "rm_wd", lang: "en-US" });
-    expect(onSubscribed).toHaveBeenLastCalledWith("en-US", { isReconnect: false, afterSeq: 0 });
+    expect(onSubscribed).toHaveBeenLastCalledWith("en-US", {
+      isReconnect: false,
+      afterSeq: 0,
+      serverCatchUp: false,
+    });
 
     // Partial segment (seqStart=20, seqEnd=25) must NOT advance the afterSeq cursor
     sockets[0].emitJson({
@@ -310,13 +319,17 @@ describe("SubtitleSubscriber", () => {
     expect(sockets[1].url).toContain("afterSeq=10");
     sockets[1].emitOpen();
     sockets[1].emitJson({ event: "SUBSCRIBED", roomId: "rm_wd", lang: "en-US" });
-    expect(onSubscribed).toHaveBeenLastCalledWith("en-US", { isReconnect: true, afterSeq: 10 });
+    expect(onSubscribed).toHaveBeenLastCalledWith("en-US", {
+      isReconnect: true,
+      afterSeq: 10,
+      serverCatchUp: false,
+    });
 
     subscriber.disconnect();
     vi.useRealTimers();
   });
 
-  it("transitions to OFFLINE after 5 retries, keeps retrying every 15s, and handles online/visibilitychange", () => {
+  it("transitions to OFFLINE after maxReconnectAttempts, keeps retrying forever with jitter cap, and handles online/visibilitychange", () => {
     vi.useFakeTimers();
     const sockets: FakeWebSocket[] = [];
 
@@ -327,7 +340,8 @@ describe("SubtitleSubscriber", () => {
       wsBaseUrl: "ws://localhost:8000",
       maxReconnectAttempts: 5,
       reconnectBaseDelayMs: 100,
-      backgroundRetryIntervalMs: 15_000,
+      reconnectMaxDelayMs: 1_000,
+      random: () => 1,
       webSocketFactory: (url) => {
         const ws = new FakeWebSocket(url);
         sockets.push(ws);
@@ -339,19 +353,19 @@ describe("SubtitleSubscriber", () => {
     for (let i = 0; i < 5; i += 1) {
       sockets[i].close(1006, "Drop");
       expect(subscriber.connectionState).toBe("RECONNECTING");
-      vi.advanceTimersByTime(100 * Math.pow(2, i));
+      vi.advanceTimersByTime(Math.min(1_000, 100 * Math.pow(2, i)));
     }
     expect(sockets).toHaveLength(6);
 
-    // 6th close moves to OFFLINE (15s background retry, never gives up)
+    // 6th close moves to OFFLINE and keeps retrying capped at reconnectMaxDelayMs
     sockets[5].close(1006, "Drop");
     expect(subscriber.connectionState).toBe("OFFLINE");
-    vi.advanceTimersByTime(14_999);
+    vi.advanceTimersByTime(999);
     expect(sockets).toHaveLength(6);
     vi.advanceTimersByTime(1);
     expect(sockets).toHaveLength(7);
 
-    // online & visibilitychange skip the 15s wait
+    // online & visibilitychange skip the remaining wait
     sockets[6].close(1006, "Drop");
     window.dispatchEvent(new Event("online"));
     expect(sockets).toHaveLength(8);
@@ -534,5 +548,188 @@ describe("SubtitleSubscriber", () => {
     expect(nullRefreshSubscriber.connectionState).toBe("ERROR");
     expect(onError).toHaveBeenLastCalledWith("Phiên nghe đã hết hạn. Vui lòng tham gia lại phòng.");
     vi.useRealTimers();
+  });
+
+  it("reconnect delay uses full jitter capped at reconnectMaxDelayMs", () => {
+    vi.useFakeTimers();
+    const sockets: FakeWebSocket[] = [];
+    const subscriber = new SubtitleSubscriber({
+      roomId: "rm_jitter",
+      token: "tok",
+      lang: "en-US",
+      wsBaseUrl: "ws://localhost:8000",
+      reconnectBaseDelayMs: 300,
+      reconnectMaxDelayMs: 1_000,
+      random: () => 0.5,
+      webSocketFactory: (url) => {
+        const ws = new FakeWebSocket(url);
+        sockets.push(ws);
+        return ws as unknown as WebSocket;
+      },
+    });
+
+    subscriber.connect();
+    for (const expectedDelay of [150, 300, 500, 500]) {
+      const before = sockets.length;
+      sockets[sockets.length - 1].close(1006, "Drop");
+      vi.advanceTimersByTime(expectedDelay - 1);
+      expect(sockets).toHaveLength(before);
+      vi.advanceTimersByTime(1);
+      expect(sockets).toHaveLength(before + 1);
+    }
+    subscriber.disconnect();
+  });
+
+  it("close 1013 reconnects immediately on first attempt and resets attempts only on SUBSCRIBED", () => {
+    vi.useFakeTimers();
+    const sockets: FakeWebSocket[] = [];
+    const subscriber = new SubtitleSubscriber({
+      roomId: "rm_1013",
+      token: "tok",
+      lang: "en-US",
+      wsBaseUrl: "ws://localhost:8000",
+      reconnectBaseDelayMs: 300,
+      reconnectMaxDelayMs: 1_000,
+      random: () => 1,
+      webSocketFactory: (url) => {
+        const ws = new FakeWebSocket(url);
+        sockets.push(ws);
+        return ws as unknown as WebSocket;
+      },
+    });
+
+    subscriber.connect();
+    sockets[0].emitOpen();
+    sockets[0].emitJson({ event: "SUBSCRIBED", roomId: "rm_1013", lang: "en-US", lastSeq: 0 });
+    sockets[0].close(1013, "Subscriber too slow");
+    vi.advanceTimersByTime(0);
+    expect(sockets).toHaveLength(2);
+
+    // Repeated 1013 after onopen (before SUBSCRIBED) must back off (attempt #2 -> 600ms)
+    sockets[1].emitOpen();
+    sockets[1].close(1013, "Subscriber too slow");
+    vi.advanceTimersByTime(599);
+    expect(sockets).toHaveLength(2);
+    vi.advanceTimersByTime(1);
+    expect(sockets).toHaveLength(3);
+
+    // Receiving SUBSCRIBED resets attempts so a later 1013 retries immediately again
+    sockets[2].emitOpen();
+    sockets[2].emitJson({ event: "SUBSCRIBED", roomId: "rm_1013", lang: "en-US", lastSeq: 0 });
+    sockets[2].close(1013, "Subscriber too slow");
+    vi.advanceTimersByTime(0);
+    expect(sockets).toHaveLength(4);
+    subscriber.disconnect();
+  });
+
+  it("reports serverCatchUp, keeps SWITCH_LANG isReconnect false, and handles CATCHUP_TRUNCATED", () => {
+    vi.useFakeTimers();
+    const sockets: FakeWebSocket[] = [];
+    const onSubscribed = vi.fn();
+    const onCatchUpTruncated = vi.fn();
+    const subscriber = new SubtitleSubscriber({
+      roomId: "rm_catchup",
+      token: "tok",
+      lang: "en-US",
+      wsBaseUrl: "ws://localhost:8000",
+      random: () => 1,
+      webSocketFactory: (url) => {
+        const ws = new FakeWebSocket(url);
+        sockets.push(ws);
+        return ws as unknown as WebSocket;
+      },
+      callbacks: { onSubscribed, onCatchUpTruncated },
+    });
+
+    subscriber.connect();
+    sockets[0].emitOpen();
+    sockets[0].emitJson({ event: "SUBSCRIBED", roomId: "rm_catchup", lang: "en-US" });
+    expect(onSubscribed).toHaveBeenLastCalledWith("en-US", {
+      isReconnect: false,
+      afterSeq: 0,
+      serverCatchUp: false,
+    });
+
+    // SWITCH_LANG SUBSCRIBED must NOT be treated as a reconnect
+    subscriber.switchLanguage("ja-JP");
+    sockets[0].emitJson({ event: "SUBSCRIBED", roomId: "rm_catchup", lang: "ja-JP" });
+    expect(onSubscribed).toHaveBeenLastCalledWith("ja-JP", {
+      isReconnect: false,
+      afterSeq: 0,
+      serverCatchUp: false,
+    });
+
+    // Reconnect with catchUpCount + CATCHUP_TRUNCATED
+    sockets[0].close(1006, "Drop");
+    vi.advanceTimersByTime(500);
+    sockets[1].emitOpen();
+    sockets[1].emitJson({ event: "CATCHUP_TRUNCATED", nextAfterSeq: 500 });
+    sockets[1].emitJson({
+      event: "SUBSCRIBED",
+      roomId: "rm_catchup",
+      lang: "ja-JP",
+      lastSeq: 500,
+      catchUpCount: 500,
+    });
+    expect(onCatchUpTruncated).toHaveBeenCalledWith(500);
+    expect(onSubscribed).toHaveBeenLastCalledWith("ja-JP", {
+      isReconnect: true,
+      afterSeq: 0,
+      serverCatchUp: true,
+    });
+    subscriber.disconnect();
+  });
+
+  it("handles replay flag, empty Final translation fallback, and noteFinalSeq cursor", () => {
+    vi.useFakeTimers();
+    const sockets: FakeWebSocket[] = [];
+    const onSubtitleSegment = vi.fn();
+    const subscriber = new SubtitleSubscriber({
+      roomId: "rm_fallback",
+      token: "tok",
+      lang: "en-US",
+      wsBaseUrl: "ws://localhost:8000",
+      random: () => 1,
+      webSocketFactory: (url) => {
+        const ws = new FakeWebSocket(url);
+        sockets.push(ws);
+        return ws as unknown as WebSocket;
+      },
+      callbacks: { onSubtitleSegment },
+    });
+
+    subscriber.connect();
+    sockets[0].emitOpen();
+    sockets[0].emitJson({
+      event: "SUBTITLE_SEGMENT",
+      roomId: "rm_fallback",
+      segmentId: "seg-1",
+      seqStart: 7,
+      seqEnd: 8,
+      isFinal: true,
+      replay: true,
+      sourceLang: "vi-VN",
+      sourceText: "Xin chào",
+      targetLang: "en-US",
+      translatedText: null,
+      ttsAudioUrl: null,
+      ts: 1000,
+    });
+
+    expect(onSubtitleSegment).toHaveBeenCalledWith(
+      expect.objectContaining({
+        segmentId: "seg-1",
+        seqStart: 7,
+        replay: true,
+        translatedText: "Xin chào",
+      })
+    );
+
+    subscriber.noteFinalSeq(42);
+    subscriber.noteFinalSeq(10); // monotonic: never moves backward
+    sockets[0].close(1006, "Drop");
+    vi.advanceTimersByTime(500);
+    expect(sockets[1].url).toContain("afterSeq=42");
+    subscriber.disconnect();
   });
 });

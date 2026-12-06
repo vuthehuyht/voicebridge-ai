@@ -13,6 +13,7 @@ from app.models.room import Room, RoomTranscript, UsageLedger
 from app.repositories.base import BaseRepository
 
 OPEN_ROOM_STATUSES: tuple[str, ...] = ("IDLE", "ACTIVE", "PAUSED")
+ENDED_ROOM_STATUSES: frozenset[str] = frozenset({"ENDED", "CLOSED"})
 
 
 class RoomRepository(BaseRepository[Room]):
@@ -222,3 +223,12 @@ class RoomRepository(BaseRepository[Room]):
         )
         await self.session.execute(stmt)
         await self.session.flush()
+
+    async def get_statuses(self, room_ids: Sequence[str]) -> dict[str, str]:
+        """Fetch {room_id: status} for known rooms in a single query."""
+        ids = list(dict.fromkeys(room_ids))
+        if not ids:
+            return {}
+        stmt = select(Room.id, Room.status).where(Room.id.in_(ids))
+        result = await self.session.execute(stmt)
+        return {str(row[0]): str(row[1]) for row in result.all()}

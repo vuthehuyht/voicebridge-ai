@@ -10,7 +10,7 @@ export function resolveTtsSegmentAudioUrl(
   payload: SubtitleSegmentPayload,
   opts: TtsSegmentOptions
 ): string | null {
-  if (!payload.isFinal || !opts.ttsEnabled) {
+  if (!payload.isFinal || payload.replay || !opts.ttsEnabled) {
     return null;
   }
   if (payload.targetLang !== opts.preferredLang) {

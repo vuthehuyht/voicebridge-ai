@@ -63,6 +63,7 @@ class _StubSubscriberSocket:
         return {"type": "websocket.disconnect"}
 
     async def close(self, code: int = 1000, reason: str = "") -> None:
+        await asyncio.sleep(0)
         self.closed = (code, reason)
         self._idle.set()
 
@@ -95,25 +96,352 @@ async def test_bus_requested_close_flushes_queued_subtitles_first() -> None:
         timeout=3.0,
     )
 
-    assert ws.sent == [{"event": "SUBSCRIBED", "roomId": "rm", "lang": "en"}, last_final]
+    assert ws.sent == [
+        {"event": "SUBSCRIBED", "roomId": "rm", "lang": "en", "lastSeq": 0},
+        last_final,
+    ]
     assert ws.closed == (4409, "Room has ended")
     await redis.aclose()
 
 
-async def test_bus_requested_close_waits_for_the_resync_delay() -> None:
+def _make_record(seq_start: int, text: str = "hello", lang: str = "en") -> object:
+    from app.services.transcript_log import TranscriptRecord
+
+    return TranscriptRecord(
+        segment_id=f"seg-{seq_start}",
+        seq_start=seq_start,
+        seq_end=seq_start + 1,
+        source_lang="vi",
+        source_text=f"src-{seq_start}",
+        translations={lang: text},
+        ts=1000 + seq_start,
+    )
+
+
+async def test_subscribe_with_after_seq_replays_missed_finals_in_order() -> None:
     import fakeredis.aioredis
 
+    from app.services.transcript_log import TranscriptLog
     from app.ws.subtitle_hub import RoomSubtitleHub
     from app.ws.v1.subscribe import _serve_subtitle_subscriber
 
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    log = TranscriptLog(redis)
+    for seq in (1, 2, 3):
+        await log.upsert("rm", _make_record(seq, f"t-{seq}"))  # type: ignore[arg-type]
+
     hub = RoomSubtitleHub()
     subscriber = hub.subscribe("rm", "en")
-    hub.close_all(1012, "Subtitle bus reconnected", spread_seconds=0.0)
-    subscriber.close_delay_seconds = 0.2
+    hub.close_room("rm", 4409, "Room has ended")
     ws = _StubSubscriberSocket()
+
+    await asyncio.wait_for(
+        _serve_subtitle_subscriber(
+            ws,  # type: ignore[arg-type]
+            hub,
+            subscriber,
+            "rm",
+            "en",
+            {"en"},
+            redis_client=redis,
+            listener_id=None,
+            after_seq=1,
+        ),
+        timeout=3.0,
+    )
+
+    assert [m.get("seqStart") for m in ws.sent[:2]] == [2, 3]
+    assert all(m.get("replay") is True for m in ws.sent[:2])
+    assert ws.sent[2] == {
+        "event": "SUBSCRIBED",
+        "roomId": "rm",
+        "lang": "en",
+        "lastSeq": 3,
+        "catchUpCount": 2,
+    }
+    await redis.aclose()
+
+
+async def test_subscribe_catch_up_truncates_at_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    import fakeredis.aioredis
+
+    from app.services.transcript_log import TranscriptLog
+    from app.ws.subtitle_hub import RoomSubtitleHub
+    from app.ws.v1 import subscribe as sub_mod
+
+    monkeypatch.setattr(sub_mod, "SUBSCRIBE_CATCHUP_LIMIT", 2)
     redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
-    loop = asyncio.get_running_loop()
-    started = loop.time()
+    log = TranscriptLog(redis)
+    for seq in (1, 2, 3):
+        await log.upsert("rm", _make_record(seq, f"t-{seq}"))  # type: ignore[arg-type]
+
+    hub = RoomSubtitleHub()
+    subscriber = hub.subscribe("rm", "en")
+    hub.close_room("rm", 4409, "Room has ended")
+    ws = _StubSubscriberSocket()
+
+    await asyncio.wait_for(
+        sub_mod._serve_subtitle_subscriber(
+            ws,  # type: ignore[arg-type]
+            hub,
+            subscriber,
+            "rm",
+            "en",
+            {"en"},
+            redis_client=redis,
+            listener_id=None,
+            after_seq=0,
+        ),
+        timeout=3.0,
+    )
+
+    assert [m.get("seqStart") for m in ws.sent[:2]] == [1, 2]
+    assert ws.sent[2] == {"event": "CATCHUP_TRUNCATED", "nextAfterSeq": 2}
+    assert ws.sent[3] == {
+        "event": "SUBSCRIBED",
+        "roomId": "rm",
+        "lang": "en",
+        "lastSeq": 2,
+        "catchUpCount": 2,
+    }
+    await redis.aclose()
+
+
+async def test_subscribe_without_after_seq_skips_catch_up() -> None:
+    import fakeredis.aioredis
+
+    from app.services.transcript_log import TranscriptLog
+    from app.ws.subtitle_hub import RoomSubtitleHub
+    from app.ws.v1.subscribe import _serve_subtitle_subscriber
+
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    await TranscriptLog(redis).upsert("rm", _make_record(1, "t-1"))  # type: ignore[arg-type]
+    hub = RoomSubtitleHub()
+    subscriber = hub.subscribe("rm", "en")
+    hub.close_room("rm", 4409, "Room has ended")
+    ws = _StubSubscriberSocket()
+
+    await asyncio.wait_for(
+        _serve_subtitle_subscriber(
+            ws,  # type: ignore[arg-type]
+            hub,
+            subscriber,
+            "rm",
+            "en",
+            {"en"},
+            redis_client=redis,
+            listener_id=None,
+            after_seq=None,
+        ),
+        timeout=3.0,
+    )
+
+    assert ws.sent == [{"event": "SUBSCRIBED", "roomId": "rm", "lang": "en", "lastSeq": 0}]
+    await redis.aclose()
+
+
+def test_parse_after_seq_ignores_malformed_and_negative_values() -> None:
+    from app.ws.v1.subscribe import _parse_after_seq
+
+    assert _parse_after_seq(None) is None
+    assert _parse_after_seq("") is None
+    assert _parse_after_seq("abc") is None
+    assert _parse_after_seq("-5") is None
+    assert _parse_after_seq("0") == 0
+    assert _parse_after_seq("999999") == 999999
+
+
+async def test_subscribe_catch_up_failure_still_subscribes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import fakeredis.aioredis
+    from redis.exceptions import RedisError
+
+    from app.services.transcript_log import TranscriptLog
+    from app.ws.subtitle_hub import RoomSubtitleHub
+    from app.ws.v1.subscribe import _serve_subtitle_subscriber
+
+    async def broken_list(*_args: object, **_kwargs: object) -> list[object]:
+        raise RedisError("redis down")
+
+    monkeypatch.setattr(TranscriptLog, "list_records", broken_list)
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    hub = RoomSubtitleHub()
+    subscriber = hub.subscribe("rm", "en")
+    live_seg = {"event": "SUBTITLE_SEGMENT", "isFinal": True, "seqStart": 5, "translatedText": "ok"}
+    await hub.publish("rm", "en", live_seg)
+    hub.close_room("rm", 4409, "Room has ended")
+    ws = _StubSubscriberSocket()
+
+    await asyncio.wait_for(
+        _serve_subtitle_subscriber(
+            ws,  # type: ignore[arg-type]
+            hub,
+            subscriber,
+            "rm",
+            "en",
+            {"en"},
+            redis_client=redis,
+            listener_id=None,
+            after_seq=1,
+        ),
+        timeout=3.0,
+    )
+
+    assert ws.sent[0] == {"event": "SUBSCRIBED", "roomId": "rm", "lang": "en", "lastSeq": 1}
+    assert "catchUpCount" not in ws.sent[0]
+    assert ws.sent[1] == live_seg
+    await redis.aclose()
+
+
+async def test_realtime_final_already_replayed_is_not_sent_twice_and_tts_followup_delivers() -> (
+    None
+):
+    import fakeredis.aioredis
+
+    from app.services.transcript_log import TranscriptLog
+    from app.ws.subtitle_hub import RoomSubtitleHub
+    from app.ws.v1.subscribe import _serve_subtitle_subscriber
+
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    await TranscriptLog(redis).upsert("rm", _make_record(3, "three"))  # type: ignore[arg-type]
+    hub = RoomSubtitleHub()
+    subscriber = hub.subscribe("rm", "en")
+    dup_final = {
+        "event": "SUBTITLE_SEGMENT",
+        "isFinal": True,
+        "seqStart": 3,
+        "translatedText": "three",
+        "ttsAudioUrl": None,
+    }
+    tts_followup = {
+        "event": "SUBTITLE_SEGMENT",
+        "isFinal": True,
+        "seqStart": 3,
+        "translatedText": "three",
+        "ttsAudioUrl": "https://cdn.example/3.mp3",
+    }
+    await hub.publish("rm", "en", dup_final)
+    await hub.publish("rm", "en", tts_followup)
+    hub.close_room("rm", 4409, "Room has ended")
+    ws = _StubSubscriberSocket()
+
+    await asyncio.wait_for(
+        _serve_subtitle_subscriber(
+            ws,  # type: ignore[arg-type]
+            hub,
+            subscriber,
+            "rm",
+            "en",
+            {"en"},
+            redis_client=redis,
+            listener_id=None,
+            after_seq=0,
+        ),
+        timeout=3.0,
+    )
+
+    finals = [m for m in ws.sent if m.get("event") == "SUBTITLE_SEGMENT"]
+    assert len(finals) == 2
+    assert finals[0].get("replay") is True
+    assert finals[1].get("ttsAudioUrl") == "https://cdn.example/3.mp3"
+    await redis.aclose()
+
+
+async def test_resync_request_replays_from_the_subscriber_cursor() -> None:
+    import fakeredis.aioredis
+
+    from app.services.transcript_log import TranscriptLog
+    from app.ws.subtitle_hub import RoomSubtitleHub
+    from app.ws.v1.subscribe import _serve_subtitle_subscriber
+
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    log = TranscriptLog(redis)
+    await log.upsert("rm", _make_record(3, "three"))  # type: ignore[arg-type]
+    hub = RoomSubtitleHub()
+    subscriber = hub.subscribe("rm", "en")
+    ws = _StubSubscriberSocket()
+
+    async def drive() -> None:
+        await asyncio.sleep(0.02)
+        await log.upsert("rm", _make_record(4, "four"))  # type: ignore[arg-type]
+        await log.upsert("rm", _make_record(5, "five"))  # type: ignore[arg-type]
+        hub.request_resync("rm")
+        await asyncio.sleep(0.05)
+        hub.close_room("rm", 4409, "Room has ended")
+
+    driver = asyncio.create_task(drive())
+    await asyncio.wait_for(
+        _serve_subtitle_subscriber(
+            ws,  # type: ignore[arg-type]
+            hub,
+            subscriber,
+            "rm",
+            "en",
+            {"en"},
+            redis_client=redis,
+            listener_id=None,
+            after_seq=2,
+        ),
+        timeout=3.0,
+    )
+    await driver
+
+    replayed_seqs = [m.get("seqStart") for m in ws.sent if m.get("replay") is True]
+    assert replayed_seqs == [3, 4, 5]
+    await redis.aclose()
+
+
+async def test_resync_read_failure_closes_with_1012(monkeypatch: pytest.MonkeyPatch) -> None:
+    import fakeredis.aioredis
+    from redis.exceptions import RedisError
+
+    from app.services.transcript_log import TranscriptLog
+    from app.ws.subtitle_hub import RoomSubtitleHub
+    from app.ws.v1.subscribe import _serve_subtitle_subscriber
+
+    async def broken_list(*_args: object, **_kwargs: object) -> list[object]:
+        raise RedisError("redis down")
+
+    monkeypatch.setattr(TranscriptLog, "list_records", broken_list)
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    hub = RoomSubtitleHub()
+    subscriber = hub.subscribe("rm", "en")
+    await hub.publish("rm", "en", {"event": "SUBTITLE_SEGMENT", "isFinal": True, "seqStart": 1})
+    hub.request_resync("rm")
+    ws = _StubSubscriberSocket()
+
+    await asyncio.wait_for(
+        _serve_subtitle_subscriber(
+            ws,  # type: ignore[arg-type]
+            hub,
+            subscriber,
+            "rm",
+            "en",
+            {"en"},
+            redis_client=redis,
+            listener_id=None,
+            after_seq=None,
+        ),
+        timeout=3.0,
+    )
+
+    assert ws.closed is not None
+    assert ws.closed[0] == 1012
+    await redis.aclose()
+
+
+async def test_close_1013_skips_queue_drain() -> None:
+    import fakeredis.aioredis
+
+    from app.ws.subtitle_hub import WS_CLOSE_TRY_AGAIN_LATER, RoomSubtitleHub
+    from app.ws.v1.subscribe import _serve_subtitle_subscriber
+
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    hub = RoomSubtitleHub()
+    subscriber = hub.subscribe("rm", "en")
+    subscriber.request_close(WS_CLOSE_TRY_AGAIN_LATER, "Subscriber too slow")
+    ws = _StubSubscriberSocket()
 
     await asyncio.wait_for(
         _serve_subtitle_subscriber(
@@ -126,9 +454,8 @@ async def test_bus_requested_close_waits_for_the_resync_delay() -> None:
             redis_client=redis,
             listener_id=None,
         ),
-        timeout=3.0,
+        timeout=1.0,
     )
 
-    assert loop.time() - started >= 0.2
-    assert ws.closed == (1012, "Subtitle bus reconnected")
+    assert ws.closed == (1013, "Subscriber too slow")
     await redis.aclose()

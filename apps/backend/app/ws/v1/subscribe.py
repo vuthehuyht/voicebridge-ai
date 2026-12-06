@@ -3,18 +3,22 @@
 import asyncio
 import contextlib
 import json
+import logging
 import time
 from collections.abc import Awaitable, Callable
 from typing import Annotated, Any
 
 import redis.asyncio as aioredis
 from fastapi import APIRouter, Depends, Query, WebSocket, WebSocketDisconnect
+from redis.exceptions import RedisError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.api.deps import get_redis
+from app.core.config import get_settings
 from app.core.exceptions import UnauthorizedException
 from app.core.security import decode_ephemeral_listener_token
 from app.services.listener_presence import is_listener_active
+from app.services.transcript_log import TranscriptLog
 from app.ws.handshake import (
     WS_CLOSE_CONFLICT,
     WS_CLOSE_FORBIDDEN,
@@ -27,8 +31,14 @@ from app.ws.handshake import (
     reject_with_close_code,
 )
 from app.ws.subtitle_bus import get_subtitle_relay
-from app.ws.subtitle_hub import RoomSubtitleHub, SubtitleSubscriber, get_subtitle_hub
+from app.ws.subtitle_hub import (
+    WS_CLOSE_TRY_AGAIN_LATER,
+    RoomSubtitleHub,
+    SubtitleSubscriber,
+    get_subtitle_hub,
+)
 
+logger = logging.getLogger(__name__)
 router = APIRouter(tags=["WebSocket Subtitle Subscribe"])
 
 SendJson = Callable[[dict[str, object]], Awaitable[None]]
@@ -36,6 +46,60 @@ LISTENER_PRESENCE_RECHECK_INTERVAL_SECONDS = 30.0
 SUBSCRIBE_SEND_TIMEOUT_SECONDS = 10.0
 # Cap on flushing already-queued subtitles before a bus-requested close (ROOM_ENDED, resync).
 SUBSCRIBE_CLOSE_DRAIN_TIMEOUT_SECONDS = 2.0
+SUBSCRIBE_CATCHUP_LIMIT = 500
+WS_CLOSE_SERVICE_RESTART = 1012
+RELAY_RESYNC_CLOSE_REASON = "Subtitle bus resync failed"
+
+
+def _parse_after_seq(raw: str | None) -> int | None:
+    """Parse non-negative ``afterSeq`` query cursor; invalid values become None."""
+    if raw is None:
+        return None
+    try:
+        parsed = int(raw.strip())
+    except ValueError:
+        return None
+    return parsed if parsed >= 0 else None
+
+
+def _should_skip(payload: dict[str, object], cursor: int) -> bool:
+    """Skip realtime Finals already sent during catch-up, preserving TTS follow-ups."""
+    if payload.get("event") != "SUBTITLE_SEGMENT" or payload.get("isFinal") is not True:
+        return False
+    seq_start = payload.get("seqStart")
+    if not isinstance(seq_start, int) or isinstance(seq_start, bool):
+        return False
+    if payload.get("ttsAudioUrl"):
+        return False
+    return seq_start <= cursor
+
+
+async def _send_catch_up(
+    log: TranscriptLog,
+    subscriber: SubtitleSubscriber,
+    after_seq: int,
+    send_json: SendJson,
+) -> int | None:
+    """Replay up to SUBSCRIBE_CATCHUP_LIMIT missed Finals; return count or None on error."""
+    lang = subscriber.lang
+    try:
+        records = await log.list_records(
+            subscriber.room_id,
+            after_seq=after_seq,
+            limit=SUBSCRIBE_CATCHUP_LIMIT + 1,
+        )
+    except RedisError as exc:
+        logger.warning("Failed catch-up read for room %s: %s", subscriber.room_id, exc)
+        return None
+
+    truncated = len(records) > SUBSCRIBE_CATCHUP_LIMIT
+    to_send = records[:SUBSCRIBE_CATCHUP_LIMIT]
+    for record in to_send:
+        await send_json(record.to_segment(subscriber.room_id, lang, replay=True))
+        subscriber.last_sent_final_seq = max(subscriber.last_sent_final_seq, record.seq_start)
+    if truncated and to_send:
+        await send_json({"event": "CATCHUP_TRUNCATED", "nextAfterSeq": to_send[-1].seq_start})
+    return len(to_send)
 
 
 def _resolve_subscribe_lang(
@@ -163,6 +227,143 @@ async def _await_first_task(tasks: set[asyncio.Task[None]]) -> None:
             raise task_exc
 
 
+async def _deliver_realtime_payload(
+    subscriber: SubtitleSubscriber,
+    payload: dict[str, object],
+    send_json: SendJson,
+) -> None:
+    if _should_skip(payload, subscriber.last_sent_final_seq):
+        return
+    await send_json(payload)
+    if (
+        payload.get("event") == "SUBTITLE_SEGMENT"
+        and payload.get("isFinal") is True
+        and not payload.get("ttsAudioUrl")
+    ):
+        seq_start = payload.get("seqStart")
+        if isinstance(seq_start, int) and not isinstance(seq_start, bool):
+            subscriber.last_sent_final_seq = max(subscriber.last_sent_final_seq, seq_start)
+
+
+async def _handle_resync(
+    log: TranscriptLog,
+    subscriber: SubtitleSubscriber,
+    send_json: SendJson,
+) -> bool:
+    subscriber.resync_requested.clear()
+    count = await _send_catch_up(log, subscriber, subscriber.last_sent_final_seq, send_json)
+    if count is None:
+        subscriber.request_close(WS_CLOSE_SERVICE_RESTART, RELAY_RESYNC_CLOSE_REASON)
+        return False
+    return True
+
+
+async def _next_send_step(
+    log: TranscriptLog,
+    subscriber: SubtitleSubscriber,
+    send_json: SendJson,
+) -> bool:
+    """Process one resync/queue iteration; return False when the loop must stop."""
+    if subscriber.resync_requested.is_set():
+        return await _handle_resync(log, subscriber, send_json)
+    queue_task = asyncio.create_task(subscriber.queue.get())
+    resync_task = asyncio.create_task(subscriber.resync_requested.wait())
+    try:
+        done, _ = await asyncio.wait(
+            {queue_task, resync_task}, return_when=asyncio.FIRST_COMPLETED
+        )
+    finally:
+        for task in (queue_task, resync_task):
+            if not task.done():
+                task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await task
+    if resync_task in done and not await _handle_resync(log, subscriber, send_json):
+        if queue_task in done:
+            subscriber.queue.task_done()
+        return False
+    if queue_task in done:
+        payload = queue_task.result()
+        try:
+            await _deliver_realtime_payload(subscriber, payload, send_json)
+        finally:
+            subscriber.queue.task_done()
+    return True
+
+
+async def _run_send_loop(
+    log: TranscriptLog,
+    subscriber: SubtitleSubscriber,
+    send_json: SendJson,
+) -> None:
+    while await _next_send_step(log, subscriber, send_json):
+        pass
+    # Wait for _wait_for_close_request to send close(1012) and cancel this task cleanly.
+    await asyncio.Event().wait()
+
+
+async def _run_recv_loop(
+    websocket: WebSocket,
+    hub: RoomSubtitleHub,
+    subscriber: SubtitleSubscriber,
+    room_id: str,
+    allowed_langs: set[str],
+    send_json: SendJson,
+) -> None:
+    while True:
+        message = await websocket.receive()
+        if message.get("type") == "websocket.disconnect":
+            return
+        data = _parse_json_object(message.get("text"))
+        if data is not None:
+            await _handle_subscriber_message(
+                data, hub, subscriber, room_id, allowed_langs, send_json
+            )
+
+
+async def _wait_for_close_request(
+    websocket: WebSocket,
+    subscriber: SubtitleSubscriber,
+    send_lock: asyncio.Lock,
+) -> None:
+    # The bus asks for a close on ROOM_ENDED (4409), slow subscriber (1013), or resync (1012).
+    await subscriber.close_requested.wait()
+    # Deliver what is already queued (e.g. last Finals before ROOM_ENDED), except on 1013/1012.
+    if subscriber.close_code not in {WS_CLOSE_TRY_AGAIN_LATER, WS_CLOSE_SERVICE_RESTART}:
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(
+                subscriber.queue.join(), timeout=SUBSCRIBE_CLOSE_DRAIN_TIMEOUT_SECONDS
+            )
+    async with send_lock:
+        with contextlib.suppress(RuntimeError, WebSocketDisconnect):
+            await websocket.close(
+                code=subscriber.close_code or 1000, reason=subscriber.close_reason
+            )
+
+
+async def _send_handshake(
+    log: TranscriptLog,
+    subscriber: SubtitleSubscriber,
+    room_id: str,
+    lang: str,
+    after_seq: int | None,
+    send_json: SendJson,
+) -> None:
+    catch_up_count: int | None = None
+    if after_seq is not None:
+        subscriber.last_sent_final_seq = after_seq
+        catch_up_count = await _send_catch_up(log, subscriber, after_seq, send_json)
+    subscribed_payload: dict[str, object] = {
+        "event": "SUBSCRIBED",
+        "roomId": room_id,
+        "lang": lang,
+        "lastSeq": subscriber.last_sent_final_seq,
+    }
+    if catch_up_count is not None:
+        subscribed_payload["catchUpCount"] = catch_up_count
+    await send_json(subscribed_payload)
+
+
 async def _serve_subtitle_subscriber(
     websocket: WebSocket,
     hub: RoomSubtitleHub,
@@ -173,9 +374,14 @@ async def _serve_subtitle_subscriber(
     *,
     redis_client: aioredis.Redis,
     listener_id: str | None,
+    after_seq: int | None = None,
 ) -> None:
     """Fan subtitles out to one accepted subscriber until either side disconnects."""
     send_lock = asyncio.Lock()
+    log = TranscriptLog(
+        redis_client=redis_client,
+        ttl_seconds=get_settings().audio_ingest.transcript_ttl_seconds,
+    )
 
     async def send_json(payload: dict[str, object]) -> None:
         async with send_lock:
@@ -184,47 +390,20 @@ async def _serve_subtitle_subscriber(
                 timeout=SUBSCRIBE_SEND_TIMEOUT_SECONDS,
             )
 
-    async def send_loop() -> None:
-        while True:
-            payload = await subscriber.queue.get()
-            try:
-                await send_json(payload)
-            finally:
-                subscriber.queue.task_done()
-
-    async def recv_loop() -> None:
-        while True:
-            message = await websocket.receive()
-            if message.get("type") == "websocket.disconnect":
-                return
-            data = _parse_json_object(message.get("text"))
-            if data is not None:
-                await _handle_subscriber_message(
-                    data, hub, subscriber, room_id, allowed_langs, send_json
-                )
-
-    async def close_on_request() -> None:
-        # The bus asks for a close on ROOM_ENDED (4409) or after a relay reconnect (1012).
-        await subscriber.close_requested.wait()
-        if subscriber.close_delay_seconds > 0:
-            # Spread resync reconnects (1012) so every listener does not return at once.
-            await asyncio.sleep(subscriber.close_delay_seconds)
-        # Deliver what is already queued (e.g. the last Finals before ROOM_ENDED) first.
-        with contextlib.suppress(TimeoutError):
-            await asyncio.wait_for(
-                subscriber.queue.join(), timeout=SUBSCRIBE_CLOSE_DRAIN_TIMEOUT_SECONDS
-            )
-        async with send_lock:
-            with contextlib.suppress(RuntimeError, WebSocketDisconnect):
-                await websocket.close(
-                    code=subscriber.close_code or 1000, reason=subscriber.close_reason
-                )
-
-    await send_json({"event": "SUBSCRIBED", "roomId": room_id, "lang": lang})
+    await _send_handshake(log, subscriber, room_id, lang, after_seq, send_json)
     tasks: set[asyncio.Task[None]] = {
-        asyncio.create_task(send_loop(), name=f"ws-sub-send-{room_id}"),
-        asyncio.create_task(recv_loop(), name=f"ws-sub-recv-{room_id}"),
-        asyncio.create_task(close_on_request(), name=f"ws-sub-close-{room_id}"),
+        asyncio.create_task(
+            _run_send_loop(log, subscriber, send_json),
+            name=f"ws-sub-send-{room_id}",
+        ),
+        asyncio.create_task(
+            _run_recv_loop(websocket, hub, subscriber, room_id, allowed_langs, send_json),
+            name=f"ws-sub-recv-{room_id}",
+        ),
+        asyncio.create_task(
+            _wait_for_close_request(websocket, subscriber, send_lock),
+            name=f"ws-sub-close-{room_id}",
+        ),
     }
     if listener_id is not None:
         tasks.add(
@@ -248,6 +427,7 @@ async def websocket_subtitle_subscribe(
     ],
     token: Annotated[str | None, Query()] = None,
     lang: Annotated[str | None, Query()] = None,
+    after_seq: Annotated[str | None, Query(alias="afterSeq")] = None,
 ) -> None:
     """Subscribe a Listener or Host to live `SUBTITLE_SEGMENT` fan-out for a room."""
     resolved_token = extract_bearer_token(websocket, token)
@@ -317,6 +497,7 @@ async def websocket_subtitle_subscribe(
             allowed_langs,
             redis_client=redis_client,
             listener_id=listener_id,
+            after_seq=_parse_after_seq(after_seq),
         )
     finally:
         hub.unsubscribe(room_id, subscriber)

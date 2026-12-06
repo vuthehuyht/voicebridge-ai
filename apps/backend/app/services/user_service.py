@@ -487,6 +487,7 @@ class UserService:
                 ),
                 *(
                     (
+                        f"room:{{{room_id}}}:transcript_log",
                         f"room:{{{room_id}}}:live_transcripts",
                         f"room:{{{room_id}}}:state",
                         f"room:{{{room_id}}}:active_target_langs",

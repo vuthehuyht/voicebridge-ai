@@ -33,8 +33,8 @@ from app.schemas.responses.room import (
     RoomTranscriptListResponse,
     TranscriptSegmentResponse,
 )
-from app.services.live_transcript_store import LiveTranscriptStore
 from app.services.room_service import RoomService
+from app.services.transcript_log import TranscriptLog
 
 router = APIRouter(prefix="/rooms", tags=["rooms"])
 
@@ -241,7 +241,7 @@ async def list_room_transcripts(
         listener_room_id=actor.listener_room_id,
     )
     resolved_lang = lang or (detail.target_langs[0] if detail.target_langs else detail.source_lang)
-    store = LiveTranscriptStore(redis_client=redis_client)
+    store = TranscriptLog(redis_client=redis_client)
     raw_segments = await store.list_segments(
         room_id,
         lang=resolved_lang,
