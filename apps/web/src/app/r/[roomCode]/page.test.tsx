@@ -204,6 +204,20 @@ describe("GuestRoomJoinPage (/r/[roomCode])", () => {
           )
         );
       }
+      if (url.endsWith("/api/v1/rooms/rm_guest_2")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              roomId: "rm_guest_2",
+              sourceLang: "vi-VN",
+              targetLangs: ["en-US"],
+              allowListenerDownload: true,
+              transcriptStatus: "READY",
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          )
+        );
+      }
       if (url.endsWith("/api/v1/rooms/join")) {
         return Promise.resolve(
           new Response(
@@ -283,6 +297,10 @@ describe("GuestRoomJoinPage (/r/[roomCode])", () => {
       expect(await screen.findByRole("alert")).toHaveTextContent(
         "Số dư Credit đã hết (0.00 Cr). Phòng họp đã được đóng an toàn."
       );
+      // The ended room offers the transcript download the Host allowed (FR-406).
+      expect(
+        await screen.findByRole("button", { name: "Tải biên bản định dạng TXT" })
+      ).toBeInTheDocument();
     } finally {
       globalThis.WebSocket = originalWebSocket;
     }

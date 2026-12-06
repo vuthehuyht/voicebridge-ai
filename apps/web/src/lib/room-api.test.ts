@@ -5,7 +5,11 @@ import {
   isRoomGoneError,
   checkRoomCode,
   createRoom,
+  deleteRoomTranscripts,
   getAllRoomTranscriptsAfter,
+  getTranscriptDownloadUrl,
+  isPerLanguageExportFormat,
+  transcriptExportLanguages,
   getRoomTranscripts,
   joinRoom,
   listRooms,
@@ -185,5 +189,84 @@ describe("getAllRoomTranscriptsAfter", () => {
     );
     expect(all).toHaveLength(1000);
     expect(fetchSpy).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("transcript export API", () => {
+  beforeEach(() => {
+    saveAuthSession(
+      {
+        tokens: { accessToken: "host-jwt-123", idToken: "id-123", expiresIn: 3600, tokenType: "Bearer" },
+        user: {
+          id: "host-1",
+          email: "host@example.com",
+          role: "HOST",
+          status: "ACTIVE",
+          fullName: "Host One",
+          avatarUrl: null,
+          defaultSourceLang: "vi-VN",
+          defaultTargetLangs: ["en-US"],
+          timezone: "Asia/Ho_Chi_Minh",
+        },
+      },
+      true
+    );
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    clearAuthSession();
+  });
+
+  it("requests a transcript download URL with format and lang only for subtitle formats", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(() =>
+      Promise.resolve(
+        new Response(JSON.stringify({ downloadUrl: "https://s3/x", expiresInSec: 3600 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        })
+      )
+    );
+
+    const hostResult = await getTranscriptDownloadUrl("rm 1", { format: "txt", lang: "en-US" });
+    expect(hostResult).toEqual({ downloadUrl: "https://s3/x", expiresInSec: 3600 });
+    const [hostUrl, hostInit] = fetchSpy.mock.calls[0];
+    expect(String(hostUrl)).toContain("/api/v1/rooms/rm%201/transcripts/export?format=txt");
+    expect(String(hostUrl)).not.toContain("lang=");
+    expect(new Headers(hostInit?.headers).get("Authorization")).toBe("Bearer host-jwt-123");
+
+    await getTranscriptDownloadUrl("rm_1", { format: "srt", lang: "ja-JP" }, "listener-token");
+    const [listenerUrl, listenerInit] = fetchSpy.mock.calls[1];
+    expect(String(listenerUrl)).toContain("/transcripts/export?format=srt&lang=ja-JP");
+    expect(new Headers(listenerInit?.headers).get("Authorization")).toBe("Bearer listener-token");
+  });
+
+  it("deletes room transcripts with a Host-authenticated DELETE and accepts 204", async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(() => Promise.resolve(new Response(null, { status: 204 })));
+
+    await expect(deleteRoomTranscripts("rm_1")).resolves.toBeUndefined();
+    const [url, init] = fetchSpy.mock.calls[0];
+    expect(String(url)).toContain("/api/v1/rooms/rm_1/transcripts");
+    expect(init?.method).toBe("DELETE");
+    expect(new Headers(init?.headers).get("Authorization")).toBe("Bearer host-jwt-123");
+  });
+
+  it("lists target languages first, then the source language, without duplicates", () => {
+    expect(transcriptExportLanguages({ sourceLang: "vi-VN", targetLangs: ["en-US", "ja-JP"] })).toEqual([
+      "en-US",
+      "ja-JP",
+      "vi-VN",
+    ]);
+    expect(transcriptExportLanguages({ sourceLang: "vi-VN", targetLangs: [] })).toEqual(["vi-VN"]);
+    expect(transcriptExportLanguages({ sourceLang: "en-US", targetLangs: ["en-US"] })).toEqual(["en-US"]);
+  });
+
+  it("marks only srt and vtt as per-language export formats", () => {
+    expect(isPerLanguageExportFormat("srt")).toBe(true);
+    expect(isPerLanguageExportFormat("vtt")).toBe(true);
+    expect(isPerLanguageExportFormat("txt")).toBe(false);
+    expect(isPerLanguageExportFormat("csv")).toBe(false);
   });
 });

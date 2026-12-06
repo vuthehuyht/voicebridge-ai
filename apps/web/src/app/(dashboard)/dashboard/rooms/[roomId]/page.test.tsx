@@ -398,6 +398,10 @@ describe("HostRoomControlPage (/dashboard/rooms/[roomId])", () => {
     expect(await screen.findByTestId("quota-exhausted-banner")).toHaveTextContent(
       "Số dư Credit đã hết (0.00 Cr). Phòng họp đã được đóng an toàn."
     );
+    expect(screen.getByRole("link", { name: "Xem biên bản và tải xuống" })).toHaveAttribute(
+      "href",
+      "/dashboard/rooms/rm_ctrl_1/history"
+    );
 
     Object.defineProperty(navigator, "mediaDevices", {
       configurable: true,
