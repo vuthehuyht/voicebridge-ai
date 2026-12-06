@@ -36,3 +36,24 @@ export function formatSessionElapsed(ms: number | null | undefined): string | un
   }
   return `${String(minutes).padStart(2, "0")}:${ss}`;
 }
+
+const SESSION_CLOCK_RE = /^(\d{1,2}):(\d{2})(?::(\d{2}))?$/;
+
+/**
+ * Parse a `mm:ss` or `h:mm:ss` session clock label back into milliseconds.
+ * Inverse of `formatSessionElapsed` for valid non-negative labels; returns `null` otherwise.
+ */
+export function parseSessionClock(label: string): number | null {
+  const match = SESSION_CLOCK_RE.exec(label.trim());
+  if (!match) {
+    return null;
+  }
+  const hasHours = match[3] !== undefined;
+  const hours = hasHours ? Number(match[1]) : 0;
+  const minutes = Number(hasHours ? match[2] : match[1]);
+  const seconds = Number(hasHours ? match[3] : match[2]);
+  if (minutes >= 60 || seconds >= 60) {
+    return null;
+  }
+  return (hours * SECONDS_PER_HOUR + minutes * 60 + seconds) * MS_PER_SECOND;
+}

@@ -5,6 +5,8 @@ export type RoomStatus = "IDLE" | "ACTIVE" | "PAUSED" | "ENDED" | "CLOSED";
 export type RoomStateAction = "START" | "PAUSE" | "RESUME" | "END_ROOM";
 /** Public transcript lifecycle (spec 04 `GET /rooms/{roomId}` `transcriptStatus`). */
 export type TranscriptStatus = "NONE" | "PENDING" | "READY" | "FAILED" | "DELETED";
+/** Public AI summary lifecycle (spec 04 `GET /rooms/{roomId}` `summaryStatus`). */
+export type SummaryStatus = "NONE" | "PROCESSING" | "READY" | "FAILED" | "DELETED";
 
 /** Every format the export API knows; the Host's plan decides which ones it may download. */
 export const TRANSCRIPT_EXPORT_FORMATS = ["txt", "md", "srt", "vtt", "csv"] as const;
@@ -46,7 +48,7 @@ export interface RoomItem {
   totalCreditsUsed: string;
   totalDurationSec: number;
   transcriptStatus: TranscriptStatus;
-  summaryStatus: string;
+  summaryStatus: SummaryStatus;
   startedAt: string | null;
   endedAt: string | null;
   createdAt: string;
@@ -351,6 +353,55 @@ export async function getAllRoomTranscriptsAfter(
     cursor = maxSeq;
   }
   return collected;
+}
+
+export interface SummaryTakeaway {
+  timestamp: string;
+  topic: string;
+  summary: string;
+}
+
+export interface LanguageSummary {
+  overview: string;
+  keyTakeaways: SummaryTakeaway[];
+  actionItems: string[];
+}
+
+export interface RoomSummary {
+  roomId: string;
+  generatedAt: string;
+  modelId: string;
+  creditsCharged: string;
+  summariesByLang: Record<string, LanguageSummary>;
+  cached: boolean;
+}
+
+/** Generate an AI meeting summary (charged once in Credits) or return cached READY (Host only). */
+export async function generateRoomSummary(roomId: string): Promise<RoomSummary> {
+  return apiRequest<RoomSummary>(`/api/v1/rooms/${encodeURIComponent(roomId)}/summary`, {
+    method: "POST",
+    auth: true,
+  });
+}
+
+/** Read a previously generated AI meeting summary (Host or authorized Listener). */
+export async function getRoomSummary(
+  roomId: string,
+  options?: { lang?: string },
+  ephemeralToken?: string
+): Promise<RoomSummary> {
+  const params = new URLSearchParams();
+  if (options?.lang) {
+    params.set("lang", options.lang);
+  }
+  const query = params.toString();
+  const suffix = query ? `?${query}` : "";
+  return apiRequest<RoomSummary>(`/api/v1/rooms/${encodeURIComponent(roomId)}/summary${suffix}`, {
+    method: "GET",
+    auth: !ephemeralToken,
+    headers: ephemeralToken ? { Authorization: `Bearer ${ephemeralToken}` } : undefined,
+    skipAuthRefresh: Boolean(ephemeralToken),
+  });
 }
 
 /**

@@ -192,6 +192,15 @@ export const ERROR_MESSAGES_VI: Record<ErrorCode, ErrorMessageFormatter> = {
     "Chủ phòng chưa bật quyền tải biên bản cho người nghe.",
   [ERROR_CODES.TRANSCRIPT_LANGUAGE_NOT_AVAILABLE]:
     "Ngôn ngữ phụ đề yêu cầu không có trong phòng dịch này.",
+  [ERROR_CODES.SUMMARY_NOT_FOUND]: "Phòng dịch này chưa có bản tóm tắt AI.",
+  [ERROR_CODES.SUMMARY_IN_PROGRESS]:
+    "Bản tóm tắt AI đang được tạo. Vui lòng đợi trong giây lát.",
+  [ERROR_CODES.SUMMARY_TRANSCRIPT_EMPTY]:
+    "Biên bản chưa có nội dung hội thoại để tạo bản tóm tắt AI.",
+  [ERROR_CODES.SUMMARY_LANGUAGE_NOT_AVAILABLE]:
+    "Ngôn ngữ yêu cầu không có trong bản tóm tắt AI này.",
+  [ERROR_CODES.SUMMARY_GENERATION_FAILED]:
+    "Không thể tạo bản tóm tắt AI lúc này. Bạn chưa bị trừ Credit, vui lòng thử lại.",
   [ERROR_CODES.WALLET_BALANCE_EXHAUSTED]:
     "Số dư ví Credit đã hết. Vui lòng nạp thêm Credit trước khi bắt đầu.",
   [ERROR_CODES.INSUFFICIENT_CREDITS_TO_RESUME]: (details) => {
@@ -481,6 +490,15 @@ export const ERROR_MESSAGES_EN: Record<ErrorCode, ErrorMessageFormatter> = {
     "Transcript download is not enabled for listeners in this room.",
   [ERROR_CODES.TRANSCRIPT_LANGUAGE_NOT_AVAILABLE]:
     "Requested subtitle language is not available in this room.",
+  [ERROR_CODES.SUMMARY_NOT_FOUND]: "AI summary has not been generated for this room yet.",
+  [ERROR_CODES.SUMMARY_IN_PROGRESS]:
+    "AI summary generation is already in progress. Please wait a moment.",
+  [ERROR_CODES.SUMMARY_TRANSCRIPT_EMPTY]:
+    "Transcript has no spoken content to summarize.",
+  [ERROR_CODES.SUMMARY_LANGUAGE_NOT_AVAILABLE]:
+    "Requested language is not available in this AI summary.",
+  [ERROR_CODES.SUMMARY_GENERATION_FAILED]:
+    "Could not generate AI summary right now. You were not charged; please try again.",
 
   // WebSocket ERROR codes
   [ERROR_CODES.STT_STREAM_ERROR]:

@@ -8,6 +8,7 @@ import {
   BRANDING_LEVEL,
   ROOM_MODE,
   SUBSCRIPTION_STATUS,
+  type AiSummaryLevel,
   type CreditPackItem,
   type PlanItem,
 } from "./plan-api";
@@ -303,6 +304,20 @@ export function getStatusBadgeClass(status: string): string {
     return "bg-destructive/10 text-destructive";
   }
   return "bg-emerald-50 text-emerald-700";
+}
+
+/** On-demand AI summary prices in Credits by plan entitlement level. */
+export const AI_SUMMARY_PRICE_CREDITS: Record<"SOURCE_ONLY" | "MULTILINGUAL", number> = {
+  SOURCE_ONLY: 15,
+  MULTILINGUAL: 25,
+};
+
+/** Returns the AI summary Credit price for a plan level, or null when unavailable (`NONE`). */
+export function aiSummaryPriceFor(level: AiSummaryLevel): number | null {
+  if (level === AI_SUMMARY_LEVEL.NONE) {
+    return null;
+  }
+  return AI_SUMMARY_PRICE_CREDITS[level];
 }
 
 /** Localized message for a failed plan change; delegates to the centralized error registry. */
