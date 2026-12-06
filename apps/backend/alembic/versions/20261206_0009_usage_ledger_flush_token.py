@@ -17,9 +17,7 @@ Create Date: 2026-12-06 10:00:00.000000
 
 from collections.abc import Sequence
 
-import sqlalchemy as sa
 from alembic import op
-from sqlalchemy.dialects import postgresql
 
 # revision identifiers, used by Alembic.
 revision: str = "0009_usage_ledger_flush_token"
@@ -31,19 +29,35 @@ CONSTRAINT = "uq_usage_ledger_flush_token"
 
 
 def upgrade() -> None:
+    # Every step must survive a re-run. The autocommit block below commits all earlier
+    # migrations of the same `alembic upgrade` together with these two columns, and the index
+    # is committed as soon as it is built. When a later migration then fails, the rollback keeps
+    # all of that while alembic_version still reads 0008, so the retry starts here again
+    # (this happened on the first dev deploy of 0010).
     # Adding a nullable column without a default only touches the catalog.
-    op.add_column("usage_ledger", sa.Column("flush_token", sa.String(length=64), nullable=True))
-    op.add_column(
-        "usage_ledger",
-        sa.Column("journal_seqs", postgresql.JSONB(astext_type=sa.Text()), nullable=True),
-    )
+    op.execute("ALTER TABLE usage_ledger ADD COLUMN IF NOT EXISTS flush_token VARCHAR(64)")
+    op.execute("ALTER TABLE usage_ledger ADD COLUMN IF NOT EXISTS journal_seqs JSONB")
     with op.get_context().autocommit_block():
+        # A CONCURRENTLY build that was interrupted leaves an INVALID index behind, which
+        # IF NOT EXISTS would keep and ADD CONSTRAINT ... USING INDEX would then reject.
+        op.execute(
+            "DO $$ BEGIN "
+            "IF EXISTS (SELECT 1 FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid "
+            "WHERE c.relname = 'uq_usage_ledger_flush_token' AND NOT i.indisvalid) THEN "
+            "DROP INDEX uq_usage_ledger_flush_token; "
+            "END IF; END $$"
+        )
         op.execute(
             f"CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS {CONSTRAINT} "
             "ON usage_ledger (flush_token)"
         )
     op.execute(
-        f"ALTER TABLE usage_ledger ADD CONSTRAINT {CONSTRAINT} UNIQUE USING INDEX {CONSTRAINT}"
+        "DO $$ BEGIN "
+        "IF NOT EXISTS (SELECT 1 FROM pg_constraint "
+        "WHERE conname = 'uq_usage_ledger_flush_token') THEN "
+        "ALTER TABLE usage_ledger ADD CONSTRAINT uq_usage_ledger_flush_token "
+        "UNIQUE USING INDEX uq_usage_ledger_flush_token; "
+        "END IF; END $$"
     )
 
 

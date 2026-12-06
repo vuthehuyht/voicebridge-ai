@@ -2,6 +2,8 @@
 
 from pathlib import Path
 
+import pytest
+from alembic import command
 from alembic.config import Config
 from alembic.script import ScriptDirectory
 
@@ -11,10 +13,16 @@ BACKEND_ROOT = Path(__file__).resolve().parents[3]
 MAX_REVISION_ID_LENGTH = 32
 
 
-def _script_directory() -> ScriptDirectory:
-    config = Config(str(BACKEND_ROOT / "alembic.ini"))
+def _alembic_config() -> Config:
+    # No ini file on purpose: env.py then skips logging.config.fileConfig, which would disable
+    # every existing logger and break caplog assertions in tests that run after this module.
+    config = Config()
     config.set_main_option("script_location", str(BACKEND_ROOT / "alembic"))
-    return ScriptDirectory.from_config(config)
+    return config
+
+
+def _script_directory() -> ScriptDirectory:
+    return ScriptDirectory.from_config(_alembic_config())
 
 
 def test_revision_ids_fit_alembic_version_column() -> None:
@@ -28,3 +36,24 @@ def test_revision_ids_fit_alembic_version_column() -> None:
 
 def test_revision_graph_has_single_head() -> None:
     assert len(_script_directory().get_heads()) == 1
+
+
+def _offline_upgrade_sql(revision_range: str, capsys: pytest.CaptureFixture[str]) -> str:
+    command.upgrade(_alembic_config(), revision_range, sql=True)
+    return capsys.readouterr().out
+
+
+def test_flush_token_migration_can_rerun_after_partial_commit(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # The CONCURRENTLY index runs in an autocommit block, which commits every earlier migration
+    # and this one's columns. If a later step of the same `alembic upgrade` fails, the database
+    # keeps those columns while alembic_version still says 0008, so a retry must not fail on them.
+    sql = _offline_upgrade_sql("0008_wallet_promo_grants:0009_usage_ledger_flush_token", capsys)
+
+    assert "ADD COLUMN IF NOT EXISTS flush_token" in sql
+    assert "ADD COLUMN IF NOT EXISTS journal_seqs" in sql
+    assert "CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS uq_usage_ledger_flush_token" in sql
+    assert "conname = 'uq_usage_ledger_flush_token'" in sql
+    # A crashed CONCURRENTLY build leaves an INVALID index that IF NOT EXISTS would keep.
+    assert "indisvalid" in sql
