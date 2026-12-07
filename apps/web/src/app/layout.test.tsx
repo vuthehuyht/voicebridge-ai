@@ -2,7 +2,7 @@ import React from "react";
 import { afterEach, describe, expect, it } from "vitest";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { resetLocaleStoreForTests } from "@/lib/i18n/locale-store";
-import RootLayout from "./layout";
+import RootLayout, { metadata } from "./layout";
 
 describe("RootLayout", () => {
   afterEach(() => {
@@ -35,5 +35,10 @@ describe("RootLayout", () => {
 
     expect(document.documentElement).toHaveAttribute("lang", "en");
     expect(screen.getByText("Product")).toBeInTheDocument();
+  });
+
+  it("uses the bare brand as default title so other pages do not copy the landing title", () => {
+    expect(metadata.title).toBe("VoiceBridge AI");
+    expect(String(metadata.description)).not.toMatch(/500ms|Transcribe|Polly|AWS/);
   });
 });

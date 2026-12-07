@@ -409,10 +409,11 @@ jobs:
         id: amplify
         env:
           AMPLIFY_APP_NAME: ${{ vars.AMPLIFY_APP_NAME || format('voicebridgeai-{0}-web', matrix.environment) }}
+          AMPLIFY_BRANCH_NAME: ${{ vars.AMPLIFY_BRANCH_NAME || 'main' }}
         run: |
           set -euo pipefail
           APPS=$(aws amplify list-apps --output json \
-            --query "apps[?name=='${AMPLIFY_APP_NAME}'].{appId: appId, env: environmentVariables}")
+            --query "apps[?name=='${AMPLIFY_APP_NAME}'].{appId: appId, env: environmentVariables, defaultDomain: defaultDomain}")
           COUNT=$(jq 'length' <<<"$APPS")
           if [ "$COUNT" -ne 1 ]; then
             echo "::error::Expected exactly one Amplify app named '${AMPLIFY_APP_NAME}', found ${COUNT}. Run terraform apply for this environment."
@@ -424,6 +425,19 @@ jobs:
           jq -r '.[0].env // {} | to_entries[] | select(.key | startswith("NEXT_PUBLIC_")) | "\(.key)=\(.value)"' \
             <<<"$APPS" >> "$GITHUB_ENV"
           jq -r '.[0].env // {} | keys[] | select(startswith("NEXT_PUBLIC_"))' <<<"$APPS"
+          # Without NEXT_PUBLIC_SITE_URL Next.js bakes http://localhost:3000 into og:image and the
+          # canonical URL. Terraform only sets it with a custom domain, so fall back to the branch's
+          # default Amplify URL (this also covers a deploy that runs before terraform apply).
+          if [ -z "$(jq -r '.[0].env.NEXT_PUBLIC_SITE_URL // ""' <<<"$APPS")" ]; then
+            DEFAULT_DOMAIN=$(jq -r '.[0].defaultDomain // ""' <<<"$APPS")
+            if [ -z "$DEFAULT_DOMAIN" ]; then
+              echo "::error::NEXT_PUBLIC_SITE_URL is unset and the Amplify app has no default domain."
+              exit 1
+            fi
+            SITE_URL="https://${AMPLIFY_BRANCH_NAME}.${DEFAULT_DOMAIN}"
+            echo "::warning::NEXT_PUBLIC_SITE_URL is unset on ${AMPLIFY_APP_NAME}; using ${SITE_URL}. Run terraform apply to set it."
+            echo "NEXT_PUBLIC_SITE_URL=${SITE_URL}" >> "$GITHUB_ENV"
+          fi
 
       - name: Set up pnpm
         uses: pnpm/action-setup@a7487c7e89a18df4991f7f222e4898a00d66ddda # v4.1.0

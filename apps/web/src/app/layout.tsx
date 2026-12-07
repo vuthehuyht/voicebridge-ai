@@ -1,11 +1,19 @@
 import type { Metadata } from "next";
 import { SiteFooter } from "@/components/layout/site-footer";
+import { homeMessages } from "@/lib/i18n/messages/home";
 import { I18nProvider } from "@/lib/i18n/provider";
+import { resolveSiteUrl } from "@/lib/seo/site-url";
 import "./globals.css";
 
+const siteUrl = resolveSiteUrl();
+
+// Defaults for every route; metadataBase lives here so the root opengraph-image resolves
+// to an absolute URL on all pages, not only on "/". The default title is the bare brand so
+// pages without their own metadata do not duplicate the landing page title.
 export const metadata: Metadata = {
-  title: "VoiceBridge AI - Realtime AI Speech-to-Speech Translation",
-  description: "Sub-500ms real-time speech translation powered by AWS Transcribe, Translate, and Polly Neural",
+  ...(siteUrl ? { metadataBase: siteUrl } : {}),
+  title: "VoiceBridge AI",
+  description: homeMessages.vi["meta.description"],
 };
 
 export default function RootLayout({
