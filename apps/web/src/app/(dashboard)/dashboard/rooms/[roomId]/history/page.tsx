@@ -6,6 +6,7 @@ import { usePathname } from "next/navigation";
 import { ArrowLeft, Loader2, Share2, Trash2 } from "lucide-react";
 import { AiSummaryPanel } from "@/components/rooms/ai-summary-panel";
 import { DeleteTranscriptDialog } from "@/components/rooms/delete-transcript-dialog";
+import { SessionAnalyticsPanel } from "@/components/rooms/session-analytics-panel";
 import { ShareTranscriptDialog } from "@/components/rooms/share-transcript-dialog";
 import { TranscriptDownloadPanel } from "@/components/rooms/transcript-download-panel";
 import { TranscriptHistoryFeed } from "@/components/rooms/transcript-history-feed";
@@ -49,7 +50,7 @@ export default function RoomHistoryPage() {
   const [planFormats, setPlanFormats] = useState<string[] | undefined>(undefined);
   const [aiSummaryLevel, setAiSummaryLevel] = useState<AiSummaryLevel | undefined>(undefined);
   const [canAllowShareDownload, setCanAllowShareDownload] = useState(false);
-  const [activeTab, setActiveTab] = useState<"transcript" | "summary">("transcript");
+  const [activeTab, setActiveTab] = useState<"transcript" | "summary" | "analytics">("transcript");
   const [focusTimeMs, setFocusTimeMs] = useState<number | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -268,9 +269,22 @@ export default function RoomHistoryPage() {
         >
           {t("history.tab.summary")}
         </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === "analytics"}
+          onClick={() => setActiveTab("analytics")}
+          className={`border-b-2 px-3 py-2 text-xs font-semibold transition-colors ${
+            activeTab === "analytics"
+              ? "border-indigo-600 text-indigo-600"
+              : "border-transparent text-muted-foreground hover:text-foreground"
+          }`}
+        >
+          {t("history.tab.analytics")}
+        </button>
       </div>
 
-      {activeTab === "transcript" ? (
+      {activeTab === "transcript" && (
         <div className="space-y-4">
           {status === "READY" && (
             <TranscriptDownloadPanel
@@ -289,7 +303,9 @@ export default function RoomHistoryPage() {
             />
           )}
         </div>
-      ) : (
+      )}
+
+      {activeTab === "summary" && (
         <AiSummaryPanel
           roomId={room.roomId}
           roomTitle={room.title}
@@ -299,6 +315,10 @@ export default function RoomHistoryPage() {
           onStatusChange={handleSummaryStatusChange}
           onJumpTo={handleJumpTo}
         />
+      )}
+
+      {activeTab === "analytics" && (
+        <SessionAnalyticsPanel roomId={room.roomId} roomCode={room.roomCode} />
       )}
 
       {isDeleteOpen && (

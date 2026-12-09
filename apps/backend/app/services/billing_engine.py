@@ -11,7 +11,7 @@ import uuid
 from collections import deque
 from collections.abc import Awaitable, Callable
 from contextlib import AbstractAsyncContextManager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from decimal import ROUND_DOWN, ROUND_HALF_UP, Decimal
 from typing import Literal
@@ -31,7 +31,7 @@ from app.repositories.room_repository import RoomRepository
 from app.repositories.wallet_repository import WalletRepository
 from app.services.listener_presence import (
     LISTENER_PRESENCE_TTL_SECONDS,
-    prune_and_count_listeners,
+    prune_and_snapshot_listeners,
     rebuild_tts_count_from_listeners,
     tts_count_key,
 )
@@ -135,7 +135,7 @@ _LUA_DEDUCT_THREE_BUCKETS = (
 )
 
 # KEYS: wallet, usage journal, journal seq. ARGV: amount, wallet TTL, billing session id,
-# batch seq, journal TTL, batch start, batch end, then `field, increment` pairs.
+# batch seq, journal TTL, batch start, batch end, peak_listeners, then `field, increment` pairs.
 # The journal write and the deduction are one script, so a crash can never deduct usage that
 # is not journaled. A batch at or below the session's last applied seq was already applied
 # (its reply was lost): skip both halves and only read the balance back. The journal is
@@ -156,7 +156,11 @@ else
   redis.call('EXPIRE', KEYS[3], ttl)
   redis.call('HSETNX', KEYS[2], 'started_at', ARGV[6])
   redis.call('HSET', KEYS[2], 'last_at', ARGV[7], 's:' .. ARGV[3], ARGV[4])
-  for i = 8, #ARGV, 2 do
+  local peak = tonumber(ARGV[8] or '0')
+  if peak > tonumber(redis.call('HGET', KEYS[2], 'peak_listeners') or '0') then
+    redis.call('HSET', KEYS[2], 'peak_listeners', tostring(peak))
+  end
+  for i = 9, #ARGV, 2 do
     redis.call('HINCRBY', KEYS[2], ARGV[i], ARGV[i + 1])
   end
   redis.call('EXPIRE', KEYS[2], ttl)
@@ -204,6 +208,8 @@ class UsageSnapshot:
     fanout_events: int
     # Partial re-translation characters: real MT spend (COGS) that is never billed.
     mt_partial_chars: int = 0
+    peak_listeners: int = 0
+    language_listener_seconds: dict[str, int] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -298,6 +304,8 @@ class RoomUsageAccumulator:
         self._win_tts_chars = 0
         self._win_listener_seconds = 0
         self._win_fanout_events = 0
+        self._win_peak_listeners = 0
+        self._win_lang_listener_seconds: dict[str, int] = {}
 
         # Un-ticked 1s delta counters (consumed by tick_step every 1s)
         self._tick_audio_seconds = Decimal("0.00")
@@ -353,6 +361,7 @@ class RoomUsageAccumulator:
         self,
         *,
         active_listeners: int,
+        language_counts: dict[str, int] | None = None,
         fanout_events: int = 0,
         monotonic_now: float | None = None,
     ) -> tuple[Decimal, Decimal]:
@@ -360,6 +369,13 @@ class RoomUsageAccumulator:
         mono = time.monotonic() if monotonic_now is None else monotonic_now
         listeners = max(0, active_listeners)
         self._win_listener_seconds += listeners
+        self._win_peak_listeners = max(self._win_peak_listeners, listeners)
+        if language_counts:
+            for lang, cnt in language_counts.items():
+                if lang and cnt > 0:
+                    self._win_lang_listener_seconds[lang] = (
+                        self._win_lang_listener_seconds.get(lang, 0) + cnt
+                    )
         self._win_fanout_events += max(0, fanout_events)
         self._tick_listener_seconds += listeners
 
@@ -428,9 +444,7 @@ class RoomUsageAccumulator:
             final_carry = self._carry_credits.quantize(TWO_DP, rounding=ROUND_HALF_UP)
             self._carry_credits = Decimal("0.000000")
 
-        credits = (self._unjournaled_credits + final_carry).quantize(
-            TWO_DP, rounding=ROUND_HALF_UP
-        )
+        credits = (self._unjournaled_credits + final_carry).quantize(TWO_DP, rounding=ROUND_HALF_UP)
         has_usage = (
             self._win_audio_seconds > Decimal("0")
             or self._win_mt_chars > 0
@@ -453,6 +467,8 @@ class RoomUsageAccumulator:
             tts_chars=self._win_tts_chars,
             listener_seconds=self._win_listener_seconds,
             fanout_events=self._win_fanout_events,
+            peak_listeners=self._win_peak_listeners,
+            language_listener_seconds=dict(self._win_lang_listener_seconds),
         )
         self._window_started_at = end_dt
         self._win_audio_seconds = Decimal("0.00")
@@ -461,6 +477,8 @@ class RoomUsageAccumulator:
         self._win_tts_chars = 0
         self._win_listener_seconds = 0
         self._win_fanout_events = 0
+        self._win_peak_listeners = 0
+        self._win_lang_listener_seconds = {}
         self._unjournaled_credits = ZERO_CREDITS
         return batch
 
@@ -655,6 +673,7 @@ class RedisWalletLedger:
             str(USAGE_JOURNAL_TTL_SECONDS),
             batch.started_at.isoformat(),
             batch.ended_at.isoformat(),
+            str(batch.peak_listeners),
             *batch.increments(),
         )
         *wallet, seq_missing, claimed = res
@@ -826,6 +845,8 @@ def _claim_snapshot(claim: JournalClaim) -> UsageSnapshot:
         listener_seconds=claim.listener_seconds,
         fanout_events=claim.fanout_events,
         mt_partial_chars=claim.mt_partial_chars,
+        peak_listeners=claim.peak_listeners,
+        language_listener_seconds=dict(claim.language_listener_seconds),
     )
 
 
@@ -874,6 +895,8 @@ async def write_usage_window(
         end_time=snapshot.end_time,
         duration_seconds=snapshot.duration_seconds,
         listener_seconds=snapshot.listener_seconds,
+        peak_listeners=snapshot.peak_listeners,
+        language_listener_seconds=dict(snapshot.language_listener_seconds),
         audio_seconds=snapshot.audio_seconds,
         stt_cost=cost.stt_cost_usd,
         mt_character_count=snapshot.mt_chars,
@@ -1233,10 +1256,10 @@ class RoomBillingSession:
         """Record synthesized TTS character count after TTS + S3 upload succeeds."""
         self._accumulator.record_tts_chars(chars)
 
-    async def _count_active_listeners(self) -> int:
+    async def _snapshot_active_listeners(self) -> tuple[int, dict[str, int]]:
         # Prune expired listeners on every tick so tts_count drops to 0 even after all
         # listeners stop sending heartbeats.
-        return await prune_and_count_listeners(
+        return await prune_and_snapshot_listeners(
             self._redis,
             self.room_id,
             ttl_seconds=LISTENER_TTL_SECONDS,
@@ -1244,9 +1267,10 @@ class RoomBillingSession:
 
     async def tick_once(self) -> dict[str, object]:
         """Run one 1-second metering + Redis deduction cycle and build BILLING_TICK payload."""
-        active_listeners = await self._count_active_listeners()
+        active_listeners, language_counts = await self._snapshot_active_listeners()
         _, burn_rate = self._accumulator.consume_tick_delta(
             active_listeners=active_listeners,
+            language_counts=language_counts,
         )
         wallet_state = await self._journal_usage()
         if wallet_state is None:
@@ -1342,9 +1366,7 @@ class RoomBillingSession:
         """Drop batches a claim has taken; whoever holds that claim bills them."""
         if claimed_seq > self._claimed_seq:
             self._claimed_seq = claimed_seq
-            self._unflushed_batches = [
-                b for b in self._unflushed_batches if b.seq > claimed_seq
-            ]
+            self._unflushed_batches = [b for b in self._unflushed_batches if b.seq > claimed_seq]
 
     async def _restore_lost_journal(self) -> None:
         """Rewrite the journal if Redis lost it while no batch was sent (e.g. a silent tick).

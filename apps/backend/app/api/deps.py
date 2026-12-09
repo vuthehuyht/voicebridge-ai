@@ -35,6 +35,7 @@ from app.repositories.user_repository import UserRepository
 from app.repositories.wallet_repository import WalletRepository
 from app.services import token_blocklist
 from app.services.ai_summary_service import AiSummaryService
+from app.services.analytics_pdf_service import AnalyticsPdfService
 from app.services.anti_abuse_service import AntiAbuseService
 from app.services.auth_service import AuthService
 from app.services.entitlement_guard import EntitlementGuard
@@ -42,6 +43,7 @@ from app.services.notification_service import NotificationService
 from app.services.payment_service import PaymentService
 from app.services.plan_service import PlanService
 from app.services.receipt_service import ReceiptService
+from app.services.room_analytics_service import RoomAnalyticsService
 from app.services.room_service import RoomService
 from app.services.share_link_service import ShareLinkService
 from app.services.user_service import UserService
@@ -190,6 +192,22 @@ def get_wallet_service(
 def get_receipt_service() -> ReceiptService:
     """Provide stateless PDF ReceiptService."""
     return ReceiptService()
+
+
+def get_analytics_pdf_service() -> AnalyticsPdfService:
+    """Provide stateless PDF AnalyticsPdfService."""
+    return AnalyticsPdfService()
+
+
+def get_room_analytics_service(
+    wallet_repo: Annotated[WalletRepository, Depends(get_wallet_repository)],
+    entitlement_guard: Annotated[EntitlementGuard, Depends(get_entitlement_guard)],
+) -> RoomAnalyticsService:
+    """Provide RoomAnalyticsService wired with WalletRepository and EntitlementGuard."""
+    return RoomAnalyticsService(
+        wallet_repo=wallet_repo,
+        entitlement_guard=entitlement_guard,
+    )
 
 
 def get_payment_service(

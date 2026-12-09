@@ -2316,3 +2316,57 @@ async def test_journal_repair_retries_when_the_postgres_check_fails(
         wallet = await WalletRepository(session=db).get_by_host_id("host-wipe-retry")
         assert wallet is not None and wallet.plan_credits == Decimal("18.70")
     await redis_client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_billing_session_flushes_peak_listeners_and_language_seconds() -> None:
+    host_id = "host-analytics-flush"
+    room_id = f"rm-{host_id}"
+    await _seed_host_and_room(
+        host_id=host_id,
+        room_id=room_id,
+        promo=Decimal("0.00"),
+        plan=Decimal("20.00"),
+        topup=Decimal("0.00"),
+    )
+    redis_client = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    now = time.time()
+    await redis_client.zadd(
+        f"room:{{{room_id}}}:listeners",
+        {"lst-1": now, "lst-2": now, "lst-3": now},
+    )
+    await redis_client.hset(
+        f"room:{{{room_id}}}:listener_meta",
+        mapping={
+            "lst-1": json.dumps({"preferredLang": "en-US", "ttsEnabled": True}),
+            "lst-2": json.dumps({"preferredLang": "en-US", "ttsEnabled": False}),
+            "lst-3": json.dumps({"preferredLang": "ja-JP", "ttsEnabled": False}),
+        },
+    )
+
+    session = RoomBillingSession(
+        room_id=room_id,
+        host_id=host_id,
+        redis_client=redis_client,
+        session_factory=TestSessionFactory,
+        baseline_burn_rate_per_min=Decimal("1.00"),
+    )
+    await session.initialize(
+        promo_credits=Decimal("0.00"),
+        plan_credits=Decimal("20.00"),
+        topup_credits=Decimal("0.00"),
+        version=0,
+    )
+    await session.tick_once()
+
+    # Expire lst-3 before second tick -> prune decrements lang_count, peak stays 3.
+    await redis_client.zadd(f"room:{{{room_id}}}:listeners", {"lst-3": now - 100.0})
+    await session.tick_once()
+    await session.flush_to_db(cap_to_balance=True)
+
+    rows = await _usage_rows(room_id)
+    assert len(rows) == 1
+    assert rows[0].peak_listeners == 3
+    assert rows[0].listener_seconds == 5
+    assert rows[0].language_listener_seconds == {"en-US": 4, "ja-JP": 1}
+    await redis_client.aclose()

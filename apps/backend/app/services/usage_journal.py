@@ -19,7 +19,7 @@ is never billed twice.
 from __future__ import annotations
 
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from decimal import ROUND_HALF_UP, Decimal
 
@@ -47,6 +47,8 @@ _F_MT_PARTIAL = "mt_partial_chars"
 _F_TTS = "tts_chars"
 _F_LISTENER = "listener_seconds"
 _F_FANOUT = "fanout_events"
+_F_PEAK_LISTENERS = "peak_listeners"
+LANG_LISTENER_PREFIX = "l:"
 
 # KEYS: journal, inflight, seq hash. ARGV: token, TTL.
 # Returns the inflight claim as a flat field/value list (empty when there is nothing to claim);
@@ -119,10 +121,12 @@ class JournalBatch:
     tts_chars: int
     listener_seconds: int
     fanout_events: int
+    peak_listeners: int = 0
+    language_listener_seconds: dict[str, int] = field(default_factory=dict)
 
     def increments(self) -> list[str]:
         """Flat `field, integer increment` pairs for the journal Lua script."""
-        pairs = {
+        pairs: dict[str, int] = {
             _F_CREDITS: int((self.credits * _CENTS).to_integral_value(ROUND_HALF_UP)),
             _F_AUDIO: int((self.audio_seconds * _MICROS).to_integral_value(ROUND_HALF_UP)),
             _F_MT: self.mt_chars,
@@ -131,7 +135,17 @@ class JournalBatch:
             _F_LISTENER: self.listener_seconds,
             _F_FANOUT: self.fanout_events,
         }
-        return [item for field, value in pairs.items() if value for item in (field, str(value))]
+        for lang, seconds in self.language_listener_seconds.items():
+            if lang and seconds > 0:
+                pairs[f"{LANG_LISTENER_PREFIX}{lang}"] = (
+                    pairs.get(f"{LANG_LISTENER_PREFIX}{lang}", 0) + seconds
+                )
+        return [
+            item
+            for field_name, value in pairs.items()
+            if value
+            for item in (field_name, str(value))
+        ]
 
 
 @dataclass(frozen=True)
@@ -151,6 +165,8 @@ class JournalClaim:
     fanout_events: int
     # Highest batch seq the claim holds per billing session id.
     session_seqs: dict[str, int]
+    peak_listeners: int = 0
+    language_listener_seconds: dict[str, int] = field(default_factory=dict)
 
 
 def _as_str(value: object) -> str:
@@ -190,6 +206,12 @@ def _parse_claim(reply: list[object], now: datetime) -> JournalClaim:
             name[len(SESSION_SEQ_PREFIX) :]: int(value)
             for name, value in fields.items()
             if name.startswith(SESSION_SEQ_PREFIX)
+        },
+        peak_listeners=count(_F_PEAK_LISTENERS),
+        language_listener_seconds={
+            name[len(LANG_LISTENER_PREFIX) :]: int(value)
+            for name, value in fields.items()
+            if name.startswith(LANG_LISTENER_PREFIX) and int(value) > 0
         },
     )
 

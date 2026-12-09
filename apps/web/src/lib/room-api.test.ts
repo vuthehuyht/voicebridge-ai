@@ -6,8 +6,10 @@ import {
   checkRoomCode,
   createRoom,
   deleteRoomTranscripts,
+  downloadRoomAnalytics,
   generateRoomSummary,
   getAllRoomTranscriptsAfter,
+  getRoomAnalytics,
   getRoomSummary,
   getTranscriptDownloadUrl,
   isPerLanguageExportFormat,
@@ -302,5 +304,62 @@ describe("transcript export API", () => {
     expect(String(getUrl)).toContain("/api/v1/rooms/rm_1/summary?lang=en-US");
     expect(getInit?.method).toBe("GET");
     expect(new Headers(getInit?.headers).get("Authorization")).toBe("Bearer eph");
+  });
+
+  it("fetches room analytics JSON and downloads CSV/PDF blobs", async () => {
+    const analyticsSample = {
+      roomId: "rm 1",
+      roomCode: "111-222",
+      roomTitle: "Analytics Room",
+      status: "ENDED",
+      sourceLang: "vi-VN",
+      targetLangs: ["en-US"],
+      startedAt: null,
+      endedAt: null,
+      totalDurationSec: 60,
+      peakListeners: 5,
+      avgListeners: 3.5,
+      analyticsLevel: "DETAILED_PDF",
+      hasDetailedAnalytics: true,
+      canExportCsv: true,
+      canExportPdf: true,
+      creditBreakdown: {
+        sttCredits: "5.50",
+        mtCredits: "0.00",
+        ttsCredits: "0.00",
+        listenerCredits: "0.10",
+        totalCredits: "5.60",
+        bucketBreakdown: { promo: "5.60", plan: "0.00", topup: "0.00" },
+        totalAudioSeconds: "60.00",
+        totalListenerSeconds: 210,
+        totalTranslatedChars: 0,
+        totalTtsChars: 0,
+      },
+      timeline: [],
+      languageDistribution: [],
+      intervals: [],
+    };
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify(analyticsSample), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        })
+      )
+      .mockResolvedValueOnce(
+        new Response("csv-body", {
+          status: 200,
+          headers: { "Content-Type": "text/csv" },
+        })
+      );
+
+    const jsonRes = await getRoomAnalytics("rm 1");
+    expect(jsonRes.peakListeners).toBe(5);
+    expect(String(fetchSpy.mock.calls[0][0])).toContain("/api/v1/rooms/rm%201/analytics");
+
+    const blob = await downloadRoomAnalytics("rm 1", "csv");
+    expect(blob.size).toBeGreaterThan(0);
+    expect(String(fetchSpy.mock.calls[1][0])).toContain("/api/v1/rooms/rm%201/analytics?format=csv");
   });
 });

@@ -407,3 +407,56 @@ async def test_transcript_share_link_defaults_and_cascade_delete(
         )
     ).scalar_one_or_none()
     assert remaining is None
+
+
+async def test_usage_ledger_analytics_columns_defaults_and_round_trip(
+    db_session: AsyncSession,
+) -> None:
+    user = User(id="host-ul-analytics", email="ul_analytics@example.com")
+    room = Room(
+        id="rm-ul-analytics",
+        host_id=user.id,
+        title="Analytics Columns",
+        source_language="vi-VN",
+        target_languages=["en-US", "ja-JP"],
+        status="ENDED",
+        host_token_hash="hash-ula",
+    )
+    now = datetime.now(UTC)
+    default_row = UsageLedger(
+        room_id=room.id,
+        interval_index=1,
+        start_time=now,
+        end_time=now,
+        audio_seconds=Decimal("5.00"),
+        total_cost=Decimal("0.001000"),
+    )
+    populated_row = UsageLedger(
+        room_id=room.id,
+        interval_index=2,
+        start_time=now,
+        end_time=now,
+        listener_seconds=45,
+        peak_listeners=4,
+        language_listener_seconds={"en-US": 30, "ja-JP": 15},
+        audio_seconds=Decimal("5.00"),
+        total_cost=Decimal("0.001000"),
+    )
+    db_session.add_all([user, room, default_row, populated_row])
+    await db_session.flush()
+    db_session.expire_all()
+
+    rows = list(
+        (
+            await db_session.execute(
+                select(UsageLedger)
+                .where(UsageLedger.room_id == "rm-ul-analytics")
+                .order_by(UsageLedger.interval_index)
+            )
+        ).scalars()
+    )
+    assert len(rows) == 2
+    assert rows[0].peak_listeners == 0
+    assert rows[0].language_listener_seconds == {}
+    assert rows[1].peak_listeners == 4
+    assert rows[1].language_listener_seconds == {"en-US": 30, "ja-JP": 15}

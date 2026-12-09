@@ -888,9 +888,7 @@ async def test_room_ended_is_published_only_after_the_end_is_committed(
     monkeypatch.setattr(db_session, "commit", recording_commit)
     order.clear()
 
-    await service.transition_state(
-        host, room.room_id, RoomStateActionRequest(action="END_ROOM")
-    )
+    await service.transition_state(host, room.room_id, RoomStateActionRequest(action="END_ROOM"))
 
     assert "commit" in order
     assert order.index("commit") < order.index("publish:ROOM_ENDED")
@@ -1025,9 +1023,7 @@ async def test_end_room_still_ends_when_journal_recovery_fails(
     monkeypatch.setattr(UsageJournal, "has_unflushed", _redis_down)
 
     # The request session (and the host loaded in it) is untouched by the failed recovery.
-    ended = await service.transition_state(
-        host, room_id, RoomStateActionRequest(action="END_ROOM")
-    )
+    ended = await service.transition_state(host, room_id, RoomStateActionRequest(action="END_ROOM"))
 
     assert ended.status == "ENDED"
     assert await _usage_rows_for(db_session, room_id) == []
@@ -1060,9 +1056,7 @@ async def test_end_room_succeeds_when_another_task_committed_the_claim_first(
     )
     monkeypatch.setattr(UsageJournal, "ack", real_ack)
 
-    ended = await service.transition_state(
-        host, room_id, RoomStateActionRequest(action="END_ROOM")
-    )
+    ended = await service.transition_state(host, room_id, RoomStateActionRequest(action="END_ROOM"))
 
     assert ended.status == "ENDED"
     assert await _usage_rows_for(db_session, room_id) == [Decimal("0.55")]
@@ -1203,7 +1197,9 @@ def test_to_room_response_maps_transcript_export_statuses() -> None:
             )
         ]
         res = RoomService._to_room_response(
-            cast(RoomService, SimpleNamespace(_build_join_url=lambda code: f"https://example/{code}")),
+            cast(
+                RoomService, SimpleNamespace(_build_join_url=lambda code: f"https://example/{code}")
+            ),
             room,
             active_listeners=0,
             allow_tts=True,
@@ -1663,9 +1659,7 @@ async def test_delete_transcript_keeps_row_when_s3_delete_fails(
     from app.models.room import RoomTranscript
 
     class _FailingDeleteS3(MockS3Client):
-        async def delete_prefix(
-            self, prefix: str, *, raise_on_partial_error: bool = False
-        ) -> int:
+        async def delete_prefix(self, prefix: str, *, raise_on_partial_error: bool = False) -> int:
             raise BadGatewayException("S3 delete error")
 
     redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
@@ -1975,3 +1969,55 @@ async def test_expired_transcript_reads_as_empty_and_reports_deleted_status(
     assert detail.transcript_status == "DELETED"
     await redis.aclose()
 
+
+async def test_room_service_maintains_lang_count_on_join_heartbeat_and_end(
+    db_session: AsyncSession,
+) -> None:
+    from app.services.listener_presence import lang_count_key
+
+    host_id = "host-lang-count-1"
+    host = await _seed_host(db_session, host_id=host_id, plan_code="PRO", credits=Decimal("500.00"))
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    service = RoomService(
+        room_repo=RoomRepository(db_session),
+        wallet_repo=WalletRepository(db_session),
+        entitlement_guard=EntitlementGuard(
+            plan_repo=PlanRepository(db_session), redis_client=redis
+        ),
+        redis_client=redis,
+        appsync_client=MockAppSyncClient(),
+    )
+
+    room = await service.create_room(
+        host,
+        CreateRoomRequest(
+            title="Lang Count Room",
+            mode="BROADCAST",
+            sourceLang="vi-VN",
+            targetLangs=["en-US", "ja-JP"],
+        ),
+    )
+    await service.transition_state(host, room.room_id, RoomStateActionRequest(action="START"))
+
+    joined = await service.join_room(
+        JoinRoomRequest(
+            room_code=room.room_code,
+            display_name="Guest",
+            preferred_lang="en-US",
+        ),
+        client_ip="127.0.0.1",
+    )
+    assert await redis.hgetall(lang_count_key(room.room_id)) == {"en-US": "1"}
+
+    await service.listener_heartbeat(
+        room_id=room.room_id,
+        listener_id=joined.listener_id,
+        display_name="Guest",
+        default_lang="en-US",
+        payload=HeartbeatRequest(preferred_lang="ja-JP", tts_enabled=True),
+    )
+    assert await redis.hgetall(lang_count_key(room.room_id)) == {"ja-JP": "1"}
+
+    await service.transition_state(host, room.room_id, RoomStateActionRequest(action="END_ROOM"))
+    assert await redis.hgetall(lang_count_key(room.room_id)) == {}
+    await redis.aclose()

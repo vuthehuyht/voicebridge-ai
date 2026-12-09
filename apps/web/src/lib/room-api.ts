@@ -1,5 +1,5 @@
 import { ApiError, apiRequest, apiRequestBlob } from "@/lib/api-client";
-import type { RoomModeEntitlement } from "@/lib/plan-api";
+import type { AnalyticsLevel, RoomModeEntitlement } from "@/lib/plan-api";
 
 export type RoomStatus = "IDLE" | "ACTIVE" | "PAUSED" | "ENDED" | "CLOSED";
 export type RoomStateAction = "START" | "PAUSE" | "RESUME" | "END_ROOM";
@@ -402,6 +402,97 @@ export async function getRoomSummary(
     headers: ephemeralToken ? { Authorization: `Bearer ${ephemeralToken}` } : undefined,
     skipAuthRefresh: Boolean(ephemeralToken),
   });
+}
+
+export interface AnalyticsTimelinePoint {
+  intervalIndex: number;
+  startTime: string;
+  endTime: string;
+  elapsedSeconds: number;
+  durationSeconds: string;
+  peakListeners: number;
+  avgListeners: number;
+  listenerSeconds: number;
+  creditsDeducted: string;
+}
+
+export interface LanguageDistributionItem {
+  languageCode: string;
+  listenerSeconds: number;
+  sharePercent: number;
+}
+
+export interface AnalyticsCreditBreakdown {
+  sttCredits: string;
+  mtCredits: string;
+  ttsCredits: string;
+  listenerCredits: string;
+  totalCredits: string;
+  bucketBreakdown: Record<string, string>;
+  totalAudioSeconds: string;
+  totalListenerSeconds: number;
+  totalTranslatedChars: number;
+  totalTtsChars: number;
+}
+
+export interface AnalyticsIntervalItem {
+  intervalIndex: number;
+  startTime: string;
+  endTime: string;
+  durationSeconds: string;
+  audioSeconds: string;
+  listenerSeconds: number;
+  mtCharacterCount: number;
+  ttsCharacterCount: number;
+  creditsDeducted: string;
+  deductedBreakdown: Record<string, string>;
+}
+
+export interface RoomAnalyticsResponse {
+  roomId: string;
+  roomCode: string | null;
+  roomTitle: string;
+  status: RoomStatus | string;
+  sourceLang: string;
+  targetLangs: string[];
+  startedAt: string | null;
+  endedAt: string | null;
+  totalDurationSec: number;
+  peakListeners: number;
+  avgListeners: number;
+  analyticsLevel: AnalyticsLevel;
+  hasDetailedAnalytics: boolean;
+  canExportCsv: boolean;
+  canExportPdf: boolean;
+  creditBreakdown: AnalyticsCreditBreakdown;
+  timeline: AnalyticsTimelinePoint[];
+  languageDistribution: LanguageDistributionItem[];
+  intervals: AnalyticsIntervalItem[];
+}
+
+/** Fetch aggregated session analytics and credit breakdown for a Host-owned room (FR-408). */
+export async function getRoomAnalytics(roomId: string): Promise<RoomAnalyticsResponse> {
+  return apiRequest<RoomAnalyticsResponse>(
+    `/api/v1/rooms/${encodeURIComponent(roomId)}/analytics`,
+    {
+      method: "GET",
+      auth: true,
+    }
+  );
+}
+
+/** Download session analytics report as CSV (BUSINESS+) or PDF (ENTERPRISE). */
+export async function downloadRoomAnalytics(
+  roomId: string,
+  format: "csv" | "pdf"
+): Promise<Blob> {
+  return apiRequestBlob(
+    `/api/v1/rooms/${encodeURIComponent(roomId)}/analytics?format=${format}`,
+    {
+      method: "GET",
+      auth: true,
+    }
+  );
 }
 
 /**

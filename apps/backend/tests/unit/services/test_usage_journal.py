@@ -169,3 +169,79 @@ async def test_claim_records_the_highest_seq_it_took_from_each_session() -> None
     assert after.claimed_seq == 2
     assert await journal.has_unflushed("h", "rm") is True
     await redis.aclose()
+
+
+async def test_journal_tracks_peak_listeners_max_and_accumulates_language_seconds() -> None:
+    redis, ledger = await _seeded_ledger()
+    journal = UsageJournal(redis)
+
+    b1 = JournalBatch(
+        seq=1,
+        started_at=T0,
+        ended_at=T0 + timedelta(seconds=1),
+        credits=Decimal("0.01"),
+        audio_seconds=Decimal("1.0"),
+        mt_chars=0,
+        mt_partial_chars=0,
+        tts_chars=0,
+        listener_seconds=5,
+        fanout_events=0,
+        peak_listeners=5,
+        language_listener_seconds={"en-US": 3, "ja-JP": 2},
+    )
+    b2 = JournalBatch(
+        seq=2,
+        started_at=T0 + timedelta(seconds=1),
+        ended_at=T0 + timedelta(seconds=2),
+        credits=Decimal("0.01"),
+        audio_seconds=Decimal("1.0"),
+        mt_chars=0,
+        mt_partial_chars=0,
+        tts_chars=0,
+        listener_seconds=2,
+        fanout_events=0,
+        peak_listeners=2,
+        language_listener_seconds={"en-US": 2},
+    )
+    await ledger.deduct_and_journal("h", "rm", "sess", b1)
+    await ledger.deduct_and_journal("h", "rm", "sess", b2)
+
+    claim = await journal.claim("h", "rm")
+    assert claim is not None
+    # Peak is max(5, 2) = 5, never summed; language seconds are summed across ticks.
+    assert claim.peak_listeners == 5
+    assert claim.language_listener_seconds == {"en-US": 5, "ja-JP": 2}
+    await redis.aclose()
+
+
+async def test_resumed_claim_after_crash_preserves_peak_and_language_seconds() -> None:
+    redis, ledger = await _seeded_ledger()
+    journal = UsageJournal(redis)
+
+    b1 = JournalBatch(
+        seq=1,
+        started_at=T0,
+        ended_at=T0 + timedelta(seconds=1),
+        credits=Decimal("0.01"),
+        audio_seconds=Decimal("1.0"),
+        mt_chars=0,
+        mt_partial_chars=0,
+        tts_chars=0,
+        listener_seconds=6,
+        fanout_events=0,
+        peak_listeners=6,
+        language_listener_seconds={"en-US": 4, "ja-JP": 2},
+    )
+    await ledger.deduct_and_journal("h", "rm", "sess", b1)
+
+    first_claim = await journal.claim("h", "rm")
+    assert first_claim is not None and first_claim.resumed is False
+
+    # Simulate worker crash before ack(): next claim returns resumed=True with exact metrics.
+    resumed_claim = await journal.claim("h", "rm")
+    assert resumed_claim is not None
+    assert resumed_claim.resumed is True
+    assert resumed_claim.token == first_claim.token
+    assert resumed_claim.peak_listeners == 6
+    assert resumed_claim.language_listener_seconds == {"en-US": 4, "ja-JP": 2}
+    await redis.aclose()
