@@ -40,8 +40,8 @@ export const commonMessages: LocaleMessages<CommonMessageKey> = {
     "languageSwitcher.viLabel": "Tiếng Việt",
     "languageSwitcher.enLabel": "English",
     "footer.tagline":
-      "Nền tảng dịch giọng nói thời gian thực đa ngôn ngữ dưới 500ms với Amazon Transcribe, Translate, Polly & Azure Neural TTS.",
-    "footer.badgeRealtime": "AWS ap-southeast-1 · Realtime",
+      "Phiên dịch giọng nói trực tiếp cho hội thảo, cuộc họp và sự kiện. Người nghe chỉ cần quét mã QR.",
+    "footer.badgeRealtime": "Máy chủ tại Singapore · Trực tiếp",
     "footer.badgeCapacity": "10 ngôn ngữ · 1.000 người nghe",
     "footer.sectionProduct": "Sản phẩm",
     "footer.productRealtime": "Phiên dịch trực tiếp",
@@ -54,7 +54,7 @@ export const commonMessages: LocaleMessages<CommonMessageKey> = {
     "footer.privacy": "Chính sách bảo mật",
     "footer.gdpr": "Mã hóa TLS & tuân thủ GDPR",
     "footer.bottomNote":
-      "Hỗ trợ Speech-to-Speech & Speech-to-Text · Tính cước minh bạch theo từng giây.",
+      "Phụ đề và giọng đọc bản dịch · Tính cước minh bạch theo từng giây.",
     "header.openMenuAria": "Mở menu tài khoản",
     "header.menuAria": "Menu tài khoản",
     "header.profile": "Hồ sơ cá nhân",
@@ -77,8 +77,8 @@ export const commonMessages: LocaleMessages<CommonMessageKey> = {
     "languageSwitcher.viLabel": "Tiếng Việt",
     "languageSwitcher.enLabel": "English",
     "footer.tagline":
-      "Sub-500ms real-time multilingual speech translation powered by Amazon Transcribe, Translate, Polly & Azure Neural TTS.",
-    "footer.badgeRealtime": "AWS ap-southeast-1 · Realtime",
+      "Live speech translation for conferences, meetings and events. Listeners just scan a QR code.",
+    "footer.badgeRealtime": "Hosted in Singapore · Live",
     "footer.badgeCapacity": "10 languages · 1,000 listeners",
     "footer.sectionProduct": "Product",
     "footer.productRealtime": "Live Translation",
@@ -91,7 +91,7 @@ export const commonMessages: LocaleMessages<CommonMessageKey> = {
     "footer.privacy": "Privacy Policy",
     "footer.gdpr": "TLS Encryption & GDPR Compliant",
     "footer.bottomNote":
-      "Speech-to-Speech & Speech-to-Text · Transparent per-second billing.",
+      "Translated subtitles and voice · Transparent per-second billing.",
     "header.openMenuAria": "Open account menu",
     "header.menuAria": "Account menu",
     "header.profile": "Profile",

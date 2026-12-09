@@ -50,6 +50,20 @@ describe("SiteFooter", () => {
     ).toBeInTheDocument();
   });
 
+  it("describes the product in plain language without technical jargon", () => {
+    render(<SiteFooter />);
+    expect(
+      screen.getByText(
+        "Phiên dịch giọng nói trực tiếp cho hội thảo, cuộc họp và sự kiện. Người nghe chỉ cần quét mã QR."
+      )
+    ).toBeInTheDocument();
+    expect(screen.getByText("Máy chủ tại Singapore · Trực tiếp")).toBeInTheDocument();
+    expect(
+      screen.getByText("Phụ đề và giọng đọc bản dịch · Tính cước minh bạch theo từng giây.")
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/500ms|Transcribe|Speech-to-Speech|ap-southeast-1/)).toBeNull();
+  });
+
   it("uses NEXT_PUBLIC_SUPPORT_EMAIL for the support contact link when set", () => {
     vi.stubEnv("NEXT_PUBLIC_SUPPORT_EMAIL", "support@dev.voicesbridgeai.shop");
     render(<SiteFooter />);

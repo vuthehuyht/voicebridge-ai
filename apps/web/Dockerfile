@@ -31,6 +31,9 @@ COPY . .
 # so production browser requests use same-origin ALB routing (/api/* -> backend).
 ARG NEXT_PUBLIC_API_URL=""
 ENV NEXT_PUBLIC_API_URL=${NEXT_PUBLIC_API_URL}
+# Public origin for absolute metadata URLs (og:image, canonical); Next.js uses localhost if unset.
+ARG NEXT_PUBLIC_SITE_URL=""
+ENV NEXT_PUBLIC_SITE_URL=${NEXT_PUBLIC_SITE_URL}
 ENV NEXT_OUTPUT_STANDALONE=true
 ENV NODE_ENV=production
 

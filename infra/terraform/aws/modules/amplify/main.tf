@@ -72,6 +72,11 @@ locals {
           { key = "X-Robots-Tag", value = "noindex, nofollow" },
         ]
       },
+      # Next.js exports the share image without a file extension, so Amplify cannot infer its type.
+      {
+        pattern = "/opengraph-image"
+        headers = [{ key = "Content-Type", value = "image/png" }]
+      },
     ]
   })
 }
@@ -92,7 +97,9 @@ resource "aws_amplify_app" "web" {
   environment_variables = merge(
     { NEXT_PUBLIC_API_URL = var.api_base_url },
     var.stripe_publishable_key != "" ? { NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY = var.stripe_publishable_key } : {},
-    var.support_email != "" ? { NEXT_PUBLIC_SUPPORT_EMAIL = var.support_email } : {}
+    var.support_email != "" ? { NEXT_PUBLIC_SUPPORT_EMAIL = var.support_email } : {},
+    # Public origin for absolute share-preview (Open Graph) URLs; the app domain is the branch apex.
+    var.custom_domain != "" ? { NEXT_PUBLIC_SITE_URL = "https://${var.custom_domain}" } : {}
   )
 
   # Order matters: Amplify applies the first matching rule.

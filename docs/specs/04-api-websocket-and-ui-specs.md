@@ -26,8 +26,8 @@ voicebridgeai/
 │   ├── web/                          # Next.js 15 (App Router, TypeScript, TailwindCSS; static export for Amplify, standalone for Docker)
 │   │   ├── Dockerfile                # Chỉ dùng cho build/kiểm tra local (FE chạy trên Amplify, không deploy lên ECS)
 │   │   ├── src/app/                  # Route groups: (auth) [DONE], (dashboard) [Preview], live rooms [Planned]
-│   │   ├── src/components/           # auth/*, dashboard/*, layout/* (LanguageSwitcher, SiteFooter) kèm Vitest tests co-located
-│   │   ├── src/lib/                  # api-client, api-base, auth-*, room-api, errors/ (VI/EN), i18n/ (types, locale-store, translate, provider, messages/*), audio-*, transcript-time
+│   │   ├── src/components/           # auth/*, dashboard/*, layout/* (LanguageSwitcher, SiteFooter), marketing/* (các section của landing `/`) kèm Vitest tests co-located
+│   │   ├── src/lib/                  # api-client, api-base, auth-*, room-api, errors/ (VI/EN), i18n/ (types, locale-store, translate, provider, messages/*), seo/ (site-url, faq-json-ld), audio-*, transcript-time
 │   │   └── public/worklets/          # pcm-capture-processor.js (AudioWorklet PCM 16kHz 100ms + Energy RMS VAD) [DONE]
 │   │
 │   └── backend/                      # Python 3.12 (FastAPI + asyncio/uvloop + Pydantic v2)
@@ -408,7 +408,7 @@ Tất cả các endpoint ghi/sửa/xóa dưới đây bắt buộc gửi trườ
 
 - **Ngôn ngữ hỗ trợ**: `"vi"` (mặc định) và `"en"`, tương thích hoàn toàn với static export (`output: "export"`, không dùng URL prefix hay Next.js Middleware để giữ nguyên link chia sẻ phòng `/r/[roomCode]`, QR code và Stripe redirect URLs).
 - **Lưu trữ & Hydration**: Lưu lựa chọn người dùng trong `localStorage` (`"voicebridge.locale"`), đồng bộ đa tab qua sự kiện `storage` và cập nhật `<html lang>`. Render ban đầu luôn dùng `"vi"` để tránh hydration mismatch và chỉ hydrate `"en"` trong `useEffect` (không tự động chuyển theo `navigator.language`).
-- **Kiến trúc (`apps/web/src/lib/i18n/`)**: Zero-dependency gồm `types.ts`, `locale-store.ts` (`getCurrentLocale` dùng được cả ngoài React), `translate.ts` (interpolation `{param}` + fallback về `"vi"`), `provider.tsx` (`<I18nProvider>`, `useI18n()`, `useDomainTranslator()`), và từ điển tách theo domain (`messages/{common,rooms,dashboard,auth,profile,billing,marketing}.ts`).
+- **Kiến trúc (`apps/web/src/lib/i18n/`)**: Zero-dependency gồm `types.ts`, `locale-store.ts` (`getCurrentLocale` dùng được cả ngoài React), `translate.ts` (interpolation `{param}` + fallback về `"vi"`), `provider.tsx` (`<I18nProvider>`, `useI18n()`, `useDomainTranslator()`), và từ điển tách theo domain (`messages/{common,rooms,dashboard,auth,profile,billing,marketing,home}.ts`; `home.ts` chứa toàn bộ copy của landing `/`).
 - **Tích hợp Error Registry & Format**: `ERROR_MESSAGES_VI` / `ERROR_MESSAGES_EN` (`lib/errors/error-messages.ts`) và `formatDate` / `formatDateTime` (`lib/utils.ts`) tự đọc `getCurrentLocale()`. Bộ chuyển `VI | EN` (`LanguageSwitcher`) đặt ở `SiteFooter`, `DashboardHeader`, và `(auth)/layout.tsx`.
 - **Tiến độ triển khai**: PR 1 (Core engine + EN error registry + shell switcher `SiteFooter`/`DashboardHeader`/`AuthLayout`) `DONE`; PR 2–4 (Rooms/Dashboard, Auth/Profile/Settings, Billing/Marketing) `IN_PROGRESS`.
 
