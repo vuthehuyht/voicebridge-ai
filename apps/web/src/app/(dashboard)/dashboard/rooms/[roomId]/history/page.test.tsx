@@ -8,6 +8,7 @@ import {
   generateRoomSummary,
   getAllRoomTranscriptsAfter,
   getRoom,
+  getRoomAnalytics,
   getRoomSummary,
 } from "@/lib/room-api";
 import { getMe } from "@/lib/user-api";
@@ -22,6 +23,7 @@ vi.mock("@/lib/room-api", async (importOriginal) => ({
   getAllRoomTranscriptsAfter: vi.fn(),
   deleteRoomTranscripts: vi.fn(),
   generateRoomSummary: vi.fn(),
+  getRoomAnalytics: vi.fn(),
   getRoomSummary: vi.fn(),
 }));
 vi.mock("@/lib/user-api", () => ({ getMe: vi.fn() }));
@@ -36,6 +38,7 @@ const loadSegmentsMock = vi.mocked(getAllRoomTranscriptsAfter);
 const deleteMock = vi.mocked(deleteRoomTranscripts);
 const generateSummaryMock = vi.mocked(generateRoomSummary);
 const getSummaryMock = vi.mocked(getRoomSummary);
+const getAnalyticsMock = vi.mocked(getRoomAnalytics);
 const getMeMock = vi.mocked(getMe);
 
 const ENDED_ROOM = {
@@ -286,5 +289,49 @@ describe("RoomHistoryPage (/dashboard/rooms/[roomId]/history)", () => {
     render(<RoomHistoryPage />);
     expect(await screen.findByText("Đã xoá")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Chia sẻ" })).not.toBeInTheDocument();
+  });
+
+  it("renders the 3rd Analytics & Cost tab and loads session analytics", async () => {
+    mockLoaded({ transcriptStatus: "READY" });
+    getAnalyticsMock.mockResolvedValue({
+      roomId: "rm_hist_1",
+      roomCode: "849-201",
+      roomTitle: "Tech Summit Keynote",
+      status: "ENDED",
+      sourceLang: "vi-VN",
+      targetLangs: ["en-US"],
+      startedAt: null,
+      endedAt: null,
+      totalDurationSec: 2710,
+      peakListeners: 24,
+      avgListeners: 14.2,
+      analyticsLevel: "DETAILED_CSV",
+      hasDetailedAnalytics: true,
+      canExportCsv: true,
+      canExportPdf: false,
+      creditBreakdown: {
+        sttCredits: "250.00",
+        mtCredits: "120.00",
+        ttsCredits: "200.00",
+        listenerCredits: "108.00",
+        totalCredits: "678.00",
+        bucketBreakdown: { promo: "0.00", plan: "678.00", topup: "0.00" },
+        totalAudioSeconds: "2710.00",
+        totalListenerSeconds: 38482,
+        totalTranslatedChars: 34000,
+        totalTtsChars: 50000,
+      },
+      timeline: [],
+      languageDistribution: [],
+      intervals: [],
+    });
+
+    render(<RoomHistoryPage />);
+    const analyticsTab = await screen.findByRole("tab", { name: "Phân tích & Chi phí" });
+    fireEvent.click(analyticsTab);
+
+    expect(analyticsTab).toHaveAttribute("aria-selected", "true");
+    expect(await screen.findByText("24")).toBeInTheDocument();
+    expect(getAnalyticsMock).toHaveBeenCalledWith("rm_hist_1");
   });
 });

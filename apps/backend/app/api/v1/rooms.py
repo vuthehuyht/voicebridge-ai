@@ -1,6 +1,6 @@
 """Rooms REST API Router: Lifecycle, QR Sharing, Guest Ephemeral Auth, Presence, and Hot-Config."""
 
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Query, Request, Response, status
 
@@ -8,9 +8,11 @@ from app.api.deps import (
     ListenerTokenContext,
     RoomActorContext,
     get_ai_summary_service,
+    get_analytics_pdf_service,
     get_current_listener,
     get_current_user,
     get_room_actor,
+    get_room_analytics_service,
     get_room_service,
 )
 from app.core.exceptions import ListenerNotAuthorizedForRoomException
@@ -23,6 +25,7 @@ from app.schemas.requests.room import (
     UpdateRoomLanguagesRequest,
     UpdateRoomPermissionsRequest,
 )
+from app.schemas.responses.analytics import RoomAnalyticsResponse
 from app.schemas.responses.room import (
     HeartbeatResponse,
     JoinRoomResponse,
@@ -36,6 +39,8 @@ from app.schemas.responses.room import (
 )
 from app.schemas.responses.summary import AiSummaryResponse
 from app.services.ai_summary_service import AiSummaryService
+from app.services.analytics_pdf_service import AnalyticsPdfService
+from app.services.room_analytics_service import RoomAnalyticsService
 from app.services.room_service import RoomService
 
 router = APIRouter(prefix="/rooms", tags=["rooms"])
@@ -322,3 +327,36 @@ async def get_room_summary(
         lang=lang,
     )
     return AiSummaryResponse.model_validate({**doc, "cached": True})
+
+
+@router.get(
+    "/{room_id}/analytics",
+    response_model=RoomAnalyticsResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Get session analytics and tier-gated CSV/PDF exports (Host only, FR-408)",
+)
+async def get_room_analytics(
+    room_id: str,
+    current_user: Annotated[User, Depends(get_current_user)],
+    analytics_service: Annotated[RoomAnalyticsService, Depends(get_room_analytics_service)],
+    pdf_service: Annotated[AnalyticsPdfService, Depends(get_analytics_pdf_service)],
+    output_format: Annotated[Literal["json", "csv", "pdf"], Query(alias="format")] = "json",
+) -> RoomAnalyticsResponse | Response:
+    """Return session analytics JSON or downloadable CSV (BUSINESS+) / PDF (ENTERPRISE)."""
+    if output_format == "csv":
+        csv_bytes, filename = await analytics_service.export_analytics_csv(current_user.id, room_id)
+        return Response(
+            content=csv_bytes,
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        )
+    if output_format == "pdf":
+        pdf_bytes, filename = await analytics_service.export_analytics_pdf(
+            current_user.id, room_id, pdf_service=pdf_service
+        )
+        return Response(
+            content=pdf_bytes,
+            media_type="application/pdf",
+            headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        )
+    return await analytics_service.get_room_analytics(current_user.id, room_id)

@@ -22,7 +22,6 @@ import redis.asyncio as aioredis
 from redis.exceptions import RedisError, ResponseError, WatchError
 from sqlalchemy.exc import IntegrityError
 
-from app.core.config import get_settings
 from app.core.exceptions import (
     InvalidOrExpiredPromoCodeException,
     PaymentTransactionNotFoundException,
@@ -40,7 +39,6 @@ from app.repositories.wallet_repository import CreditBucket, WalletRepository
 from app.schemas.responses.wallet import (
     PromoRedeemResponse,
     SessionBreakdownResponse,
-    SessionIntervalItem,
     TopupHistoryResponse,
     TopupTransactionItem,
     UsageHistoryItem,
@@ -49,6 +47,7 @@ from app.schemas.responses.wallet import (
 )
 from app.services.entitlement_guard import EntitlementGuard
 from app.services.receipt_service import ReceiptContext, ReceiptService
+from app.services.session_credit_breakdown import aggregate_session_credits
 from app.utils.credits import TWO_DP, ZERO_CREDITS, ledger_bucket_breakdown
 from app.utils.time import ensure_utc
 
@@ -597,74 +596,22 @@ class WalletService:
             raise RoomNotFoundException(f"Room '{room_id}' not found")
 
         ledgers = await self.wallet_repo.list_usage_ledgers_for_room(room_id)
-
-        total_audio_sec = Decimal("0.00")
-        total_listener_sec = 0
-        total_mt_chars = 0
-        total_tts_chars = 0
-        total_credits = Decimal("0.00")
-        bucket_totals = {
-            "promo": Decimal("0.00"),
-            "plan": Decimal("0.00"),
-            "topup": Decimal("0.00"),
-        }
-
-        intervals: list[SessionIntervalItem] = []
-        for row in ledgers:
-            total_audio_sec += Decimal(row.audio_seconds)
-            total_listener_sec += int(row.listener_seconds)
-            total_mt_chars += int(row.mt_character_count)
-            total_tts_chars += int(row.tts_character_count)
-            total_credits += Decimal(row.credits_deducted)
-
-            bd = row.deducted_breakdown or {}
-            for key in ("promo", "plan", "topup"):
-                if key in bd:
-                    bucket_totals[key] += Decimal(str(bd[key]))
-
-            intervals.append(
-                SessionIntervalItem(
-                    interval_index=row.interval_index,
-                    start_time=row.start_time,
-                    end_time=row.end_time,
-                    duration_seconds=Decimal(row.duration_seconds).quantize(TWO_DP),
-                    audio_seconds=Decimal(row.audio_seconds).quantize(TWO_DP),
-                    listener_seconds=row.listener_seconds,
-                    mt_character_count=row.mt_character_count,
-                    tts_character_count=row.tts_character_count,
-                    credits_deducted=Decimal(row.credits_deducted).quantize(TWO_DP),
-                    deducted_breakdown=dict(bd),
-                )
-            )
-
-        pricing = get_settings().billing
-        stt_credits = ((total_audio_sec / Decimal("60")) * pricing.stt_credits_per_min).quantize(
-            TWO_DP, rounding=ROUND_HALF_UP
-        )
-        mt_credits = (
-            (Decimal(total_mt_chars) / Decimal("1000")) * pricing.mt_credits_per_1k_chars
-        ).quantize(TWO_DP, rounding=ROUND_HALF_UP)
-        tts_credits = (
-            (Decimal(total_tts_chars) / Decimal("1000")) * pricing.tts_credits_per_1k_chars
-        ).quantize(TWO_DP, rounding=ROUND_HALF_UP)
-        listener_credits = (
-            (Decimal(total_listener_sec) / Decimal("6000")) * pricing.listener_credits_per_100_min
-        ).quantize(TWO_DP, rounding=ROUND_HALF_UP)
+        agg = aggregate_session_credits(ledgers)
 
         return SessionBreakdownResponse(
             room_id=room.id,
             room_title=room.title,
-            total_audio_seconds=total_audio_sec.quantize(TWO_DP, rounding=ROUND_HALF_UP),
-            total_listener_seconds=total_listener_sec,
-            total_translated_chars=total_mt_chars,
-            total_tts_chars=total_tts_chars,
-            stt_credits=stt_credits,
-            mt_credits=mt_credits,
-            tts_credits=tts_credits,
-            listener_credits=listener_credits,
-            total_credits=total_credits.quantize(TWO_DP, rounding=ROUND_HALF_UP),
-            bucket_breakdown={k: f"{v:.2f}" for k, v in bucket_totals.items()},
-            intervals=intervals,
+            total_audio_seconds=agg.total_audio_seconds,
+            total_listener_seconds=agg.total_listener_seconds,
+            total_translated_chars=agg.total_translated_chars,
+            total_tts_chars=agg.total_tts_chars,
+            stt_credits=agg.stt_credits,
+            mt_credits=agg.mt_credits,
+            tts_credits=agg.tts_credits,
+            listener_credits=agg.listener_credits,
+            total_credits=agg.total_credits,
+            bucket_breakdown=agg.bucket_breakdown,
+            intervals=agg.intervals,
         )
 
     @staticmethod

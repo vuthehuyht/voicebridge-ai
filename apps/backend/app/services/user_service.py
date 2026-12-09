@@ -495,6 +495,7 @@ class UserService:
                         f"room:{{{room_id}}}:listeners",
                         f"room:{{{room_id}}}:listener_meta",
                         f"room:{{{room_id}}}:tts_count",
+                        f"room:{{{room_id}}}:lang_count",
                         f"room:{{{room_id}}}:ingest_owner",
                     )
                     for room_id in room_ids

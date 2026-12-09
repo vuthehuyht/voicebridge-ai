@@ -741,3 +741,132 @@ async def test_delete_transcript_removes_summary(
     s3 = get_s3_client()
     assert isinstance(s3, MockS3Client)
     assert [k for k in s3.storage if k.startswith(f"transcripts/{room_id}/")] == []
+
+
+async def test_room_analytics_api_json_csv_pdf_and_auth_gates(
+    async_client: AsyncClient,
+    db_session: AsyncSession,
+) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from app.models.room import UsageLedger
+
+    # 1. PRO host gets BASIC analytics: KPIs & breakdown returned, detailed charts hidden, CSV 403.
+    pro_headers, pro_room_id, eph_headers = await _setup_ended_ready_room(
+        async_client,
+        db_session,
+        host_id="host-an-api-pro",
+        email="an_api_pro@example.com",
+        plan_code="PRO",
+        credits=Decimal("500.00"),
+    )
+    t0 = datetime(2026, 12, 11, 10, 0, tzinfo=UTC)
+    db_session.add(
+        UsageLedger(
+            room_id=pro_room_id,
+            interval_index=1,
+            start_time=t0,
+            end_time=t0 + timedelta(seconds=15),
+            duration_seconds=Decimal("15.00"),
+            listener_seconds=30,
+            peak_listeners=3,
+            language_listener_seconds={"en-US": 20, "ja-JP": 10},
+            audio_seconds=Decimal("10.00"),
+            total_cost=Decimal("0.004000"),
+            credits_deducted=Decimal("2.50"),
+            deducted_breakdown={"promo": "2.50", "plan": "0.00", "topup": "0.00"},
+        )
+    )
+    await db_session.commit()
+
+    unauth = await async_client.get(f"/api/v1/rooms/{pro_room_id}/analytics")
+    assert unauth.status_code == 401
+
+    listener_denied = await async_client.get(
+        f"/api/v1/rooms/{pro_room_id}/analytics", headers=eph_headers
+    )
+    assert listener_denied.status_code == 401
+
+    pro_res = await async_client.get(f"/api/v1/rooms/{pro_room_id}/analytics", headers=pro_headers)
+    assert pro_res.status_code == 200
+    pro_data = pro_res.json()
+    assert pro_data["analyticsLevel"] == "BASIC"
+    assert pro_data["hasDetailedAnalytics"] is False
+    assert pro_data["peakListeners"] == 3
+    assert pro_data["timeline"] == []
+    assert pro_data["languageDistribution"] == []
+    assert pro_data["creditBreakdown"]["totalCredits"] == "2.50"
+
+    pro_csv = await async_client.get(
+        f"/api/v1/rooms/{pro_room_id}/analytics?format=csv", headers=pro_headers
+    )
+    assert pro_csv.status_code == 403
+    assert pro_csv.json()["error"]["code"] == "UPGRADE_REQUIRED"
+
+    # 2. BUSINESS host gets detailed JSON + CSV, PDF 403.
+    biz_headers, biz_room_id, _ = await _setup_ended_ready_room(
+        async_client,
+        db_session,
+        host_id="host-an-api-biz",
+        email="an_api_biz@example.com",
+        plan_code="BUSINESS",
+        credits=Decimal("500.00"),
+    )
+    db_session.add(
+        UsageLedger(
+            room_id=biz_room_id,
+            interval_index=1,
+            start_time=t0,
+            end_time=t0 + timedelta(seconds=15),
+            duration_seconds=Decimal("15.00"),
+            listener_seconds=45,
+            peak_listeners=4,
+            language_listener_seconds={"en-US": 45},
+            audio_seconds=Decimal("10.00"),
+            total_cost=Decimal("0.004000"),
+            credits_deducted=Decimal("3.00"),
+            deducted_breakdown={"promo": "3.00", "plan": "0.00", "topup": "0.00"},
+        )
+    )
+    await db_session.commit()
+
+    biz_json = await async_client.get(f"/api/v1/rooms/{biz_room_id}/analytics", headers=biz_headers)
+    assert biz_json.status_code == 200
+    biz_code = biz_json.json()["roomCode"]
+    assert biz_json.json()["hasDetailedAnalytics"] is True
+    assert len(biz_json.json()["timeline"]) == 1
+    assert biz_json.json()["languageDistribution"][0]["languageCode"] == "en-US"
+
+    biz_csv = await async_client.get(
+        f"/api/v1/rooms/{biz_room_id}/analytics?format=csv", headers=biz_headers
+    )
+    assert biz_csv.status_code == 200
+    assert "text/csv" in biz_csv.headers["content-type"]
+    assert f"session-analytics-{biz_code}.csv" in biz_csv.headers["content-disposition"]
+
+    biz_pdf = await async_client.get(
+        f"/api/v1/rooms/{biz_room_id}/analytics?format=pdf", headers=biz_headers
+    )
+    assert biz_pdf.status_code == 403
+    assert biz_pdf.json()["error"]["code"] == "UPGRADE_REQUIRED"
+
+    # 3. ENTERPRISE host gets PDF export; other host gets 404.
+    ent_headers, ent_room_id, _ = await _setup_ended_ready_room(
+        async_client,
+        db_session,
+        host_id="host-an-api-ent",
+        email="an_api_ent@example.com",
+        plan_code="ENTERPRISE",
+        credits=Decimal("500.00"),
+    )
+    ent_pdf = await async_client.get(
+        f"/api/v1/rooms/{ent_room_id}/analytics?format=pdf", headers=ent_headers
+    )
+    assert ent_pdf.status_code == 200
+    assert ent_pdf.headers["content-type"] == "application/pdf"
+    assert ent_pdf.content.startswith(b"%PDF-")
+
+    not_owner = await async_client.get(
+        f"/api/v1/rooms/{ent_room_id}/analytics", headers=biz_headers
+    )
+    assert not_owner.status_code == 404

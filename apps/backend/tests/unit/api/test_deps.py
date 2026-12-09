@@ -20,6 +20,7 @@ from app.repositories.plan_repository import PlanRepository
 from app.repositories.room_repository import RoomRepository
 from app.repositories.user_repository import UserRepository
 from app.repositories.wallet_repository import WalletRepository
+from app.services.analytics_pdf_service import AnalyticsPdfService
 from app.services.anti_abuse_service import AntiAbuseService
 from app.services.auth_service import AuthService
 from app.services.entitlement_guard import EntitlementGuard
@@ -27,6 +28,7 @@ from app.services.notification_service import NotificationService
 from app.services.payment_service import PaymentService
 from app.services.plan_service import PlanService
 from app.services.receipt_service import ReceiptService
+from app.services.room_analytics_service import RoomAnalyticsService
 from app.services.room_service import RoomService
 from app.services.user_service import UserService
 from app.services.wallet_service import WalletService
@@ -102,6 +104,20 @@ def test_get_plan_service_wires_plan_repo() -> None:
     service = deps.get_plan_service(plan_repo)
     assert isinstance(service, PlanService)
     assert service.plan_repo is plan_repo
+
+
+def test_get_analytics_pdf_service_returns_instance() -> None:
+    service = deps.get_analytics_pdf_service()
+    assert isinstance(service, AnalyticsPdfService)
+
+
+def test_get_room_analytics_service_wires_dependencies() -> None:
+    wallet_repo = mock.Mock(spec=WalletRepository)
+    guard = mock.Mock(spec=EntitlementGuard)
+    service = deps.get_room_analytics_service(wallet_repo, guard)
+    assert isinstance(service, RoomAnalyticsService)
+    assert service.wallet_repo is wallet_repo
+    assert service.entitlement_guard is guard
 
 
 def test_get_auth_service_wires_all_dependencies() -> None:
@@ -402,9 +418,7 @@ async def test_get_logout_token_context_tolerates_expired_token(
 
 
 async def test_get_current_user_id_returns_subject() -> None:
-    context = deps.AccessTokenContext(
-        token="t", subject="u-42", issued_at=None, expires_at=None
-    )
+    context = deps.AccessTokenContext(token="t", subject="u-42", issued_at=None, expires_at=None)
     assert await deps.get_current_user_id(context) == "u-42"
 
 
@@ -520,9 +534,7 @@ async def test_get_room_actor_resolves_host_token(monkeypatch: pytest.MonkeyPatc
     async def fake_build(
         redis_client: object, authorization: object, *, verify_exp: bool
     ) -> deps.AccessTokenContext:
-        return deps.AccessTokenContext(
-            token="t", subject="host-1", issued_at=None, expires_at=None
-        )
+        return deps.AccessTokenContext(token="t", subject="host-1", issued_at=None, expires_at=None)
 
     monkeypatch.setattr(deps, "_build_token_context", fake_build)
     user_repo = mock.Mock()
@@ -546,9 +558,7 @@ async def test_get_room_actor_raises_when_host_account_missing(
     async def fake_build(
         redis_client: object, authorization: object, *, verify_exp: bool
     ) -> deps.AccessTokenContext:
-        return deps.AccessTokenContext(
-            token="t", subject="host-1", issued_at=None, expires_at=None
-        )
+        return deps.AccessTokenContext(token="t", subject="host-1", issued_at=None, expires_at=None)
 
     monkeypatch.setattr(deps, "_build_token_context", fake_build)
     user_repo = mock.Mock()
@@ -565,9 +575,7 @@ async def test_authenticate_ws_host_returns_active_user(monkeypatch: pytest.Monk
         redis_client: object, authorization: object, *, verify_exp: bool
     ) -> deps.AccessTokenContext:
         assert authorization == "Bearer ws-token"
-        return deps.AccessTokenContext(
-            token="t", subject="host-1", issued_at=None, expires_at=None
-        )
+        return deps.AccessTokenContext(token="t", subject="host-1", issued_at=None, expires_at=None)
 
     monkeypatch.setattr(deps, "_build_token_context", fake_build)
     user_repo = mock.Mock()
@@ -584,9 +592,7 @@ async def test_authenticate_ws_host_raises_when_account_missing(
     async def fake_build(
         redis_client: object, authorization: object, *, verify_exp: bool
     ) -> deps.AccessTokenContext:
-        return deps.AccessTokenContext(
-            token="t", subject="host-1", issued_at=None, expires_at=None
-        )
+        return deps.AccessTokenContext(token="t", subject="host-1", issued_at=None, expires_at=None)
 
     monkeypatch.setattr(deps, "_build_token_context", fake_build)
     user_repo = mock.Mock()

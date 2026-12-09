@@ -14,11 +14,14 @@ from redis.exceptions import RedisError, ResponseError
 from app.services.listener_presence import (
     LISTENER_PRESENCE_TTL_SECONDS,
     LUA_PRUNE_AND_COUNT,
+    LUA_PRUNE_AND_SNAPSHOT,
     LUA_REBUILD_TTS_COUNT,
     is_listener_active,
+    lang_count_key,
     listener_meta_key,
     listeners_key,
     prune_and_count_listeners,
+    prune_and_snapshot_listeners,
     rebuild_tts_count_from_listeners,
     tts_count_key,
 )
@@ -148,10 +151,11 @@ async def test_prune_uses_lua_eval_when_supported() -> None:
     assert active == 2
     mock_redis.eval.assert_awaited_once_with(
         LUA_PRUNE_AND_COUNT,
-        3,
+        4,
         listeners_key("rm-lua"),
         listener_meta_key("rm-lua"),
         tts_count_key("rm-lua"),
+        lang_count_key("rm-lua"),
         str(now - LISTENER_PRESENCE_TTL_SECONDS),
     )
 
@@ -342,10 +346,11 @@ async def test_rebuild_tts_count_uses_lua_eval_and_handles_none_and_errors(
     assert await rebuild_tts_count_from_listeners(mock_redis, "rm-lua", now=now) == 3
     mock_redis.eval.assert_awaited_once_with(
         LUA_REBUILD_TTS_COUNT,
-        3,
+        4,
         listeners_key("rm-lua"),
         listener_meta_key("rm-lua"),
         tts_count_key("rm-lua"),
+        lang_count_key("rm-lua"),
         str(now - LISTENER_PRESENCE_TTL_SECONDS),
     )
 
@@ -386,3 +391,95 @@ async def test_is_listener_active_checks_ttl_boundary_missing_and_redis_error(
     with caplog.at_level(logging.WARNING):
         assert await is_listener_active(mock_redis, room_id, "lst-err", now=now) is None
     assert room_id in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_prune_and_snapshot_counts_all_active_languages_and_prunes_stale() -> None:
+    redis_client = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    room_id = "rm-snapshot-1"
+    now = 1_000.0
+    await redis_client.zadd(
+        listeners_key(room_id),
+        {
+            "lst-stale": now - (LISTENER_PRESENCE_TTL_SECONDS + 5.0),
+            "lst-en-tts": now - 5.0,
+            "lst-en-silent": now - 10.0,
+            "lst-ja-silent": now - 15.0,
+            "lst-bad-meta": now - 20.0,
+        },
+    )
+    await redis_client.hset(
+        listener_meta_key(room_id),
+        mapping={
+            "lst-stale": json.dumps({"preferredLang": "fr-FR", "ttsEnabled": True}),
+            "lst-en-tts": json.dumps({"preferredLang": "en-US", "ttsEnabled": True}),
+            "lst-en-silent": json.dumps({"preferredLang": "en-US", "ttsEnabled": False}),
+            "lst-ja-silent": json.dumps({"preferredLang": "ja-JP", "ttsEnabled": False}),
+            "lst-bad-meta": "{broken",
+        },
+    )
+    await redis_client.hset(tts_count_key(room_id), mapping={"fr-FR": "1", "en-US": "1"})
+
+    active, langs = await prune_and_snapshot_listeners(redis_client, room_id, now=now)
+
+    assert active == 4
+    assert langs == {"en-US": 2, "ja-JP": 1}
+    assert await redis_client.hget(tts_count_key(room_id), "fr-FR") == "0"
+    assert await redis_client.hgetall(lang_count_key(room_id)) == {"en-US": "2", "ja-JP": "1"}
+    await redis_client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_prune_and_snapshot_reads_existing_lang_count_and_decrements_stale() -> None:
+    redis_client = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    room_id = "rm-snapshot-o-langs"
+    now = 1_000.0
+    await redis_client.zadd(
+        listeners_key(room_id),
+        {"lst-stale": now - (LISTENER_PRESENCE_TTL_SECONDS + 5.0), "lst-fresh": now - 5.0},
+    )
+    await redis_client.hset(
+        listener_meta_key(room_id),
+        mapping={
+            "lst-stale": json.dumps({"preferredLang": "ja-JP", "ttsEnabled": False}),
+            "lst-fresh": json.dumps({"preferredLang": "en-US", "ttsEnabled": False}),
+        },
+    )
+    await redis_client.hset(lang_count_key(room_id), mapping={"ja-JP": "1", "en-US": "1"})
+
+    active, langs = await prune_and_snapshot_listeners(redis_client, room_id, now=now)
+    assert active == 1
+    assert langs == {"en-US": 1}
+    assert await redis_client.hgetall(lang_count_key(room_id)) == {"en-US": "1"}
+    await redis_client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_prune_and_snapshot_lua_and_errors(caplog: pytest.LogCaptureFixture) -> None:
+    assert await prune_and_snapshot_listeners(None, "rm-none") == (0, {})
+
+    mock_redis: Any = AsyncMock()
+    mock_redis.eval = AsyncMock(return_value=["3", b"en-US", "2", "ja-JP", "1"])
+    now = 1_000.0
+    active, langs = await prune_and_snapshot_listeners(mock_redis, "rm-lua", now=now)
+    assert (active, langs) == (3, {"en-US": 2, "ja-JP": 1})
+    mock_redis.eval.assert_awaited_once_with(
+        LUA_PRUNE_AND_SNAPSHOT,
+        4,
+        listeners_key("rm-lua"),
+        listener_meta_key("rm-lua"),
+        tts_count_key("rm-lua"),
+        lang_count_key("rm-lua"),
+        str(now - LISTENER_PRESENCE_TTL_SECONDS),
+    )
+
+    mock_redis.eval = AsyncMock(side_effect=ResponseError("NOSCRIPT"))
+    with caplog.at_level(logging.WARNING):
+        assert await prune_and_snapshot_listeners(mock_redis, "rm-snap-err") == (0, {})
+    assert "rm-snap-err" in caplog.text
+
+    caplog.clear()
+    mock_redis.eval = AsyncMock(side_effect=RedisError("redis down"))
+    with caplog.at_level(logging.WARNING):
+        assert await prune_and_snapshot_listeners(mock_redis, "rm-snap-redis-err") == (0, {})
+    assert "rm-snap-redis-err" in caplog.text

@@ -98,6 +98,7 @@ from app.services.entitlement_guard import EntitlementGuard
 from app.services.listener_presence import (
     LISTENER_PRESENCE_TTL_SECONDS,
     LUA_PRUNE_HELPER,
+    lang_count_key,
     listener_meta_key,
     listeners_key,
     prune_and_count_listeners,
@@ -150,7 +151,7 @@ TTS_SUPPORTED_LANGUAGES: frozenset[str] = frozenset(
 _LUA_JOIN_ATOMIC = (
     LUA_PRUNE_HELPER
     + """
-prune_stale(KEYS[1], KEYS[2], KEYS[3], tonumber(ARGV[1]))
+prune_stale(KEYS[1], KEYS[2], KEYS[3], KEYS[4], tonumber(ARGV[1]))
 local current = redis.call('ZCARD', KEYS[1])
 local max_listeners = tonumber(ARGV[2])
 if current >= max_listeners then
@@ -158,6 +159,10 @@ if current >= max_listeners then
 end
 redis.call('ZADD', KEYS[1], tonumber(ARGV[3]), ARGV[4])
 redis.call('HSET', KEYS[2], ARGV[4], ARGV[5])
+local next_lang = ARGV[6] or ''
+if next_lang ~= '' then
+  redis.call('HINCRBY', KEYS[4], next_lang, 1)
+end
 return redis.call('ZCARD', KEYS[1])
 """
 )
@@ -173,7 +178,7 @@ return val
 _LUA_HEARTBEAT_ATOMIC = (
     LUA_PRUNE_HELPER
     + """
-prune_stale(KEYS[1], KEYS[2], KEYS[3], tonumber(ARGV[1]))
+prune_stale(KEYS[1], KEYS[2], KEYS[3], KEYS[4], tonumber(ARGV[1]))
 local lid = ARGV[4]
 local existing_score = redis.call('ZSCORE', KEYS[1], lid)
 local max_listeners = tonumber(ARGV[2])
@@ -202,6 +207,19 @@ if prev_tts ~= next_tts or (prev_tts and prev_lang ~= next_lang) then
   end
   if next_tts and next_lang ~= '' then
     redis.call('HINCRBY', KEYS[3], next_lang, 1)
+  end
+end
+if not existing_score then
+  if next_lang ~= '' then
+    redis.call('HINCRBY', KEYS[4], next_lang, 1)
+  end
+elseif prev_lang ~= next_lang then
+  if prev_lang ~= '' then
+    local lc = redis.call('HINCRBY', KEYS[4], prev_lang, -1)
+    if lc <= 0 then redis.call('HDEL', KEYS[4], prev_lang) end
+  end
+  if next_lang ~= '' then
+    redis.call('HINCRBY', KEYS[4], next_lang, 1)
   end
 end
 redis.call('ZADD', KEYS[1], tonumber(ARGV[3]), lid)
@@ -275,6 +293,10 @@ class RoomService:
     @staticmethod
     def _tts_count_key(room_id: str) -> str:
         return tts_count_key(room_id)
+
+    @staticmethod
+    def _lang_count_key(room_id: str) -> str:
+        return lang_count_key(room_id)
 
     @staticmethod
     def _active_langs_key(room_id: str) -> str:
@@ -762,8 +784,7 @@ class RoomService:
         latest = room.transcripts[-1] if room.transcripts else None
         if latest is not None:
             if latest.export_status == "DELETED" or (
-                latest.expires_at is not None
-                and ensure_utc(latest.expires_at) <= datetime.now(UTC)
+                latest.expires_at is not None and ensure_utc(latest.expires_at) <= datetime.now(UTC)
             ):
                 return resolved_lang, []
             if latest.export_status == "READY":
@@ -1237,15 +1258,17 @@ class RoomService:
                 Any,
                 self.redis.eval(
                     _LUA_JOIN_ATOMIC,
-                    3,
+                    4,
                     self._listeners_key(room_id),
                     self._listener_meta_key(room_id),
                     self._tts_count_key(room_id),
+                    self._lang_count_key(room_id),
                     str(cutoff),
                     str(max_listeners),
                     str(now_ts),
                     listener_id,
                     meta,
+                    preferred_lang,
                 ),
             )
             return int(res)
@@ -1261,6 +1284,8 @@ class RoomService:
             async with self.redis.pipeline(transaction=True) as pipe:
                 pipe.zadd(self._listeners_key(room_id), {listener_id: now_ts})
                 pipe.hset(self._listener_meta_key(room_id), listener_id, meta)
+                if preferred_lang:
+                    pipe.hincrby(self._lang_count_key(room_id), preferred_lang, 1)
                 await pipe.execute()
             return int(await self.redis.zcard(self._listeners_key(room_id)))
         except RedisError as exc:
@@ -1294,10 +1319,11 @@ class RoomService:
                 Any,
                 self.redis.eval(
                     _LUA_HEARTBEAT_ATOMIC,
-                    3,
+                    4,
                     self._listeners_key(room_id),
                     self._listener_meta_key(room_id),
                     self._tts_count_key(room_id),
+                    self._lang_count_key(room_id),
                     str(cutoff),
                     str(max_listeners),
                     str(now_ts),
@@ -1314,28 +1340,80 @@ class RoomService:
                 raise ServiceUnavailableException(
                     "Presence store is temporarily unavailable"
                 ) from exc
-            current = await self._prune_and_count_listeners_fallback(room_id, cutoff)
-            existing_score = await self.redis.zscore(self._listeners_key(room_id), listener_id)
-            if existing_score is None and current >= max_listeners:
-                return -1
-            prev_meta = await self._get_listener_meta(room_id, listener_id)
-            prev_tts = bool(prev_meta.get("ttsEnabled")) if prev_meta else False
-            prev_lang = str(prev_meta.get("preferredLang") or "") if prev_meta else ""
-            if prev_tts != tts_enabled or (prev_tts and prev_lang != preferred_lang):
-                if prev_tts and prev_lang:
-                    dec = await self.redis.hincrby(self._tts_count_key(room_id), prev_lang, -1)
-                    if dec < 0:
-                        await self.redis.hset(self._tts_count_key(room_id), prev_lang, "0")
-                if tts_enabled and preferred_lang:
-                    await self.redis.hincrby(self._tts_count_key(room_id), preferred_lang, 1)
-            async with self.redis.pipeline(transaction=True) as pipe:
-                pipe.zadd(self._listeners_key(room_id), {listener_id: now_ts})
-                pipe.hset(self._listener_meta_key(room_id), listener_id, meta)
-                await pipe.execute()
-            return int(await self.redis.zcard(self._listeners_key(room_id)))
+            return await self._heartbeat_listener_fallback(
+                room_id=room_id,
+                cutoff=cutoff,
+                now_ts=now_ts,
+                max_listeners=max_listeners,
+                listener_id=listener_id,
+                preferred_lang=preferred_lang,
+                tts_enabled=tts_enabled,
+                meta=meta,
+            )
         except RedisError as exc:
             logger.error("Redis unavailable during heartbeat for %s: %s", room_id, exc)
             raise ServiceUnavailableException("Presence store is temporarily unavailable") from exc
+
+    async def _heartbeat_listener_fallback(
+        self,
+        *,
+        room_id: str,
+        cutoff: float,
+        now_ts: float,
+        max_listeners: int,
+        listener_id: str,
+        preferred_lang: str,
+        tts_enabled: bool,
+        meta: str,
+    ) -> int:
+        assert self.redis is not None
+        current = await self._prune_and_count_listeners_fallback(room_id, cutoff)
+        existing_score = await self.redis.zscore(self._listeners_key(room_id), listener_id)
+        if existing_score is None and current >= max_listeners:
+            return -1
+        prev_meta = await self._get_listener_meta(room_id, listener_id)
+        prev_tts = bool(prev_meta.get("ttsEnabled")) if prev_meta else False
+        prev_lang = str(prev_meta.get("preferredLang") or "") if prev_meta else ""
+        if prev_tts != tts_enabled or (prev_tts and prev_lang != preferred_lang):
+            if prev_tts and prev_lang:
+                dec = await self.redis.hincrby(self._tts_count_key(room_id), prev_lang, -1)
+                if dec < 0:
+                    await self.redis.hset(self._tts_count_key(room_id), prev_lang, "0")
+            if tts_enabled and preferred_lang:
+                await self.redis.hincrby(self._tts_count_key(room_id), preferred_lang, 1)
+        await self._sync_lang_count_fallback(
+            room_id=room_id,
+            was_present=existing_score is not None,
+            prev_lang=prev_lang,
+            next_lang=preferred_lang,
+        )
+        async with self.redis.pipeline(transaction=True) as pipe:
+            pipe.zadd(self._listeners_key(room_id), {listener_id: now_ts})
+            pipe.hset(self._listener_meta_key(room_id), listener_id, meta)
+            await pipe.execute()
+        return int(await self.redis.zcard(self._listeners_key(room_id)))
+
+    async def _sync_lang_count_fallback(
+        self,
+        *,
+        room_id: str,
+        was_present: bool,
+        prev_lang: str,
+        next_lang: str,
+    ) -> None:
+        assert self.redis is not None
+        lc_key = self._lang_count_key(room_id)
+        if not was_present:
+            if next_lang:
+                await self.redis.hincrby(lc_key, next_lang, 1)
+            return
+        if prev_lang != next_lang:
+            if prev_lang:
+                dec = await self.redis.hincrby(lc_key, prev_lang, -1)
+                if dec <= 0:
+                    await self.redis.hdel(lc_key, prev_lang)
+            if next_lang:
+                await self.redis.hincrby(lc_key, next_lang, 1)
 
     async def _sync_room_config_to_redis(
         self,
@@ -1442,6 +1520,7 @@ class RoomService:
                 self._listeners_key(room_id),
                 self._listener_meta_key(room_id),
                 self._tts_count_key(room_id),
+                self._lang_count_key(room_id),
                 self._active_langs_key(room_id),
             )
             state_key = self._room_state_key(room_id)

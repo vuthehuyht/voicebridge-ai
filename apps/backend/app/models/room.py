@@ -18,6 +18,7 @@ from sqlalchemy import (
     Numeric,
     String,
     UniqueConstraint,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
@@ -174,6 +175,12 @@ class UsageLedger(Base):
         Numeric(8, 2), default=Decimal("0.00"), nullable=False
     )
     listener_seconds: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    peak_listeners: Mapped[int] = mapped_column(
+        Integer, default=0, server_default="0", nullable=False
+    )
+    language_listener_seconds: Mapped[dict[str, int]] = mapped_column(
+        JSONB_TYPE, default=dict, server_default=text("'{}'"), nullable=False
+    )
     audio_seconds: Mapped[Decimal] = mapped_column(Numeric(8, 2), nullable=False)
     stt_cost: Mapped[Decimal] = mapped_column(
         Numeric(10, 6), default=Decimal("0.000000"), nullable=False
