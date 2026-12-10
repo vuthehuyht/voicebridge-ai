@@ -45,7 +45,7 @@ voicebridgeai/
 │       ├── app/
 │       │   ├── main.py               # Entrypoint (/api/v1, /ws/v1, Lifespan background tasks)
 │       │   ├── api/                  # Routes (auth, users, rooms, plans, subscriptions, wallets, webhooks, health) & deps.py
-│       │   ├── core/                 # config.py, db.py (async engine), security.py, exceptions/ (domain exception package)
+│       │   ├── core/                 # config.py, db.py (async engine), lifecycle.py (DrainCoordinator SIGTERM handover), security.py, exceptions/ (domain exception package)
 │       │   ├── models/               # SQLAlchemy 2.0 ORM Models (16 PostgreSQL tables)
 │       │   ├── schemas/              # Pydantic v2 Models & Binary Audio protocol
 │       │   ├── services/             # Business Logic (auth, rooms, billing, transcripts, email rendering)
@@ -53,7 +53,7 @@ voicebridgeai/
 │       │   ├── assets/fonts/         # Be Vietnam Pro TTF (SIL OFL) for Vietnamese PDF receipts
 │       │   ├── utils/                # Pure helpers with no business logic or I/O (time, credits, billing_display)
 │       │   ├── integrations/         # AWS Clients (Cognito, S3, Transcribe, Translate, Polly, Bedrock, AppSync)
-│       │   ├── ws/                   # v1/ WS routers (ingest, subscribe) like api/v1; handshake, Binary Audio Ingest, 500ms ACK, BackfillSession (FLAG_BACKFILL) bounded by persisted offline gaps (backfill_gaps, capped at pausedAtMs), speaker presence (ingest_online + per-task SpeakerStatusWatcher -> SPEAKER_STATUS), afterSeq catch-up & RESYNC, subtitle hub + Redis Pub/Sub subtitle bus (SIGTERM Handover planned, EP09-S1)
+│       │   ├── ws/                   # v1/ WS routers (ingest, subscribe) like api/v1; handshake, Binary Audio Ingest, 500ms ACK, BackfillSession (FLAG_BACKFILL) bounded by persisted offline gaps (backfill_gaps, capped at pausedAtMs), speaker presence (ingest_online + per-task SpeakerStatusWatcher -> SPEAKER_STATUS), afterSeq catch-up & RESYNC, subtitle hub + Redis Pub/Sub subtitle bus, SIGTERM DrainCoordinator & PREPARE_HANDOVER (EP09-S1)
 │       │   └── workers/              # Asyncio tasks: Per-Second Credit Billing, Cron Sweep, Transcript Export Worker (S3) & Speaker Offline auto-PAUSE (15 min)
 │       └── tests/                    # pytest + pytest-asyncio + mocks
 ├── infra/terraform/                  # Terraform stacks: aws/environments/{local,dev,prod} + Azure AI Speech
@@ -79,7 +79,7 @@ voicebridgeai/
   - Python unpack/pack: `seq_id, timestamp_ms, codec, flags, _ = struct.unpack(">IQBBH", frame[:16])` (4 + 8 + 1 + 1 + 2 = 16 bytes), followed by `audio_payload = frame[16:]`.
   - TypeScript `DataView`: `getUint32(0, false)`, `getBigUint64(4, false)`, `getUint8(12)`, `getUint8(13)`, `getUint16(14, false)`.
 - **Redis Ring Buffer & S3 Transcript Pipeline (`FR-302`, `FR-306`)**: Append every incoming audio frame to Redis Stream `room:{roomId}:audio_buffer` (`MAXLEN ~ 100`). When a `Final` segment completes, update `last_committed_seq`, trim older frames, and store live sentences in Redis ZSET `room:{roomId}:transcript_log` (dual-writing legacy `live_transcripts` List during transition). When room ends, compile to S3 (`master.json`, `.txt`, `.srt`, `.csv`) and record S3 key in PostgreSQL `room_transcripts`.
-- **Graceful Handover (`FR-602`, planned in `EP09-S1`, not implemented yet)**: On `SIGTERM`, mark the worker state as `DRAINING`, wait for the current utterance to reach `Final`, then send `{"event": "PREPARE_HANDOVER"}` before closing the WebSocket.
+- **Graceful Handover (`FR-602`, `EP09-S1`)**: On `SIGTERM`, `DrainCoordinator` marks the worker `DRAINING` (`/health` returns `503`, new `/ingest` & `/subscribe` handshakes close with `1012`, active `/subscribe` clients are closed with `1012` to reconnect via `afterSeq`). Active `/ingest` sessions wait for the current utterance to reach `Final` (bounded by `drain_utterance_timeout_seconds`), flush STT and billing once (`check_room_lifecycle=False`), and send `{"event": "PREPARE_HANDOVER", "resumeFromSeq": last_committed_seq + 1, "reason": "TASK_DRAINING"}`. `AudioIngestClient` performs Make-Before-Break (keeps `retiringWs` until `Conn B` receives its first `STREAM_ACK`, falling back to `RECONNECTING` on error/timeout) and runs a `2s` ACK watchdog (`ackTimeoutMs`) for fast crash failover.
 
 ### 4.3. Cost Protection & Atomic Billing
 - **Demand-Driven TTS (`FR-305`)**: Only invoke Amazon Polly for language `lang` if `HGET room:{roomId}:tts_count {lang} > 0`.

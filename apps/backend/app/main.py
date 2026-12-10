@@ -26,6 +26,7 @@ from app.api.v1.webhooks import router as webhooks_router
 from app.core.config import get_settings
 from app.core.db import close_db_connections, get_session_factory
 from app.core.exceptions import register_exception_handlers
+from app.core.lifecycle import get_drain_coordinator
 from app.core.logging_config import configure_logging
 from app.integrations.appsync import close_appsync_client
 from app.integrations.bedrock import close_bedrock_client, init_bedrock_client
@@ -56,8 +57,17 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
     logger.info("Starting up %s in '%s' environment", settings.app_name, settings.env)
 
     worker_tasks: list[asyncio.Task[None]] = []
+    drain_coordinator = get_drain_coordinator()
     try:
         if settings.env != "test":
+            drain_coordinator.install_signal_handlers(
+                asyncio.get_running_loop(),
+                max_drain_seconds=(
+                    settings.audio_ingest.drain_utterance_timeout_seconds
+                    + settings.audio_ingest.handover_close_grace_seconds
+                    + 5.0
+                ),
+            )
             await init_translate_client()
             await init_tts_client()
             await init_s3_client()
@@ -96,6 +106,7 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
             )
         yield
     finally:
+        drain_coordinator.restore_signal_handlers()
         for task in worker_tasks:
             task.cancel()
             with contextlib.suppress(asyncio.CancelledError):

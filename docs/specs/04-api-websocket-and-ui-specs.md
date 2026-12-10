@@ -241,7 +241,10 @@ Tất cả các endpoint ghi/sửa/xóa dưới đây bắt buộc gửi trườ
 // BACKFILL_ID_MISMATCH, BACKFILL_NOT_ACTIVE.
 { "event": "ERROR", "code": "BACKFILL_OUT_OF_RANGE", "message": "..." }
 
-// 2. Yêu cầu chuyển giao kết nối không gián đoạn khi Scale-in / Rolling Update (FR-602)
+// 2. Yêu cầu chuyển giao kết nối không gián đoạn khi Scale-in / Rolling Update (FR-602, EP09-S1)
+//    Task đang drain đợi câu hiện tại chốt Final (tối đa 8s), flush billing rồi gửi PREPARE_HANDOVER.
+//    Client giữ kết nối cũ, mở kết nối mới; khi nhận STREAM_ACK đầu tiên trên kết nối mới thì đóng
+//    kết nối cũ (1000). Trong lúc Task draining, kết nối WS mới và /subscribe đang mở bị đóng với mã 1012.
 {
   "event": "PREPARE_HANDOVER",
   "resumeFromSeq": 1450,

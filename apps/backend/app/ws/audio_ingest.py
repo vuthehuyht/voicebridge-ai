@@ -25,6 +25,7 @@ import redis.asyncio as aioredis
 from fastapi import WebSocket, WebSocketDisconnect
 from redis.exceptions import RedisError, ResponseError
 
+from app.core.lifecycle import WS_CLOSE_SERVICE_RESTART
 from app.integrations.appsync import AppSyncClient
 from app.integrations.transcribe import (
     TranscribeClient,
@@ -578,6 +579,8 @@ class AudioIngestSession:
         stt_rotation_grace_seconds: float = STT_ROTATION_GRACE_SECONDS,
         replay_max_age_seconds: float = REPLAY_MAX_AGE_SECONDS,
         replay_frame_interval_seconds: float = REPLAY_FRAME_INTERVAL_SECONDS,
+        drain_utterance_timeout_seconds: float = 8.0,
+        handover_close_grace_seconds: float = 5.0,
     ) -> None:
         self._room_id = room_id
         self._ingest_service = ingest_service
@@ -606,6 +609,7 @@ class AudioIngestSession:
         self._final_flush_attempted = False
         self._superseded = False
         self._closing_for_quota = False
+        self._init_handover_state(drain_utterance_timeout_seconds, handover_close_grace_seconds)
         self._tts_tasks: set[asyncio.Task[None]] = set()
         self._appsync_tasks: set[asyncio.Task[None]] = set()
         self._appsync_sem = asyncio.Semaphore(APPSYNC_MAX_CONCURRENT_PUBLISHES)
@@ -623,13 +627,12 @@ class AudioIngestSession:
             else None
         )
         self._stt_session: TranscribeStreamSession | None = None
-        self._stt_idle_close_seconds = max(0.05, stt_idle_close_seconds)
-        self._stt_max_stream_age_seconds = max(0.05, stt_max_stream_age_seconds)
-        self._stt_reopen_cooldown_seconds = max(0.0, stt_reopen_cooldown_seconds)
-        self._stt_rotation_grace_seconds = max(0.0, stt_rotation_grace_seconds)
-        self._stt_opened_monotonic = 0.0
-        self._stt_last_failure_monotonic: float | None = None
-        self._stt_tasks: set[asyncio.Task[None]] = set()
+        self._init_stt_timing(
+            stt_idle_close_seconds,
+            stt_max_stream_age_seconds,
+            stt_reopen_cooldown_seconds,
+            stt_rotation_grace_seconds,
+        )
         self._clock = SessionClock(session_started_at)
         self._replay_max_age_seconds = max(0.0, replay_max_age_seconds)
         self._replay_frame_interval_seconds = max(0.0, replay_frame_interval_seconds)
@@ -658,6 +661,44 @@ class AudioIngestSession:
     async def _send_json(self, websocket: WebSocket, payload: dict[str, object]) -> None:
         async with self._send_lock:
             await websocket.send_json(payload)
+
+    def _init_stt_timing(
+        self,
+        stt_idle_close_seconds: float,
+        stt_max_stream_age_seconds: float,
+        stt_reopen_cooldown_seconds: float,
+        stt_rotation_grace_seconds: float,
+    ) -> None:
+        self._stt_idle_close_seconds = max(0.05, stt_idle_close_seconds)
+        self._stt_max_stream_age_seconds = max(0.05, stt_max_stream_age_seconds)
+        self._stt_reopen_cooldown_seconds = max(0.0, stt_reopen_cooldown_seconds)
+        self._stt_rotation_grace_seconds = max(0.0, stt_rotation_grace_seconds)
+        self._stt_opened_monotonic = 0.0
+        self._stt_last_failure_monotonic: float | None = None
+        self._stt_tasks: set[asyncio.Task[None]] = set()
+
+    def _init_handover_state(
+        self,
+        drain_utterance_timeout_seconds: float,
+        handover_close_grace_seconds: float,
+    ) -> None:
+        self._handover_requested = False
+        self._handover_reason = "TASK_DRAINING"
+        self._handover_event = asyncio.Event()
+        self._handover_billing_stopped = False
+        self._billing_released = False
+        self._billing_release_task: asyncio.Task[None] | None = None
+        self._billing_lock = asyncio.Lock()
+        self._drain_utterance_timeout_seconds = max(0.05, drain_utterance_timeout_seconds)
+        self._handover_close_grace_seconds = max(0.05, handover_close_grace_seconds)
+
+    def request_handover(self, reason: str = "TASK_DRAINING") -> None:
+        """Trigger Make-Before-Break handover for this ingest session (idempotent)."""
+        if self._handover_requested:
+            return
+        self._handover_requested = True
+        self._handover_reason = reason
+        self._handover_event.set()
 
     async def _close_ws(self, websocket: WebSocket, *, code: int, reason: str) -> None:
         async with self._send_lock:
@@ -1018,14 +1059,28 @@ class AudioIngestSession:
             if self._owner_id is not None and not await self._ingest_service.refresh_owner_lock(
                 self._room_id, self._owner_id
             ):
-                logger.info("Ingest for room %s taken over by a newer connection", self._room_id)
                 self._superseded = True
                 self._accepting_audio = False
-                await self._close_ws(
-                    websocket,
-                    code=WS_CLOSE_SUPERSEDED,
-                    reason="Audio ingest taken over by a newer connection",
-                )
+                if self._handover_requested:
+                    logger.info(
+                        "Ingest handover for room %s claimed by new connection",
+                        self._room_id,
+                    )
+                    await self._close_ws(
+                        websocket,
+                        code=WS_CLOSE_SERVICE_RESTART,
+                        reason="Handover completed on new connection",
+                    )
+                else:
+                    logger.info(
+                        "Ingest for room %s taken over by a newer connection",
+                        self._room_id,
+                    )
+                    await self._close_ws(
+                        websocket,
+                        code=WS_CLOSE_SUPERSEDED,
+                        reason="Audio ingest taken over by a newer connection",
+                    )
                 return
             await self._ingest_service.refresh_speaker_presence(self._room_id, self._presence_owner)
             await self._send_ack(websocket)
@@ -1376,6 +1431,7 @@ class AudioIngestSession:
             "recv": self._receive_loop(websocket),
             "ack": self._ack_loop(websocket),
             "watchdog": self._silence_watchdog_loop(websocket),
+            "handover": self._handover_loop(websocket),
         }
         if self._transcribe_client is not None:
             loops["stt-lifecycle"] = self._stt_lifecycle_loop()
@@ -1385,6 +1441,71 @@ class AudioIngestSession:
             asyncio.create_task(loop, name=f"ws-ingest-{label}-{self._room_id}")
             for label, loop in loops.items()
         }
+
+    async def _handover_loop(self, websocket: WebSocket) -> None:
+        """Wait for the current utterance to finish, flush billing, and emit PREPARE_HANDOVER."""
+        await self._handover_event.wait()
+        if self._closing_for_quota:
+            await asyncio.Event().wait()
+
+        deadline = time.monotonic() + self._drain_utterance_timeout_seconds
+        if self._has_pending_speech:
+            natural_wait = min(
+                self._drain_utterance_timeout_seconds * 0.75,
+                max(0.05, self._drain_utterance_timeout_seconds - 1.5),
+            )
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(self._final_utterance_event.wait(), timeout=natural_wait)
+        if self._closing_for_quota:
+            await asyncio.Event().wait()
+
+        flush_budget = max(0.05, deadline - time.monotonic())
+        await self._flush_and_wait_final_utterance(grace_seconds=flush_budget)
+        if self._closing_for_quota:
+            await asyncio.Event().wait()
+
+        self._handover_billing_stopped = True
+        await self._release_billing_once(check_room_lifecycle=False)
+        with contextlib.suppress(Exception):
+            await self._send_json(
+                websocket,
+                {
+                    "event": "PREPARE_HANDOVER",
+                    "resumeFromSeq": self.last_committed_seq + 1,
+                    "reason": self._handover_reason,
+                },
+            )
+        await asyncio.sleep(self._handover_close_grace_seconds)
+        await self._close_ws(
+            websocket,
+            code=WS_CLOSE_SERVICE_RESTART,
+            reason="Task draining handover complete",
+        )
+
+    async def _run_billing_release(self, *, check_room_lifecycle: bool) -> None:
+        assert self._billing_session is not None
+        await self._billing_session.release(check_room_lifecycle=check_room_lifecycle)
+
+    async def _release_billing_once(self, *, check_room_lifecycle: bool) -> None:
+        async with self._billing_lock:
+            if self._billing_session is None:
+                return
+            if self._billing_release_task is None:
+                self._billing_released = True
+                self._billing_release_task = asyncio.create_task(
+                    self._run_billing_release(check_room_lifecycle=check_room_lifecycle),
+                    name=f"ws-ingest-billing-release-{self._room_id}",
+                )
+            release_task = self._billing_release_task
+        try:
+            await asyncio.shield(release_task)
+        except asyncio.CancelledError:
+            logger.debug(
+                "WS outer scope cancelled during billing release for room %s",
+                self._room_id,
+            )
+        except Exception:
+            logger.exception("Failed to release billing session for room %s", self._room_id)
 
     async def _shutdown(self, tasks: set[asyncio.Task[None]]) -> None:
         """Flush pending speech before retiring STT, then stop loops, TTS, and billing."""
@@ -1403,19 +1524,9 @@ class AudioIngestSession:
             self._tts_tasks | self._appsync_tasks,
             drain_seconds=SHUTDOWN_BG_DRAIN_TIMEOUT_SECONDS,
         )
-        if self._billing_session is None:
-            return
-        try:
-            await asyncio.shield(
-                self._billing_session.release(check_room_lifecycle=not self._superseded)
-            )
-        except asyncio.CancelledError:
-            logger.debug(
-                "WS outer scope cancelled during billing release for room %s",
-                self._room_id,
-            )
-        except Exception:
-            logger.exception("Failed to release billing session for room %s", self._room_id)
+        await self._release_billing_once(
+            check_room_lifecycle=not (self._superseded or self._handover_requested)
+        )
 
     async def _broadcast_room_control(
         self,
@@ -1465,12 +1576,23 @@ class AudioIngestSession:
         while True:
             await asyncio.sleep(self._billing_tick_interval_seconds)
             cached_status = await self._ingest_service.read_cached_room_status(self._room_id)
-            if cached_status is not None and cached_status != "ACTIVE":
+            if (
+                cached_status is not None and cached_status != "ACTIVE"
+            ) or self._handover_billing_stopped:
                 # Stop billing ticks, but stay alive until watchdog finishes flushing the final
                 # utterance and closes the socket — returning here would trigger FIRST_COMPLETED
                 # in run() and cancel watchdog mid-flush.
                 await asyncio.Event().wait()
-            tick_payload = await self._billing_session.tick_once()
+            async with self._billing_lock:
+                if self._handover_billing_stopped or self._billing_released:
+                    tick_payload = None
+                else:
+                    tick_payload = await self._billing_session.tick_once()
+            if tick_payload is None:
+                await asyncio.Event().wait()
+                continue
+            if tick_payload.get("warningLevel") == "QUOTA_EXHAUSTED":
+                self._closing_for_quota = True
             await self._send_json(websocket, tick_payload)
 
             if self._billing_session.is_tts_degraded and not prev_degraded:
@@ -1502,19 +1624,24 @@ class AudioIngestSession:
                 )
                 last_flush = now_mono
 
-    async def _flush_and_wait_final_utterance(self) -> None:
+    async def _flush_and_wait_final_utterance(self, *, grace_seconds: float | None = None) -> None:
         """Stop accepting new audio, flush pending speech to STT, and wait for the Final."""
         if self._final_flush_attempted:
             return
         self._final_flush_attempted = True
         self._accepting_audio = False
+        wait_timeout = (
+            self._quota_grace_timeout_seconds
+            if grace_seconds is None
+            else max(0.05, grace_seconds)
+        )
         if self._stt_session is not None and self._has_pending_speech:
             with contextlib.suppress(Exception):
                 await self._stt_session.flush_utterance()
             with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(
                     self._final_utterance_event.wait(),
-                    timeout=self._quota_grace_timeout_seconds,
+                    timeout=wait_timeout,
                 )
 
     async def _handle_quota_exhausted(self, websocket: WebSocket) -> None:

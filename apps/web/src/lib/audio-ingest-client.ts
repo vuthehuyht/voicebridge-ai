@@ -126,6 +126,7 @@ export interface AudioIngestClientCallbacks {
    * from the real room status whether to keep it for RESUME (PAUSED) or drop it (ENDED).
    */
   onRoomNotActive?: () => void;
+  onHandover?: (info: { resumeFromSeq: number; reason: string }) => void;
 }
 
 export interface AudioIngestClientOptions {
@@ -141,6 +142,8 @@ export interface AudioIngestClientOptions {
   ringBufferMaxFrames?: number;
   speechGatedBuffer?: boolean;
   backfillSendRate?: number;
+  ackTimeoutMs?: number;
+  handoverTimeoutMs?: number;
   webSocketFactory?: (url: string) => WebSocket;
   callbacks?: AudioIngestClientCallbacks;
 }
@@ -192,6 +195,9 @@ const BACKFILL_DROP_ERROR_CODES = new Set([
 const BACKFILL_RETRY_DELAY_MS = 5_000;
 const BACKFILL_MAX_ATTEMPTS = 3;
 const DEFAULT_BACKFILL_SEND_RATE = 1.0;
+const DEFAULT_ACK_TIMEOUT_MS = 2_000;
+const DEFAULT_HANDOVER_TIMEOUT_MS = 5_000;
+const WS_CLOSE_ACK_TIMEOUT = 4000;
 const WS_READY_STATE_CONNECTING = 0;
 const WS_READY_STATE_OPEN = 1;
 
@@ -220,10 +226,13 @@ export class AudioIngestClient {
   private readonly webSocketFactory: (url: string) => WebSocket;
   private readonly callbacks: AudioIngestClientCallbacks;
   private readonly backfillSendRate: number;
+  private readonly ackTimeoutMs: number;
+  private readonly handoverTimeoutMs: number;
 
   readonly ringBuffer: ClientAudioRingBuffer;
 
   private ws: WebSocket | null = null;
+  private retiringWs: WebSocket | null = null;
   private state: IngestConnectionState = "DISCONNECTED";
   private seqCounter = 0;
   // A fresh instance does not know the room's server-side seq yet; frames captured before
@@ -243,6 +252,9 @@ export class AudioIngestClient {
   private connectGeneration = 0;
   private authRefreshAttempted = false;
   private needsReconnectSync = false;
+  private handingOver = false;
+  private handoverTimer: ReturnType<typeof setTimeout> | null = null;
+  private ackWatchdogTimer: ReturnType<typeof setTimeout> | null = null;
   private backfillSeq = 0;
   private backfillQueue: BackfillJob[] = [];
   private activeBackfill: BackfillJob | null = null;
@@ -262,6 +274,8 @@ export class AudioIngestClient {
     this.backgroundRetryIntervalMs =
       options.backgroundRetryIntervalMs ?? DEFAULT_BACKGROUND_RETRY_INTERVAL_MS;
     this.backfillSendRate = Math.max(0.1, options.backfillSendRate ?? DEFAULT_BACKFILL_SEND_RATE);
+    this.ackTimeoutMs = options.ackTimeoutMs ?? DEFAULT_ACK_TIMEOUT_MS;
+    this.handoverTimeoutMs = Math.max(100, options.handoverTimeoutMs ?? DEFAULT_HANDOVER_TIMEOUT_MS);
     this.webSocketFactory = options.webSocketFactory ?? ((url) => new WebSocket(url));
     this.callbacks = options.callbacks ?? {};
     this.ringBuffer = new ClientAudioRingBuffer({
@@ -363,6 +377,10 @@ export class AudioIngestClient {
       return;
     }
     if (!resolvedToken) {
+      if (this.handingOver) {
+        this.fallbackFromHandover();
+        return;
+      }
       this.setState("ERROR");
       this.callbacks.onError?.(
         translateFromDictionary(roomsMessages, getCurrentLocale(), "mic.sessionExpired")
@@ -396,19 +414,26 @@ export class AudioIngestClient {
         this.resyncOnAck = true;
       }
       this.setState("CONNECTED");
+      this.resetAckWatchdog();
     };
 
     socket.onmessage = (event: MessageEvent) => {
       if (this.ws !== socket || typeof event.data !== "string") {
         return;
       }
+      this.resetAckWatchdog();
       this.handleServerMessage(event.data);
     };
 
     socket.onerror = () => {
       // While retrying, the RECONNECTING/OFFLINE state already tells the Host; an error
       // per failed attempt (every 15s once OFFLINE) would only spam the alert.
-      if (this.ws !== socket || this.state === "RECONNECTING" || this.state === "OFFLINE") {
+      if (
+        this.ws !== socket ||
+        this.handingOver ||
+        this.state === "RECONNECTING" ||
+        this.state === "OFFLINE"
+      ) {
         return;
       }
       this.callbacks.onError?.(micMessage("mic.wsConnectionError"));
@@ -419,6 +444,14 @@ export class AudioIngestClient {
         return;
       }
       this.ws = null;
+      this.clearAckWatchdog();
+      if (this.handingOver) {
+        // Clean up the retiring socket, then let the standard close-code handling below run (4401, 4409, 4410, reconnect).
+        this.clearHandoverTimer();
+        this.handingOver = false;
+        this.closeSocketSafely(this.retiringWs, 1000, "handover fallback");
+        this.retiringWs = null;
+      }
       if (this.manualDisconnect || this.state === "AUTO_PAUSED") {
         if (this.state !== "AUTO_PAUSED") {
           this.setState("DISCONNECTED");
@@ -473,6 +506,9 @@ export class AudioIngestClient {
     this.manualDisconnect = true;
     this.connectGeneration += 1;
     this.authRefreshAttempted = false;
+    this.handingOver = false;
+    this.clearHandoverTimer();
+    this.clearAckWatchdog();
     this.clearReconnectTimer();
     this.stopBackfillTimer();
     this.clearBackfillRetryTimer();
@@ -484,15 +520,12 @@ export class AudioIngestClient {
       this.backfillQueue = [];
     }
     this.unwatchNetworkRecovery();
+    this.closeSocketSafely(this.retiringWs, 1000, "Host stopped audio capture");
+    this.retiringWs = null;
     if (this.ws) {
       const socket = this.ws;
       this.ws = null;
-      if (
-        socket.readyState === WS_READY_STATE_OPEN ||
-        socket.readyState === WS_READY_STATE_CONNECTING
-      ) {
-        socket.close(1000, "Host stopped audio capture");
-      }
+      this.closeSocketSafely(socket, 1000, "Host stopped audio capture");
     }
     this.setState("DISCONNECTED");
   }
@@ -767,6 +800,10 @@ export class AudioIngestClient {
 
     const eventType = String(parsed.event ?? "");
     if (eventType === "STREAM_ACK") {
+      if (this.handingOver) {
+        this.completeHandover();
+      }
+      this.resetAckWatchdog();
       // Only reset the 4401 retry guard once handshake auth is proven by a post-auth server frame;
       // socket.onopen fires even before a close(4401) because the server accepts to deliver 4xxx.
       this.authRefreshAttempted = false;
@@ -944,6 +981,17 @@ export class AudioIngestClient {
       return;
     }
 
+    if (eventType === "PREPARE_HANDOVER") {
+      const resumeFromSeq = Number(parsed.resumeFromSeq ?? this.lastCommittedSeq + 1);
+      const reason = typeof parsed.reason === "string" ? parsed.reason : "TASK_DRAINING";
+      this.callbacks.onHandover?.({
+        resumeFromSeq: Number.isFinite(resumeFromSeq) ? resumeFromSeq : this.lastCommittedSeq + 1,
+        reason,
+      });
+      this.beginHandover();
+      return;
+    }
+
     if (eventType === "ERROR") {
       const code = typeof parsed.code === "string" ? parsed.code : undefined;
       if (this.handleBackfillError(code, parsed)) {
@@ -1057,6 +1105,127 @@ export class AudioIngestClient {
     if (this.reconnectTimer !== null) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
+    }
+  }
+
+  /** Make-Before-Break: keep the retiring socket open until Conn B receives its first STREAM_ACK. */
+  private beginHandover(): void {
+    if (this.manualDisconnect || this.handingOver || this.capturePaused) {
+      return;
+    }
+    this.handingOver = true;
+    this.clearAckWatchdog();
+    this.stopBackfillTimer();
+    this.clearBackfillRetryTimer();
+    this.requeueActiveBackfill();
+
+    const oldSocket = this.ws;
+    if (oldSocket) {
+      oldSocket.onopen = null;
+      oldSocket.onmessage = null;
+      oldSocket.onerror = null;
+      oldSocket.onclose = null;
+      this.retiringWs = oldSocket;
+      this.ws = null;
+    }
+    this.needsReconnectSync = true;
+    if (this.seqSynced) {
+      this.seqSynced = false;
+      this.resyncOnAck = true;
+    }
+
+    this.clearHandoverTimer();
+    this.handoverTimer = setTimeout(() => {
+      this.handoverTimer = null;
+      if (this.handingOver) {
+        this.fallbackFromHandover();
+      }
+    }, this.handoverTimeoutMs);
+
+    const generation = ++this.connectGeneration;
+    if (this.getToken) {
+      void this.resolveTokenAndOpen(generation);
+      return;
+    }
+    if (this.staticToken) {
+      this.openSocket(this.staticToken, generation);
+    }
+  }
+
+  private completeHandover(): void {
+    this.clearHandoverTimer();
+    this.handingOver = false;
+    this.closeSocketSafely(this.retiringWs, 1000, "handover complete");
+    this.retiringWs = null;
+  }
+
+  private fallbackFromHandover(): void {
+    this.clearHandoverTimer();
+    this.handingOver = false;
+    this.closeSocketSafely(this.retiringWs, 1000, "handover fallback");
+    this.retiringWs = null;
+    if (this.ws) {
+      const current = this.ws;
+      this.ws = null;
+      current.onopen = null;
+      current.onmessage = null;
+      current.onerror = null;
+      current.onclose = null;
+      this.closeSocketSafely(current, 1000, "handover fallback");
+    }
+    if (!this.manualDisconnect && this.state !== "AUTO_PAUSED") {
+      this.scheduleReconnect();
+    }
+  }
+
+  private clearHandoverTimer(): void {
+    if (this.handoverTimer !== null) {
+      clearTimeout(this.handoverTimer);
+      this.handoverTimer = null;
+    }
+  }
+
+  private resetAckWatchdog(): void {
+    this.clearAckWatchdog();
+    if (
+      this.ackTimeoutMs <= 0 ||
+      !this.ws ||
+      this.ws.readyState !== WS_READY_STATE_OPEN ||
+      this.manualDisconnect ||
+      this.capturePaused ||
+      this.handingOver
+    ) {
+      return;
+    }
+    const targetSocket = this.ws;
+    this.ackWatchdogTimer = setTimeout(() => {
+      this.ackWatchdogTimer = null;
+      if (this.ws === targetSocket && targetSocket.readyState === WS_READY_STATE_OPEN) {
+        this.closeSocketSafely(targetSocket, WS_CLOSE_ACK_TIMEOUT, "ack timeout");
+      }
+    }, this.ackTimeoutMs);
+  }
+
+  private clearAckWatchdog(): void {
+    if (this.ackWatchdogTimer !== null) {
+      clearTimeout(this.ackWatchdogTimer);
+      this.ackWatchdogTimer = null;
+    }
+  }
+
+  private closeSocketSafely(socket: WebSocket | null, code: number, reason: string): void {
+    if (!socket) {
+      return;
+    }
+    if (
+      socket.readyState === WS_READY_STATE_OPEN ||
+      socket.readyState === WS_READY_STATE_CONNECTING
+    ) {
+      try {
+        socket.close(code, reason);
+      } catch {
+        // Ignore close errors on mocked or already-closing sockets.
+      }
     }
   }
 

@@ -510,3 +510,97 @@ async def test_subscribed_omits_speaker_fields_when_redis_fails() -> None:
     redis.pipeline = lambda **_: pipe
 
     assert await _read_speaker_fields(redis, "rm") == {}
+
+
+async def test_subscribe_rejects_new_connections_with_1012_when_draining() -> None:
+    from unittest.mock import AsyncMock, MagicMock
+
+    from app.core.lifecycle import get_drain_coordinator, reset_drain_coordinator
+    from app.ws.handshake import WS_CLOSE_SERVICE_RESTART
+    from app.ws.v1.subscribe import websocket_subtitle_subscribe
+
+    reset_drain_coordinator()
+    ws = MagicMock()
+    ws.accept = AsyncMock()
+    ws.close = AsyncMock()
+    try:
+        get_drain_coordinator().begin_drain("TASK_DRAINING")
+        await websocket_subtitle_subscribe(
+            ws,
+            "rm_drain",
+            redis_client=MagicMock(),
+            session_factory=MagicMock(),
+        )
+        ws.accept.assert_awaited_once()
+        ws.close.assert_awaited_once_with(
+            code=WS_CLOSE_SERVICE_RESTART, reason="Server shutting down"
+        )
+    finally:
+        reset_drain_coordinator()
+
+
+async def test_subscribe_toctou_drain_after_admit_rejects_and_unsubscribes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, MagicMock
+
+    from app.core.lifecycle import get_drain_coordinator, reset_drain_coordinator
+    from app.ws.handshake import WS_CLOSE_SERVICE_RESTART
+    from app.ws.subtitle_hub import RoomSubtitleHub
+    from app.ws.v1 import subscribe as sub_mod
+
+    reset_drain_coordinator()
+    hub = RoomSubtitleHub()
+    ws = MagicMock()
+    ws.headers = {}
+    ws.accept = AsyncMock()
+    ws.close = AsyncMock()
+
+    relay = SimpleNamespace(acquire_room=AsyncMock(), release_room=AsyncMock())
+    monkeypatch.setattr(sub_mod, "extract_bearer_token", lambda *_a: "host-tok")
+    monkeypatch.setattr(sub_mod, "get_subtitle_hub", lambda: hub)
+    monkeypatch.setattr(sub_mod, "get_subtitle_relay", lambda: relay)
+    monkeypatch.setattr(
+        sub_mod,
+        "authenticate_host_or_reject",
+        AsyncMock(return_value=SimpleNamespace(id="h1")),
+    )
+    monkeypatch.setattr(
+        sub_mod,
+        "load_room_or_reject",
+        AsyncMock(
+            return_value=SimpleNamespace(
+                status="ACTIVE", source_language="vi-VN", target_languages=["en-US"]
+            )
+        ),
+    )
+
+    class _SessionCtx:
+        async def __aenter__(self) -> object:
+            return object()
+
+        async def __aexit__(self, *_a: object) -> None:
+            return None
+
+    async def _admit_and_trigger_drain(**kwargs: object) -> object:
+        sub = hub.subscribe(str(kwargs["room_id"]), str(kwargs["lang"]))
+        get_drain_coordinator().begin_drain("TASK_DRAINING")
+        return sub
+
+    monkeypatch.setattr(sub_mod, "_admit_subscriber_or_reject", _admit_and_trigger_drain)
+    try:
+        await sub_mod.websocket_subtitle_subscribe(
+            ws,
+            "rm_toctou",
+            redis_client=MagicMock(),
+            session_factory=lambda: _SessionCtx(),  # type: ignore[arg-type]
+        )
+        ws.close.assert_awaited_once_with(
+            code=WS_CLOSE_SERVICE_RESTART, reason="Server shutting down"
+        )
+        relay.acquire_room.assert_not_awaited()
+        relay.release_room.assert_not_awaited()
+        assert "rm_toctou" not in hub._rooms
+    finally:
+        reset_drain_coordinator()

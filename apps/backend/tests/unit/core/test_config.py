@@ -272,3 +272,28 @@ def test_bedrock_settings_map_to_ai_config() -> None:
     assert settings.ai.bedrock_model_id == "apac.amazon.nova-lite-v1:0"
     assert settings.ai.bedrock_region == "us-east-1"
     assert settings.ai.bedrock_max_output_tokens == 4096
+
+
+def test_audio_ingest_drain_timeout_settings_and_validation() -> None:
+    from app.core.config import AudioIngestConfig
+
+    default_settings = Settings()
+    assert default_settings.audio_ingest.drain_utterance_timeout_seconds == 8.0
+    assert default_settings.audio_ingest.handover_close_grace_seconds == 5.0
+
+    with mock.patch.dict(
+        os.environ,
+        {
+            "AUDIO_INGEST_DRAIN_UTTERANCE_TIMEOUT_SECONDS": "12.5",
+            "AUDIO_INGEST_HANDOVER_CLOSE_GRACE_SECONDS": "7.5",
+        },
+        clear=False,
+    ):
+        custom = Settings()
+    assert custom.audio_ingest.drain_utterance_timeout_seconds == 12.5
+    assert custom.audio_ingest.handover_close_grace_seconds == 7.5
+
+    with pytest.raises(ValidationError):
+        AudioIngestConfig(drain_utterance_timeout_seconds=0.01)
+    with pytest.raises(ValidationError):
+        AudioIngestConfig(handover_close_grace_seconds=0.01)

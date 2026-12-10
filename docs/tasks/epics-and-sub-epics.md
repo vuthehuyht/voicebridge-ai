@@ -32,7 +32,7 @@ Quy ước trạng thái & mức độ ưu tiên:
 | **EPIC-06** | Pipeline AI Dịch thuật Realtime & Trải nghiệm Người nghe | 5 | `MOD-03` (`FR-303`..`FR-306`), `MOD-04` (`FR-401`..`FR-405`), `SCR-03`, `SCR-04` | `DONE` (5/5 Done) |
 | **EPIC-07** | Động cơ Tính cước Theo Từng Giây & Kiểm soát Cạn Credit | 3 | `MOD-05` (`FR-504`..`FR-507`) | `DONE` (3/3 Done) |
 | **EPIC-08** | Biên bản Dịch thuật, AI Tóm tắt, Chia sẻ & Session Analytics | 5 | `MOD-04` (`FR-402`, `FR-406`..`FR-409`), `SCR-05`, `SCR-07` | `DONE` (5/5 Done) |
-| **EPIC-09** | Độ sẵn sàng cao, Failover 0ms, Giám sát & Cổng Quản trị Admin (`ADM-01..06`) | 7 | `MOD-06` (`FR-601`..`FR-609`), `SCR-ADM-01..06` | `IN_PROGRESS` (1/7 Done; `EP09-S7` Done) |
+| **EPIC-09** | Độ sẵn sàng cao, Failover 0ms, Giám sát & Cổng Quản trị Admin (`ADM-01..06`) | 7 | `MOD-06` (`FR-601`..`FR-609`), `SCR-ADM-01..06` | `IN_PROGRESS` (2/7 Done; `EP09-S1`, `EP09-S7` Done) |
 
 ---
 
@@ -193,7 +193,7 @@ flowchart TD
 
 | Mã Sub-Epic | Tên Sub-Epic | Ưu tiên | Scope & Deliverables chính | Tasks liên quan | Trạng thái |
 | :--- | :--- | :---: | :--- | :--- | :---: |
-| **EP09-S1** | Zero-Downtime `SIGTERM` Handover & Crash Replay Failover | `P2` | Xử lý `SIGTERM` (`DRAINING` -> đợi `isFinal` -> `PREPARE_HANDOVER` -> Make-Before-Break 0ms); Crash Replay Failover `< 500ms` (mất ACK 300ms -> reconnect -> replay Redis Stream & Client Ring Buffer 5s). | `TASK-OPS-01..02` | `TODO` |
+| **EP09-S1** | Zero-Downtime `SIGTERM` Handover & Crash Replay Failover | `P2` | `DrainCoordinator` (`app/core/lifecycle.py`) hook `SIGTERM` -> `/api/v1/health` trả `503` (`draining`), từ chối `/ingest` & `/subscribe` mới với `1012`, đóng `/subscribe` cục bộ bằng `1012`; `/ingest` đợi `isFinal` (tối đa `8s`), flush STT/billing -> gửi `PREPARE_HANDOVER` (`resumeFromSeq`); FE `AudioIngestClient` Make-Before-Break giữ `retiringWs` tới khi `Conn B` nhận `STREAM_ACK` đầu tiên (fallback `5s`), kèm ACK watchdog `2s` (`ackTimeoutMs`) kích hoạt reconnect `0ms` + Redis Stream `UncommittedAudioReplay` & Client Ring Buffer 3p. *(ECS `UpdateTaskProtection` tách follow-up khi bật multi-task Auto Scaling).* | `TASK-OPS-01..02` | `DONE` |
 | **EP09-S2** | Deep Health Check & CloudWatch Observability | `P1` *(Health)* / `P2` *(Alarms)* | Nâng cấp `GET /api/v1/health` kiểm tra PostgreSQL + Redis (`503` khi lỗi); CloudWatch Custom Metrics (`ActiveRoomsCount`, `Stt/Mt/Tts/E2E Latency P95`, `BillingDeductionErrorsCount`) + Alarm `E2E P95 > 1500ms` bắn SNS/Slack. | `TASK-OPS-03..04` | `TODO` |
 | **EP09-S3** | Admin Foundation (`require_admin`, `admin_audit_logs`, `pricing_configs`) & Executive Dashboard (`ADM-01`) | `P1` | Migration `0009+_admin_portal` (`pricing_configs`, `admin_audit_logs` append-only); middleware `require_admin` & helper ghi Audit Log bắt buộc `reason`; `GET /admin/stats/overview` (Doanh thu Stripe/VietQR, COGS, Gross Margin % cảnh báo `< 55%`, phòng live). | `TASK-OPS-08..09` (`FR-604`) | `TODO` |
 | **EP09-S4** | Admin Quản lý Host 360°, Ví Thủ công, Anti-Abuse & Gói/Bảng Giá Động (`ADM-02`, `ADM-03`) | `P1` *(Host/Pricing)* / `P2` *(B2B)* | APIs `GET /admin/hosts/*`, `POST /admin/hosts/{id}/{status,subscription}`, `POST /admin/wallets/{id}/adjust` (3 ngăn), `GET/PUT /admin/anti-abuse/domains`, `GET/PUT /admin/{plans,credit-packs,pricing}` (kèm tỷ giá VND + invalidate Redis cache). | `TASK-OPS-05, 07, 10` (`FR-605`, `FR-606`) | `TODO` |

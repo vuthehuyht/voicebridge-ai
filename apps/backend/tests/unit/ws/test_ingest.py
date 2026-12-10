@@ -354,3 +354,90 @@ async def test_websocket_audio_ingest_finally_releases_lock_before_cleanup(
     assert await redis.exists(wallet_redis_key(host_id)) == 0
     await binary_redis.aclose()
     await redis.aclose()
+
+
+@pytest.mark.asyncio
+async def test_ingest_rejects_with_1012_when_draining() -> None:
+    from unittest.mock import AsyncMock
+
+    from app.core.lifecycle import (
+        WS_CLOSE_SERVICE_RESTART,
+        get_drain_coordinator,
+        reset_drain_coordinator,
+    )
+    from app.ws.v1 import ingest as ingest_mod
+
+    reset_drain_coordinator()
+    ws = SimpleNamespace(accept=AsyncMock(), close=AsyncMock())
+    try:
+        get_drain_coordinator().begin_drain("TASK_DRAINING")
+        await ingest_mod.websocket_audio_ingest(
+            ws,  # type: ignore[arg-type]
+            "rm_drain_unit",
+            AsyncMock(),
+            AsyncMock(),
+            AsyncMock(),
+        )
+        ws.accept.assert_awaited_once()
+        ws.close.assert_awaited_once_with(
+            code=WS_CLOSE_SERVICE_RESTART, reason="Server shutting down"
+        )
+    finally:
+        reset_drain_coordinator()
+
+
+def test_build_ingest_session_forwards_drain_timeouts(monkeypatch: pytest.MonkeyPatch) -> None:
+    from unittest.mock import MagicMock
+
+    from app.core.config import Settings
+    from app.services.entitlement_guard import PlanEntitlements
+    from app.ws.audio_ingest import IngestStateSnapshot
+    from app.ws.v1 import ingest as ingest_mod
+
+    settings = Settings(
+        audio_ingest_drain_utterance_timeout_seconds=11.0,
+        audio_ingest_handover_close_grace_seconds=6.5,
+    )
+    monkeypatch.setattr(ingest_mod, "get_settings", lambda: settings)
+    monkeypatch.setattr(ingest_mod, "get_transcribe_client", lambda: None)
+    monkeypatch.setattr(ingest_mod, "get_translate_client", lambda: None)
+    monkeypatch.setattr(ingest_mod, "get_appsync_client", lambda: None)
+    monkeypatch.setattr(ingest_mod, "build_subtitle_publisher", lambda *_a: None)
+
+    ctx = SimpleNamespace(
+        room=SimpleNamespace(
+            id="rm_cfg",
+            source_language="vi-VN",
+            target_languages=[],
+            started_at=None,
+        ),
+        entitlements=PlanEntitlements(
+            max_concurrent_rooms=1,
+            max_listeners=10,
+            max_target_languages=1,
+            max_room_duration_minutes=15,
+            allow_tts=False,
+            allow_duplex=False,
+            allow_auto_topup=False,
+            allow_auto_degrade_tts=False,
+            allow_listener_download=False,
+            allow_ai_summary=False,
+            allow_vat_invoice=False,
+        ),
+        wallet=None,
+        prior_duration_seconds=0,
+    )
+    session = ingest_mod._build_ingest_session(
+        ctx,  # type: ignore[arg-type]
+        ingest_service=MagicMock(),
+        owner_id="owner-cfg",
+        initial_state=IngestStateSnapshot(
+            last_received_seq=0, last_committed_seq=0, last_frame_at_ms=None
+        ),
+        redis_client=MagicMock(),
+        billing_session=None,
+        on_silence_timeout=MagicMock(),
+        on_quota_exhausted=MagicMock(),
+    )
+    assert session._drain_utterance_timeout_seconds == 11.0
+    assert session._handover_close_grace_seconds == 6.5
