@@ -1054,31 +1054,32 @@
 - **Tiêu chí nghiệm thu (AC)**: Host thường gọi `/api/v1/admin/*` bị chặn `403 Forbidden`; mọi thao tác ghi đều có bản ghi `admin_audit_logs`.
 
 ### `TASK-OPS-10`: API Admin Quản lý Host 360°, Khóa Tài khoản, Gán Gói B2B & Anti-Abuse (`ADM-02`, `ADM-03`)
-- **Mã chức năng**: `FR-605`, `FR-606` | **Scope**: `Backend Admin API`
+- **Mã chức năng**: `FR-605`, `FR-606` | **Scope**: `Backend Admin API` *(Kế hoạch chi tiết: [admin-portal-plan.md](admin-portal-plan.md))*
 - **Nghiệp vụ chi tiết**:
   - `GET /admin/hosts` & `GET /admin/hosts/{hostId}` (360° view).
-  - `POST /admin/hosts/{hostId}/status` (`SUSPENDED` -> `GlobalSignOut` + đóng an toàn phòng đang chạy); `POST /admin/hosts/{hostId}/subscription` (gán/gia hạn gói tay B2B).
-  - `GET/PUT /admin/anti-abuse/domains` (quản lý blocklist email rác) & `GET/PUT /admin/{plans,credit-packs}/{code}` (sửa gói/entitlements + invalidate cache Redis).
+  - `POST /admin/hosts/{hostId}/status` (`SUSPENDED` -> `GlobalSignOut` + Redis blocklist + đóng an toàn phòng đang chạy); `POST /admin/hosts/{hostId}/subscription` (gán/gia hạn gói tay B2B); `POST /admin/rooms/{roomId}/retry-export` & `DELETE /admin/share-links/{linkId}`.
+  - `GET/PUT /admin/anti-abuse/domains` (quản lý blocklist email rác + IP rate-limit), `GET/DELETE /admin/anti-abuse/deleted-cooldowns` (gỡ cooldown 7 ngày `deleted_account_records`), & `GET/PUT /admin/{plans,credit-packs}/{code}` (sửa gói/entitlements + invalidate cache Redis).
 - **Tiêu chí nghiệm thu (AC)**: Khóa tài khoản ngắt phiên tức thì; đổi `entitlements` có hiệu lực `< 1s`.
 
-### `TASK-OPS-11`: API Admin Tra cứu Giao dịch & Khớp lệnh VietQR Thủ công (`ADM-04`)
-- **Mã chức năng**: `FR-607` | **Scope**: `Backend Admin API`
+### `TASK-OPS-11`: API Admin Tra cứu Giao dịch, Export CSV & Khớp lệnh VietQR Thủ công (`ADM-04`)
+- **Mã chức năng**: `FR-607` | **Scope**: `Backend Admin API` *(Kế hoạch chi tiết: [admin-portal-plan.md](admin-portal-plan.md))*
 - **Nghiệp vụ chi tiết**:
-  - `GET /api/v1/admin/transactions` (tra cứu toàn sàn theo cổng, trạng thái, `tx_id`/`txCode`).
+  - `GET /api/v1/admin/transactions` (tra cứu toàn sàn theo cổng, trạng thái, `tx_id`/`txCode`) & `GET /api/v1/admin/transactions/export` (CSV đối soát kế toán kèm VAT từ `user_profiles`).
   - `POST /api/v1/admin/transactions/{txId}/reconcile`: Admin nhập `bankRefCode` và `reason` để khớp tay các giao dịch VietQR khách quên ghi đúng mã `TRxxxxxx` (khóa dòng `FOR UPDATE` idempotent, kích hoạt gói hoặc cộng `topup_credits` + ghi `credit_ledger` & `admin_audit_logs`).
 - **Tiêu chí nghiệm thu (AC)**: Không thể khớp trùng 1 giao dịch 2 lần.
 
-### `TASK-OPS-12`: API Admin Giám sát Phòng Live, Force End Room & AI Provider Kill-switch (`ADM-06`)
-- **Mã chức năng**: `FR-609` | **Scope**: `Backend Admin API & Redis`
+### `TASK-OPS-12`: API Admin Giám sát Phòng Live, Force End Room, System Banner & AI Kill-switch (`ADM-06`)
+- **Mã chức năng**: `FR-609` | **Scope**: `Backend Admin API & Redis` *(Kế hoạch chi tiết: [admin-portal-plan.md](admin-portal-plan.md))*
 - **Nghiệp vụ chi tiết**:
   - `GET /api/v1/admin/rooms/live` & `POST /api/v1/admin/rooms/{roomId}/force-end` (`reason` -> đóng khẩn cấp phòng treo/vi phạm, flush giây lẻ cuối cùng).
   - `GET/PUT /api/v1/admin/ai-providers/killswitch`: theo dõi tỷ lệ lỗi `5xx` của AWS AI & Azure Speech (`vi-VN`), bật/tắt cờ `ai:provider:killswitch` trên Redis để hạ nhanh ngôn ngữ/provider sang `Text-only`.
+  - `GET/PUT /api/v1/admin/system/banner` (banner bảo trì/sự cố trên Redis) & `GET /api/v1/admin/system/workers` (sức khỏe background workers).
 - **Tiêu chí nghiệm thu (AC)**: Force End đóng phòng `< 1s`; Kill-switch áp dụng ngay câu nói kế tiếp.
 
-### `TASK-OPS-13`: API Admin Tra cứu Nhật ký Kiểm toán Bất biến (`ADM-06`)
-- **Mã chức năng**: `FR-609` | **Scope**: `Backend Admin API`
+### `TASK-OPS-13`: API Admin Tra cứu & Export CSV Nhật ký Kiểm toán Bất biến (`ADM-06`)
+- **Mã chức năng**: `FR-609` | **Scope**: `Backend Admin API` *(Kế hoạch chi tiết: [admin-portal-plan.md](admin-portal-plan.md))*
 - **Nghiệp vụ chi tiết**:
-  - `GET /api/v1/admin/audit-logs` (phân trang, lọc theo `adminId`, `action`, `targetType`, khoảng thời gian, trả `beforeJson`/`afterJson`/`reason`/`ipAddress`).
+  - `GET /api/v1/admin/audit-logs` (phân trang, lọc theo `adminId`, `action`, `targetType`, khoảng thời gian, trả `beforeJson`/`afterJson`/`reason`/`ipAddress`) & `GET /api/v1/admin/audit-logs/export` (CSV).
 - **Tiêu chí nghiệm thu (AC)**: Chỉ đọc (read-only), không có endpoint sửa/xóa audit log.
 
 ---
@@ -1215,16 +1216,16 @@
 - **Tiêu chí nghiệm thu (AC)**: 4 tab đồng bộ real-time, đối soát minh bạch từng ngăn Credit.
 
 ### `TASK-UI-12`: SCR-ADM-01..03 Giao diện Admin Dashboard, Quản lý Host 360° & Gói/Bảng Giá
-- **Mã chức năng**: `SCR-ADM-01..03` | **Scope**: `Frontend Next.js (apps/web/src/app/(admin)/admin/*)`
+- **Mã chức năng**: `SCR-ADM-01..03` | **Scope**: `Frontend Next.js (apps/web/src/app/(admin)/admin/*)` *(Kế hoạch chi tiết: [admin-portal-plan.md](admin-portal-plan.md))*
 - **Nghiệp vụ chi tiết**:
   - Layout Admin kèm `AdminGuard` (`role === 'ADMIN'`) và Confirm Modal bắt buộc nhập `reason`.
-  - `/admin` (Doanh thu, COGS, Gross Margin %, phòng live, độ trễ P95), `/admin/hosts` & `/admin/hosts/[id]` (Hồ sơ 360°, Khóa, Gán gói B2B, Cộng/Trừ Credit 3 ngăn, Anti-Abuse), `/admin/plans-pricing` (Chỉnh 4 gói + JSON `entitlements`, 3 Top-up Packs, đơn giá Credit & tỷ giá VND).
+  - `/admin` (`SCR-ADM-01` — `DONE`: Doanh thu, COGS, Gross Margin %, phòng live, độ trễ P95), `/admin/hosts` & `/admin/hosts/[id]` (Hồ sơ 360°, Khóa, Gán gói B2B, Cộng/Trừ Credit 3 ngăn, Retry Export / Revoke Share Link, Anti-Abuse + gỡ cooldown tài khoản đã xóa), `/admin/plans-pricing` (Chỉnh 4 gói + JSON `entitlements`, 3 Top-up Packs, đơn giá Credit & tỷ giá VND).
 - **Tiêu chí nghiệm thu (AC)**: User `HOST` truy cập `/admin/*` bị redirect về `/dashboard`; mọi thao tác ghi yêu cầu nhập `reason`.
 
 ### `TASK-UI-13`: SCR-ADM-04..06 Giao diện Admin Đối soát VietQR/Hoàn tiền, Promo & Vận hành Live/Audit
-- **Mã chức năng**: `SCR-ADM-04..06` | **Scope**: `Frontend Next.js`
+- **Mã chức năng**: `SCR-ADM-04..06` | **Scope**: `Frontend Next.js` *(Kế hoạch chi tiết: [admin-portal-plan.md](admin-portal-plan.md))*
 - **Nghiệp vụ chi tiết**:
-  - `/admin/payments` (Tra cứu giao dịch, Modal Khớp tay VietQR & Modal Hoàn tiền), `/admin/promos` (CRUD mã Promo & hiệu quả chiến dịch), `/admin/operations` (Live Rooms + Force End, AI Provider Kill-switch cho AWS/Azure Speech `vi-VN`, bảng tra cứu `admin_audit_logs` xem diff `before`/`after`).
+  - `/admin/payments` (Tra cứu giao dịch, Export CSV kế toán/VAT, Modal Khớp tay VietQR & Modal Hoàn tiền), `/admin/promos` (CRUD mã Promo & hiệu quả chiến dịch), `/admin/operations` (Live Rooms + Force End, AI Provider Kill-switch cho AWS/Azure Speech `vi-VN`, System Banner, Worker Health, bảng tra cứu & Export CSV `admin_audit_logs` xem diff `before`/`after`).
 - **Tiêu chí nghiệm thu (AC)**: Hiển thị mượt diff Audit Log, thao tác cứu hộ & khớp lệnh rõ ràng không bấm nhầm.
 
 ---
