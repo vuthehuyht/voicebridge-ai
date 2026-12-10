@@ -23,6 +23,7 @@ export type CommonMessageKey =
   | "header.profile"
   | "header.settings"
   | "header.billing"
+  | "header.adminPortal"
   | "header.logout"
   | "header.logoutAll"
   | "header.logoutAllTitle"
@@ -60,6 +61,7 @@ export const commonMessages: LocaleMessages<CommonMessageKey> = {
     "header.profile": "Hồ sơ cá nhân",
     "header.settings": "Cài đặt",
     "header.billing": "Thanh toán & gói Credit",
+    "header.adminPortal": "Cổng quản trị (Admin)",
     "header.logout": "Đăng xuất",
     "header.logoutAll": "Đăng xuất mọi thiết bị",
     "header.logoutAllTitle": "Đăng xuất khỏi tất cả thiết bị",
@@ -97,6 +99,7 @@ export const commonMessages: LocaleMessages<CommonMessageKey> = {
     "header.profile": "Profile",
     "header.settings": "Settings",
     "header.billing": "Billing & Credit Packs",
+    "header.adminPortal": "Admin Portal",
     "header.logout": "Sign out",
     "header.logoutAll": "Sign out all devices",
     "header.logoutAllTitle": "Sign out from all devices",

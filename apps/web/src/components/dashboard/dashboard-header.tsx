@@ -25,6 +25,7 @@ interface DashboardHeaderProps {
   userEmail?: string;
   avatarUrl?: string | null;
   planCode?: string | null;
+  isAdmin?: boolean;
   fullWidth?: boolean;
 }
 
@@ -33,6 +34,7 @@ export function DashboardHeader({
   userEmail,
   avatarUrl,
   planCode,
+  isAdmin = false,
   fullWidth = false,
 }: DashboardHeaderProps) {
   const router = useRouter();
@@ -222,6 +224,18 @@ export function DashboardHeader({
                   <CreditCard className="h-3.5 w-3.5 text-muted-foreground" />
                   <span>{t("header.billing")}</span>
                 </Link>
+
+                {isAdmin && (
+                  <Link
+                    href="/admin"
+                    role="menuitem"
+                    onClick={() => setIsMenuOpen(false)}
+                    className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-xs font-semibold text-indigo-700 transition-colors hover:bg-indigo-50"
+                  >
+                    <ShieldAlert className="h-3.5 w-3.5 text-indigo-600" />
+                    <span>{t("header.adminPortal")}</span>
+                  </Link>
+                )}
               </div>
 
               <div className="border-t border-border/80 pt-1">
