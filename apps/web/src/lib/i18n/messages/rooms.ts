@@ -11,6 +11,7 @@ export type RoomsMessageKey =
   | "feed.sourceAria"
   | "feed.segmentFinal"
   | "feed.segmentPartial"
+  | "feed.segmentBackfill"
   | "feed.targetTitle"
   | "feed.targetLangsAria"
   | "feed.viewTargetOnly"
@@ -118,6 +119,9 @@ export type RoomsMessageKey =
   | "guest.statusConnecting"
   | "guest.statusReconnecting"
   | "guest.statusOffline"
+  | "guest.speakerReconnecting"
+  | "guest.roomPaused"
+  | "guest.roomPausedSpeakerOffline"
   | "guest.statusError"
   | "guest.retryNow"
   | "guest.reconnect"
@@ -332,6 +336,7 @@ export const roomsMessages: LocaleMessages<RoomsMessageKey> = {
     "feed.sourceAria": "Phụ đề ngôn ngữ gốc",
     "feed.segmentFinal": "Đã chốt",
     "feed.segmentPartial": "Đang nói...",
+    "feed.segmentBackfill": "bổ sung",
     "feed.targetTitle": "Bản dịch (Target)",
     "feed.targetLangsAria": "Ngôn ngữ dịch",
     "feed.viewTargetOnly": "Chỉ bản dịch",
@@ -444,6 +449,11 @@ export const roomsMessages: LocaleMessages<RoomsMessageKey> = {
     "guest.statusConnecting": "Đang kết nối vào phòng #{roomCode}…",
     "guest.statusReconnecting": "Đang kết nối lại phòng #{roomCode}…",
     "guest.statusOffline": "Mất kết nối phòng #{roomCode} · Tự thử lại mỗi 15 giây",
+    "guest.speakerReconnecting":
+      "Diễn giả hiện chưa kết nối. Phụ đề sẽ tiếp tục khi Diễn giả kết nối lại.",
+    "guest.roomPaused": "Phòng đang tạm dừng. Phụ đề sẽ tiếp tục khi Host bắt đầu lại.",
+    "guest.roomPausedSpeakerOffline":
+      "Phòng đã tự tạm dừng vì Diễn giả mất kết nối quá 15 phút.",
     "guest.statusError": "Kết nối phụ đề đã dừng · Phòng #{roomCode}",
     "guest.retryNow": "Thử lại ngay",
     "guest.reconnect": "Kết nối lại",
@@ -659,6 +669,7 @@ export const roomsMessages: LocaleMessages<RoomsMessageKey> = {
     "feed.sourceAria": "Source language subtitles",
     "feed.segmentFinal": "Final",
     "feed.segmentPartial": "Speaking...",
+    "feed.segmentBackfill": "added later",
     "feed.targetTitle": "Translation (Target)",
     "feed.targetLangsAria": "Target languages",
     "feed.viewTargetOnly": "Target only",
@@ -771,6 +782,11 @@ export const roomsMessages: LocaleMessages<RoomsMessageKey> = {
     "guest.statusConnecting": "Connecting to room #{roomCode}...",
     "guest.statusReconnecting": "Reconnecting to room #{roomCode}...",
     "guest.statusOffline": "Disconnected from room #{roomCode} · Retrying every 15s",
+    "guest.speakerReconnecting":
+      "The speaker is not connected right now. Subtitles will resume once they reconnect.",
+    "guest.roomPaused": "The room is paused. Subtitles will resume when the Host continues.",
+    "guest.roomPausedSpeakerOffline":
+      "The room was paused automatically because the speaker was offline for over 15 minutes.",
     "guest.statusError": "Subtitle connection stopped · Room #{roomCode}",
     "guest.retryNow": "Retry now",
     "guest.reconnect": "Reconnect",

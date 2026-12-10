@@ -167,6 +167,12 @@ class RoomRepository(BaseRepository[Room]):
         result = await self.session.execute(stmt)
         return [(str(room_id), str(host_id)) for room_id, host_id in result.all()]
 
+    async def list_active_room_hosts(self) -> list[tuple[str, str]]:
+        """(room_id, host_id) of every ACTIVE room (speaker-offline auto-PAUSE scan)."""
+        stmt = select(Room.id, Room.host_id).where(Room.status == "ACTIVE")
+        result = await self.session.execute(stmt)
+        return [(str(room_id), str(host_id)) for room_id, host_id in result.all()]
+
     async def list_usage_ledgers(self, room_id: str) -> Sequence[UsageLedger]:
         """List all 10-second micro-billing ledger entries for a room."""
         stmt = (

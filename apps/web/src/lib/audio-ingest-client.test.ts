@@ -398,6 +398,20 @@ describe("AudioIngestClient", () => {
       endTimeMs: 8100,
       ts: 1700000003000,
     });
+    expect(onSubtitleSegment.mock.calls[0][0].backfill).toBeUndefined();
+
+    // Sentences recovered by the offline backfill carry the flag through.
+    sockets[0].emitJson({
+      event: "SUBTITLE_SEGMENT",
+      segmentId: "bf-1",
+      seqStart: 2,
+      isFinal: true,
+      sourceText: "Muon",
+      targetLang: "en-US",
+      translatedText: "Late",
+      backfill: true,
+    });
+    expect(onSubtitleSegment.mock.calls[1][0].backfill).toBe(true);
 
     client.disconnect();
   });

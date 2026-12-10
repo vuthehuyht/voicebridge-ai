@@ -19,6 +19,8 @@ from app.core.exceptions import UnauthorizedException
 from app.core.security import decode_ephemeral_listener_token
 from app.services.listener_presence import is_listener_active
 from app.services.transcript_log import TranscriptLog
+from app.ws.backfill_gaps import room_state_key
+from app.ws.backfill_session import room_meta_hash_key
 from app.ws.handshake import (
     WS_CLOSE_CONFLICT,
     WS_CLOSE_FORBIDDEN,
@@ -30,6 +32,7 @@ from app.ws.handshake import (
     load_room_or_reject,
     reject_with_close_code,
 )
+from app.ws.speaker_presence import ingest_online_key, speaker_status_from
 from app.ws.subtitle_bus import get_subtitle_relay
 from app.ws.subtitle_hub import (
     WS_CLOSE_TRY_AGAIN_LATER,
@@ -341,6 +344,32 @@ async def _wait_for_close_request(
             )
 
 
+async def _read_speaker_fields(redis_client: aioredis.Redis, room_id: str) -> dict[str, object]:
+    """Live room status, speaker banner state and backfill version for SUBSCRIBED.
+
+    A reconnecting client may have missed ROOM_STATE_CHANGED/SPEAKER_STATUS (at-most-once
+    bus), so the handshake restates them (spec 03 §2.6.5). Best-effort: on a Redis error the
+    fields are omitted and the client keeps what it had.
+    """
+    try:
+        pipe = redis_client.pipeline(transaction=False)
+        pipe.exists(ingest_online_key(room_id))
+        pipe.hget(room_state_key(room_id), "status")
+        pipe.hget(room_meta_hash_key(room_id), "backfill_version")
+        online, room_status, raw_version = await pipe.execute()
+        version = int(raw_version or 0)
+    except (RedisError, ValueError) as exc:
+        logger.warning("Speaker fields unavailable for room %s: %s", room_id, exc)
+        return {}
+    fields: dict[str, object] = {
+        "speakerStatus": speaker_status_from(room_status, online),
+        "backfillVersion": version,
+    }
+    if isinstance(room_status, str) and room_status:
+        fields["roomStatus"] = room_status
+    return fields
+
+
 async def _send_handshake(
     log: TranscriptLog,
     subscriber: SubtitleSubscriber,
@@ -348,6 +377,7 @@ async def _send_handshake(
     lang: str,
     after_seq: int | None,
     send_json: SendJson,
+    redis_client: aioredis.Redis,
 ) -> None:
     catch_up_count: int | None = None
     if after_seq is not None:
@@ -361,6 +391,7 @@ async def _send_handshake(
     }
     if catch_up_count is not None:
         subscribed_payload["catchUpCount"] = catch_up_count
+    subscribed_payload.update(await _read_speaker_fields(redis_client, room_id))
     await send_json(subscribed_payload)
 
 
@@ -390,7 +421,7 @@ async def _serve_subtitle_subscriber(
                 timeout=SUBSCRIBE_SEND_TIMEOUT_SECONDS,
             )
 
-    await _send_handshake(log, subscriber, room_id, lang, after_seq, send_json)
+    await _send_handshake(log, subscriber, room_id, lang, after_seq, send_json, redis_client)
     tasks: set[asyncio.Task[None]] = {
         asyncio.create_task(
             _run_send_loop(log, subscriber, send_json),

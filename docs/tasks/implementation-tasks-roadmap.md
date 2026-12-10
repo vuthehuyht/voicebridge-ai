@@ -1088,8 +1088,8 @@
 - **Nghiệp vụ chi tiết**:
   - Cờ `FLAG_BACKFILL` (bit 2) trong `schemas/ws_protocol.py`; control frame `BACKFILL_START` / `BACKFILL_END`; tối đa 1 luồng bù/phiên (`BACKFILL_ALREADY_ACTIVE`), frame ngoài khoảng → `BACKFILL_OUT_OF_RANGE`.
   - Frame bù không vào Redis `audio_buffer`, không đổi `last_received_seq`/`last_committed_seq`; mở phiên Transcribe riêng, câu `Final` dịch N ngôn ngữ → upsert `transcript_log` → publish `SUBTITLE_SEGMENT` `backfill: true`, không TTS; `BACKFILL_ACK` mỗi `500ms`, `BACKFILL_DONE` + `HINCRBY meta backfill_version` + `BACKFILL_COMPLETED`.
-  - `room:{id}:ingest_online` (TTL `5s`, gia hạn mỗi `STREAM_ACK`); vòng đo cước 1s phát `SPEAKER_STATUS` khi key mất/xuất hiện; offline `15 phút` → tự `PAUSE` lý do `SPEAKER_OFFLINE`; `SUBSCRIBED` trả `backfillVersion`.
-  - Metering bỏ qua giây không có `ingest_online` và mọi `audio_seconds`/`mt_chars` của frame bù.
+  - `room:{id}:ingest_online` (TTL `5s`, gia hạn mỗi `STREAM_ACK`); `SpeakerStatusWatcher` mỗi Task poll `1s` và gửi `SPEAKER_STATUS` tới Listener local khi key mất/xuất hiện (vòng đo cước chạy trong phiên ingest nên không dùng được khi Task ingest crash); `SpeakerOfflineWorker` (mỗi `30s`): offline `15 phút` → tự `PAUSE` lý do `SPEAKER_OFFLINE`; `SUBSCRIBED` trả `speakerStatus` + `backfillVersion`; `PAUSE` ghi `pausedAtMs` để luồng bù không bù phần nói lúc tạm dừng.
+  - Metering bỏ qua lúc mất kết nối (vòng đo cước chỉ chạy khi phiên ingest sống) và mọi `audio_seconds`/`mt_chars` của frame bù.
 - **Tiêu chí nghiệm thu (AC)**: Rớt kết nối giữa lúc bù → bù tiếp từ `committedSeq + 1` không sinh câu trùng; `SPEAKER_STATUS` vẫn phát khi Task ingest crash; luồng bù không làm trễ phụ đề live.
 
 ---

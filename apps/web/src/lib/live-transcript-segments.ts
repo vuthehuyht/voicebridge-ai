@@ -14,6 +14,7 @@ export interface TranscriptSegmentSource {
   targetLang: string;
   translatedText: string | null;
   startTimeMs: number | null;
+  backfill?: boolean;
 }
 
 /** Decides whether an incoming row overwrites the stored row for the same segment/language. */
@@ -36,6 +37,7 @@ export function toLiveTranscriptSegment(source: TranscriptSegmentSource): LiveTr
     targetLang: source.targetLang,
     translatedText: source.translatedText,
     timestampLabel: formatSessionElapsed(source.startTimeMs),
+    ...(source.backfill ? { backfill: true } : {}),
   };
 }
 

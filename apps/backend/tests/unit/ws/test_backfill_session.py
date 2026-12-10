@@ -23,6 +23,7 @@ from app.schemas.ws_protocol import (
     BinaryAudioFrame,
 )
 from app.services.transcript_log import TranscriptLog
+from app.ws.backfill_gaps import room_state_key
 from app.ws.backfill_session import BackfillSession, room_meta_hash_key
 from app.ws.session_clock import SessionClock
 from app.ws.subtitle_bus import LocalSubtitlePublisher
@@ -206,6 +207,8 @@ async def test_backfill_full_lifecycle_upserts_log_publishes_and_bumps_version()
     records = await TranscriptLog(redis).list_records("rm-bf-1", after_seq=0, limit=10)
     assert len(records) == 1
     assert records[0].segment_id == "bf-seg-1"
+    # Backfilled sentences carry the "added later" flag into REST/master.json.
+    assert records[0].backfill is True
     assert records[0].translations == {"en-US": "[en-US] Xin chao", "ja-JP": "[ja-JP] Xin chao"}
     assert await redis.ttl(room_meta_hash_key("rm-bf-1")) > 0
 
@@ -548,6 +551,24 @@ async def test_backfill_range_beyond_offline_wall_time_is_rejected() -> None:
 
     assert too_wide[:2] == (False, "BACKFILL_OUT_OF_RANGE")
     assert before_gap[:2] == (False, "BACKFILL_OUT_OF_RANGE")
+    assert ok == (True, None, None)
+    await session.abort()
+    await redis.aclose()
+
+
+async def test_backfill_range_stops_at_a_pause_issued_while_offline() -> None:
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    ws = _FakeWs()
+    session = _make_session(redis, ws)
+    now_ms = int(time.time() * 1000)
+    # Offline 60s, but the room was PAUSED 10s in: audio after that was never billable.
+    await redis.hset(room_state_key("rm-bf-guard"), "pausedAtMs", str(now_ms - 50_000))
+    await session.open_gap(last_received_seq=10, last_frame_at_ms=now_ms - 60_000)
+
+    paused_audio = await _start(session, ws, "bf-paused", 11, 300, 290)
+    ok = await _start(session, ws, "bf-ok", 11, 100, 90)
+
+    assert paused_audio[:2] == (False, "BACKFILL_OUT_OF_RANGE")
     assert ok == (True, None, None)
     await session.abort()
     await redis.aclose()

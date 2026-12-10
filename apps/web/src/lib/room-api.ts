@@ -246,6 +246,8 @@ export interface RoomTranscriptSegment {
   startTimeMs: number | null;
   endTimeMs: number | null;
   ts: number;
+  /** True for sentences recovered after the speaker reconnected (spec 03 §2.6.5). */
+  backfill?: boolean;
 }
 
 export interface RoomTranscriptListResponse {

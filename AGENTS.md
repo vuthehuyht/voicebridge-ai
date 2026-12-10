@@ -53,8 +53,8 @@ voicebridgeai/
 │       │   ├── assets/fonts/         # Be Vietnam Pro TTF (SIL OFL) for Vietnamese PDF receipts
 │       │   ├── utils/                # Pure helpers with no business logic or I/O (time, credits, billing_display)
 │       │   ├── integrations/         # AWS Clients (Cognito, S3, Transcribe, Translate, Polly, Bedrock, AppSync)
-│       │   ├── ws/                   # v1/ WS routers (ingest, subscribe) like api/v1; handshake, Binary Audio Ingest, 500ms ACK, BackfillSession (FLAG_BACKFILL) bounded by persisted offline gaps (backfill_gaps), afterSeq catch-up & RESYNC, subtitle hub + Redis Pub/Sub subtitle bus (SIGTERM Handover planned, EP09-S1)
-│       │   └── workers/              # Asyncio tasks: Per-Second Credit Billing, Cron Sweep & Transcript Export Worker (S3)
+│       │   ├── ws/                   # v1/ WS routers (ingest, subscribe) like api/v1; handshake, Binary Audio Ingest, 500ms ACK, BackfillSession (FLAG_BACKFILL) bounded by persisted offline gaps (backfill_gaps, capped at pausedAtMs), speaker presence (ingest_online + per-task SpeakerStatusWatcher -> SPEAKER_STATUS), afterSeq catch-up & RESYNC, subtitle hub + Redis Pub/Sub subtitle bus (SIGTERM Handover planned, EP09-S1)
+│       │   └── workers/              # Asyncio tasks: Per-Second Credit Billing, Cron Sweep, Transcript Export Worker (S3) & Speaker Offline auto-PAUSE (15 min)
 │       └── tests/                    # pytest + pytest-asyncio + mocks
 ├── infra/terraform/                  # Terraform stacks: aws/environments/{local,dev,prod} + Azure AI Speech
 └── Makefile                          # install, lint, test, dev-fe/dev-be, db-migrate, deploy-local|dev|prod

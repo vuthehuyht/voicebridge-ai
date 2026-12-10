@@ -2976,3 +2976,74 @@ async def test_backfill_start_is_refused_while_room_is_not_active() -> None:
 
     assert ws.sent[-1]["code"] == "ROOM_NOT_ACTIVE"
     assert session._backfill.is_active is False
+
+
+async def test_speaker_presence_refresh_and_compare_and_delete_clear() -> None:
+    from app.ws.audio_ingest import ingest_state_hash_key
+    from app.ws.speaker_presence import INGEST_ONLINE_TTL_SECONDS, ingest_online_key
+
+    text_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    bin_redis = fakeredis.aioredis.FakeRedis(decode_responses=False)
+    service = AudioIngestService(redis_client=text_redis, binary_redis_client=bin_redis)
+    before_ms = int(time.time() * 1000) - 1
+
+    await service.refresh_speaker_presence("rm_presence", "conn-a")
+
+    assert await text_redis.get(ingest_online_key("rm_presence")) == "conn-a"
+    assert 0 < await text_redis.ttl(ingest_online_key("rm_presence")) <= INGEST_ONLINE_TTL_SECONDS
+    seen = await text_redis.hget(ingest_state_hash_key("rm_presence"), "ingest_seen_at_ms")
+    assert seen is not None and int(seen) >= before_ms
+    assert await text_redis.ttl(ingest_state_hash_key("rm_presence")) > 0
+
+    # An older connection closing must not drop the newer connection's presence.
+    await service.refresh_speaker_presence("rm_presence", "conn-b")
+    await service.clear_speaker_presence("rm_presence", "conn-a")
+    assert await text_redis.get(ingest_online_key("rm_presence")) == "conn-b"
+    await service.clear_speaker_presence("rm_presence", "conn-b")
+    assert await text_redis.get(ingest_online_key("rm_presence")) is None
+    await text_redis.aclose()
+    await bin_redis.aclose()
+
+
+async def test_speaker_presence_redis_errors_are_swallowed() -> None:
+    redis: Any = AsyncMock()
+    pipe = AsyncMock()
+    pipe.set = lambda *a, **k: None
+    pipe.hset = lambda *a, **k: None
+    pipe.expire = lambda *a, **k: None
+    pipe.execute = AsyncMock(side_effect=RedisConnectionError("down"))
+    redis.pipeline = lambda **_: pipe
+    redis.eval = AsyncMock(side_effect=RedisConnectionError("down"))
+    service = AudioIngestService(redis_client=redis, binary_redis_client=redis)
+
+    await service.refresh_speaker_presence("rm_presence_err", "conn")
+    await service.clear_speaker_presence("rm_presence_err", "conn")
+
+
+async def test_session_marks_speaker_online_on_ack_ticks_and_clears_on_shutdown() -> None:
+    from app.ws.speaker_presence import ingest_online_key
+
+    text_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    bin_redis = fakeredis.aioredis.FakeRedis(decode_responses=False)
+    service = AudioIngestService(redis_client=text_redis, binary_redis_client=bin_redis)
+    await service.claim_owner_lock("rm_presence_s", "owner-p")
+    session = AudioIngestSession(
+        room_id="rm_presence_s",
+        ingest_service=service,
+        owner_id="owner-p",
+        ack_interval_seconds=0.05,
+        silence_timeout_seconds=60.0,
+    )
+    ws = _StubWebSocket([])
+
+    ack_task = asyncio.create_task(session._ack_loop(ws))  # type: ignore[arg-type]
+    await asyncio.sleep(0.12)
+    assert await text_redis.get(ingest_online_key("rm_presence_s")) == "owner-p"
+    ack_task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await ack_task
+
+    await session._shutdown(set())
+    assert await text_redis.get(ingest_online_key("rm_presence_s")) is None
+    await text_redis.aclose()
+    await bin_redis.aclose()

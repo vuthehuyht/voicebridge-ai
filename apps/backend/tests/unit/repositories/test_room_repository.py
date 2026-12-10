@@ -448,6 +448,10 @@ async def test_list_room_hosts_open_or_ended_since(db_session: AsyncSession) -> 
         ("rm-open-paused", "room-host-open"),
     ]
 
+    # Speaker-offline scan: ACTIVE rooms only (other tests may have committed their own).
+    active = await repo.list_active_room_hosts()
+    assert [r for r in active if r[1] == "room-host-open"] == [("rm-open-active", "room-host-open")]
+
 
 async def test_get_statuses_returns_only_known_rooms(db_session: AsyncSession) -> None:
     repo = RoomRepository(session=db_session)

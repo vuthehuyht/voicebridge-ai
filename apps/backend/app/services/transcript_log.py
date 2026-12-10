@@ -58,23 +58,25 @@ class TranscriptRecord:
     # Session-relative display time (spec 04 §3.2); None for records written before it existed.
     start_time_ms: int | None = None
     end_time_ms: int | None = None
+    # Recovered from audio spoken while the speaker was offline (spec 03 §2.6.4).
+    backfill: bool = False
 
     def to_json(self) -> str:
         """Serialize this record to compact JSON for Redis ZSET/List storage."""
-        return json.dumps(
-            {
-                "segmentId": self.segment_id,
-                "seqStart": self.seq_start,
-                "seqEnd": self.seq_end,
-                "startTimeMs": self.start_time_ms,
-                "endTimeMs": self.end_time_ms,
-                "sourceLang": self.source_lang,
-                "sourceText": self.source_text,
-                "translations": self.translations,
-                "ts": self.ts,
-            },
-            ensure_ascii=False,
-        )
+        data: dict[str, object] = {
+            "segmentId": self.segment_id,
+            "seqStart": self.seq_start,
+            "seqEnd": self.seq_end,
+            "startTimeMs": self.start_time_ms,
+            "endTimeMs": self.end_time_ms,
+            "sourceLang": self.source_lang,
+            "sourceText": self.source_text,
+            "translations": self.translations,
+            "ts": self.ts,
+        }
+        if self.backfill:
+            data["backfill"] = True
+        return json.dumps(data, ensure_ascii=False)
 
     @classmethod
     def from_dict(
@@ -104,6 +106,7 @@ class TranscriptRecord:
             ts=ts,
             start_time_ms=_optional_int(parsed.get("startTimeMs")),
             end_time_ms=_optional_int(parsed.get("endTimeMs")),
+            backfill=parsed.get("backfill") is True,
         )
 
     @classmethod
@@ -148,6 +151,8 @@ class TranscriptRecord:
         }
         if replay:
             payload["replay"] = True
+        if self.backfill:
+            payload["backfill"] = True
         return payload
 
 

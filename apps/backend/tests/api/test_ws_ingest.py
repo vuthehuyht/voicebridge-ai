@@ -327,6 +327,8 @@ async def test_ws_subscribe_streams_live_subtitles_and_supports_switch_lang(
             "roomId": "rm_sub_1",
             "lang": "en-US",
             "lastSeq": 0,
+            "speakerStatus": "ONLINE",
+            "backfillVersion": 0,
         }
 
         initial_ack = host_ws.receive_json()
