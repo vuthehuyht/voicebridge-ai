@@ -108,13 +108,22 @@ describe("SessionAnalyticsPanel", () => {
     expect(screen.getByText("Bóc tách Credit tiêu thụ")).toBeInTheDocument();
     expect(screen.getByText("250 / 200")).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: "Xuất CSV" }));
-    await waitFor(() => expect(downloadAnalyticsMock).toHaveBeenCalledWith("rm_an_1", "csv"));
-    expect(saveBlobMock).toHaveBeenCalledWith(expect.any(Blob), "session-analytics-849-201.csv");
+    const csvButton = screen.getByRole("button", { name: "Xuất CSV" });
+    const pdfButton = screen.getByRole("button", { name: "Xuất PDF" });
 
-    fireEvent.click(screen.getByRole("button", { name: "Xuất PDF" }));
-    await waitFor(() => expect(downloadAnalyticsMock).toHaveBeenCalledWith("rm_an_1", "pdf"));
-    expect(saveBlobMock).toHaveBeenCalledWith(expect.any(Blob), "session-analytics-849-201.pdf");
+    fireEvent.click(csvButton);
+    await waitFor(() =>
+      expect(saveBlobMock).toHaveBeenCalledWith(expect.any(Blob), "session-analytics-849-201.csv")
+    );
+    expect(downloadAnalyticsMock).toHaveBeenCalledWith("rm_an_1", "csv");
+    await waitFor(() => expect(pdfButton).toBeEnabled());
+
+    fireEvent.click(pdfButton);
+    await waitFor(() =>
+      expect(saveBlobMock).toHaveBeenCalledWith(expect.any(Blob), "session-analytics-849-201.pdf")
+    );
+    expect(downloadAnalyticsMock).toHaveBeenCalledWith("rm_an_1", "pdf");
+    await waitFor(() => expect(pdfButton).toBeEnabled());
   });
 
   it("shows upgrade CTA and locked export links for BASIC tier while keeping credit breakdown", async () => {
