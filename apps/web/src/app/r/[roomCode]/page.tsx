@@ -396,7 +396,7 @@ export default function GuestRoomJoinPage() {
       setActiveListeners(res.activeListeners);
     } catch (error) {
       if (isRoomGoneError(error)) {
-        setRoomEndedNotice("Phòng dịch đã kết thúc bởi Host.");
+        setRoomEndedNotice(t("guest.roomEndedByHost"));
       }
     }
   };
@@ -425,7 +425,7 @@ export default function GuestRoomJoinPage() {
       setActiveListeners(res.activeListeners);
     } catch (error) {
       if (isRoomGoneError(error)) {
-        setRoomEndedNotice("Phòng dịch đã kết thúc bởi Host.");
+        setRoomEndedNotice(t("guest.roomEndedByHost"));
       }
     }
   };
