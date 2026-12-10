@@ -47,7 +47,7 @@ describe("HostMicPanel", () => {
     expect(screen.getByRole("button", { name: /Kiểm tra Micro \(0 Cr\)/i })).toBeEnabled();
     expect(screen.getByTestId("vad-indicator")).toHaveTextContent("Micro tắt");
     expect(screen.getByTestId("ws-ingest-state")).toHaveTextContent("DISCONNECTED");
-    expect(screen.getByTestId("ring-buffer-count")).toHaveTextContent("0 / 50 frames");
+    expect(screen.getByTestId("ring-buffer-count")).toHaveTextContent("0 / 1800 frames");
   });
 
   it("disables microphone button when room has ENDED", () => {
@@ -89,7 +89,7 @@ describe("HostMicPanel", () => {
     expect(screen.getByRole("button", { name: /Kiểm tra Micro \(0 Cr\)/i })).toBeEnabled();
     expect(screen.getByRole("button", { name: /Tab trình duyệt/i })).toBeEnabled();
     expect(screen.getByTestId("ws-ingest-state")).toHaveTextContent("DISCONNECTED");
-    expect(screen.getByTestId("ring-buffer-count")).toHaveTextContent("0/50");
+    expect(screen.getByTestId("ring-buffer-count")).toHaveTextContent("0/1800");
   });
 
   it("renders compact sidebar variant without the full card chrome", () => {
@@ -790,6 +790,603 @@ describe("HostMicPanel", () => {
       });
       globalThis.AudioContext = originalAudioContext;
       globalThis.AudioWorkletNode = originalWorkletNode;
+    }
+  });
+
+  it("shows buffer progress and Pause Room action when OFFLINE, handling both success and network error", async () => {
+    vi.useFakeTimers();
+    seedHostAuthSession();
+    const originalWs = globalThis.WebSocket;
+    const sockets: Array<{
+      readyState: number;
+      binaryType: string;
+      onopen: (() => void) | null;
+      onmessage: ((event: MessageEvent) => void) | null;
+      onerror: (() => void) | null;
+      onclose: ((event: CloseEvent) => void) | null;
+      send: ReturnType<typeof vi.fn>;
+      close: ReturnType<typeof vi.fn>;
+    }> = [];
+    globalThis.WebSocket = vi.fn(() => {
+      const sock = {
+        readyState: 0,
+        binaryType: "arraybuffer",
+        onopen: null as (() => void) | null,
+        onmessage: null as ((event: MessageEvent) => void) | null,
+        onerror: null as (() => void) | null,
+        onclose: null as ((event: CloseEvent) => void) | null,
+        send: vi.fn(),
+        close: vi.fn(),
+      };
+      sockets.push(sock);
+      return sock as unknown as WebSocket;
+    }) as unknown as typeof WebSocket;
+
+    const onPauseRoom = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("Mạng lỗi khi tạm dừng"))
+      .mockResolvedValueOnce(undefined);
+
+    try {
+      render(
+        <HostMicPanel
+          roomId="rm_offline_pause"
+          roomStatus="ACTIVE"
+          variant="sidebar"
+          onPauseRoom={onPauseRoom}
+        />
+      );
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+
+      // Drive first drop + 5 failed retries (6 closes total) to reach OFFLINE
+      for (let i = 0; i < 6; i += 1) {
+        const current = sockets[sockets.length - 1];
+        act(() => {
+          current.readyState = 3;
+          current.onclose?.({ code: 1006, reason: "Drop" } as CloseEvent);
+        });
+        if (i < 5) {
+          await act(async () => {
+            await vi.advanceTimersByTimeAsync(i === 0 ? 0 : 5000);
+          });
+        }
+      }
+
+      expect(screen.getByTestId("ingest-buffer-progress")).toBeInTheDocument();
+      const pauseBtn = screen.getByTestId("pause-room-offline-btn");
+      expect(pauseBtn).toBeInTheDocument();
+
+      // First click rejects -> inline error rendered
+      await act(async () => {
+        fireEvent.click(pauseBtn);
+      });
+      expect(screen.getByTestId("pause-room-error")).toHaveTextContent(
+        "Không thể tạm dừng phòng. Kiểm tra mạng và thử lại."
+      );
+
+      // Second click resolves -> error clears
+      await act(async () => {
+        fireEvent.click(pauseBtn);
+      });
+      expect(onPauseRoom).toHaveBeenCalledTimes(2);
+      expect(screen.queryByTestId("pause-room-error")).not.toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+      clearAuthSession();
+      globalThis.WebSocket = originalWs;
+    }
+  });
+
+  it("shows backfill toast on BACKFILL_START/BACKFILL_DONE and guards beforeunload while backlog is pending", async () => {
+    vi.useFakeTimers();
+    seedHostAuthSession();
+    const originalWs = globalThis.WebSocket;
+    const originalMediaDevices = navigator.mediaDevices;
+    const originalAudioContext = globalThis.AudioContext;
+    const originalWorkletNode = globalThis.AudioWorkletNode;
+
+    const sockets: Array<{
+      readyState: number;
+      binaryType: string;
+      bufferedAmount: number;
+      onopen: (() => void) | null;
+      onmessage: ((event: MessageEvent) => void) | null;
+      onerror: (() => void) | null;
+      onclose: ((event: CloseEvent) => void) | null;
+      send: ReturnType<typeof vi.fn>;
+      close: ReturnType<typeof vi.fn>;
+    }> = [];
+    globalThis.WebSocket = vi.fn(() => {
+      const sock = {
+        readyState: 0,
+        binaryType: "arraybuffer",
+        bufferedAmount: 0,
+        onopen: null as (() => void) | null,
+        onmessage: null as ((event: MessageEvent) => void) | null,
+        onerror: null as (() => void) | null,
+        onclose: null as ((event: CloseEvent) => void) | null,
+        send: vi.fn(),
+        close: vi.fn(),
+      };
+      sockets.push(sock);
+      return sock as unknown as WebSocket;
+    }) as unknown as typeof WebSocket;
+
+    const fakeMicStream = {
+      getTracks: () => [{ stop: vi.fn(), onended: null }],
+    } as unknown as MediaStream;
+    Object.defineProperty(navigator, "mediaDevices", {
+      configurable: true,
+      value: { getUserMedia: vi.fn().mockResolvedValue(fakeMicStream) },
+    });
+    const ctxMock = {
+      state: "running",
+      destination: {},
+      audioWorklet: { addModule: vi.fn().mockResolvedValue(undefined) },
+      onstatechange: null,
+      createMediaStreamSource: vi.fn(() => ({ connect: vi.fn() })),
+      createGain: vi.fn(() => ({ gain: { value: 0 }, connect: vi.fn() })),
+      resume: vi.fn().mockResolvedValue(undefined),
+      close: vi.fn().mockResolvedValue(undefined),
+    };
+    globalThis.AudioContext = vi.fn(() => ctxMock) as unknown as typeof AudioContext;
+    const workletPort: { onmessage: ((ev: MessageEvent) => void) | null } = { onmessage: null };
+    globalThis.AudioWorkletNode = class {
+      port = workletPort;
+      connect = vi.fn();
+      disconnect = vi.fn();
+    } as unknown as typeof AudioWorkletNode;
+
+    try {
+      render(<HostMicPanel roomId="rm_backfill_toast" roomStatus="ACTIVE" variant="card" />);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(sockets).toHaveLength(1);
+
+      act(() => {
+        sockets[0].readyState = 1;
+        sockets[0].onopen?.();
+        sockets[0].onmessage?.({
+          data: JSON.stringify({ event: "STREAM_ACK", lastReceivedSeq: 0, lastCommittedSeq: 0 }),
+        } as MessageEvent);
+      });
+
+      // No backlog -> beforeunload does not preventDefault
+      const cleanEvent = new Event("beforeunload", { cancelable: true });
+      window.dispatchEvent(cleanEvent);
+      expect(cleanEvent.defaultPrevented).toBe(false);
+
+      // Start mic & push 25 speech frames
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: /Bật Micro/i }));
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      act(() => {
+        for (let i = 0; i < 25; i += 1) {
+          workletPort.onmessage?.({
+            data: {
+              type: "AUDIO_FRAME",
+              pcmBuffer: new ArrayBuffer(320),
+              isSpeech: true,
+              rmsLevel: 0.2,
+              timestampMs: 1000 + i * 100,
+            },
+          } as MessageEvent);
+        }
+      });
+
+      // Connected: frames were already sent, so leaving loses nothing -> no prompt.
+      const sentEvent = new Event("beforeunload", { cancelable: true });
+      window.dispatchEvent(sentEvent);
+      expect(sentEvent.defaultPrevented).toBe(false);
+
+      // Drop and reconnect -> triggers BACKFILL_START (> 20 frames)
+      act(() => {
+        sockets[0].readyState = 3;
+        sockets[0].onclose?.({ code: 1006, reason: "Drop" } as CloseEvent);
+      });
+
+      // Offline with buffered audio -> beforeunload prevents default
+      const dirtyEvent = new Event("beforeunload", { cancelable: true });
+      window.dispatchEvent(dirtyEvent);
+      expect(dirtyEvent.defaultPrevented).toBe(true);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(sockets).toHaveLength(2);
+      act(() => {
+        sockets[1].readyState = 1;
+        sockets[1].onopen?.();
+        sockets[1].onmessage?.({
+          data: JSON.stringify({ event: "STREAM_ACK", lastReceivedSeq: 0, lastCommittedSeq: 0 }),
+        } as MessageEvent);
+      });
+
+      expect(screen.getByTestId("backfill-notice")).toHaveTextContent("Đang đồng bộ");
+      const startMsg = JSON.parse(
+        sockets[1].send.mock.calls.find((c) => typeof c[0] === "string")?.[0] as string
+      );
+
+      act(() => {
+        sockets[1].onmessage?.({
+          data: JSON.stringify({
+            event: "BACKFILL_DONE",
+            backfillId: startMsg.backfillId,
+            fromSeq: 1,
+            toSeq: 25,
+            segmentCount: 1,
+            backfillVersion: 1,
+          }),
+        } as MessageEvent);
+      });
+      expect(screen.getByTestId("backfill-notice")).toHaveTextContent("Đã đồng bộ xong");
+
+      // Toast auto-dismisses after 5s
+      act(() => {
+        vi.advanceTimersByTime(5_000);
+      });
+      expect(screen.queryByTestId("backfill-notice")).not.toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+      clearAuthSession();
+      globalThis.WebSocket = originalWs;
+      Object.defineProperty(navigator, "mediaDevices", {
+        configurable: true,
+        value: originalMediaDevices,
+      });
+      globalThis.AudioContext = originalAudioContext;
+      globalThis.AudioWorkletNode = originalWorkletNode;
+    }
+  });
+
+  it("asks the page to re-read the room on 4409 and reports the dropped backlog once it ENDED", async () => {
+    vi.useFakeTimers();
+    seedHostAuthSession();
+    const originalWs = globalThis.WebSocket;
+    const originalMediaDevices = navigator.mediaDevices;
+    const originalAudioContext = globalThis.AudioContext;
+    const originalWorkletNode = globalThis.AudioWorkletNode;
+
+    const sockets: Array<{
+      readyState: number;
+      binaryType: string;
+      bufferedAmount: number;
+      onopen: (() => void) | null;
+      onmessage: ((event: MessageEvent) => void) | null;
+      onerror: (() => void) | null;
+      onclose: ((event: CloseEvent) => void) | null;
+      send: ReturnType<typeof vi.fn>;
+      close: ReturnType<typeof vi.fn>;
+    }> = [];
+    globalThis.WebSocket = vi.fn(() => {
+      const sock = {
+        readyState: 0,
+        binaryType: "arraybuffer",
+        bufferedAmount: 0,
+        onopen: null as (() => void) | null,
+        onmessage: null as ((event: MessageEvent) => void) | null,
+        onerror: null as (() => void) | null,
+        onclose: null as ((event: CloseEvent) => void) | null,
+        send: vi.fn(),
+        close: vi.fn(),
+      };
+      sockets.push(sock);
+      return sock as unknown as WebSocket;
+    }) as unknown as typeof WebSocket;
+
+    const fakeMicStream = {
+      getTracks: () => [{ stop: vi.fn(), onended: null }],
+    } as unknown as MediaStream;
+    Object.defineProperty(navigator, "mediaDevices", {
+      configurable: true,
+      value: { getUserMedia: vi.fn().mockResolvedValue(fakeMicStream) },
+    });
+    const ctxMock = {
+      state: "running",
+      destination: {},
+      audioWorklet: { addModule: vi.fn().mockResolvedValue(undefined) },
+      onstatechange: null,
+      createMediaStreamSource: vi.fn(() => ({ connect: vi.fn() })),
+      createGain: vi.fn(() => ({ gain: { value: 0 }, connect: vi.fn() })),
+      resume: vi.fn().mockResolvedValue(undefined),
+      close: vi.fn().mockResolvedValue(undefined),
+    };
+    globalThis.AudioContext = vi.fn(() => ctxMock) as unknown as typeof AudioContext;
+    const workletPort: { onmessage: ((ev: MessageEvent) => void) | null } = { onmessage: null };
+    globalThis.AudioWorkletNode = class {
+      port = workletPort;
+      connect = vi.fn();
+      disconnect = vi.fn();
+    } as unknown as typeof AudioWorkletNode;
+
+    try {
+      const onRoomNotActive = vi.fn();
+      const view = render(
+        <HostMicPanel
+          roomId="rm_4409_flow"
+          roomStatus="ACTIVE"
+          variant="card"
+          onRoomNotActive={onRoomNotActive}
+        />
+      );
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      act(() => {
+        sockets[0].readyState = 1;
+        sockets[0].onopen?.();
+        sockets[0].onmessage?.({
+          data: JSON.stringify({ event: "STREAM_ACK", lastReceivedSeq: 0, lastCommittedSeq: 0 }),
+        } as MessageEvent);
+      });
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: /Bật Micro/i }));
+        await vi.advanceTimersByTimeAsync(0);
+      });
+
+      // The room was paused/ended elsewhere: the server closes with 4409.
+      act(() => {
+        sockets[0].readyState = 3;
+        sockets[0].onclose?.({ code: 4409, reason: "Room not active" } as CloseEvent);
+      });
+      act(() => {
+        for (let i = 0; i < 3; i += 1) {
+          workletPort.onmessage?.({
+            data: {
+              type: "AUDIO_FRAME",
+              pcmBuffer: new ArrayBuffer(320),
+              isSpeech: true,
+              rmsLevel: 0.2,
+              timestampMs: 1000 + i * 100,
+            },
+          } as MessageEvent);
+        }
+      });
+      expect(onRoomNotActive).toHaveBeenCalledTimes(1);
+
+      // The page re-read the room: it ended, so the kept backlog is dropped and reported.
+      view.rerender(
+        <HostMicPanel
+          roomId="rm_4409_flow"
+          roomStatus="ENDED"
+          variant="card"
+          onRoomNotActive={onRoomNotActive}
+        />
+      );
+      expect(screen.getByTestId("backfill-notice")).toHaveTextContent("Phòng đã kết thúc");
+      act(() => {
+        vi.advanceTimersByTime(5_000);
+      });
+      expect(screen.queryByTestId("backfill-notice")).not.toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+      clearAuthSession();
+      globalThis.WebSocket = originalWs;
+      Object.defineProperty(navigator, "mediaDevices", {
+        configurable: true,
+        value: originalMediaDevices,
+      });
+      globalThis.AudioContext = originalAudioContext;
+      globalThis.AudioWorkletNode = originalWorkletNode;
+    }
+  });
+
+  it("preserves pending backlog when room transitions ACTIVE -> PAUSED -> ACTIVE", async () => {
+    vi.useFakeTimers();
+    seedHostAuthSession();
+    const originalWs = globalThis.WebSocket;
+    const originalMediaDevices = navigator.mediaDevices;
+    const originalAudioContext = globalThis.AudioContext;
+    const originalWorkletNode = globalThis.AudioWorkletNode;
+
+    const sockets: Array<{
+      readyState: number;
+      binaryType: string;
+      bufferedAmount: number;
+      onopen: (() => void) | null;
+      onmessage: ((event: MessageEvent) => void) | null;
+      onerror: (() => void) | null;
+      onclose: ((event: CloseEvent) => void) | null;
+      send: ReturnType<typeof vi.fn>;
+      close: ReturnType<typeof vi.fn>;
+    }> = [];
+    globalThis.WebSocket = vi.fn(() => {
+      const sock = {
+        readyState: 0,
+        binaryType: "arraybuffer",
+        bufferedAmount: 0,
+        onopen: null as (() => void) | null,
+        onmessage: null as ((event: MessageEvent) => void) | null,
+        onerror: null as (() => void) | null,
+        onclose: null as ((event: CloseEvent) => void) | null,
+        send: vi.fn(),
+        close: vi.fn(),
+      };
+      sockets.push(sock);
+      return sock as unknown as WebSocket;
+    }) as unknown as typeof WebSocket;
+
+    const fakeMicStream = {
+      getTracks: () => [{ stop: vi.fn(), onended: null }],
+    } as unknown as MediaStream;
+    Object.defineProperty(navigator, "mediaDevices", {
+      configurable: true,
+      value: { getUserMedia: vi.fn().mockResolvedValue(fakeMicStream) },
+    });
+    const ctxMock = {
+      state: "running",
+      destination: {},
+      audioWorklet: { addModule: vi.fn().mockResolvedValue(undefined) },
+      onstatechange: null,
+      createMediaStreamSource: vi.fn(() => ({ connect: vi.fn() })),
+      createGain: vi.fn(() => ({ gain: { value: 0 }, connect: vi.fn() })),
+      resume: vi.fn().mockResolvedValue(undefined),
+      close: vi.fn().mockResolvedValue(undefined),
+    };
+    globalThis.AudioContext = vi.fn(() => ctxMock) as unknown as typeof AudioContext;
+    const workletPort: { onmessage: ((ev: MessageEvent) => void) | null } = { onmessage: null };
+    globalThis.AudioWorkletNode = class {
+      port = workletPort;
+      connect = vi.fn();
+      disconnect = vi.fn();
+    } as unknown as typeof AudioWorkletNode;
+
+    try {
+      const { rerender } = render(
+        <HostMicPanel roomId="rm_pause_keep" roomStatus="ACTIVE" variant="card" />
+      );
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      act(() => {
+        sockets[0].readyState = 1;
+        sockets[0].onopen?.();
+        sockets[0].onmessage?.({
+          data: JSON.stringify({ event: "STREAM_ACK", lastReceivedSeq: 0, lastCommittedSeq: 0 }),
+        } as MessageEvent);
+      });
+
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: /Bật Micro/i }));
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      act(() => {
+        for (let i = 0; i < 25; i += 1) {
+          workletPort.onmessage?.({
+            data: {
+              type: "AUDIO_FRAME",
+              pcmBuffer: new ArrayBuffer(320),
+              isSpeech: true,
+              rmsLevel: 0.2,
+              timestampMs: 1000 + i * 100,
+            },
+          } as MessageEvent);
+        }
+      });
+
+      // Pause room -> backlog is preserved
+      rerender(<HostMicPanel roomId="rm_pause_keep" roomStatus="PAUSED" variant="card" />);
+      expect(screen.getByTestId("ring-buffer-count")).toHaveTextContent("25 / 1800 frames");
+
+      // Speech while PAUSED is not metered, so it must never be buffered for backfill.
+      act(() => {
+        workletPort.onmessage?.({
+          data: {
+            type: "AUDIO_FRAME",
+            pcmBuffer: new ArrayBuffer(320),
+            isSpeech: true,
+            rmsLevel: 0.2,
+            timestampMs: 9_000,
+          },
+        } as MessageEvent);
+      });
+      expect(screen.getByTestId("ring-buffer-count")).toHaveTextContent("25 / 1800 frames");
+
+      // Stopping the mic while PAUSED keeps the backlog for RESUME.
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: /Tắt Micro/i }));
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(screen.getByTestId("ring-buffer-count")).toHaveTextContent("25 / 1800 frames");
+
+      // Resume room -> reconnects and triggers BACKFILL_START
+      rerender(<HostMicPanel roomId="rm_pause_keep" roomStatus="ACTIVE" variant="card" />);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(sockets).toHaveLength(2);
+      act(() => {
+        sockets[1].readyState = 1;
+        sockets[1].onopen?.();
+        sockets[1].onmessage?.({
+          data: JSON.stringify({ event: "STREAM_ACK", lastReceivedSeq: 0, lastCommittedSeq: 0 }),
+        } as MessageEvent);
+      });
+      expect(screen.getByTestId("backfill-notice")).toHaveTextContent("Đang đồng bộ");
+    } finally {
+      vi.useRealTimers();
+      clearAuthSession();
+      globalThis.WebSocket = originalWs;
+      Object.defineProperty(navigator, "mediaDevices", {
+        configurable: true,
+        value: originalMediaDevices,
+      });
+      globalThis.AudioContext = originalAudioContext;
+      globalThis.AudioWorkletNode = originalWorkletNode;
+    }
+  });
+
+  it("uses apiErrorMessage fallback in handlePauseRoom instead of leaking raw Error strings", async () => {
+    vi.useFakeTimers();
+    seedHostAuthSession();
+    const originalWs = globalThis.WebSocket;
+    const sockets: Array<{
+      readyState: number;
+      binaryType: string;
+      onopen: (() => void) | null;
+      onmessage: ((event: MessageEvent) => void) | null;
+      onerror: (() => void) | null;
+      onclose: ((event: CloseEvent) => void) | null;
+      send: ReturnType<typeof vi.fn>;
+      close: ReturnType<typeof vi.fn>;
+    }> = [];
+    globalThis.WebSocket = vi.fn(() => {
+      const sock = {
+        readyState: 0,
+        binaryType: "arraybuffer",
+        onopen: null as (() => void) | null,
+        onmessage: null as ((event: MessageEvent) => void) | null,
+        onerror: null as (() => void) | null,
+        onclose: null as ((event: CloseEvent) => void) | null,
+        send: vi.fn(),
+        close: vi.fn(),
+      };
+      sockets.push(sock);
+      return sock as unknown as WebSocket;
+    }) as unknown as typeof WebSocket;
+
+    const onPauseRoom = vi.fn().mockRejectedValueOnce(new Error("TypeError: Failed to fetch"));
+
+    try {
+      render(
+        <HostMicPanel
+          roomId="rm_api_err_fallback"
+          roomStatus="ACTIVE"
+          variant="sidebar"
+          onPauseRoom={onPauseRoom}
+        />
+      );
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+
+      for (let i = 0; i < 6; i += 1) {
+        const current = sockets[sockets.length - 1];
+        act(() => {
+          current.readyState = 3;
+          current.onclose?.({ code: 1006, reason: "Drop" } as CloseEvent);
+        });
+        if (i < 5) {
+          await act(async () => {
+            await vi.advanceTimersByTimeAsync(i === 0 ? 0 : 5000);
+          });
+        }
+      }
+
+      await act(async () => {
+        fireEvent.click(screen.getByTestId("pause-room-offline-btn"));
+      });
+      expect(screen.getByTestId("pause-room-error")).toHaveTextContent(
+        "Không thể tạm dừng phòng. Kiểm tra mạng và thử lại."
+      );
+      expect(screen.getByTestId("pause-room-error")).not.toHaveTextContent("Failed to fetch");
+    } finally {
+      vi.useRealTimers();
+      clearAuthSession();
+      globalThis.WebSocket = originalWs;
     }
   });
 });

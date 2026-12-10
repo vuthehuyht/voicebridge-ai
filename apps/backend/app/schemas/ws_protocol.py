@@ -21,6 +21,7 @@ SUPPORTED_CODECS = frozenset({CODEC_PCM_16KHZ})
 
 FLAG_VAD_SPEECH = 0b01
 FLAG_END_OF_TURN = 0b10
+FLAG_BACKFILL = 0b100
 
 MAX_UINT32 = 0xFFFFFFFF
 MAX_UINT64 = 0xFFFFFFFFFFFFFFFF
@@ -60,6 +61,11 @@ class BinaryAudioFrame:
     def end_of_turn(self) -> bool:
         """True when client marked end-of-utterance on this frame (bit 1)."""
         return bool(self.flags & FLAG_END_OF_TURN)
+
+    @property
+    def is_backfill(self) -> bool:
+        """True when this frame is replayed offline backlog audio (bit 2)."""
+        return bool(self.flags & FLAG_BACKFILL)
 
     def to_bytes(self) -> bytes:
         """Pack header and raw audio payload into big-endian wire bytes."""

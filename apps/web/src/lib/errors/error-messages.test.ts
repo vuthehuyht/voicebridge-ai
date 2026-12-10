@@ -129,6 +129,10 @@ describe("error-messages registry", () => {
     ).toContain("nhận dạng giọng nói");
 
     expect(
+      translateWsControlEvent("ERROR", undefined, ERROR_CODES.BACKFILL_OUT_OF_RANGE, "Fallback")
+    ).toContain("khoảng mất kết nối");
+
+    expect(
       translateWsControlEvent("ERROR", undefined, "UNKNOWN_WS_ERR", "Fallback WS")
     ).toBe("Fallback WS");
   });

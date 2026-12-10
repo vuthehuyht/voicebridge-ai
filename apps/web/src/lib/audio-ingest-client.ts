@@ -5,12 +5,17 @@
  */
 
 import { getWsBaseUrl } from "./api-base";
-import { AUDIO_CODEC_PCM_16KHZ, packAudioFrame } from "./audio-protocol";
-import { ClientAudioRingBuffer } from "./audio-ring-buffer";
+import { AUDIO_CODEC_PCM_16KHZ, packAudioFrame, unpackAudioFrame } from "./audio-protocol";
+import {
+  ClientAudioRingBuffer,
+  DEFAULT_RING_BUFFER_MAX_FRAMES,
+  type LostAudioRange,
+} from "./audio-ring-buffer";
 import { translateWsControlEvent } from "./errors/error-messages";
 import { getCurrentLocale } from "./i18n/locale-store";
-import { roomsMessages } from "./i18n/messages/rooms";
+import { type RoomsMessageKey, roomsMessages } from "./i18n/messages/rooms";
 import { translateFromDictionary } from "./i18n/translate";
+import type { TranslationParams } from "./i18n/types";
 import { parseOptionalMs } from "./transcript-time";
 
 export type IngestConnectionState =
@@ -83,6 +88,23 @@ export interface QuotaExhaustedPayload {
   message: string;
 }
 
+export interface BackfillProgressPayload {
+  backfillId: string;
+  fromSeq: number;
+  toSeq: number;
+  sentFrames: number;
+  totalFrames: number;
+  committedSeq: number;
+  active: boolean;
+}
+
+export interface IngestBufferStats {
+  bufferedFrames: number;
+  bufferedSeconds: number;
+  maxSeconds: number;
+  lostAudioRange: LostAudioRange | null;
+}
+
 export interface AudioIngestClientCallbacks {
   onStateChange?: (state: IngestConnectionState) => void;
   onAck?: (ack: StreamAckPayload, bufferedFrames: number) => void;
@@ -93,6 +115,15 @@ export interface AudioIngestClientCallbacks {
   onQuotaExhausted?: (payload: QuotaExhaustedPayload) => void;
   onAutoPaused?: (message: string) => void;
   onError?: (message: string) => void;
+  onBackfillStart?: (payload: BackfillProgressPayload) => void;
+  onBackfillProgress?: (payload: BackfillProgressPayload) => void;
+  onBackfillDone?: (payload: BackfillProgressPayload) => void;
+  onBufferStatusChange?: (stats: IngestBufferStats) => void;
+  /**
+   * The server closed with 4409 (room not ACTIVE). The backlog is kept: the owner decides
+   * from the real room status whether to keep it for RESUME (PAUSED) or drop it (ENDED).
+   */
+  onRoomNotActive?: () => void;
 }
 
 export interface AudioIngestClientOptions {
@@ -106,6 +137,8 @@ export interface AudioIngestClientOptions {
   /** Retry interval once OFFLINE; retrying never stops on its own. */
   backgroundRetryIntervalMs?: number;
   ringBufferMaxFrames?: number;
+  speechGatedBuffer?: boolean;
+  backfillSendRate?: number;
   webSocketFactory?: (url: string) => WebSocket;
   callbacks?: AudioIngestClientCallbacks;
 }
@@ -122,6 +155,7 @@ interface UnsyncedFrame {
 // 4410: a newer ingest connection for this room took over. Retrying would steal the lock
 // back and the two connections would keep kicking each other out.
 const WS_CLOSE_UNAUTHORIZED = 4401;
+const WS_CLOSE_ENDED_CONFLICT = 4409;
 const WS_CLOSE_SUPERSEDED = 4410;
 const NON_RETRYABLE_CLOSE_CODES = new Set([
   4400,
@@ -129,16 +163,49 @@ const NON_RETRYABLE_CLOSE_CODES = new Set([
   4403,
   4404,
   4408,
-  4409,
+  WS_CLOSE_ENDED_CONFLICT,
   WS_CLOSE_SUPERSEDED,
 ]);
-const SUPERSEDED_MESSAGE =
-  "Micro của phòng đã được mở ở một kết nối khác (tab hoặc thiết bị khác). Kết nối này đã dừng.";
 const DEFAULT_MAX_AUTO_RETRIES = 5;
 const DEFAULT_AUTO_RETRY_INTERVAL_MS = 5_000;
 const DEFAULT_BACKGROUND_RETRY_INTERVAL_MS = 15_000;
+const BACKFILL_DIRECT_REPLAY_MAX_FRAMES = 20;
+const BACKFILL_BUFFER_HIGH_WATER_BYTES = 65_536;
+// Transient: keep the job and retry it later (UNKNOWN_CONTROL_TYPE = server not upgraded yet
+// during a rolling deploy).
+const BACKFILL_RETRY_ERROR_CODES = new Set([
+  "STT_STREAM_ERROR",
+  "BACKFILL_ALREADY_ACTIVE",
+  "UNKNOWN_CONTROL_TYPE",
+]);
+// The server will never accept this job: drop it and report its audio as lost.
+const BACKFILL_DROP_ERROR_CODES = new Set([
+  "INVALID_BACKFILL_START",
+  "BACKFILL_OUT_OF_RANGE",
+  "BACKFILL_BUDGET_EXHAUSTED",
+  "BACKFILL_FRAME_LIMIT",
+  "BACKFILL_ID_MISMATCH",
+  "BACKFILL_NOT_ACTIVE",
+]);
+const BACKFILL_RETRY_DELAY_MS = 5_000;
+const BACKFILL_MAX_ATTEMPTS = 3;
+const DEFAULT_BACKFILL_SEND_RATE = 1.0;
 const WS_READY_STATE_CONNECTING = 0;
 const WS_READY_STATE_OPEN = 1;
+
+interface BackfillJob {
+  backfillId: string;
+  fromSeq: number;
+  toSeq: number;
+  frames: ReturnType<ClientAudioRingBuffer["getRange"]>;
+  sentFrames: number;
+  committedSeq: number;
+  attempts: number;
+}
+
+function micMessage(key: RoomsMessageKey, params?: TranslationParams): string {
+  return translateFromDictionary(roomsMessages, getCurrentLocale(), key, params);
+}
 
 export class AudioIngestClient {
   private readonly roomId: string;
@@ -150,6 +217,7 @@ export class AudioIngestClient {
   private readonly backgroundRetryIntervalMs: number;
   private readonly webSocketFactory: (url: string) => WebSocket;
   private readonly callbacks: AudioIngestClientCallbacks;
+  private readonly backfillSendRate: number;
 
   readonly ringBuffer: ClientAudioRingBuffer;
 
@@ -159,6 +227,11 @@ export class AudioIngestClient {
   // A fresh instance does not know the room's server-side seq yet; frames captured before
   // the first STREAM_ACK wait here unnumbered so they are never mistaken for duplicates.
   private seqSynced = false;
+  // Set when a socket opens after a drop: new live frames wait (unnumbered) until the first
+  // STREAM_ACK has queued the backlog, so the backlog always goes out before them.
+  private resyncOnAck = false;
+  // PAUSED: the room is not metered, so nothing captured now may reach the server later.
+  private capturePaused = false;
   private unsyncedFrames: UnsyncedFrame[] = [];
   private lastReceivedSeq = 0;
   private lastCommittedSeq = 0;
@@ -167,6 +240,12 @@ export class AudioIngestClient {
   private manualDisconnect = false;
   private connectGeneration = 0;
   private authRefreshAttempted = false;
+  private needsReconnectSync = false;
+  private backfillSeq = 0;
+  private backfillQueue: BackfillJob[] = [];
+  private activeBackfill: BackfillJob | null = null;
+  private backfillTimer: ReturnType<typeof setTimeout> | null = null;
+  private backfillRetryTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(options: AudioIngestClientOptions) {
     if (!options.token && !options.getToken) {
@@ -180,9 +259,13 @@ export class AudioIngestClient {
     this.autoRetryIntervalMs = options.autoRetryIntervalMs ?? DEFAULT_AUTO_RETRY_INTERVAL_MS;
     this.backgroundRetryIntervalMs =
       options.backgroundRetryIntervalMs ?? DEFAULT_BACKGROUND_RETRY_INTERVAL_MS;
+    this.backfillSendRate = Math.max(0.1, options.backfillSendRate ?? DEFAULT_BACKFILL_SEND_RATE);
     this.webSocketFactory = options.webSocketFactory ?? ((url) => new WebSocket(url));
     this.callbacks = options.callbacks ?? {};
-    this.ringBuffer = new ClientAudioRingBuffer(options.ringBufferMaxFrames);
+    this.ringBuffer = new ClientAudioRingBuffer({
+      maxFrames: options.ringBufferMaxFrames ?? DEFAULT_RING_BUFFER_MAX_FRAMES,
+      speechGated: options.speechGatedBuffer ?? true,
+    });
   }
 
   get connectionState(): IngestConnectionState {
@@ -203,6 +286,36 @@ export class AudioIngestClient {
     };
   }
 
+  getBufferStats(): IngestBufferStats {
+    return {
+      bufferedFrames: this.ringBuffer.size,
+      bufferedSeconds: Math.round(this.ringBuffer.bufferedDurationMs / 1000),
+      maxSeconds: Math.round(this.ringBuffer.capacityDurationMs / 1000),
+      lostAudioRange: this.ringBuffer.lostAudioRange,
+    };
+  }
+
+  /** True when leaving the page would lose audio the server has not received yet. */
+  hasPendingBacklog(): boolean {
+    return (
+      this.unsyncedFrames.length > 0 ||
+      this.activeBackfill !== null ||
+      this.backfillQueue.length > 0 ||
+      // While connected, buffered frames were already sent; only offline audio is at risk.
+      (this.ringBuffer.size > 0 && this.state !== "CONNECTED")
+    );
+  }
+
+  clearBacklog(): void {
+    this.stopBackfillTimer();
+    this.clearBackfillRetryTimer();
+    this.activeBackfill = null;
+    this.backfillQueue = [];
+    this.unsyncedFrames = [];
+    this.ringBuffer.clear();
+    this.callbacks.onBufferStatusChange?.(this.getBufferStats());
+  }
+
   connect(): void {
     if (
       this.ws &&
@@ -212,6 +325,7 @@ export class AudioIngestClient {
       return;
     }
     this.manualDisconnect = false;
+    this.capturePaused = false;
     this.clearReconnectTimer();
     this.watchNetworkRecovery();
     if (this.state !== "OFFLINE") {
@@ -274,8 +388,12 @@ export class AudioIngestClient {
         return;
       }
       this.reconnectAttempts = 0;
+      this.needsReconnectSync = true;
+      if (this.seqSynced) {
+        this.seqSynced = false;
+        this.resyncOnAck = true;
+      }
       this.setState("CONNECTED");
-      this.replayUnacknowledgedFrames(socket);
     };
 
     socket.onmessage = (event: MessageEvent) => {
@@ -291,7 +409,7 @@ export class AudioIngestClient {
       if (this.ws !== socket || this.state === "RECONNECTING" || this.state === "OFFLINE") {
         return;
       }
-      this.callbacks.onError?.("Lỗi kết nối WebSocket truyền âm thanh.");
+      this.callbacks.onError?.(micMessage("mic.wsConnectionError"));
     };
 
     socket.onclose = (event: CloseEvent) => {
@@ -319,12 +437,20 @@ export class AudioIngestClient {
         );
         return;
       }
+      this.stopBackfillTimer();
+      this.clearBackfillRetryTimer();
+      this.requeueActiveBackfill();
       if (NON_RETRYABLE_CLOSE_CODES.has(event.code)) {
         this.setState("ERROR");
+        if (event.code === WS_CLOSE_ENDED_CONFLICT) {
+          this.callbacks.onError?.(micMessage("mic.roomNotActiveClosed"));
+          this.callbacks.onRoomNotActive?.();
+          return;
+        }
         this.callbacks.onError?.(
           event.code === WS_CLOSE_SUPERSEDED
-            ? SUPERSEDED_MESSAGE
-            : event.reason || `Kết nối âm thanh bị đóng (${event.code}).`
+            ? micMessage("mic.ingestSuperseded")
+            : micMessage("mic.wsClosed", { code: event.code })
         );
         return;
       }
@@ -341,11 +467,20 @@ export class AudioIngestClient {
     this.connect();
   }
 
-  disconnect(): void {
+  disconnect(options?: { preserveBacklog?: boolean }): void {
     this.manualDisconnect = true;
     this.connectGeneration += 1;
     this.authRefreshAttempted = false;
     this.clearReconnectTimer();
+    this.stopBackfillTimer();
+    this.clearBackfillRetryTimer();
+    if (options?.preserveBacklog) {
+      this.requeueActiveBackfill();
+      this.capturePaused = true;
+    } else {
+      this.activeBackfill = null;
+      this.backfillQueue = [];
+    }
     this.unwatchNetworkRecovery();
     if (this.ws) {
       const socket = this.ws;
@@ -372,6 +507,9 @@ export class AudioIngestClient {
     isSpeech: boolean,
     options?: { timestampMs?: number; endOfTurn?: boolean; codec?: number }
   ): number | null {
+    if (this.capturePaused) {
+      return null;
+    }
     const frame: UnsyncedFrame = {
       pcmPayload,
       isSpeech,
@@ -392,6 +530,9 @@ export class AudioIngestClient {
   }
 
   sendEndOfSpeech(): void {
+    if (this.capturePaused) {
+      return;
+    }
     if (!this.seqSynced) {
       // Keep END_OF_SPEECH behind the held frames it closes.
       const last = this.unsyncedFrames[this.unsyncedFrames.length - 1];
@@ -423,6 +564,7 @@ export class AudioIngestClient {
       isSpeech: frame.isSpeech,
       packet,
     });
+    this.callbacks.onBufferStatusChange?.(this.getBufferStats());
 
     if (this.ws && this.ws.readyState === WS_READY_STATE_OPEN) {
       this.ws.send(packet);
@@ -447,14 +589,170 @@ export class AudioIngestClient {
     }
   }
 
-  private replayUnacknowledgedFrames(socket: WebSocket): void {
-    const pending = this.ringBuffer.getUnacknowledged(this.lastCommittedSeq);
-    for (const frame of pending) {
-      if (socket.readyState !== WS_READY_STATE_OPEN) {
-        break;
-      }
-      socket.send(frame.packet);
+  /** Put the unfinished part of the active job back at the head of the queue. */
+  private requeueActiveBackfill(options?: { countAttempt?: boolean }): BackfillJob | null {
+    const job = this.activeBackfill;
+    this.activeBackfill = null;
+    if (!job) {
+      return null;
     }
+    const remaining = this.ringBuffer.getRange(job.committedSeq + 1, job.toSeq);
+    if (remaining.length === 0) {
+      return null;
+    }
+    const requeued = this.createBackfillJob(
+      remaining,
+      job.attempts + (options?.countAttempt ? 1 : 0)
+    );
+    this.backfillQueue.unshift(requeued);
+    return requeued;
+  }
+
+  private createBackfillJob(
+    frames: ReturnType<ClientAudioRingBuffer["getRange"]>,
+    attempts = 0
+  ): BackfillJob {
+    this.backfillSeq += 1;
+    return {
+      backfillId: `bf-${this.backfillSeq}`,
+      fromSeq: frames[0].seqId,
+      toSeq: frames[frames.length - 1].seqId,
+      frames,
+      sentFrames: 0,
+      committedSeq: frames[0].seqId - 1,
+      attempts,
+    };
+  }
+
+  /** Give up on the active job: its unfinalized audio is reported as lost. */
+  private dropActiveBackfill(): void {
+    const job = this.activeBackfill;
+    this.activeBackfill = null;
+    if (job) {
+      this.ringBuffer.discardRange(job.committedSeq + 1, job.toSeq);
+      this.callbacks.onBufferStatusChange?.(this.getBufferStats());
+    }
+  }
+
+  private highestPendingBackfillToSeq(): number {
+    let maxSeq = this.activeBackfill ? this.activeBackfill.toSeq : 0;
+    for (const job of this.backfillQueue) {
+      if (job.toSeq > maxSeq) {
+        maxSeq = job.toSeq;
+      }
+    }
+    return maxSeq;
+  }
+
+  private handleReconnectBacklog(socket: WebSocket | null, serverLastReceivedSeq: number): void {
+    if (!socket || socket.readyState !== WS_READY_STATE_OPEN) {
+      return;
+    }
+    const startAfter = Math.max(serverLastReceivedSeq, this.highestPendingBackfillToSeq());
+    const pending = this.ringBuffer.getUnacknowledged(startAfter);
+    if (pending.length > 0) {
+      if (
+        pending.length <= BACKFILL_DIRECT_REPLAY_MAX_FRAMES &&
+        this.backfillQueue.length === 0 &&
+        this.activeBackfill === null
+      ) {
+        for (const frame of pending) {
+          if (socket.readyState !== WS_READY_STATE_OPEN) {
+            break;
+          }
+          socket.send(frame.packet);
+        }
+      } else {
+        this.backfillQueue.push(this.createBackfillJob(pending));
+      }
+    }
+    this.startNextBackfill(socket);
+  }
+
+  private startNextBackfill(socket: WebSocket | null): void {
+    if (
+      !socket ||
+      this.ws !== socket ||
+      socket.readyState !== WS_READY_STATE_OPEN ||
+      this.activeBackfill !== null
+    ) {
+      return;
+    }
+    const nextJob = this.backfillQueue.shift();
+    if (!nextJob) {
+      return;
+    }
+    this.activeBackfill = nextJob;
+    socket.send(
+      JSON.stringify({
+        type: "BACKFILL_START",
+        backfillId: nextJob.backfillId,
+        fromSeq: nextJob.fromSeq,
+        toSeq: nextJob.toSeq,
+        frameCount: nextJob.frames.length,
+      })
+    );
+    const payload = this.toBackfillProgress(nextJob, true);
+    this.callbacks.onBackfillStart?.(payload);
+    this.scheduleNextBackfillFrame(socket, nextJob);
+  }
+
+  private scheduleNextBackfillFrame(socket: WebSocket, job: BackfillJob): void {
+    const intervalMs = Math.max(10, Math.round(100 / this.backfillSendRate));
+    this.backfillTimer = setTimeout(() => {
+      this.backfillTimer = null;
+      if (this.ws !== socket || socket.readyState !== WS_READY_STATE_OPEN || this.activeBackfill !== job) {
+        return;
+      }
+      if (socket.bufferedAmount > BACKFILL_BUFFER_HIGH_WATER_BYTES) {
+        this.scheduleNextBackfillFrame(socket, job);
+        return;
+      }
+      if (job.sentFrames < job.frames.length) {
+        const frame = job.frames[job.sentFrames];
+        const decoded = unpackAudioFrame(frame.packet);
+        const backfillPacket = packAudioFrame({
+          seqId: decoded.seqId,
+          timestampMs: decoded.timestampMs,
+          codec: decoded.codec,
+          isSpeech: decoded.isSpeech,
+          endOfTurn: decoded.endOfTurn,
+          isBackfill: true,
+          reserved: decoded.reserved,
+          audioPayload: decoded.audioPayload,
+        });
+        socket.send(backfillPacket);
+        job.sentFrames += 1;
+        this.callbacks.onBackfillProgress?.(this.toBackfillProgress(job, true));
+        this.scheduleNextBackfillFrame(socket, job);
+        return;
+      }
+      socket.send(
+        JSON.stringify({
+          type: "BACKFILL_END",
+          backfillId: job.backfillId,
+        })
+      );
+    }, intervalMs);
+  }
+
+  private stopBackfillTimer(): void {
+    if (this.backfillTimer !== null) {
+      clearTimeout(this.backfillTimer);
+      this.backfillTimer = null;
+    }
+  }
+
+  private toBackfillProgress(job: BackfillJob, active: boolean): BackfillProgressPayload {
+    return {
+      backfillId: job.backfillId,
+      fromSeq: job.fromSeq,
+      toSeq: job.toSeq,
+      sentFrames: job.sentFrames,
+      totalFrames: job.frames.length,
+      committedSeq: job.committedSeq,
+      active,
+    };
   }
 
   private handleServerMessage(raw: string): void {
@@ -472,11 +770,17 @@ export class AudioIngestClient {
       this.authRefreshAttempted = false;
       const received = Number(parsed.lastReceivedSeq ?? 0);
       const committed = Number(parsed.lastCommittedSeq ?? 0);
+      const wasReconnect = this.needsReconnectSync;
+      this.needsReconnectSync = false;
       if (Number.isFinite(received)) {
         this.lastReceivedSeq = Math.max(this.lastReceivedSeq, received);
         // Ensure new client instances (after Pause/Resume, mic toggle, or page reload)
         // never emit seq_id <= server's persisted last_received_seq.
         this.seqCounter = Math.max(this.seqCounter, this.lastReceivedSeq);
+      }
+      if (wasReconnect && this.resyncOnAck) {
+        this.resyncOnAck = false;
+        this.handleReconnectBacklog(this.ws, Number.isFinite(received) ? received : 0);
       }
       if (!this.seqSynced) {
         this.seqSynced = true;
@@ -484,8 +788,14 @@ export class AudioIngestClient {
       }
       if (Number.isFinite(committed)) {
         this.lastCommittedSeq = Math.max(this.lastCommittedSeq, committed);
-        this.ringBuffer.acknowledge(this.lastCommittedSeq);
+        const protectedThrough = this.highestPendingBackfillToSeq();
+        if (protectedThrough === 0) {
+          this.ringBuffer.acknowledge(this.lastCommittedSeq);
+        } else if (this.lastCommittedSeq > protectedThrough) {
+          this.ringBuffer.acknowledgeRange(protectedThrough + 1, this.lastCommittedSeq);
+        }
       }
+      this.callbacks.onBufferStatusChange?.(this.getBufferStats());
       this.callbacks.onAck?.(
         {
           lastReceivedSeq: this.lastReceivedSeq,
@@ -493,6 +803,32 @@ export class AudioIngestClient {
         },
         this.ringBuffer.size
       );
+      return;
+    }
+
+    if (eventType === "BACKFILL_ACK") {
+      const bid = String(parsed.backfillId ?? "");
+      const committed = Number(parsed.committedSeq ?? 0);
+      const job = this.activeBackfill;
+      if (job && job.backfillId === bid && Number.isFinite(committed)) {
+        job.committedSeq = Math.max(job.committedSeq, committed);
+        this.ringBuffer.acknowledgeRange(job.fromSeq, job.committedSeq);
+        this.callbacks.onBackfillProgress?.(this.toBackfillProgress(job, true));
+        this.callbacks.onBufferStatusChange?.(this.getBufferStats());
+      }
+      return;
+    }
+
+    if (eventType === "BACKFILL_DONE") {
+      const bid = String(parsed.backfillId ?? "");
+      const job = this.activeBackfill;
+      if (job && job.backfillId === bid) {
+        this.ringBuffer.acknowledgeRange(job.fromSeq, job.toSeq);
+        this.activeBackfill = null;
+        this.callbacks.onBackfillDone?.(this.toBackfillProgress(job, false));
+        this.callbacks.onBufferStatusChange?.(this.getBufferStats());
+        this.startNextBackfill(this.ws);
+      }
       return;
     }
 
@@ -607,13 +943,70 @@ export class AudioIngestClient {
 
     if (eventType === "ERROR") {
       const code = typeof parsed.code === "string" ? parsed.code : undefined;
-      const fallback =
-        getCurrentLocale() === "en"
-          ? "Audio streaming protocol error."
-          : "Lỗi giao thức truyền âm thanh.";
+      if (this.handleBackfillError(code, parsed)) {
+        return;
+      }
       this.callbacks.onError?.(
-        translateWsControlEvent(eventType, undefined, code, fallback)
+        translateWsControlEvent(eventType, undefined, code, micMessage("mic.protocolError"))
       );
+    }
+  }
+
+  /**
+   * Handle a backfill-related ERROR internally; return true when it must not reach the UI.
+   * Errors for frames still in flight after the job ended are expected and ignored.
+   */
+  private handleBackfillError(code: string | undefined, parsed: Record<string, unknown>): boolean {
+    const isRetry = code !== undefined && BACKFILL_RETRY_ERROR_CODES.has(code);
+    const isDrop = code !== undefined && BACKFILL_DROP_ERROR_CODES.has(code);
+    if (code === "ROOM_NOT_ACTIVE") {
+      // Paused: keep the job; the next connection after RESUME starts it again.
+      if (this.activeBackfill !== null) {
+        this.stopBackfillTimer();
+        this.requeueActiveBackfill();
+      }
+      return true;
+    }
+    if (!isRetry && !isDrop) {
+      return false;
+    }
+    const job = this.activeBackfill;
+    if (job === null) {
+      // Stray errors for frames still in flight after the job ended carry no new information.
+      return isDrop;
+    }
+    if (typeof parsed.backfillId === "string" && parsed.backfillId !== job.backfillId) {
+      return true;
+    }
+    const committed = Number(parsed.committedSeq);
+    if (Number.isFinite(committed) && committed > job.committedSeq) {
+      job.committedSeq = committed;
+      this.ringBuffer.acknowledgeRange(job.fromSeq, committed);
+    }
+    this.stopBackfillTimer();
+    if (isRetry && job.attempts + 1 < BACKFILL_MAX_ATTEMPTS) {
+      this.requeueActiveBackfill({ countAttempt: true });
+      this.scheduleBackfillRetry();
+    } else {
+      this.dropActiveBackfill();
+      this.startNextBackfill(this.ws);
+    }
+    return true;
+  }
+
+  private scheduleBackfillRetry(): void {
+    this.clearBackfillRetryTimer();
+    const socket = this.ws;
+    this.backfillRetryTimer = setTimeout(() => {
+      this.backfillRetryTimer = null;
+      this.startNextBackfill(socket);
+    }, BACKFILL_RETRY_DELAY_MS);
+  }
+
+  private clearBackfillRetryTimer(): void {
+    if (this.backfillRetryTimer !== null) {
+      clearTimeout(this.backfillRetryTimer);
+      this.backfillRetryTimer = null;
     }
   }
 

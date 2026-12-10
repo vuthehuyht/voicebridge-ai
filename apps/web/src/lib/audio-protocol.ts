@@ -17,6 +17,7 @@ export const AUDIO_CODEC_OPUS = 0x02;
 
 export const AUDIO_FLAG_VAD_SPEECH = 0b01;
 export const AUDIO_FLAG_END_OF_TURN = 0b10;
+export const AUDIO_FLAG_BACKFILL = 0b100;
 
 const MAX_UINT32 = 0xffffffff;
 const MAX_UINT8 = 0xff;
@@ -28,6 +29,7 @@ export interface BinaryAudioFrameInput {
   codec?: number;
   isSpeech?: boolean;
   endOfTurn?: boolean;
+  isBackfill?: boolean;
   flags?: number;
   reserved?: number;
   audioPayload: Uint8Array;
@@ -41,11 +43,20 @@ export interface DecodedBinaryAudioFrame {
   reserved: number;
   isSpeech: boolean;
   endOfTurn: boolean;
+  isBackfill: boolean;
   audioPayload: Uint8Array;
 }
 
-export function buildAudioFlags(isSpeech: boolean, endOfTurn = false): number {
-  return (isSpeech ? AUDIO_FLAG_VAD_SPEECH : 0) | (endOfTurn ? AUDIO_FLAG_END_OF_TURN : 0);
+export function buildAudioFlags(
+  isSpeech: boolean,
+  endOfTurn = false,
+  isBackfill = false
+): number {
+  return (
+    (isSpeech ? AUDIO_FLAG_VAD_SPEECH : 0) |
+    (endOfTurn ? AUDIO_FLAG_END_OF_TURN : 0) |
+    (isBackfill ? AUDIO_FLAG_BACKFILL : 0)
+  );
 }
 
 /**
@@ -58,7 +69,8 @@ export function packAudioFrame(input: BinaryAudioFrameInput): Uint8Array<ArrayBu
     codec = AUDIO_CODEC_PCM_16KHZ,
     isSpeech = false,
     endOfTurn = false,
-    flags = buildAudioFlags(isSpeech, endOfTurn),
+    isBackfill = false,
+    flags = buildAudioFlags(isSpeech, endOfTurn, isBackfill),
     reserved = 0,
     audioPayload,
   } = input;
@@ -118,6 +130,7 @@ export function unpackAudioFrame(raw: Uint8Array | ArrayBuffer): DecodedBinaryAu
     reserved,
     isSpeech: Boolean(flags & AUDIO_FLAG_VAD_SPEECH),
     endOfTurn: Boolean(flags & AUDIO_FLAG_END_OF_TURN),
+    isBackfill: Boolean(flags & AUDIO_FLAG_BACKFILL),
     audioPayload: bytes.slice(AUDIO_HEADER_SIZE_BYTES),
   };
 }

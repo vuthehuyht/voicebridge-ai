@@ -56,6 +56,20 @@ export type RoomsMessageKey =
   | "mic.lostAudioErrorHint"
   | "mic.retryNow"
   | "mic.reconnect"
+  | "mic.reconnectingWithDuration"
+  | "mic.bufferProgress"
+  | "mic.bufferNearFull"
+  | "mic.lostAudioWarning"
+  | "mic.pauseRoomButton"
+  | "mic.pauseRoomError"
+  | "mic.backfillToast"
+  | "mic.backfillDoneToast"
+  | "mic.backlogDiscardedEnded"
+  | "mic.wsConnectionError"
+  | "mic.wsClosed"
+  | "mic.roomNotActiveClosed"
+  | "mic.ingestSuperseded"
+  | "mic.protocolError"
   | "mic.noTabSupport"
   | "mic.noMicSupport"
   | "mic.noWebAudioSupport"
@@ -363,6 +377,22 @@ export const roomsMessages: LocaleMessages<RoomsMessageKey> = {
     "mic.lostAudioErrorHint": "Luồng âm thanh đã dừng, bấm để kết nối lại.",
     "mic.retryNow": "Thử lại ngay",
     "mic.reconnect": "Kết nối lại",
+    "mic.reconnectingWithDuration": "Đang kết nối lại... Đã ghi tạm {seconds}s.",
+    "mic.bufferProgress": "Đã ghi tạm {seconds}s / {maxSeconds}s",
+    "mic.bufferNearFull": "Bộ đệm sắp đầy, audio cũ nhất sẽ bị ghi đè nếu tiếp tục mất mạng.",
+    "mic.lostAudioWarning":
+      "Âm thanh từ {fromTime} đến {toTime} không thể đưa vào biên bản.",
+    "mic.pauseRoomButton": "Tạm dừng phòng",
+    "mic.pauseRoomError": "Không thể tạm dừng phòng. Kiểm tra mạng và thử lại.",
+    "mic.backfillToast": "Đang đồng bộ {seconds}s audio bị gián đoạn...",
+    "mic.backfillDoneToast": "Đã đồng bộ xong toàn bộ audio bị gián đoạn.",
+    "mic.backlogDiscardedEnded": "Phòng đã kết thúc nên audio chưa gửi đã bị hủy.",
+    "mic.wsConnectionError": "Lỗi kết nối WebSocket truyền âm thanh.",
+    "mic.wsClosed": "Kết nối âm thanh bị đóng ({code}).",
+    "mic.roomNotActiveClosed": "Phòng không còn hoạt động nên luồng âm thanh đã dừng.",
+    "mic.ingestSuperseded":
+      "Micro của phòng đã được mở ở một kết nối khác (tab hoặc thiết bị khác). Kết nối này đã dừng.",
+    "mic.protocolError": "Lỗi giao thức truyền âm thanh.",
     "mic.noTabSupport": "Trình duyệt không hỗ trợ chia sẻ âm thanh từ Tab.",
     "mic.noMicSupport": "Trình duyệt không hỗ trợ thu âm từ Microphone.",
     "mic.noWebAudioSupport": "Trình duyệt không hỗ trợ Web Audio API.",
@@ -674,6 +704,22 @@ export const roomsMessages: LocaleMessages<RoomsMessageKey> = {
     "mic.lostAudioErrorHint": "Audio stream stopped; click to reconnect.",
     "mic.retryNow": "Retry now",
     "mic.reconnect": "Reconnect",
+    "mic.reconnectingWithDuration": "Reconnecting... Buffered {seconds}s.",
+    "mic.bufferProgress": "Buffered {seconds}s / {maxSeconds}s",
+    "mic.bufferNearFull": "Buffer is almost full; oldest audio will be overwritten if offline continues.",
+    "mic.lostAudioWarning":
+      "Audio from {fromTime} to {toTime} could not be added to the transcript.",
+    "mic.pauseRoomButton": "Pause room",
+    "mic.pauseRoomError": "Could not pause room. Check your network and try again.",
+    "mic.backfillToast": "Syncing {seconds}s of missed audio...",
+    "mic.backfillDoneToast": "Finished syncing all missed audio.",
+    "mic.backlogDiscardedEnded": "Room has ended, so unsent buffered audio was discarded.",
+    "mic.wsConnectionError": "Audio streaming WebSocket connection error.",
+    "mic.wsClosed": "Audio connection closed ({code}).",
+    "mic.roomNotActiveClosed": "The room is no longer active, so audio streaming stopped.",
+    "mic.ingestSuperseded":
+      "The room microphone was opened in another connection (another tab or device). This connection has stopped.",
+    "mic.protocolError": "Audio streaming protocol error.",
     "mic.noTabSupport": "Your browser does not support sharing tab audio.",
     "mic.noMicSupport": "Your browser does not support microphone capture.",
     "mic.noWebAudioSupport": "Your browser does not support the Web Audio API.",

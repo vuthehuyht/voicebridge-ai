@@ -765,4 +765,205 @@ describe("HostRoomControlPage (/dashboard/rooms/[roomId])", () => {
       globalThis.WebSocket = originalWs;
     }
   });
+
+  it("pauses the room when Host clicks Pause Room inside the OFFLINE ingest notice", async () => {
+    vi.useFakeTimers();
+    const originalWs = globalThis.WebSocket;
+    const ingestSockets: Array<{
+      readyState: number;
+      binaryType: string;
+      onopen: (() => void) | null;
+      onmessage: ((event: MessageEvent) => void) | null;
+      onerror: (() => void) | null;
+      onclose: ((event: CloseEvent) => void) | null;
+      send: ReturnType<typeof vi.fn>;
+      close: ReturnType<typeof vi.fn>;
+    }> = [];
+    globalThis.WebSocket = vi.fn((url: string) => {
+      const sock = {
+        readyState: 0,
+        binaryType: "arraybuffer",
+        onopen: null as (() => void) | null,
+        onmessage: null as ((event: MessageEvent) => void) | null,
+        onerror: null as (() => void) | null,
+        onclose: null as ((event: CloseEvent) => void) | null,
+        send: vi.fn(),
+        close: vi.fn(),
+      };
+      if (String(url).includes("/ingest")) {
+        ingestSockets.push(sock);
+      }
+      return sock as unknown as WebSocket;
+    }) as unknown as typeof WebSocket;
+
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/rooms/rm_ctrl_1")) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ ...BASE_ROOM, status: "ACTIVE" }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          })
+        );
+      }
+      if (url.endsWith("/api/v1/rooms/rm_ctrl_1/state") && init?.method === "POST") {
+        return Promise.resolve(
+          new Response(JSON.stringify({ ...BASE_ROOM, status: "PAUSED" }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          })
+        );
+      }
+      if (url.endsWith("/api/v1/wallets/me")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              totalCredits: "100.00",
+              promoCredits: "0.00",
+              planCredits: "100.00",
+              topupCredits: "0.00",
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          )
+        );
+      }
+      if (url.includes("/transcripts")) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ roomId: "rm_ctrl_1", segments: [] }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          })
+        );
+      }
+      return Promise.reject(new Error(`Unexpected fetch ${url}`));
+    });
+
+    try {
+      render(<HostRoomControlPage />);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(screen.getByText("Product Launch")).toBeInTheDocument();
+
+      for (let i = 0; i < 6; i += 1) {
+        const current = ingestSockets[ingestSockets.length - 1];
+        act(() => {
+          current.readyState = 3;
+          current.onclose?.({ code: 1006, reason: "Drop" } as CloseEvent);
+        });
+        if (i < 5) {
+          await act(async () => {
+            await vi.advanceTimersByTimeAsync(i === 0 ? 0 : 5000);
+          });
+        }
+      }
+
+      const pauseBtn = screen.getByTestId("pause-room-offline-btn");
+      await act(async () => {
+        fireEvent.click(pauseBtn);
+        await vi.advanceTimersByTimeAsync(0);
+      });
+
+      expect(fetchMock).toHaveBeenCalledWith(
+        expect.stringContaining("/api/v1/rooms/rm_ctrl_1/state"),
+        expect.objectContaining({
+          method: "POST",
+          body: JSON.stringify({ action: "PAUSE" }),
+        })
+      );
+    } finally {
+      vi.useRealTimers();
+      globalThis.WebSocket = originalWs;
+    }
+  });
+
+  it("re-reads the room when the ingest socket closes with 4409", async () => {
+    vi.useFakeTimers();
+    const originalWs = globalThis.WebSocket;
+    const ingestSockets: Array<{
+      readyState: number;
+      binaryType: string;
+      onopen: (() => void) | null;
+      onmessage: ((event: MessageEvent) => void) | null;
+      onerror: (() => void) | null;
+      onclose: ((event: CloseEvent) => void) | null;
+      send: ReturnType<typeof vi.fn>;
+      close: ReturnType<typeof vi.fn>;
+    }> = [];
+    globalThis.WebSocket = vi.fn((url: string) => {
+      const sock = {
+        readyState: 0,
+        binaryType: "arraybuffer",
+        onopen: null as (() => void) | null,
+        onmessage: null as ((event: MessageEvent) => void) | null,
+        onerror: null as (() => void) | null,
+        onclose: null as ((event: CloseEvent) => void) | null,
+        send: vi.fn(),
+        close: vi.fn(),
+      };
+      if (String(url).includes("/ingest")) {
+        ingestSockets.push(sock);
+      }
+      return sock as unknown as WebSocket;
+    }) as unknown as typeof WebSocket;
+
+    let roomReads = 0;
+    vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/rooms/rm_ctrl_1")) {
+        roomReads += 1;
+        // Paused from another device after this page loaded.
+        const status = roomReads === 1 ? "ACTIVE" : "PAUSED";
+        return Promise.resolve(
+          new Response(JSON.stringify({ ...BASE_ROOM, status }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          })
+        );
+      }
+      if (url.endsWith("/api/v1/wallets/me")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              totalCredits: "100.00",
+              promoCredits: "0.00",
+              planCredits: "100.00",
+              topupCredits: "0.00",
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          )
+        );
+      }
+      if (url.includes("/transcripts")) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ roomId: "rm_ctrl_1", segments: [] }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          })
+        );
+      }
+      return Promise.reject(new Error(`Unexpected fetch ${url}`));
+    });
+
+    try {
+      render(<HostRoomControlPage />);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(roomReads).toBe(1);
+
+      await act(async () => {
+        const sock = ingestSockets[0];
+        sock.readyState = 3;
+        sock.onclose?.({ code: 4409, reason: "Room not active" } as CloseEvent);
+        await vi.advanceTimersByTimeAsync(0);
+      });
+
+      expect(roomReads).toBe(2);
+      expect(ingestSockets).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+      globalThis.WebSocket = originalWs;
+    }
+  });
 });

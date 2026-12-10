@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import time
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -2798,3 +2799,180 @@ async def test_commit_final_segment_redis_error_does_not_regress_session_waterma
     assert session.last_committed_seq == 25
     await text_redis.aclose()
     await bin_redis.aclose()
+
+
+async def test_backfill_frames_bypass_audio_buffer_watermarks_and_billing() -> None:
+    from app.schemas.ws_protocol import FLAG_BACKFILL
+
+    text_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    bin_redis = fakeredis.aioredis.FakeRedis(decode_responses=False)
+    service = AudioIngestService(redis_client=text_redis, binary_redis_client=bin_redis)
+    billing_mock = AsyncMock()
+    session = AudioIngestSession(
+        room_id="rm_bf_bypass",
+        ingest_service=service,
+        initial_last_received_seq=9,
+        initial_last_committed_seq=8,
+        initial_last_frame_at_ms=int(time.time() * 1000) - 60_000,
+        source_lang="vi-VN",
+        target_langs=["en-US"],
+        billing_session=billing_mock,
+    )
+    ws = _StubWebSocket([])
+    # run() records the offline gap (seq 10+) before the first ACK.
+    await session._backfill.open_gap(
+        last_received_seq=9, last_frame_at_ms=session._initial_last_frame_at_ms
+    )
+
+    await session._handle_text_control(
+        ws,  # type: ignore[arg-type]
+        json.dumps(
+            {
+                "type": "BACKFILL_START",
+                "backfillId": "bf-1",
+                "fromSeq": 10,
+                "toSeq": 12,
+                "frameCount": 3,
+            }
+        ),
+    )
+
+    bf_frame = BinaryAudioFrame(
+        seq_id=10,
+        timestamp_ms=1_000_000,
+        codec=CODEC_PCM_16KHZ,
+        flags=FLAG_VAD_SPEECH | FLAG_BACKFILL,
+        audio_payload=b"\x01\x02" * 100,
+    )
+    ok = await session._handle_audio_bytes(ws, bf_frame.to_bytes())  # type: ignore[arg-type]
+    assert ok is True
+    # Watermarks, audio_buffer stream, and billing must NOT be touched by backfill frames.
+    assert session.last_received_seq == 9
+    assert session.last_committed_seq == 8
+    assert session.frames_ingested == 0
+    assert await bin_redis.xlen(audio_buffer_stream_key("rm_bf_bypass")) == 0
+    billing_mock.record_audio_seconds.assert_not_called()
+
+    await session._handle_text_control(
+        ws,  # type: ignore[arg-type]
+        json.dumps({"type": "BACKFILL_END", "backfillId": "bf-1"}),
+    )
+    await session._backfill.wait_finished()
+    assert any(m.get("event") == "BACKFILL_DONE" for m in ws.sent)
+    await text_redis.aclose()
+    await bin_redis.aclose()
+
+
+async def test_read_state_exposes_last_live_frame_time() -> None:
+    text_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    bin_redis = fakeredis.aioredis.FakeRedis(decode_responses=False)
+    service = AudioIngestService(redis_client=text_redis, binary_redis_client=bin_redis)
+
+    empty = await service.read_state("rm_frame_at")
+    await service.ingest_frame("rm_frame_at", _make_pcm_frame(1), last_received_seq=0)
+    after = await service.read_state("rm_frame_at")
+
+    assert empty.last_frame_at_ms is None
+    assert after.last_frame_at_ms is not None
+    assert abs(after.last_frame_at_ms - int(time.time() * 1000)) < 5_000
+    await text_redis.aclose()
+    await bin_redis.aclose()
+
+
+def _backfill_session(room_id: str, *, last_received_seq: int) -> AudioIngestSession:
+    text_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    bin_redis = fakeredis.aioredis.FakeRedis(decode_responses=False)
+    service = AudioIngestService(redis_client=text_redis, binary_redis_client=bin_redis)
+    return AudioIngestSession(
+        room_id=room_id,
+        ingest_service=service,
+        initial_last_received_seq=last_received_seq,
+        initial_last_frame_at_ms=int(time.time() * 1000) - 60_000,
+        source_lang="vi-VN",
+        target_langs=["en-US"],
+    )
+
+
+async def test_first_live_frame_closes_the_offline_gap() -> None:
+    from app.schemas.ws_protocol import FLAG_BACKFILL
+
+    session = _backfill_session("rm_bf_gap_close", last_received_seq=9)
+    ws = _StubWebSocket([])
+    await session._backfill.open_gap(
+        last_received_seq=9, last_frame_at_ms=session._initial_last_frame_at_ms
+    )
+
+    assert await session._handle_audio_bytes(ws, _make_pcm_frame(40).to_bytes())  # type: ignore[arg-type]
+    await session._handle_text_control(
+        ws,  # type: ignore[arg-type]
+        json.dumps(
+            {
+                "type": "BACKFILL_START",
+                "backfillId": "bf-1",
+                "fromSeq": 30,
+                "toSeq": 45,
+                "frameCount": 5,
+            }
+        ),
+    )
+
+    error = next(m for m in ws.sent if m.get("event") == "ERROR")
+    assert error["code"] == "BACKFILL_OUT_OF_RANGE"
+    bf_frame = BinaryAudioFrame(
+        seq_id=10,
+        timestamp_ms=1_000_000,
+        codec=CODEC_PCM_16KHZ,
+        flags=FLAG_VAD_SPEECH | FLAG_BACKFILL,
+        audio_payload=b"\x01\x02" * 100,
+    )
+    # No backfill is open, so the stray frame is rejected like any bad frame.
+    assert await session._handle_audio_bytes(ws, bf_frame.to_bytes())  # type: ignore[arg-type]
+    assert ws.sent[-1]["code"] == "BACKFILL_NOT_ACTIVE"
+    await session._backfill.abort()
+
+
+async def test_repeated_rejected_backfill_frames_close_the_socket() -> None:
+    from app.schemas.ws_protocol import FLAG_BACKFILL
+
+    session = _backfill_session("rm_bf_spam", last_received_seq=9)
+    ws = _StubWebSocket([])
+    bf_frame = BinaryAudioFrame(
+        seq_id=10,
+        timestamp_ms=1_000_000,
+        codec=CODEC_PCM_16KHZ,
+        flags=FLAG_VAD_SPEECH | FLAG_BACKFILL,
+        audio_payload=b"\x01\x02" * 100,
+    )
+
+    results = [
+        await session._handle_audio_bytes(ws, bf_frame.to_bytes())  # type: ignore[arg-type]
+        for _ in range(20)
+    ]
+
+    assert results[:-1] == [True] * 19
+    assert results[-1] is False
+    assert ws.closed_code is not None
+
+
+async def test_backfill_start_is_refused_while_room_is_not_active() -> None:
+    session = _backfill_session("rm_bf_paused", last_received_seq=9)
+    await session._ingest_service.redis.hset(
+        room_config_hash_key("rm_bf_paused"), mapping={"status": "PAUSED"}
+    )
+    ws = _StubWebSocket([])
+
+    await session._handle_text_control(
+        ws,  # type: ignore[arg-type]
+        json.dumps(
+            {
+                "type": "BACKFILL_START",
+                "backfillId": "bf-1",
+                "fromSeq": 10,
+                "toSeq": 12,
+                "frameCount": 3,
+            }
+        ),
+    )
+
+    assert ws.sent[-1]["code"] == "ROOM_NOT_ACTIVE"
+    assert session._backfill.is_active is False

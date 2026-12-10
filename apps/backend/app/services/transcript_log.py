@@ -162,8 +162,13 @@ class TranscriptLog:
         self._redis = redis_client
         self._ttl_seconds = max(60, ttl_seconds)
 
-    async def upsert(self, room_id: str, record: TranscriptRecord) -> None:
-        """Upsert a Final segment by seqStart into ZSET and dual-write legacy List."""
+    async def upsert(
+        self, room_id: str, record: TranscriptRecord, *, legacy: bool = True
+    ) -> None:
+        """Upsert a Final segment by seqStart into ZSET and dual-write legacy List.
+
+        `legacy=False` skips the append-only List, whose readers assume seq order.
+        """
         zset_key = transcript_log_key(room_id)
         legacy_key = legacy_live_transcripts_key(room_id)
         payload = record.to_json()
@@ -172,9 +177,10 @@ class TranscriptLog:
             pipe.zremrangebyscore(zset_key, record.seq_start, record.seq_start)
             pipe.zadd(zset_key, {payload: record.seq_start})
             pipe.expire(zset_key, self._ttl_seconds)
-            # Transition release only: old tasks still read the List (remove next release).
-            pipe.rpush(legacy_key, payload)
-            pipe.expire(legacy_key, self._ttl_seconds)
+            if legacy:
+                # Transition release only: old tasks still read the List (remove next release).
+                pipe.rpush(legacy_key, payload)
+                pipe.expire(legacy_key, self._ttl_seconds)
             await pipe.execute()
         except RedisError as exc:
             logger.warning("Failed to upsert transcript log for room %s: %s", room_id, exc)

@@ -2,15 +2,19 @@
 
 import React, { useCallback, useEffect, useImperativeHandle, useRef, useState } from "react";
 import { Activity, Mic, MicOff, Monitor, RefreshCw, Wifi, WifiOff } from "lucide-react";
+import { apiErrorMessage } from "@/lib/api-base";
 import {
   AudioIngestClient,
+  type BackfillProgressPayload,
   type BillingTickPayload,
+  type IngestBufferStats,
   type IngestConnectionState,
   type QuotaExhaustedPayload,
   type SourceTranscriptPayload,
   type StreamAckPayload,
   type SubtitleSegmentPayload,
 } from "@/lib/audio-ingest-client";
+import { DEFAULT_RING_BUFFER_MAX_FRAMES } from "@/lib/audio-ring-buffer";
 import { silentRefreshSession } from "@/lib/auth-refresh";
 import { getAuthSession } from "@/lib/auth-storage";
 import { roomsMessages } from "@/lib/i18n/messages/rooms";
@@ -35,6 +39,9 @@ interface HostMicPanelProps {
   onBillingTick?: (payload: BillingTickPayload) => void;
   onGracefulDegradation?: (message: string) => void;
   onQuotaExhausted?: (payload: QuotaExhaustedPayload) => void;
+  onPauseRoom?: () => Promise<void>;
+  /** Ingest closed with 4409: re-read the room so PAUSED keeps the backlog and ENDED drops it. */
+  onRoomNotActive?: () => void;
 }
 
 interface WorkletAudioFrameMessage {
@@ -48,20 +55,44 @@ interface WorkletAudioFrameMessage {
 interface IngestConnectionNoticeProps {
   wsState: IngestConnectionState;
   compact: boolean;
+  bufferStats: IngestBufferStats;
+  pauseBusy: boolean;
+  pauseError: string | null;
   onRetryNow: () => void;
   onReconnect: () => void;
+  onPauseRoom?: () => Promise<void>;
+}
+
+const INITIAL_BUFFER_STATS: IngestBufferStats = {
+  bufferedFrames: 0,
+  bufferedSeconds: 0,
+  maxSeconds: DEFAULT_RING_BUFFER_MAX_FRAMES / 10,
+  lostAudioRange: null,
+};
+
+const BACKFILL_DONE_DISMISS_MS = 5_000;
+
+function formatClockHm(tsMs: number): string {
+  const d = new Date(tsMs);
+  const hh = String(d.getHours()).padStart(2, "0");
+  const mm = String(d.getMinutes()).padStart(2, "0");
+  return `${hh}:${mm}`;
 }
 
 /** Spec 04 §3.1: tell the Host while audio is not reaching the server and offer a retry. */
 function IngestConnectionNotice({
   wsState,
   compact,
+  bufferStats,
+  pauseBusy,
+  pauseError,
   onRetryNow,
   onReconnect,
+  onPauseRoom,
 }: IngestConnectionNoticeProps) {
   const t = useDomainTranslator(roomsMessages);
   const boxClass = compact
-    ? "inline-flex items-center gap-2 rounded-lg px-2.5 py-1 text-[11px] font-medium"
+    ? "inline-flex flex-wrap items-center gap-2 rounded-lg px-2.5 py-1 text-[11px] font-medium"
     : "mt-4 flex flex-wrap items-center justify-between gap-2 rounded-xl px-4 py-2.5 text-xs font-medium";
   const buttonClass =
     "inline-flex items-center gap-1 rounded-md bg-indigo-600 px-2 py-0.5 text-[11px] font-semibold text-white hover:bg-indigo-700";
@@ -73,12 +104,20 @@ function IngestConnectionNotice({
         data-testid="ingest-connection-notice"
         className={cn(boxClass, "border border-amber-300 bg-amber-50 text-amber-800")}
       >
-        {t("mic.reconnecting")}
+        {bufferStats.bufferedSeconds > 0
+          ? t("mic.reconnectingWithDuration", {
+              seconds: Math.round(bufferStats.bufferedSeconds),
+            })
+          : t("mic.reconnecting")}
       </div>
     );
   }
   if (wsState === "OFFLINE" || wsState === "ERROR") {
     const offline = wsState === "OFFLINE";
+    const nearFull =
+      offline &&
+      bufferStats.maxSeconds > 0 &&
+      bufferStats.bufferedSeconds / bufferStats.maxSeconds >= 0.8;
     return (
       <div
         role="alertdialog"
@@ -86,18 +125,90 @@ function IngestConnectionNotice({
         data-testid="ingest-connection-notice"
         className={cn(boxClass, "border border-destructive/30 bg-destructive/10 text-destructive")}
       >
-        <span>
-          <strong>{t("mic.lostAudioTitle")}.</strong>{" "}
-          {offline ? t("mic.lostAudioOfflineHint") : t("mic.lostAudioErrorHint")}
-        </span>
-        <button type="button" onClick={offline ? onRetryNow : onReconnect} className={buttonClass}>
-          <RefreshCw className="h-3 w-3" />
-          {offline ? t("mic.retryNow") : t("mic.reconnect")}
-        </button>
+        <div className="flex flex-col gap-0.5">
+          <span>
+            <strong>{t("mic.lostAudioTitle")}.</strong>{" "}
+            {offline ? t("mic.lostAudioOfflineHint") : t("mic.lostAudioErrorHint")}
+          </span>
+          {offline && (
+            <span data-testid="ingest-buffer-progress" className="text-[11px]">
+              {t("mic.bufferProgress", {
+                seconds: Math.round(bufferStats.bufferedSeconds),
+                maxSeconds: Math.round(bufferStats.maxSeconds),
+              })}
+            </span>
+          )}
+          {nearFull && (
+            <span data-testid="buffer-near-full-warning" className="text-[11px] font-semibold">
+              {t("mic.bufferNearFull")}
+            </span>
+          )}
+          {bufferStats.lostAudioRange !== null && (
+            <span data-testid="lost-audio-warning" className="text-[11px] font-semibold">
+              {t("mic.lostAudioWarning", {
+                fromTime: formatClockHm(bufferStats.lostAudioRange.fromTs),
+                toTime: formatClockHm(bufferStats.lostAudioRange.toTs),
+              })}
+            </span>
+          )}
+          {pauseError && (
+            <span role="alert" data-testid="pause-room-error" className="text-[11px] font-semibold">
+              {pauseError}
+            </span>
+          )}
+        </div>
+        <div className="flex items-center gap-1.5">
+          <button type="button" onClick={offline ? onRetryNow : onReconnect} className={buttonClass}>
+            <RefreshCw className="h-3 w-3" />
+            {offline ? t("mic.retryNow") : t("mic.reconnect")}
+          </button>
+          {offline && onPauseRoom && (
+            <button
+              type="button"
+              data-testid="pause-room-offline-btn"
+              disabled={pauseBusy}
+              onClick={() => void onPauseRoom()}
+              className="inline-flex items-center gap-1 rounded-md border border-destructive/40 bg-background px-2 py-0.5 text-[11px] font-semibold text-destructive hover:bg-destructive/10 disabled:opacity-50"
+            >
+              {t("mic.pauseRoomButton")}
+            </button>
+          )}
+        </div>
       </div>
     );
   }
   return null;
+}
+
+interface IngestNoticesProps extends IngestConnectionNoticeProps {
+  roomStatus: string;
+  backfillNotice: string | null;
+}
+
+function IngestNotices({
+  roomStatus,
+  backfillNotice,
+  compact,
+  ...noticeProps
+}: IngestNoticesProps) {
+  return (
+    <>
+      {roomStatus === "ACTIVE" && <IngestConnectionNotice compact={compact} {...noticeProps} />}
+      {backfillNotice && (
+        <div
+          role="status"
+          data-testid="backfill-notice"
+          className={
+            compact
+              ? "rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-[11px] font-medium text-indigo-800"
+              : "mt-4 rounded-xl border border-indigo-200 bg-indigo-50 px-4 py-2.5 text-xs font-medium text-indigo-800"
+          }
+        >
+          {backfillNotice}
+        </div>
+      )}
+    </>
+  );
 }
 
 export function HostMicPanel({
@@ -111,6 +222,8 @@ export function HostMicPanel({
   onBillingTick,
   onGracefulDegradation,
   onQuotaExhausted,
+  onPauseRoom,
+  onRoomNotActive,
 }: HostMicPanelProps) {
   const t = useDomainTranslator(roomsMessages);
   const [inputSource, setInputSource] = useState<AudioInputSource>("mic");
@@ -123,6 +236,10 @@ export function HostMicPanel({
     lastCommittedSeq: 0,
   });
   const [bufferedFrames, setBufferedFrames] = useState(0);
+  const [bufferStats, setBufferStats] = useState<IngestBufferStats>(INITIAL_BUFFER_STATS);
+  const [backfillNotice, setBackfillNotice] = useState<string | null>(null);
+  const [pauseBusy, setPauseBusy] = useState(false);
+  const [pauseError, setPauseError] = useState<string | null>(null);
   const [micError, setMicError] = useState<string | null>(null);
 
   const streamRef = useRef<MediaStream | null>(null);
@@ -145,23 +262,63 @@ export function HostMicPanel({
   onGracefulDegradationRef.current = onGracefulDegradation;
   const onQuotaExhaustedRef = useRef(onQuotaExhausted);
   onQuotaExhaustedRef.current = onQuotaExhausted;
+  const onPauseRoomRef = useRef(onPauseRoom);
+  onPauseRoomRef.current = onPauseRoom;
+  const onRoomNotActiveRef = useRef(onRoomNotActive);
+  onRoomNotActiveRef.current = onRoomNotActive;
+  const backfillToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const wasSpeechRef = useRef(false);
 
-  const disconnectIngest = useCallback(() => {
-    if (ingestClientRef.current) {
-      ingestClientRef.current.disconnect();
-      ingestClientRef.current = null;
+  const clearBackfillToastTimer = useCallback(() => {
+    if (backfillToastTimerRef.current !== null) {
+      clearTimeout(backfillToastTimerRef.current);
+      backfillToastTimerRef.current = null;
     }
-    setWsState("DISCONNECTED");
-    setBufferedFrames(0);
   }, []);
+
+  const showTransientNotice = useCallback(
+    (message: string) => {
+      clearBackfillToastTimer();
+      setBackfillNotice(message);
+      backfillToastTimerRef.current = setTimeout(() => {
+        backfillToastTimerRef.current = null;
+        setBackfillNotice(null);
+      }, BACKFILL_DONE_DISMISS_MS);
+    },
+    [clearBackfillToastTimer]
+  );
+
+  const disconnectIngest = useCallback(
+    (options?: { preserveBacklog?: boolean }) => {
+      if (options?.preserveBacklog) {
+        ingestClientRef.current?.disconnect({ preserveBacklog: true });
+        setWsState("DISCONNECTED");
+        setPauseError(null);
+        return;
+      }
+      clearBackfillToastTimer();
+      if (ingestClientRef.current) {
+        ingestClientRef.current.disconnect();
+        ingestClientRef.current = null;
+      }
+      setWsState("DISCONNECTED");
+      setBufferedFrames(0);
+      setBufferStats(INITIAL_BUFFER_STATS);
+      setBackfillNotice(null);
+      setPauseError(null);
+    },
+    [clearBackfillToastTimer]
+  );
 
   const stopMicrophone = useCallback(
     (options?: { disconnectWs?: boolean }) => {
       // Bump generation so any in-flight startMicrophone() await aborts & cleans up immediately.
       captureGenerationRef.current += 1;
       isStartingRef.current = false;
-      if (options?.disconnectWs || roomStatusRef.current !== "ACTIVE") {
+      // PAUSED keeps its backlog for RESUME (spec 03 §2.6.4.6), even when the mic stops.
+      const keepsBacklog =
+        roomStatusRef.current === "ACTIVE" || roomStatusRef.current === "PAUSED";
+      if (options?.disconnectWs || !keepsBacklog) {
         disconnectIngest();
       }
       if (workletNodeRef.current) {
@@ -209,6 +366,7 @@ export function HostMicPanel({
 
   const connectIngest = useCallback(() => {
     if (ingestClientRef.current) {
+      ingestClientRef.current.connect();
       return;
     }
     const client = new AudioIngestClient({
@@ -217,10 +375,31 @@ export function HostMicPanel({
       callbacks: {
         onStateChange: (nextState) => {
           setWsState(nextState);
+          if (nextState === "CONNECTED") {
+            setPauseError(null);
+          }
         },
         onAck: (ack, remainingBuffered) => {
           setAckStats(ack);
           setBufferedFrames(remainingBuffered);
+        },
+        onBufferStatusChange: (stats) => {
+          setBufferStats(stats);
+          setBufferedFrames(stats.bufferedFrames);
+        },
+        onBackfillStart: (payload: BackfillProgressPayload) => {
+          clearBackfillToastTimer();
+          setBackfillNotice(
+            t("mic.backfillToast", {
+              seconds: Math.max(1, Math.round(payload.totalFrames / 10)),
+            })
+          );
+        },
+        onBackfillDone: () => {
+          showTransientNotice(t("mic.backfillDoneToast"));
+        },
+        onRoomNotActive: () => {
+          onRoomNotActiveRef.current?.();
         },
         onSourceTranscript: (payload) => {
           onSourceTranscriptRef.current?.(payload);
@@ -248,7 +427,23 @@ export function HostMicPanel({
     });
     ingestClientRef.current = client;
     client.connect();
-  }, [resolveFreshToken, roomId]);
+  }, [clearBackfillToastTimer, resolveFreshToken, roomId, showTransientNotice, t]);
+
+  const handlePauseRoom = useCallback(async () => {
+    const fn = onPauseRoomRef.current;
+    if (!fn || pauseBusy) {
+      return;
+    }
+    setPauseBusy(true);
+    setPauseError(null);
+    try {
+      await fn();
+    } catch (error) {
+      setPauseError(apiErrorMessage(error, t("mic.pauseRoomError")));
+    } finally {
+      setPauseBusy(false);
+    }
+  }, [pauseBusy, t]);
 
   const retryIngestNow = useCallback(() => {
     ingestClientRef.current?.retryNow();
@@ -461,18 +656,44 @@ export function HostMicPanel({
       connectIngest();
       return;
     }
+    if (roomStatus === "PAUSED") {
+      disconnectIngest({ preserveBacklog: true });
+      return;
+    }
+    const hadBacklog = ingestClientRef.current?.hasPendingBacklog() ?? false;
     disconnectIngest();
     if (roomStatus === "ENDED" || roomStatus === "CLOSED") {
       stopMicrophone({ disconnectWs: true });
+      if (hadBacklog) {
+        showTransientNotice(t("mic.backlogDiscardedEnded"));
+      }
     }
-  }, [connectIngest, disconnectIngest, roomStatus, stopMicrophone]);
+  }, [connectIngest, disconnectIngest, roomStatus, showTransientNotice, stopMicrophone, t]);
 
   // Release microphone & WebSocket cleanly on unmount.
   useEffect(() => {
     return () => {
+      clearBackfillToastTimer();
       stopMicrophone({ disconnectWs: true });
     };
-  }, [stopMicrophone]);
+  }, [clearBackfillToastTimer, stopMicrophone]);
+
+  // Warn Host before closing tab while buffered audio is still waiting to sync.
+  useEffect(() => {
+    if (typeof window === "undefined") {
+      return;
+    }
+    const handleBeforeUnload = (event: BeforeUnloadEvent) => {
+      if (ingestClientRef.current?.hasPendingBacklog()) {
+        event.preventDefault();
+        event.returnValue = "";
+      }
+    };
+    window.addEventListener("beforeunload", handleBeforeUnload);
+    return () => {
+      window.removeEventListener("beforeunload", handleBeforeUnload);
+    };
+  }, []);
 
   const isEnded = roomStatus === "ENDED" || roomStatus === "CLOSED";
   const levelPercent = Math.min(100, Math.round(rmsLevel * 300));
@@ -599,18 +820,23 @@ export function HostMicPanel({
             data-testid="ring-buffer-count"
             className="hidden font-mono text-[11px] text-muted-foreground xl:inline"
           >
-            ACK {ackStats.lastReceivedSeq}/{ackStats.lastCommittedSeq} · {bufferedFrames}/50
+            ACK {ackStats.lastReceivedSeq}/{ackStats.lastCommittedSeq} · {bufferedFrames}/
+            {DEFAULT_RING_BUFFER_MAX_FRAMES}
           </span>
         </div>
 
-        {roomStatus === "ACTIVE" && (
-          <IngestConnectionNotice
+        <IngestNotices
+          roomStatus={roomStatus}
           wsState={wsState}
           compact={true}
+          bufferStats={bufferStats}
+          pauseBusy={pauseBusy}
+          pauseError={pauseError}
+          backfillNotice={backfillNotice}
           onRetryNow={retryIngestNow}
           onReconnect={reconnectIngest}
+          onPauseRoom={onPauseRoom ? handlePauseRoom : undefined}
         />
-        )}
 
         {micError && (
           <span
@@ -733,14 +959,18 @@ export function HostMicPanel({
           </span>
         </div>
 
-        {roomStatus === "ACTIVE" && (
-          <IngestConnectionNotice
-            wsState={wsState}
-            compact={true}
-            onRetryNow={retryIngestNow}
-            onReconnect={reconnectIngest}
-          />
-        )}
+        <IngestNotices
+          roomStatus={roomStatus}
+          wsState={wsState}
+          compact={true}
+          bufferStats={bufferStats}
+          pauseBusy={pauseBusy}
+          pauseError={pauseError}
+          backfillNotice={backfillNotice}
+          onRetryNow={retryIngestNow}
+          onReconnect={reconnectIngest}
+          onPauseRoom={onPauseRoom ? handlePauseRoom : undefined}
+        />
 
         {micError && (
           <span
@@ -847,14 +1077,18 @@ export function HostMicPanel({
         </div>
       </div>
 
-      {roomStatus === "ACTIVE" && (
-        <IngestConnectionNotice
-          wsState={wsState}
-          compact={false}
-          onRetryNow={retryIngestNow}
-          onReconnect={reconnectIngest}
-        />
-      )}
+      <IngestNotices
+        roomStatus={roomStatus}
+        wsState={wsState}
+        compact={false}
+        bufferStats={bufferStats}
+        pauseBusy={pauseBusy}
+        pauseError={pauseError}
+        backfillNotice={backfillNotice}
+        onRetryNow={retryIngestNow}
+        onReconnect={reconnectIngest}
+        onPauseRoom={onPauseRoom ? handlePauseRoom : undefined}
+      />
 
       {micError && (
         <div
@@ -934,7 +1168,7 @@ export function HostMicPanel({
           <div className="mt-1 flex items-baseline justify-between text-xs">
             <span className="text-muted-foreground">Local Ring Buffer:</span>
             <span data-testid="ring-buffer-count" className="font-mono font-semibold text-indigo-700">
-              {bufferedFrames} / 50 frames
+              {bufferedFrames} / {DEFAULT_RING_BUFFER_MAX_FRAMES} frames
             </span>
           </div>
         </div>

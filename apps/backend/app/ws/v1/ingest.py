@@ -217,6 +217,7 @@ def _build_ingest_session(
         on_silence_timeout=on_silence_timeout,
         initial_last_received_seq=initial_state.last_received_seq,
         initial_last_committed_seq=initial_state.last_committed_seq,
+        initial_last_frame_at_ms=initial_state.last_frame_at_ms,
         source_lang=room.source_language,
         target_langs=list(room.target_languages),
         session_started_at=room.started_at,

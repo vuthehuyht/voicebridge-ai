@@ -201,8 +201,8 @@ Tất cả các endpoint ghi/sửa/xóa dưới đây bắt buộc gửi trườ
   - **Binary Frame**: Khung âm thanh 16-byte Header + PCM/Opus Payload (như đã định nghĩa tại mục 3.1 của `DOC-03-SAD`; hiện tại server chỉ chấp nhận `codec = 1` PCM 16kHz và từ chối `codec = 2` Opus cho đến khi có Opus decoder phía server).
   - **Text Control Frame**: `{"type": "END_OF_SPEECH"}` hoặc `{"type": "PING"}`.
   - **Đánh số `seq_id`**: `seq` tăng đơn điệu theo phòng, liên tục qua Pause/Resume, reload và bật lại mic. Một client mới khởi tạo **chưa gửi frame nào** cho tới khi nhận `STREAM_ACK` đầu tiên: frame thu được trước đó được giữ lại chưa đánh số (tối đa bằng dung lượng ring buffer, đầy thì bỏ frame cũ nhất), rồi đánh số tiếp từ `lastReceivedSeq + 1` và gửi theo đúng thứ tự (kể cả `END_OF_SPEECH` nằm giữa). Server coi frame có `seq ≤ last_received_seq` là bản trùng và bỏ qua.
-  - **Bù âm thanh tồn đọng sau khi kết nối lại** *(Planned — `03` mục 2.6)*: khi phần tồn đọng `> 2 giây`, client gửi `{"type": "BACKFILL_START", "backfillId": "bf_...", "fromSeq": 1421, "toSeq": 2260, "frameCount": 610}`, sau đó các Binary Frame tồn đọng mang cờ `backfill` (`flags` bit `2`) theo nhịp `1×` thời gian thực xen kẽ frame live, và kết thúc bằng `{"type": "BACKFILL_END", "backfillId": "bf_..."}`. Mỗi phiên ingest chỉ có 1 luồng bù tại một thời điểm.
-  - **Chính sách kết nối lại**: thử ngay khi socket đóng, rồi thêm 4 lần mỗi `5s` (thử ngay khi có `online`/`visible`); sau 5 lần thất bại hiện popup *"Mất kết nối âm thanh"* và tiếp tục thử nền mỗi `15s`. `4401` làm mới token, không tính lượt; `4403`/`4404`/`4409`/`4410` dừng hẳn.
+  - **Bù âm thanh tồn đọng sau khi kết nối lại** *(`EP09-S7` Phase 1, `03` mục 2.6)*: khi socket mở lại, frame live mới được giữ chưa đánh số tới `STREAM_ACK` đầu tiên để phần tồn đọng luôn đi trước. Tồn đọng `≤ 2 giây` gửi thẳng vào luồng live; `> 2 giây` thì client gửi `{"type": "BACKFILL_START", "backfillId": "bf_...", "fromSeq": 1421, "toSeq": 2260, "frameCount": 610}`, sau đó các Binary Frame tồn đọng mang cờ `backfill` (`flags` bit `2`) theo nhịp `1×` thời gian thực xen kẽ frame live, và kết thúc bằng `{"type": "BACKFILL_END", "backfillId": "bf_..."}`. Mỗi phiên ingest chỉ có 1 luồng bù tại một thời điểm. Vì luồng bù không tính cước, server chỉ nhận khoảng nằm trong một **khoảng mất kết nối đã ghi nhận** (`03` mục 2.6.4): bắt đầu ngay sau frame live cuối, kết thúc trước frame live đầu của phiên mới, độ rộng theo `seq` không vượt thời gian offline thực, tối đa `1.800 + 300` frame đưa vào STT mỗi khoảng; frame đã chốt `Final` trước khi rớt mạng được bỏ qua (không phiên âm lại). Lỗi frame bù tính vào bộ đếm frame lỗi (`20` lần liên tiếp → đóng socket). Khi phòng `PAUSED`, client ngừng ghi đệm (âm thanh lúc tạm dừng không bao giờ được bù).
+  - **Chính sách kết nối lại**: thử ngay khi socket đóng, rồi thêm 4 lần mỗi `5s` (thử ngay khi có `online`/`visible`); sau 5 lần thất bại hiện popup *"Mất kết nối âm thanh"* và tiếp tục thử nền mỗi `15s`. `4401` làm mới token, không tính lượt; `4403`/`4404`/`4409`/`4410` dừng hẳn. Với `4409` (phòng không `ACTIVE`), client **giữ** tồn đọng và báo cho trang đọc lại phòng: `PAUSED` thì giữ để bù sau `RESUME`, `ENDED` thì bỏ và báo Host.
   - **Một Speaker mỗi phòng, kết nối mới nhất thắng**: lock `room:{roomId}:ingest_owner` (TTL `15s`, gia hạn mỗi nhịp `STREAM_ACK`; gia hạn và nhả lock đều so chủ sở hữu rồi mới `EXPIRE`/`DEL` trong cùng một script Lua, để phiên cũ không bao giờ gia hạn hay xoá lock mà kết nối mới vừa giành). Kết nối ingest mới của Host luôn giành lock (Host reconnect sau sự cố mạng không phải đợi server phát hiện socket cũ đã chết); phiên cũ thấy mất lock ở lần gia hạn kế tiếp (`≤ 500ms`), đánh dấu superseded (không chạy lại `release_room` hay flush final đè lên phiên mới) và tự đóng với mã `4410`. Mọi `websocket.close()` phía server đều đi qua `_send_lock` cùng với `send_json()`, và nếu handshake thất bại sau khi đã giành lock thì server luôn giải phóng cả `ingest_owner` lẫn `billing_session`. Client nhận `4410` dừng hẳn, không thử lại, để hai tab không giành lock qua lại.
 - **Chiều Server -> Client (Text JSON Frame)**:
 
@@ -226,12 +226,20 @@ Tất cả các endpoint ghi/sửa/xóa dưới đây bắt buộc gửi trườ
   "message": "Room auto-paused after 15 minutes of silence to protect wallet balance."
 }
 
-// 1d. Luồng bù âm thanh tồn đọng (Planned — 03 mục 2.6). BACKFILL_ACK gửi mỗi 500ms cùng nhịp STREAM_ACK;
-//     client chỉ xoá frame bù có seq <= committedSeq. BACKFILL_DONE gửi sau câu Final cuối của luồng bù.
+// 1d. Luồng bù âm thanh tồn đọng (EP09-S7 Phase 1 — 03 mục 2.6). BACKFILL_ACK gửi mỗi 500ms cùng nhịp STREAM_ACK;
+//     client chỉ xoá frame bù có seq <= committedSeq. BACKFILL_DONE gửi sau câu Final cuối của luồng bù
+//     (không chặn vòng nhận frame live). Nếu phiên Transcribe bù lỗi giữa chừng, server gửi ERROR
+//     STT_STREAM_ERROR kèm backfillId + committedSeq thay cho BACKFILL_DONE; client giữ phần chưa chốt và thử lại
+//     sau 5s (tối đa 3 lần, sau đó báo khoảng âm thanh bị mất).
 { "event": "BACKFILL_ACK", "backfillId": "bf_...", "committedSeq": 1880 }
-{ "event": "BACKFILL_DONE", "backfillId": "bf_...", "fromSeq": 1421, "toSeq": 2260, "segmentCount": 9 }
+{ "event": "BACKFILL_DONE", "backfillId": "bf_...", "fromSeq": 1421, "toSeq": 2260, "segmentCount": 9, "backfillVersion": 3 }
+{ "event": "ERROR", "code": "STT_STREAM_ERROR", "message": "...", "backfillId": "bf_...", "committedSeq": 1880 }
+// Thử lại sau (giữ tồn đọng): STT_STREAM_ERROR (cả khi không mở được phiên bù), BACKFILL_ALREADY_ACTIVE,
+// ROOM_NOT_ACTIVE (phòng không ACTIVE: giữ tới RESUME), UNKNOWN_CONTROL_TYPE (server cũ khi rolling deploy).
+// Bỏ job & báo khoảng âm thanh bị mất: INVALID_BACKFILL_START, BACKFILL_OUT_OF_RANGE (khoảng/frame ngoài khoảng
+// mất kết nối hoặc ngoài [fromSeq, toSeq]), BACKFILL_BUDGET_EXHAUSTED, BACKFILL_FRAME_LIMIT (nhiều frame hơn frameCount),
+// BACKFILL_ID_MISMATCH, BACKFILL_NOT_ACTIVE.
 { "event": "ERROR", "code": "BACKFILL_OUT_OF_RANGE", "message": "..." }
-{ "event": "ERROR", "code": "BACKFILL_ALREADY_ACTIVE", "message": "..." }
 
 // 2. Yêu cầu chuyển giao kết nối không gián đoạn khi Scale-in / Rolling Update (FR-602)
 {
@@ -287,7 +295,7 @@ Tất cả các endpoint ghi/sửa/xóa dưới đây bắt buộc gửi trườ
     - `{"event": "SUBSCRIBED", "roomId": "...", "lang": "...", "lastSeq": 1400, "catchUpCount": 12, "backfillVersion": 2}` — `catchUpCount` chỉ có mặt khi handshake thực hiện lấy bù thành công (không gửi khi vào lần đầu hoặc khi đọc Redis lấy bù lỗi để client tự hydrate qua REST); `backfillVersion` *(Planned, `03` mục 2.6.5)*: lớn hơn giá trị client đã biết → hydrate lại toàn bộ lịch sử qua REST để lấy các câu bù đã lỡ.
     - `SUBTITLE_SEGMENT` (realtime) hoặc `SUBTITLE_SEGMENT` kèm `"replay": true` (câu lấy bù, luôn `isFinal: true`, không có `ttsAudioUrl`). Câu `Final` dịch lỗi (`translatedText` rỗng/`null`) được FE fallback hiển thị bằng `sourceText`.
     - `{"event": "CATCHUP_TRUNCATED", "nextAfterSeq": 5300}`: còn câu chưa lấy bù, client tải tiếp qua REST `GET /transcripts?afterSeq=5300`.
-    - *(Planned, `03` mục 2.6)* `SUBTITLE_SEGMENT` kèm `"backfill": true` (câu bổ sung từ âm thanh Diễn giả nói lúc mất kết nối: luôn `isFinal: true`, không có `ttsAudioUrl`, chèn theo `seqStart` với nhãn *"bổ sung"*), `{"event": "BACKFILL_COMPLETED", "backfillVersion": 3}`, và `{"event": "SPEAKER_STATUS", "status": "RECONNECTING" | "ONLINE"}` (hiện/ẩn banner *"Diễn giả đang mất kết nối"*).
+    - *(`EP09-S7` Phase 1 — server đã phát; client Listener hiện chèn theo `seqStart`, nhãn "bổ sung" thuộc Phase 2)* `SUBTITLE_SEGMENT` kèm `"backfill": true` (câu bổ sung từ âm thanh Diễn giả nói lúc mất kết nối: luôn `isFinal: true`, không có `ttsAudioUrl`) và `{"event": "BACKFILL_COMPLETED", "backfillVersion": 3}`. *(Planned, Phase 2)* nhãn *"bổ sung"* và `{"event": "SPEAKER_STATUS", "status": "RECONNECTING" | "ONLINE"}` (hiện/ẩn banner *"Diễn giả đang mất kết nối"*).
     - `PONG`, hoặc `{"event": "ERROR", "code": "UNSUPPORTED_LANGUAGE", ...}`.
   - Client -> Server: `{"type": "SWITCH_LANG", "lang": "..."}` (chuyển kênh tức thời không ngắt WS; client hydrate lại lịch sử ngôn ngữ mới qua REST) và `{"type": "PING"}` mỗi `20s` (không nhận frame nào trong `45s` → client chủ động reconnect).
   - Client luôn gộp câu theo `segmentId` (server có thể gửi trùng) và reconnect **không giới hạn số lần** với backoff full jitter (trần `10s`), kèm `afterSeq` mới nhất.

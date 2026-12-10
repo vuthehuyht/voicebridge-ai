@@ -302,6 +302,14 @@ export const ERROR_MESSAGES_VI: Record<ErrorCode, ErrorMessageFormatter> = {
   [ERROR_CODES.FRAME_TOO_LARGE]: "Gói dữ liệu âm thanh vượt quá kích thước cho phép.",
   [ERROR_CODES.UNKNOWN_CONTROL_TYPE]: "Lệnh điều khiển không được hỗ trợ.",
   [ERROR_CODES.UNSUPPORTED_LANGUAGE]: "Ngôn ngữ được chọn chưa được hỗ trợ.",
+  [ERROR_CODES.ROOM_NOT_ACTIVE]: "Phòng không ở trạng thái hoạt động nên chưa thể đồng bộ audio bị gián đoạn.",
+  [ERROR_CODES.BACKFILL_ALREADY_ACTIVE]: "Đang có một lượt đồng bộ audio bị gián đoạn khác.",
+  [ERROR_CODES.BACKFILL_NOT_ACTIVE]: "Không có lượt đồng bộ audio bị gián đoạn nào đang chạy.",
+  [ERROR_CODES.INVALID_BACKFILL_START]: "Yêu cầu đồng bộ audio bị gián đoạn không hợp lệ.",
+  [ERROR_CODES.BACKFILL_ID_MISMATCH]: "Lượt đồng bộ audio bị gián đoạn không khớp.",
+  [ERROR_CODES.BACKFILL_OUT_OF_RANGE]: "Đoạn audio cần đồng bộ nằm ngoài khoảng mất kết nối.",
+  [ERROR_CODES.BACKFILL_FRAME_LIMIT]: "Số gói audio đồng bộ vượt quá số đã khai báo.",
+  [ERROR_CODES.BACKFILL_BUDGET_EXHAUSTED]: "Đã đồng bộ tối đa lượng audio cho lần mất kết nối này.",
 };
 
 export const ERROR_MESSAGES_EN: Record<ErrorCode, ErrorMessageFormatter> = {
@@ -540,6 +548,14 @@ export const ERROR_MESSAGES_EN: Record<ErrorCode, ErrorMessageFormatter> = {
   [ERROR_CODES.FRAME_TOO_LARGE]: "Audio frame exceeds maximum allowed size.",
   [ERROR_CODES.UNKNOWN_CONTROL_TYPE]: "Unsupported control command.",
   [ERROR_CODES.UNSUPPORTED_LANGUAGE]: "The selected language is not supported.",
+  [ERROR_CODES.ROOM_NOT_ACTIVE]: "The room is not active, so missed audio cannot be synced yet.",
+  [ERROR_CODES.BACKFILL_ALREADY_ACTIVE]: "Another missed-audio sync is already running.",
+  [ERROR_CODES.BACKFILL_NOT_ACTIVE]: "No missed-audio sync is running.",
+  [ERROR_CODES.INVALID_BACKFILL_START]: "Invalid missed-audio sync request.",
+  [ERROR_CODES.BACKFILL_ID_MISMATCH]: "The missed-audio sync does not match the active one.",
+  [ERROR_CODES.BACKFILL_OUT_OF_RANGE]: "The audio to sync is outside the disconnected period.",
+  [ERROR_CODES.BACKFILL_FRAME_LIMIT]: "More audio frames were synced than declared.",
+  [ERROR_CODES.BACKFILL_BUDGET_EXHAUSTED]: "The maximum amount of audio for this disconnection has been synced.",
 };
 
 /**

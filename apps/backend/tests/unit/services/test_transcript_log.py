@@ -55,6 +55,19 @@ async def test_upsert_replaces_the_same_seq_start() -> None:
 
 
 @pytest.mark.asyncio
+async def test_upsert_without_legacy_skips_the_legacy_list() -> None:
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    log = TranscriptLog(redis_client=redis)
+
+    await log.upsert("rm_legacy", _record("seg-new", 50, 52, "live"))
+    await log.upsert("rm_legacy", _record("seg-old", 10, 12, "backfill"), legacy=False)
+
+    assert await redis.zcard(transcript_log_key("rm_legacy")) == 2
+    assert await redis.llen(legacy_live_transcripts_key("rm_legacy")) == 1
+    await redis.aclose()
+
+
+@pytest.mark.asyncio
 async def test_list_records_is_ordered_after_cursor_and_limited() -> None:
     redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
     log = TranscriptLog(redis_client=redis)
