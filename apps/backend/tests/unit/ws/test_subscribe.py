@@ -1,6 +1,7 @@
 """Unit tests for subtitle subscribe endpoint helpers (app.ws.v1.subscribe)."""
 
 import asyncio
+from typing import Any
 
 import pytest
 
@@ -24,6 +25,9 @@ def test_resolve_subscribe_lang_prefers_valid_request_then_token_then_first_targ
 
     assert lang == expected
     assert allowed == {"en", "ja"}
+
+# Fields every SUBSCRIBED carries (spec 03 §2.6.5); fakeredis rooms have no live status.
+_SPEAKER = {"speakerStatus": "ONLINE", "backfillVersion": 0}
 
 
 def test_resolve_subscribe_lang_uses_source_language_when_room_has_no_targets() -> None:
@@ -97,7 +101,7 @@ async def test_bus_requested_close_flushes_queued_subtitles_first() -> None:
     )
 
     assert ws.sent == [
-        {"event": "SUBSCRIBED", "roomId": "rm", "lang": "en", "lastSeq": 0},
+        {"event": "SUBSCRIBED", "roomId": "rm", "lang": "en", "lastSeq": 0, **_SPEAKER},
         last_final,
     ]
     assert ws.closed == (4409, "Room has ended")
@@ -158,6 +162,7 @@ async def test_subscribe_with_after_seq_replays_missed_finals_in_order() -> None
         "lang": "en",
         "lastSeq": 3,
         "catchUpCount": 2,
+        **_SPEAKER,
     }
     await redis.aclose()
 
@@ -203,6 +208,7 @@ async def test_subscribe_catch_up_truncates_at_limit(monkeypatch: pytest.MonkeyP
         "lang": "en",
         "lastSeq": 2,
         "catchUpCount": 2,
+        **_SPEAKER,
     }
     await redis.aclose()
 
@@ -236,7 +242,9 @@ async def test_subscribe_without_after_seq_skips_catch_up() -> None:
         timeout=3.0,
     )
 
-    assert ws.sent == [{"event": "SUBSCRIBED", "roomId": "rm", "lang": "en", "lastSeq": 0}]
+    assert ws.sent == [
+        {"event": "SUBSCRIBED", "roomId": "rm", "lang": "en", "lastSeq": 0, **_SPEAKER}
+    ]
     await redis.aclose()
 
 
@@ -288,7 +296,13 @@ async def test_subscribe_catch_up_failure_still_subscribes(
         timeout=3.0,
     )
 
-    assert ws.sent[0] == {"event": "SUBSCRIBED", "roomId": "rm", "lang": "en", "lastSeq": 1}
+    assert ws.sent[0] == {
+        "event": "SUBSCRIBED",
+        "roomId": "rm",
+        "lang": "en",
+        "lastSeq": 1,
+        **_SPEAKER,
+    }
     assert "catchUpCount" not in ws.sent[0]
     assert ws.sent[1] == live_seg
     await redis.aclose()
@@ -459,3 +473,40 @@ async def test_close_1013_skips_queue_drain() -> None:
 
     assert ws.closed == (1013, "Subscriber too slow")
     await redis.aclose()
+
+
+async def test_subscribed_reports_reconnecting_speaker_and_backfill_version() -> None:
+    import fakeredis.aioredis
+
+    from app.ws.backfill_gaps import room_state_key
+    from app.ws.backfill_session import room_meta_hash_key
+    from app.ws.v1.subscribe import _read_speaker_fields
+
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    await redis.hset(room_state_key("rm"), "status", "ACTIVE")
+    await redis.hset(room_meta_hash_key("rm"), "backfill_version", "3")
+
+    assert await _read_speaker_fields(redis, "rm") == {
+        "speakerStatus": "RECONNECTING",
+        "backfillVersion": 3,
+        "roomStatus": "ACTIVE",
+    }
+    await redis.aclose()
+
+
+async def test_subscribed_omits_speaker_fields_when_redis_fails() -> None:
+    from unittest.mock import AsyncMock
+
+    from redis.exceptions import RedisError
+
+    from app.ws.v1.subscribe import _read_speaker_fields
+
+    redis: Any = AsyncMock()
+    redis.hget = AsyncMock(side_effect=RedisError("down"))
+    pipe = AsyncMock()
+    pipe.exists = lambda *_: None
+    pipe.hget = lambda *_: None
+    pipe.execute = AsyncMock(side_effect=RedisError("down"))
+    redis.pipeline = lambda **_: pipe
+
+    assert await _read_speaker_fields(redis, "rm") == {}

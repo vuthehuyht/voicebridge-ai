@@ -110,6 +110,7 @@ from app.services.transcript_log import TranscriptLog
 from app.services.transcript_retention import TranscriptRetentionService
 from app.utils.credits import TWO_DP
 from app.utils.time import ensure_utc
+from app.ws.audio_ingest import ingest_state_hash_key
 from app.ws.subtitle_bus import SubtitlePublisher, build_subtitle_publisher
 
 logger = logging.getLogger(__name__)
@@ -166,6 +167,17 @@ end
 return redis.call('ZCARD', KEYS[1])
 """
 )
+
+# Keep the EARLIEST PAUSE since the speaker was last seen online: a PAUSE/RESUME/PAUSE while
+# the Host is offline must end the backfill window at the first PAUSE, not the last.
+_LUA_SET_PAUSED_AT = """
+local cur = tonumber(redis.call('HGET', KEYS[1], 'pausedAtMs'))
+local seen = tonumber(redis.call('HGET', KEYS[2], 'ingest_seen_at_ms')) or 0
+if (not cur) or cur < seen then
+  redis.call('HSET', KEYS[1], 'pausedAtMs', ARGV[1])
+end
+return 1
+"""
 
 _LUA_HGET_AND_HDEL = """
 local val = redis.call('HGET', KEYS[1], ARGV[1])
@@ -876,8 +888,14 @@ class RoomService:
         host: User,
         room_id: str,
         payload: RoomStateActionRequest,
+        *,
+        reason: str | None = None,
     ) -> RoomResponse:
-        """Execute strict room state transitions: START, PAUSE, RESUME, END_ROOM (FR-205)."""
+        """Execute strict room state transitions: START, PAUSE, RESUME, END_ROOM (FR-205).
+
+        `reason` tags system-initiated transitions (e.g. `SPEAKER_OFFLINE`) in the broadcast
+        so listeners can explain why the room stopped.
+        """
         # Before the room row lock: the recovery flush locks the wallet, then the room.
         await self._recover_usage_journal(host.id, room_id)
         room = await self._require_owned_room(host.id, room_id, for_update=True)
@@ -895,7 +913,7 @@ class RoomService:
             room.started_at = room.started_at or now
             await self._activate_room(host.id, room, now, action, max_duration_minutes)
         elif action == "PAUSE":
-            await self._pause_room(room, now, max_duration_minutes)
+            await self._pause_room(room, now, max_duration_minutes, reason=reason)
         elif action == "RESUME":
             await self._ensure_can_resume(host.id, room, entitlements)
             await self._activate_room(host.id, room, now, action, max_duration_minutes)
@@ -974,22 +992,27 @@ class RoomService:
         room.total_duration_sec = int(room.total_duration_sec) + elapsed
 
     async def _pause_room(
-        self, room: Room, now: datetime, max_duration_minutes: int | None
+        self,
+        room: Room,
+        now: datetime,
+        max_duration_minutes: int | None,
+        *,
+        reason: str | None = None,
     ) -> None:
         _require_room_status(room, "ACTIVE", "PAUSE")
         await self._close_active_segment(room, now)
         room.status = "PAUSED"
         await self.room_repo.update(room)
         await self._sync_room_config_to_redis(room, max_duration_minutes=max_duration_minutes)
-        await self._broadcast_room_event(
-            room.id,
-            event_type="ROOM_STATE_CHANGED",
-            payload={
-                "status": "PAUSED",
-                "action": "PAUSE",
-                "totalDurationSec": room.total_duration_sec,
-            },
-        )
+        await self._set_paused_at(room.id, now)
+        payload: dict[str, Any] = {
+            "status": "PAUSED",
+            "action": "PAUSE",
+            "totalDurationSec": room.total_duration_sec,
+        }
+        if reason is not None:
+            payload["reason"] = reason
+        await self._broadcast_room_event(room.id, event_type="ROOM_STATE_CHANGED", payload=payload)
 
     async def _end_room(
         self,
@@ -1443,6 +1466,29 @@ class RoomService:
                 await pipe.execute()
         except RedisError as exc:
             logger.warning("Failed to sync room config to Redis for %s: %s", room.id, exc)
+
+    async def _set_paused_at(self, room_id: str, when: datetime) -> None:
+        """Remember when the room paused: offline backfill must stop at that moment.
+
+        Speech after PAUSE is never metered, so the ingest gap that bounds free backfill
+        (`ws/backfill_gaps.py`) ends here instead of at the reconnect after RESUME. Only the
+        first PAUSE since the speaker was last online is kept (`_LUA_SET_PAUSED_AT`).
+        """
+        if self.redis is None:
+            return
+        try:
+            await cast(
+                Any,
+                self.redis.eval(
+                    _LUA_SET_PAUSED_AT,
+                    2,
+                    self._room_state_key(room_id),
+                    ingest_state_hash_key(room_id),
+                    str(int(when.timestamp() * 1000)),
+                ),
+            )
+        except RedisError as exc:
+            logger.warning("Failed to store pausedAtMs for %s: %s", room_id, exc)
 
     async def _set_active_segment_start(self, room_id: str, when: datetime) -> None:
         if self.redis is None:

@@ -44,6 +44,23 @@ describe("LiveTranscriptFeed (50/50 split-screen)", () => {
     ).toBeTruthy();
   });
 
+  it("tags backfilled segments in both panes and leaves live ones untagged", () => {
+    render(
+      <LiveTranscriptFeed
+        {...BASE_PROPS}
+        segments={[
+          makeSegment(),
+          makeSegment({ segmentId: "seg_bf", seqStart: 2, backfill: true }),
+        ]}
+      />
+    );
+
+    const tags = screen.getAllByTestId("segment-backfill-tag");
+    expect(tags).toHaveLength(2);
+    expect(tags[0]).toHaveTextContent("bổ sung");
+    expect(screen.getAllByTestId("segment-source")[0]).not.toHaveTextContent("bổ sung");
+  });
+
   it("shows the source immediately and a translating placeholder until MT arrives", () => {
     render(
       <LiveTranscriptFeed

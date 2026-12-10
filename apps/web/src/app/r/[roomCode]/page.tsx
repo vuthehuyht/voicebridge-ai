@@ -32,6 +32,7 @@ import {
 } from "@/lib/room-api";
 import {
   SubtitleSubscriber,
+  type SpeakerStatus,
   type SubscriberConnectionState,
 } from "@/lib/subtitle-subscriber";
 import { pathSegmentAt } from "@/lib/route-segment";
@@ -69,6 +70,15 @@ export default function GuestRoomJoinPage() {
   const [subscriberError, setSubscriberError] = useState<string | null>(null);
   const [reconnectNonce, setReconnectNonce] = useState(0);
   const [liveSegments, setLiveSegments] = useState<LiveTranscriptSegment[]>([]);
+  const [speakerStatus, setSpeakerStatus] = useState<SpeakerStatus>("ONLINE");
+  // Live room status from ROOM_STATE_CHANGED; null until the first change after joining.
+  const [liveRoomStatus, setLiveRoomStatus] = useState<string | null>(null);
+  const [pauseReason, setPauseReason] = useState<string | null>(null);
+  // Highest backfillVersion seen; a higher one means backfilled sentences were added.
+  const backfillVersionRef = useRef<number | null>(null);
+  // Set until a full (afterSeq 0) history load lands: a newer hydrate supersedes older ones,
+  // and an incremental one could never return backfilled rows (lower seqStart).
+  const fullRehydratePendingRef = useRef(false);
   const subscriberRef = useRef<SubtitleSubscriber | null>(null);
   const audioQueueRef = useRef<AdaptiveAudioQueue | null>(null);
   const ensureAudioQueue = useCallback((): AdaptiveAudioQueue => {
@@ -166,14 +176,18 @@ export default function GuestRoomJoinPage() {
       const token =
         options?.tokenOverride || ephemeralTokenRef.current || joinedSession.ephemeralToken;
       const reqId = ++historyReqIdRef.current;
+      const afterSeq = fullRehydratePendingRef.current ? 0 : (options?.afterSeq ?? 0);
       try {
         const segments = await getAllRoomTranscriptsAfter(
           joinedSession.roomId,
-          { lang: targetLang, afterSeq: options?.afterSeq ?? 0 },
+          { lang: targetLang, afterSeq },
           token
         );
         if (!isMountedRef.current || reqId !== historyReqIdRef.current) {
           return;
+        }
+        if (afterSeq === 0) {
+          fullRehydratePendingRef.current = false;
         }
         if (segments.length > 0) {
           const maxSeq = segments.reduce((acc, seg) => Math.max(acc, seg.seqStart), 0);
@@ -192,6 +206,21 @@ export default function GuestRoomJoinPage() {
     },
     [joinedSession]
   );
+
+  /** Record a backfillVersion; true when it is newer than one already known (rehydrate). */
+  const noteBackfillVersion = (version: number): boolean => {
+    const known = backfillVersionRef.current;
+    if (known !== null && version <= known) {
+      return false;
+    }
+    backfillVersionRef.current = version;
+    // The first value only sets the baseline: the join-time history load already has it all.
+    if (known === null) {
+      return false;
+    }
+    fullRehydratePendingRef.current = true;
+    return true;
+  };
 
   // Subscribe to realtime SUBTITLE_SEGMENT fan-out and hydrate prior Final segments on join/F5.
   useEffect(() => {
@@ -242,11 +271,37 @@ export default function GuestRoomJoinPage() {
           }
         },
         onSubscribed: (_lang, info) => {
+          if (info?.speakerStatus) {
+            setSpeakerStatus(info.speakerStatus);
+          }
+          if (info?.roomStatus) {
+            setLiveRoomStatus(info.roomStatus);
+            if (info.roomStatus !== "PAUSED") {
+              setPauseReason(null);
+            }
+          }
+          if (info?.backfillVersion !== undefined && noteBackfillVersion(info.backfillVersion)) {
+            // Full rehydrate below picks up both missed Finals and backfilled sentences.
+            void hydrateHistory(preferredLangRef.current || initialLang, { afterSeq: 0 });
+            return;
+          }
           if (info?.isReconnect && !info.serverCatchUp) {
             void hydrateHistory(preferredLangRef.current || initialLang, {
               afterSeq: info.afterSeq,
             });
           }
+        },
+        onSpeakerStatus: (status) => {
+          setSpeakerStatus(status);
+        },
+        onBackfillCompleted: (version) => {
+          if (noteBackfillVersion(version)) {
+            void hydrateHistory(preferredLangRef.current || initialLang, { afterSeq: 0 });
+          }
+        },
+        onRoomStateChanged: (status, reason) => {
+          setLiveRoomStatus(status);
+          setPauseReason(status === "PAUSED" ? (reason ?? null) : null);
         },
         onCatchUpTruncated: (nextAfterSeq) => {
           void hydrateHistory(preferredLangRef.current || initialLang, {
@@ -255,6 +310,10 @@ export default function GuestRoomJoinPage() {
         },
         onSubtitleSegment: (payload) => {
           upsertLiveSegment(payload);
+          if (!payload.replay && !payload.backfill) {
+            // Live speech proves the speaker is back even if a SPEAKER_STATUS was missed.
+            setSpeakerStatus("ONLINE");
+          }
           const audioUrl = resolveTtsSegmentAudioUrl(payload, {
             ttsEnabled: ttsEnabledRef.current,
             preferredLang: preferredLangRef.current,
@@ -572,6 +631,29 @@ export default function GuestRoomJoinPage() {
               </div>
             )}
 
+          {!roomEndedNotice && speakerStatus === "RECONNECTING" && (
+            <div
+              role="status"
+              data-testid="speaker-reconnecting-banner"
+              className="mx-auto mt-2 flex max-w-[1600px] items-center gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-medium text-amber-900"
+            >
+              <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
+              <span>{t("guest.speakerReconnecting")}</span>
+            </div>
+          )}
+
+          {!roomEndedNotice && (liveRoomStatus ?? activeRoom.status) === "PAUSED" && (
+            <div
+              role="status"
+              data-testid="room-paused-notice"
+              className="mx-auto mt-2 max-w-[1600px] rounded-lg border border-border bg-muted px-3 py-2 text-xs font-medium text-foreground"
+            >
+              {pauseReason === "SPEAKER_OFFLINE"
+                ? t("guest.roomPausedSpeakerOffline")
+                : t("guest.roomPaused")}
+            </div>
+          )}
+
           {degradationNotice && !roomEndedNotice && (
             <div
               role="status"
@@ -607,7 +689,7 @@ export default function GuestRoomJoinPage() {
             targetLangs={activeRoom.targetLangs.map((l) => l.code)}
             selectedLang={activeLang}
             onSelectLang={(lang) => void handleSelectLang(lang)}
-            roomStatus={roomEndedNotice ? "ENDED" : activeRoom.status}
+            roomStatus={roomEndedNotice ? "ENDED" : (liveRoomStatus ?? activeRoom.status)}
           />
         </div>
       </main>

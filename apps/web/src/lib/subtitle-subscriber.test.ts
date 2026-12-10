@@ -732,4 +732,79 @@ describe("SubtitleSubscriber", () => {
     expect(sockets[1].url).toContain("afterSeq=42");
     subscriber.disconnect();
   });
+
+  it("surfaces speaker status, backfill version, room state changes, and the backfill flag", () => {
+    const sockets: FakeWebSocket[] = [];
+    const onSubscribed = vi.fn();
+    const onSpeakerStatus = vi.fn();
+    const onBackfillCompleted = vi.fn();
+    const onRoomStateChanged = vi.fn();
+    const onSubtitleSegment = vi.fn();
+    const subscriber = new SubtitleSubscriber({
+      roomId: "rm_speaker",
+      token: "tok",
+      lang: "en-US",
+      wsBaseUrl: "ws://localhost:8000",
+      webSocketFactory: (url) => {
+        const ws = new FakeWebSocket(url);
+        sockets.push(ws);
+        return ws as unknown as WebSocket;
+      },
+      callbacks: {
+        onSubscribed,
+        onSpeakerStatus,
+        onBackfillCompleted,
+        onRoomStateChanged,
+        onSubtitleSegment,
+      },
+    });
+
+    subscriber.connect();
+    sockets[0].emitOpen();
+    sockets[0].emitJson({
+      event: "SUBSCRIBED",
+      roomId: "rm_speaker",
+      lang: "en-US",
+      speakerStatus: "RECONNECTING",
+      backfillVersion: 2,
+      roomStatus: "ACTIVE",
+    });
+    expect(onSubscribed).toHaveBeenLastCalledWith("en-US", {
+      isReconnect: false,
+      afterSeq: 0,
+      serverCatchUp: false,
+      speakerStatus: "RECONNECTING",
+      backfillVersion: 2,
+      roomStatus: "ACTIVE",
+    });
+
+    sockets[0].emitJson({ event: "SPEAKER_STATUS", roomId: "rm_speaker", status: "ONLINE" });
+    sockets[0].emitJson({ event: "SPEAKER_STATUS", roomId: "rm_speaker", status: "BOGUS" });
+    expect(onSpeakerStatus.mock.calls).toEqual([["ONLINE"]]);
+
+    sockets[0].emitJson({ event: "BACKFILL_COMPLETED", backfillVersion: 3 });
+    sockets[0].emitJson({ event: "BACKFILL_COMPLETED", backfillVersion: -1 });
+    expect(onBackfillCompleted.mock.calls).toEqual([[3]]);
+
+    sockets[0].emitJson({ event: "ROOM_STATE_CHANGED", status: "PAUSED", reason: "SPEAKER_OFFLINE" });
+    sockets[0].emitJson({ event: "ROOM_STATE_CHANGED", status: "ACTIVE" });
+    sockets[0].emitJson({ event: "ROOM_STATE_CHANGED" });
+    expect(onRoomStateChanged.mock.calls).toEqual([
+      ["PAUSED", "SPEAKER_OFFLINE"],
+      ["ACTIVE", undefined],
+    ]);
+
+    sockets[0].emitJson({
+      event: "SUBTITLE_SEGMENT",
+      segmentId: "bf-1",
+      seqStart: 5,
+      isFinal: true,
+      sourceText: "late",
+      translatedText: "late en",
+      targetLang: "en-US",
+      backfill: true,
+    });
+    expect(onSubtitleSegment.mock.calls[0][0].backfill).toBe(true);
+    subscriber.disconnect();
+  });
 });

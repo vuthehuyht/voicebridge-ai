@@ -1011,4 +1011,165 @@ describe("GuestRoomJoinPage (/r/[roomCode])", () => {
       globalThis.WebSocket = originalWebSocket;
     }
   });
+
+  it("shows the speaker reconnecting banner, rehydrates on a newer backfillVersion, and explains an auto-pause", async () => {
+    const originalWebSocket = globalThis.WebSocket;
+    const transcriptUrls: string[] = [];
+    let latestSocket: {
+      readyState: number;
+      onopen: (() => void) | null;
+      onmessage: ((e: MessageEvent) => void) | null;
+    } | null = null;
+    class MockWS {
+      readyState = 0;
+      close = vi.fn();
+      send = vi.fn();
+      onopen: (() => void) | null = null;
+      onmessage: ((e: MessageEvent) => void) | null = null;
+      onerror: ((e: Event) => void) | null = null;
+      onclose: ((e: CloseEvent) => void) | null = null;
+      constructor() {
+        // eslint-disable-next-line @typescript-eslint/no-this-alias
+        latestSocket = this;
+      }
+    }
+    globalThis.WebSocket = MockWS as unknown as typeof WebSocket;
+    const room = {
+      roomId: "rm_speaker_fe",
+      roomCode: "849-201",
+      title: "Speaker Room",
+      mode: "BROADCAST",
+      status: "ACTIVE",
+      sourceLang: "vi-VN",
+      targetLangs: [{ code: "en-US", ttsSupported: false }],
+      activeListeners: 1,
+    };
+    const json = (body: unknown) =>
+      Promise.resolve(
+        new Response(JSON.stringify(body), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        })
+      );
+    vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
+      const url = String(input);
+      if (url.includes("/api/v1/rooms/check/")) {
+        return json({ ...room, requiresPasscode: false, maxListeners: 100, isFull: false });
+      }
+      if (url.endsWith("/api/v1/rooms/join")) {
+        return json({
+          roomId: room.roomId,
+          roomCode: room.roomCode,
+          listenerId: "lst_sp",
+          displayName: "Lan",
+          preferredLang: "en-US",
+          ephemeralToken: "eph-sp-1",
+          expiresIn: 14400,
+          appSyncEndpoint: "wss://mock/appsync",
+          channelPrefix: "rooms/rm_speaker_fe/lang/",
+          room,
+        });
+      }
+      if (url.includes("/transcripts")) {
+        transcriptUrls.push(url);
+        const segments =
+          transcriptUrls.length === 1
+            ? []
+            : [
+                {
+                  segmentId: "seg-bf-1",
+                  seqStart: 3,
+                  seqEnd: 4,
+                  isFinal: true,
+                  sourceLang: "vi-VN",
+                  sourceText: "Câu nói lúc mất mạng",
+                  targetLang: "en-US",
+                  translatedText: "Said while offline",
+                  ttsAudioUrl: null,
+                  startTimeMs: 1000,
+                  endTimeMs: 2000,
+                  ts: 1000,
+                  backfill: true,
+                },
+              ];
+        return json({ roomId: room.roomId, lang: "en-US", segments });
+      }
+      return json({ activeListeners: 1, ttsEnabled: false });
+    });
+    const emit = (payload: Record<string, unknown>) =>
+      act(() => {
+        latestSocket!.onmessage?.({ data: JSON.stringify(payload) } as MessageEvent);
+      });
+
+    try {
+      render(<GuestRoomJoinPage />);
+      await screen.findByText("Speaker Room");
+      fireEvent.change(screen.getByLabelText("Tên hiển thị của bạn"), { target: { value: "Lan" } });
+      fireEvent.click(screen.getByRole("button", { name: "Tham gia phòng ngay" }));
+      await waitFor(() => expect(transcriptUrls).toHaveLength(1));
+
+      act(() => {
+        latestSocket!.readyState = 1;
+        latestSocket!.onopen?.();
+      });
+      emit({
+        event: "SUBSCRIBED",
+        lang: "en-US",
+        lastSeq: 0,
+        speakerStatus: "RECONNECTING",
+        backfillVersion: 1,
+      });
+      expect(screen.getByTestId("speaker-reconnecting-banner")).toBeInTheDocument();
+      // The first backfillVersion is only a baseline: no extra history load.
+      expect(transcriptUrls).toHaveLength(1);
+
+      emit({ event: "SPEAKER_STATUS", status: "ONLINE" });
+      expect(screen.queryByTestId("speaker-reconnecting-banner")).not.toBeInTheDocument();
+
+      // A live sentence clears a stale banner even if SPEAKER_STATUS ONLINE was missed.
+      emit({ event: "SPEAKER_STATUS", status: "RECONNECTING" });
+      expect(screen.getByTestId("speaker-reconnecting-banner")).toBeInTheDocument();
+      emit({
+        event: "SUBTITLE_SEGMENT",
+        segmentId: "seg-live-1",
+        seqStart: 20,
+        isFinal: true,
+        sourceText: "Câu trực tiếp",
+        targetLang: "en-US",
+        translatedText: "Live line",
+      });
+      expect(screen.queryByTestId("speaker-reconnecting-banner")).not.toBeInTheDocument();
+
+      emit({ event: "BACKFILL_COMPLETED", backfillVersion: 1 });
+      expect(transcriptUrls).toHaveLength(1);
+      // A CATCHUP_TRUNCATED right after supersedes the full reload; it must stay a full one.
+      emit({ event: "BACKFILL_COMPLETED", backfillVersion: 2 });
+      emit({ event: "CATCHUP_TRUNCATED", nextAfterSeq: 10 });
+      await waitFor(() => expect(transcriptUrls).toHaveLength(3));
+      // Full history reload (afterSeq omitted = from the start).
+      expect(transcriptUrls[1]).not.toContain("afterSeq");
+      expect(transcriptUrls[2]).not.toContain("afterSeq");
+      expect(await screen.findByText("Said while offline")).toBeInTheDocument();
+      expect(screen.getAllByTestId("segment-backfill-tag").length).toBeGreaterThan(0);
+
+      emit({ event: "ROOM_STATE_CHANGED", status: "PAUSED", reason: "SPEAKER_OFFLINE" });
+      expect(screen.getByTestId("room-paused-notice")).toHaveTextContent(
+        "Phòng đã tự tạm dừng vì Diễn giả mất kết nối quá 15 phút."
+      );
+      emit({ event: "ROOM_STATE_CHANGED", status: "PAUSED" });
+      expect(screen.getByTestId("room-paused-notice")).toHaveTextContent(
+        "Phòng đang tạm dừng. Phụ đề sẽ tiếp tục khi Host bắt đầu lại."
+      );
+      emit({ event: "ROOM_STATE_CHANGED", status: "ACTIVE" });
+      expect(screen.queryByTestId("room-paused-notice")).not.toBeInTheDocument();
+
+      // A reconnect handshake restates the room status missed while offline.
+      emit({ event: "SUBSCRIBED", lang: "en-US", roomStatus: "PAUSED", backfillVersion: 2 });
+      expect(screen.getByTestId("room-paused-notice")).toBeInTheDocument();
+      emit({ event: "SUBSCRIBED", lang: "en-US", roomStatus: "ACTIVE", backfillVersion: 2 });
+      expect(screen.queryByTestId("room-paused-notice")).not.toBeInTheDocument();
+    } finally {
+      globalThis.WebSocket = originalWebSocket;
+    }
+  });
 });

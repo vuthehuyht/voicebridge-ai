@@ -86,3 +86,22 @@ def test_transcript_download_response_serializes_camel_case() -> None:
         "downloadUrl": "https://cdn.example.com/transcripts/rm/transcript.txt",
         "expiresInSec": 3600,
     }
+
+
+def test_transcript_segment_response_defaults_backfill_to_false() -> None:
+    from app.schemas.responses.room import TranscriptSegmentResponse
+
+    base = {
+        "segmentId": "seg-1",
+        "seqStart": 1,
+        "seqEnd": 3,
+        "isFinal": True,
+        "sourceLang": "vi-VN",
+        "sourceText": "Xin chao",
+        "targetLang": "en-US",
+        "translatedText": "Hello",
+        "ts": 1000,
+    }
+
+    assert TranscriptSegmentResponse.model_validate(base).backfill is False
+    assert TranscriptSegmentResponse.model_validate({**base, "backfill": True}).backfill is True

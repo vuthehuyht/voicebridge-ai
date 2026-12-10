@@ -243,3 +243,17 @@ async def test_read_all_zero_page_size_and_from_dict_default_source_lang() -> No
     assert rec.source_lang == "en-US"
     assert rec.segment_id == "seg-0"
     await redis.aclose()
+
+
+def test_backfill_flag_round_trips_and_only_appears_when_set() -> None:
+    import dataclasses
+    import json
+
+    live = _record("seg-live", 1, 2, "live")
+    backfilled = dataclasses.replace(_record("seg-bf", 3, 4, "late"), backfill=True)
+
+    assert "backfill" not in json.loads(live.to_json())
+    restored = TranscriptRecord.from_dict(json.loads(backfilled.to_json()))
+    assert restored is not None and restored.backfill is True
+    assert "backfill" not in live.to_segment("rm", "en-US")
+    assert backfilled.to_segment("rm", "en-US")["backfill"] is True

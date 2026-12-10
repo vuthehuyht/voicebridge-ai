@@ -146,6 +146,14 @@ class CreditSweepConfig(BaseModel):
     lock_ttl_seconds: int = 3300
 
 
+class SpeakerOfflineConfig(BaseModel):
+    """Auto-PAUSE of ACTIVE rooms whose Host ingest stayed offline too long (EP09-S7)."""
+
+    enabled: bool = True
+    interval_seconds: int = 30
+    threshold_seconds: int = 900
+
+
 class TranscriptExportConfig(BaseModel):
     """Outbox worker polling ended rooms and exporting transcripts to S3."""
 
@@ -272,6 +280,11 @@ class Settings(BaseSettings):
     credit_sweep_enabled: bool = True
     credit_sweep_interval_seconds: int = 3600
     credit_sweep_lock_ttl_seconds: int = 3300
+
+    # Speaker Offline Auto-PAUSE Worker (EP09-S7)
+    speaker_offline_enabled: bool = True
+    speaker_offline_interval_seconds: int = 30
+    speaker_offline_threshold_seconds: int = 900
 
     # Transcript Export Worker (EP08-S2)
     transcript_export_enabled: bool = True
@@ -424,6 +437,14 @@ class Settings(BaseSettings):
             enabled=self.credit_sweep_enabled,
             interval_seconds=self.credit_sweep_interval_seconds,
             lock_ttl_seconds=self.credit_sweep_lock_ttl_seconds,
+        )
+
+    @property
+    def speaker_offline(self) -> SpeakerOfflineConfig:
+        return SpeakerOfflineConfig(
+            enabled=self.speaker_offline_enabled,
+            interval_seconds=self.speaker_offline_interval_seconds,
+            threshold_seconds=self.speaker_offline_threshold_seconds,
         )
 
     @property

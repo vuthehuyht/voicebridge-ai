@@ -28,6 +28,7 @@ from app.ws.backfill_gaps import (
     BackfillGapStore,
     find_gap,
     open_session_gap,
+    read_paused_at_ms,
 )
 from app.ws.session_clock import FRAME_DURATION_MS, SessionClock
 from app.ws.subtitle_bus import SubtitlePublisher
@@ -136,6 +137,7 @@ class BackfillSession:
             last_received_seq=last_received_seq,
             last_frame_at_ms=last_frame_at_ms,
             now_ms=_now_ms(),
+            paused_at_ms=await read_paused_at_ms(self._redis, self._room_id),
         )
         if self._open_gap is not None:
             await self._gap_store.save(self._room_id, self._gaps)
@@ -419,6 +421,7 @@ class BackfillSession:
             ts=seg.timestamp_ms,
             start_time_ms=start_ms,
             end_time_ms=end_ms,
+            backfill=True,
         )
         try:
             # Old tasks read the legacy List in seq order; an older line appended late would

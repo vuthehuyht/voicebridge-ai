@@ -7,7 +7,8 @@ of the next ingest session. The client numbers every captured 100ms frame (speec
 a gap's seq span can never honestly exceed the wall time it was offline; wider claims are
 clamped to their newest seqs. Each gap also caps how many frames may be fed to STT and
 remembers the highest seq already finalized, so reconnecting cannot re-transcribe the same
-audio or open fresh free budget.
+audio or open fresh free budget. A PAUSE during the offline window ends it at `pausedAtMs`:
+audio captured while the room was paused is never transcribed (spec 03 §2.6.6).
 """
 
 from __future__ import annotations
@@ -40,8 +41,29 @@ def backfill_gaps_key(room_id: str) -> str:
     return f"room:{{{room_id}}}:backfill_gaps"
 
 
-def _elapsed_frames(opened_at_ms: int, now_ms: int) -> int:
-    return math.ceil(max(0, now_ms - opened_at_ms) / FRAME_DURATION_MS) + GAP_CLOCK_SLACK_FRAMES
+def room_state_key(room_id: str) -> str:
+    """Room state hash (`RoomService` writes `status`, `segmentStartedAt`, `pausedAtMs`)."""
+    return f"room:{{{room_id}}}:state"
+
+
+async def read_paused_at_ms(redis_client: aioredis.Redis, room_id: str) -> int | None:
+    """Epoch ms of the room's last PAUSE, or None when unknown/unreadable."""
+    try:
+        raw = await redis_client.hget(room_state_key(room_id), "pausedAtMs")
+    except RedisError as exc:
+        logger.warning("Failed to read pausedAtMs for room %s: %s", room_id, exc)
+        return None
+    if raw is None:
+        return None
+    try:
+        return int(raw)
+    except (TypeError, ValueError):
+        return None
+
+
+def _elapsed_frames(opened_at_ms: int, now_ms: int, ends_at_ms: int | None = None) -> int:
+    end_ms = now_ms if ends_at_ms is None else min(now_ms, ends_at_ms)
+    return math.ceil(max(0, end_ms - opened_at_ms) / FRAME_DURATION_MS) + GAP_CLOCK_SLACK_FRAMES
 
 
 @dataclass(slots=True)
@@ -53,6 +75,7 @@ class BackfillGap:
     to_seq: int | None = None
     committed_seq: int = 0
     fed_frames: int = 0
+    ends_at_ms: int | None = None
 
     def __post_init__(self) -> None:
         self.committed_seq = max(self.committed_seq, self.from_seq - 1)
@@ -61,15 +84,35 @@ class BackfillGap:
         """Highest seq a backfill frame may carry in this gap right now."""
         if self.to_seq is not None:
             return self.to_seq
-        return self.from_seq + _elapsed_frames(self.opened_at_ms, now_ms) - 1
+        return self.from_seq + self._allowed_frames(now_ms) - 1
+
+    def _allowed_frames(self, now_ms: int) -> int:
+        return _elapsed_frames(self.opened_at_ms, now_ms, self.ends_at_ms)
+
+    def end_at_pause(self, paused_at_ms: int | None) -> None:
+        """Stop counting wall time at a PAUSE issued while the Host was offline."""
+        if paused_at_ms is None or paused_at_ms < self.opened_at_ms:
+            return
+        if self.ends_at_ms is None or paused_at_ms < self.ends_at_ms:
+            self.ends_at_ms = paused_at_ms
 
     def close(self, to_seq: int, now_ms: int) -> None:
-        """End the gap before the first live seq, keeping only seqs wall time can explain."""
+        """End the gap before the first live seq, keeping only seqs wall time can explain.
+
+        Without a PAUSE an oversized span keeps its newest seqs (the oldest ones are the
+        unexplained jump). With a PAUSE the client kept numbering every frame from
+        `from_seq` in wall-time order, so the seqs past the PAUSE are the paused speech and
+        the span is cut from that end instead.
+        """
         self.to_seq = to_seq
-        allowed = _elapsed_frames(self.opened_at_ms, now_ms)
-        if to_seq - self.from_seq + 1 > allowed:
-            self.from_seq = to_seq - allowed + 1
-            self.committed_seq = max(self.committed_seq, self.from_seq - 1)
+        allowed = self._allowed_frames(now_ms)
+        if to_seq - self.from_seq + 1 <= allowed:
+            return
+        if self.ends_at_ms is not None:
+            self.to_seq = self.from_seq + allowed - 1
+            return
+        self.from_seq = to_seq - allowed + 1
+        self.committed_seq = max(self.committed_seq, self.from_seq - 1)
 
     @property
     def is_empty(self) -> bool:
@@ -118,12 +161,14 @@ def open_session_gap(
     last_received_seq: int,
     last_frame_at_ms: int | None,
     now_ms: int,
+    paused_at_ms: int | None = None,
 ) -> BackfillGap | None:
     """Record the offline window that ends with this new ingest session; return it if open.
 
     An open gap left by an earlier session that never got a live frame is reused when the
     watermark has not moved, and closed at the watermark otherwise (that session crashed
-    before persisting its first live seq).
+    before persisting its first live seq). `paused_at_ms` (the room's last PAUSE) ends the
+    returned gap's wall time when the PAUSE happened while the Host was offline.
     """
     if last_received_seq <= 0 or last_frame_at_ms is None:
         return None
@@ -134,8 +179,10 @@ def open_session_gap(
     gaps[:] = [gap for gap in gaps if not gap.is_empty]
     for gap in gaps:
         if gap.to_seq is None and gap.from_seq == next_seq:
+            gap.end_at_pause(paused_at_ms)
             return gap
     gap = BackfillGap(from_seq=next_seq, opened_at_ms=last_frame_at_ms)
+    gap.end_at_pause(paused_at_ms)
     gaps.append(gap)
     del gaps[:-MAX_TRACKED_GAPS]
     return gap

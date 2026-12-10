@@ -19,6 +19,19 @@ export interface LiveTranscriptSegment {
   targetLang: string;
   translatedText: string | null;
   timestampLabel?: string;
+  /** Recovered after the speaker reconnected; shown with an "added later" tag. */
+  backfill?: boolean;
+}
+
+function BackfillTag({ label }: { label: string }) {
+  return (
+    <span
+      data-testid="segment-backfill-tag"
+      className="rounded-full bg-sky-100 px-2 py-0.5 text-[10px] font-bold text-sky-800"
+    >
+      {label}
+    </span>
+  );
 }
 
 export type TranscriptViewMode = "BILINGUAL" | "TARGET_ONLY";
@@ -176,15 +189,18 @@ export function LiveTranscriptFeed({
                         segment.sourceLang ||
                         sourceLang}
                     </span>
-                    <span
-                      className={cn(
-                        "rounded-full px-2 py-0.5 text-[10px] font-bold",
-                        segment.isFinal
-                          ? "bg-emerald-100 text-emerald-700"
-                          : "bg-amber-100 text-amber-800"
-                      )}
-                    >
-                      {segment.isFinal ? t("feed.segmentFinal") : t("feed.segmentPartial")}
+                    <span className="flex items-center gap-1.5">
+                      {segment.backfill && <BackfillTag label={t("feed.segmentBackfill")} />}
+                      <span
+                        className={cn(
+                          "rounded-full px-2 py-0.5 text-[10px] font-bold",
+                          segment.isFinal
+                            ? "bg-emerald-100 text-emerald-700"
+                            : "bg-amber-100 text-amber-800"
+                        )}
+                      >
+                        {segment.isFinal ? t("feed.segmentFinal") : t("feed.segmentPartial")}
+                      </span>
                     </span>
                   </div>
                   <p className="text-base leading-relaxed text-foreground">{segment.sourceText}</p>
@@ -267,7 +283,12 @@ export function LiveTranscriptFeed({
                   <span className="font-mono text-muted-foreground">
                     {segment.timestampLabel || "—"}
                   </span>
-                  <span className="font-mono font-bold text-emerald-700">{segment.targetLang}</span>
+                  <span className="flex items-center gap-1.5">
+                    {segment.backfill && <BackfillTag label={t("feed.segmentBackfill")} />}
+                    <span className="font-mono font-bold text-emerald-700">
+                      {segment.targetLang}
+                    </span>
+                  </span>
                 </div>
                 {segment.translatedText === null ? (
                   <p className="text-base italic leading-relaxed text-muted-foreground">

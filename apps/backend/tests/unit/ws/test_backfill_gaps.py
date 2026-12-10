@@ -13,6 +13,8 @@ from app.ws.backfill_gaps import (
     backfill_gaps_key,
     find_gap,
     open_session_gap,
+    read_paused_at_ms,
+    room_state_key,
 )
 
 NOW_MS = 10_000_000
@@ -144,3 +146,89 @@ async def test_store_load_ignores_missing_or_malformed_payloads() -> None:
 
 def test_backfill_gaps_key_uses_room_hash_tag() -> None:
     assert backfill_gaps_key("abc") == "room:{abc}:backfill_gaps"
+
+
+def test_pause_during_the_offline_window_ends_the_gap_wall_time() -> None:
+    gap = BackfillGap(from_seq=101, opened_at_ms=NOW_MS - 60_000)
+
+    gap.end_at_pause(NOW_MS - 50_000)
+
+    # Only the 10s before PAUSE can hold backfill; the paused 50s cannot.
+    assert gap.upper_seq(NOW_MS) == 100 + 100 + GAP_CLOCK_SLACK_FRAMES
+    # Frames are numbered in wall-time order from from_seq, so the newest seqs are the
+    # paused speech: the span is cut at its old end, never shifted to the newest seqs.
+    gap.close(to_seq=5_000, now_ms=NOW_MS)
+    assert gap.from_seq == 101
+    assert gap.to_seq == 100 + 100 + GAP_CLOCK_SLACK_FRAMES
+    assert not gap.contains(4_000, 4_100, NOW_MS)
+
+
+def test_close_within_the_paused_budget_keeps_the_whole_span() -> None:
+    gap = BackfillGap(from_seq=101, opened_at_ms=NOW_MS - 60_000, ends_at_ms=NOW_MS - 50_000)
+
+    gap.close(to_seq=150, now_ms=NOW_MS)
+
+    assert (gap.from_seq, gap.to_seq) == (101, 150)
+
+
+def test_pause_before_the_gap_opened_or_unknown_does_not_cap_it() -> None:
+    gap = BackfillGap(from_seq=101, opened_at_ms=NOW_MS - 60_000)
+
+    gap.end_at_pause(None)
+    gap.end_at_pause(NOW_MS - 70_000)
+
+    assert gap.ends_at_ms is None
+    assert gap.upper_seq(NOW_MS) == 100 + 600 + GAP_CLOCK_SLACK_FRAMES
+
+
+def test_end_at_pause_keeps_the_earliest_pause() -> None:
+    gap = BackfillGap(from_seq=101, opened_at_ms=NOW_MS - 60_000)
+
+    gap.end_at_pause(NOW_MS - 50_000)
+    gap.end_at_pause(NOW_MS - 20_000)
+
+    assert gap.ends_at_ms == NOW_MS - 50_000
+
+
+def test_open_session_gap_applies_the_pause_to_new_and_reused_gaps() -> None:
+    gaps: list[BackfillGap] = []
+    opened = NOW_MS - 60_000
+
+    gap = open_session_gap(
+        gaps,
+        last_received_seq=100,
+        last_frame_at_ms=opened,
+        now_ms=NOW_MS,
+        paused_at_ms=opened + 10_000,
+    )
+    assert gap is not None and gap.ends_at_ms == opened + 10_000
+
+    gap.ends_at_ms = None
+    reused = open_session_gap(
+        gaps,
+        last_received_seq=100,
+        last_frame_at_ms=opened,
+        now_ms=NOW_MS,
+        paused_at_ms=opened + 5_000,
+    )
+    assert reused is gap and gap.ends_at_ms == opened + 5_000
+
+
+async def test_read_paused_at_ms_parses_the_room_state_field() -> None:
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+
+    assert await read_paused_at_ms(redis, "r1") is None
+    await redis.hset(room_state_key("r1"), "pausedAtMs", "not-a-number")
+    assert await read_paused_at_ms(redis, "r1") is None
+    await redis.hset(room_state_key("r1"), "pausedAtMs", "12345")
+    assert await read_paused_at_ms(redis, "r1") == 12345
+
+
+async def test_store_round_trips_the_pause_end() -> None:
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    store = BackfillGapStore(redis)
+    gap = BackfillGap(from_seq=1, opened_at_ms=10, ends_at_ms=20)
+
+    await store.save("r1", [gap])
+
+    assert (await store.load("r1"))[0].ends_at_ms == 20

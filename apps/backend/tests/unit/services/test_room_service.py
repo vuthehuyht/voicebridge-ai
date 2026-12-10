@@ -512,6 +512,68 @@ async def test_room_start_reseeds_live_wallet_when_its_snapshot_missed_a_grant(
 
 
 @pytest.mark.asyncio
+async def test_system_pause_records_paused_at_and_broadcasts_reason(
+    db_session: AsyncSession,
+) -> None:
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    appsync = MockAppSyncClient()
+    service = RoomService(
+        room_repo=RoomRepository(db_session),
+        wallet_repo=WalletRepository(db_session),
+        entitlement_guard=EntitlementGuard(
+            plan_repo=PlanRepository(db_session), redis_client=redis
+        ),
+        redis_client=redis,
+        appsync_client=appsync,
+    )
+    host = await _seed_host(
+        db_session, host_id="host_offline_pause", plan_code="PRO", credits=Decimal("500.00")
+    )
+    created = await service.create_room(
+        host,
+        CreateRoomRequest(
+            title="Offline Pause Room", mode="1_ON_1", sourceLang="vi-VN", targetLangs=["en-US"]
+        ),
+    )
+    await service.transition_state(host, created.room_id, RoomStateActionRequest(action="START"))
+
+    before_ms = int(time.time() * 1000) - 1
+    await service.transition_state(
+        host,
+        created.room_id,
+        RoomStateActionRequest(action="PAUSE"),
+        reason="SPEAKER_OFFLINE",
+    )
+
+    paused_at = await redis.hget(f"room:{{{created.room_id}}}:state", "pausedAtMs")
+    assert paused_at is not None and int(paused_at) >= before_ms
+    pause_events = [
+        ev["payload"] for ev in appsync.published_events if ev["eventType"] == "ROOM_STATE_CHANGED"
+    ]
+    assert pause_events[-1]["status"] == "PAUSED"
+    assert pause_events[-1]["reason"] == "SPEAKER_OFFLINE"
+
+    # A Host-initiated PAUSE carries no reason.
+    await service.transition_state(host, created.room_id, RoomStateActionRequest(action="RESUME"))
+    await service.transition_state(host, created.room_id, RoomStateActionRequest(action="PAUSE"))
+    pause_events = [
+        ev["payload"] for ev in appsync.published_events if ev["eventType"] == "ROOM_STATE_CHANGED"
+    ]
+    assert "reason" not in pause_events[-1]
+    # The speaker never came back in between: the first PAUSE still bounds the backfill.
+    state_key = f"room:{{{created.room_id}}}:state"
+    assert await redis.hget(state_key, "pausedAtMs") == paused_at
+
+    # Once the speaker is seen online after that PAUSE, the next PAUSE replaces it.
+    await redis.hset(state_key, "pausedAtMs", "1000")
+    await redis.hset(f"room:{{{created.room_id}}}:ingest_state", "ingest_seen_at_ms", "2000")
+    await service.transition_state(host, created.room_id, RoomStateActionRequest(action="RESUME"))
+    await service.transition_state(host, created.room_id, RoomStateActionRequest(action="PAUSE"))
+    assert int(await redis.hget(state_key, "pausedAtMs")) >= before_ms
+    await redis.aclose()
+
+
+@pytest.mark.asyncio
 async def test_transition_state_acquires_row_lock_and_pops_segment_atomically(
     db_session: AsyncSession,
 ) -> None:

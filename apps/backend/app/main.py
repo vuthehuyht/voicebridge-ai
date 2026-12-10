@@ -34,12 +34,15 @@ from app.integrations.stripe import close_stripe_client
 from app.integrations.translate import close_translate_client, init_translate_client
 from app.integrations.tts import close_tts_client, init_tts_client
 from app.workers.credit_sweep_worker import CreditSweepWorker
+from app.workers.speaker_offline_worker import SpeakerOfflineWorker
 from app.workers.transcript_export_worker import TranscriptExportWorker
+from app.ws.speaker_presence import start_speaker_status_watcher, stop_speaker_status_watcher
 from app.ws.subtitle_bus import (
     start_subtitle_relay,
     stop_subtitle_relay,
     subtitle_bus_enabled,
 )
+from app.ws.subtitle_hub import get_subtitle_hub
 from app.ws.v1.ingest import router as ws_ingest_router
 from app.ws.v1.subscribe import router as ws_subscribe_router
 
@@ -62,6 +65,9 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
         if subtitle_bus_enabled(settings.env):
             # Fan subtitles out across ECS tasks; local/test runs keep the in-process hub.
             await start_subtitle_relay()
+        if settings.env != "test":
+            # Listener "speaker reconnecting" banner; works even when the ingest task crashed.
+            await start_speaker_status_watcher(await get_redis(), get_subtitle_hub())
         if settings.env != "test" and settings.credit_sweep.enabled:
             redis_client = await get_redis()
             worker = CreditSweepWorker(
@@ -70,6 +76,14 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
             )
             worker_tasks.append(
                 asyncio.create_task(worker.run_forever(), name="credit-sweep-worker")
+            )
+        if settings.env != "test" and settings.speaker_offline.enabled:
+            offline_worker = SpeakerOfflineWorker(
+                session_factory=get_session_factory(),
+                redis_client=await get_redis(),
+            )
+            worker_tasks.append(
+                asyncio.create_task(offline_worker.run_forever(), name="speaker-offline-worker")
             )
         if settings.env != "test" and settings.transcript_export.enabled:
             redis_client = await get_redis()
@@ -88,6 +102,7 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
                 await task
         logger.info("Shutting down %s, disposing database and Redis pools...", settings.app_name)
         for teardown_name, teardown_fn in (
+            ("speaker status watcher", stop_speaker_status_watcher),
             ("subtitle relay", stop_subtitle_relay),
             ("tts", close_tts_client),
             ("s3", close_s3_client),

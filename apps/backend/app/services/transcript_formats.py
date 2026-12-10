@@ -112,6 +112,7 @@ def build_master(
                 "speakerName": None,
                 "sourceText": rec.source_text,
                 "translations": dict(rec.translations),
+                **({"backfill": True} if rec.backfill else {}),
             }
             for rec in records
         ],

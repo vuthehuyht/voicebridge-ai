@@ -46,6 +46,7 @@ from app.services.tts_pipeline import RealtimeTtsPipeline
 from app.ws.backfill_session import BackfillSession
 from app.ws.ingest_replay import REPLAY_FRAME_INTERVAL_SECONDS, UncommittedAudioReplay
 from app.ws.session_clock import SessionClock
+from app.ws.speaker_presence import INGEST_ONLINE_TTL_SECONDS, ingest_online_key
 from app.ws.subtitle_bus import SubtitlePublisher
 
 logger = logging.getLogger(__name__)
@@ -270,6 +271,31 @@ class AudioIngestService:
                 self._redis.eval(
                     _LUA_RELEASE_OWNER_LOCK, 1, ingest_owner_lock_key(room_id), owner_id
                 ),
+            )
+
+    async def refresh_speaker_presence(self, room_id: str, owner_id: str) -> None:
+        """Mark the speaker connected for listeners and the offline auto-pause worker.
+
+        `ingest_seen_at_ms` outlives the 5s key so the worker can tell how long the
+        speaker has been gone even after a crash. Best-effort: a Redis blip only risks a
+        brief false "reconnecting" banner.
+        """
+        state_key = ingest_state_hash_key(room_id)
+        try:
+            pipe = self._redis.pipeline(transaction=False)
+            pipe.set(ingest_online_key(room_id), owner_id, ex=INGEST_ONLINE_TTL_SECONDS)
+            pipe.hset(state_key, "ingest_seen_at_ms", str(int(time.time() * 1000)))
+            pipe.expire(state_key, self._state_ttl_seconds)
+            await pipe.execute()
+        except RedisError as exc:
+            logger.warning("Failed to refresh speaker presence for room %s: %s", room_id, exc)
+
+    async def clear_speaker_presence(self, room_id: str, owner_id: str) -> None:
+        """Drop the online key right away on disconnect, unless a newer connection owns it."""
+        with contextlib.suppress(RedisError):
+            await cast(
+                Any,
+                self._redis.eval(_LUA_RELEASE_OWNER_LOCK, 1, ingest_online_key(room_id), owner_id),
             )
 
     async def read_state(
@@ -556,6 +582,7 @@ class AudioIngestSession:
         self._room_id = room_id
         self._ingest_service = ingest_service
         self._owner_id = owner_id
+        self._presence_owner = owner_id or f"session-{id(self):x}"
         self._ack_interval_seconds = max(0.05, ack_interval_seconds)
         self._silence_timeout_seconds = max(0.1, silence_timeout_seconds)
         self._max_frame_bytes = max_frame_bytes
@@ -1000,6 +1027,7 @@ class AudioIngestSession:
                     reason="Audio ingest taken over by a newer connection",
                 )
                 return
+            await self._ingest_service.refresh_speaker_presence(self._room_id, self._presence_owner)
             await self._send_ack(websocket)
 
     async def _silence_watchdog_loop(self, websocket: WebSocket) -> None:
@@ -1321,6 +1349,7 @@ class AudioIngestSession:
                 last_received_seq=self.last_received_seq,
                 last_frame_at_ms=self._initial_last_frame_at_ms,
             )
+            await self._ingest_service.refresh_speaker_presence(self._room_id, self._presence_owner)
             # Immediately synchronize sequence watermarks so reconnecting/resuming clients
             # continue monotonically above the server's persisted last_received_seq.
             await self._send_ack(websocket)
@@ -1360,6 +1389,8 @@ class AudioIngestSession:
     async def _shutdown(self, tasks: set[asyncio.Task[None]]) -> None:
         """Flush pending speech before retiring STT, then stop loops, TTS, and billing."""
         self._accepting_audio = False
+        # Compare-and-delete: a superseding connection already owns the key.
+        await self._ingest_service.clear_speaker_presence(self._room_id, self._presence_owner)
         if not self._superseded:
             await self._flush_and_wait_final_utterance()
         await self._backfill.abort()

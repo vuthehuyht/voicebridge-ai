@@ -145,3 +145,16 @@ def test_render_csv_has_bom_quotes_multiline_and_neutralizes_formulas() -> None:
     assert rows[2][2] == "'=SUM(A1:A2)"
     assert rows[2][3] == "'+cmd"
     assert rows[2][4] == "'=SUM(A1:A2)"
+
+
+def test_build_master_marks_only_backfilled_segments() -> None:
+    import dataclasses
+
+    records = _sample_records()
+    records[1] = dataclasses.replace(records[1], backfill=True)
+
+    segs = build_master(_sample_meta(), records)["segments"]
+
+    assert isinstance(segs, list)
+    assert "backfill" not in segs[0]
+    assert segs[1]["backfill"] is True

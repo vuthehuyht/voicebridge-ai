@@ -49,6 +49,21 @@ describe("toLiveTranscriptSegment", () => {
       timestampLabel: "01:05",
     });
   });
+
+  it("keeps the backfill flag only when set", () => {
+    const base = {
+      segmentId: "s2",
+      seqStart: 1,
+      isFinal: true,
+      sourceLang: "vi-VN",
+      sourceText: "muộn",
+      targetLang: "en-US",
+      translatedText: "late",
+      startTimeMs: null,
+    };
+    expect(toLiveTranscriptSegment({ ...base, backfill: true }).backfill).toBe(true);
+    expect("backfill" in toLiveTranscriptSegment({ ...base, backfill: false })).toBe(false);
+  });
 });
 
 describe("trimSegmentsPerLang", () => {

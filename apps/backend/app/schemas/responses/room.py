@@ -130,6 +130,8 @@ class TranscriptSegmentResponse(BaseModel):
     start_time_ms: int | None = Field(default=None, alias="startTimeMs")
     end_time_ms: int | None = Field(default=None, alias="endTimeMs")
     ts: int
+    # True for sentences recovered from audio spoken while the speaker was offline.
+    backfill: bool = False
 
     model_config = ConfigDict(populate_by_name=True, serialize_by_alias=True)
 

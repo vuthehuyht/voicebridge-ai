@@ -20,18 +20,41 @@ export type SubscriberConnectionState =
   | "OFFLINE"
   | "ERROR";
 
+/** Whether the room's speaker ingest socket is connected (spec 03 §2.6.5). */
+export type SpeakerStatus = "ONLINE" | "RECONNECTING";
+
+export interface SubscribedInfo {
+  isReconnect: boolean;
+  afterSeq: number;
+  serverCatchUp: boolean;
+  /** Absent when the server could not read it; keep the previous banner state then. */
+  speakerStatus?: SpeakerStatus;
+  /** Bumped after each offline backfill; a higher value than known means rehydrate. */
+  backfillVersion?: number;
+  /** Live room status, restated because ROOM_STATE_CHANGED may be missed while offline. */
+  roomStatus?: string;
+}
+
 export interface SubtitleSubscriberCallbacks {
   onStateChange?: (state: SubscriberConnectionState) => void;
-  onSubscribed?: (
-    lang: string,
-    info?: { isReconnect: boolean; afterSeq: number; serverCatchUp: boolean }
-  ) => void;
+  onSubscribed?: (lang: string, info?: SubscribedInfo) => void;
   onCatchUpTruncated?: (nextAfterSeq: number) => void;
   onSubtitleSegment?: (payload: SubtitleSegmentPayload) => void;
   onGracefulDegradation?: (message: string) => void;
   onQuotaExhausted?: (message: string) => void;
   onRoomEnded?: (message: string) => void;
+  onSpeakerStatus?: (status: SpeakerStatus) => void;
+  onBackfillCompleted?: (backfillVersion: number) => void;
+  onRoomStateChanged?: (status: string, reason?: string) => void;
   onError?: (message: string) => void;
+}
+
+function parseSpeakerStatus(raw: unknown): SpeakerStatus | undefined {
+  return raw === "ONLINE" || raw === "RECONNECTING" ? raw : undefined;
+}
+
+function parseNonNegativeInt(raw: unknown): number | undefined {
+  return typeof raw === "number" && Number.isInteger(raw) && raw >= 0 ? raw : undefined;
 }
 
 export interface SubtitleSubscriberOptions {
@@ -371,7 +394,39 @@ export class SubtitleSubscriber {
         isReconnect,
         afterSeq: this.lastFinalSeqStart,
         serverCatchUp,
+        speakerStatus: parseSpeakerStatus(parsed.speakerStatus),
+        backfillVersion: parseNonNegativeInt(parsed.backfillVersion),
+        roomStatus:
+          typeof parsed.roomStatus === "string" && parsed.roomStatus
+            ? parsed.roomStatus
+            : undefined,
       });
+      return;
+    }
+
+    if (eventType === "SPEAKER_STATUS") {
+      const status = parseSpeakerStatus(parsed.status);
+      if (status) {
+        this.callbacks.onSpeakerStatus?.(status);
+      }
+      return;
+    }
+
+    if (eventType === "BACKFILL_COMPLETED") {
+      const version = parseNonNegativeInt(parsed.backfillVersion);
+      if (version !== undefined) {
+        this.callbacks.onBackfillCompleted?.(version);
+      }
+      return;
+    }
+
+    if (eventType === "ROOM_STATE_CHANGED") {
+      if (typeof parsed.status === "string") {
+        this.callbacks.onRoomStateChanged?.(
+          parsed.status,
+          typeof parsed.reason === "string" ? parsed.reason : undefined
+        );
+      }
       return;
     }
 
@@ -409,6 +464,7 @@ export class SubtitleSubscriber {
         seqEnd: safeSeqEnd,
         isFinal,
         replay: parsed.replay === true ? true : undefined,
+        backfill: parsed.backfill === true ? true : undefined,
         sourceLang: String(parsed.sourceLang ?? ""),
         sourceText,
         targetLang,

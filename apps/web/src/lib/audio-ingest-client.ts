@@ -53,6 +53,8 @@ export interface SubtitleSegmentPayload {
   seqEnd: number;
   isFinal: boolean;
   replay?: boolean;
+  /** Recovered from audio spoken while the speaker was offline (spec 03 §2.6.5). */
+  backfill?: boolean;
   sourceLang: string;
   sourceText: string;
   targetLang: string;
@@ -870,6 +872,7 @@ export class AudioIngestClient {
         seqStart: Number.isFinite(seqStart) ? seqStart : 0,
         seqEnd: Number.isFinite(seqEnd) ? seqEnd : 0,
         isFinal: Boolean(parsed.isFinal),
+        backfill: parsed.backfill === true ? true : undefined,
         sourceLang: String(parsed.sourceLang ?? ""),
         sourceText,
         targetLang,
