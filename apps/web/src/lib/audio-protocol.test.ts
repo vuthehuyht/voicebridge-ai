@@ -80,4 +80,23 @@ describe("audio-protocol (16-byte big-endian >IQBBH)", () => {
       })
     ).toThrow(/seqId/);
   });
+
+  it("packs and unpacks AUDIO_FLAG_BACKFILL matching Python golden vector", () => {
+    const backfillHex = "0000000700000192b3c4d5e601050000aabb";
+    const packed = packAudioFrame({
+      seqId: 7,
+      timestampMs: 1729592874470,
+      codec: AUDIO_CODEC_PCM_16KHZ,
+      isSpeech: true,
+      endOfTurn: false,
+      isBackfill: true,
+      audioPayload: new Uint8Array([0xaa, 0xbb]),
+    });
+    expect(toHex(packed)).toBe(backfillHex);
+
+    const decoded = unpackAudioFrame(fromHex(backfillHex));
+    expect(decoded.isSpeech).toBe(true);
+    expect(decoded.endOfTurn).toBe(false);
+    expect(decoded.isBackfill).toBe(true);
+  });
 });

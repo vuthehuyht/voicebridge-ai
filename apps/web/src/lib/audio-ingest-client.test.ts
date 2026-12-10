@@ -12,6 +12,7 @@ class FakeWebSocket {
   readonly url: string;
   binaryType = "blob";
   readyState = FakeWebSocket.CONNECTING;
+  bufferedAmount = 0;
   sent: Array<Uint8Array | string> = [];
 
   onopen: (() => void) | null = null;
@@ -102,6 +103,7 @@ describe("AudioIngestClient", () => {
     expect(sockets[1].url).toContain("lastCommittedSeq=1");
 
     sockets[1].emitOpen();
+    sockets[1].emitJson({ event: "STREAM_ACK", lastReceivedSeq: 1, lastCommittedSeq: 1 });
     expect(sockets[1].sent).toHaveLength(1);
     expect(unpackAudioFrame(sockets[1].sent[0] as Uint8Array).seqId).toBe(2);
 
@@ -738,6 +740,8 @@ describe("AudioIngestClient", () => {
       roomId: "rm_ring_cap",
       token: "jwt_host_token",
       wsBaseUrl: "ws://localhost:8000",
+      ringBufferMaxFrames: 50,
+      speechGatedBuffer: false,
       webSocketFactory: (url) => {
         const ws = new FakeWebSocket(url);
         sockets.push(ws);
@@ -753,6 +757,10 @@ describe("AudioIngestClient", () => {
       client.sendAudioFrame(new Uint8Array([i]), true);
     }
     expect(sockets[0].sent).toHaveLength(60);
+    expect(client.ringBuffer.size).toBe(50);
+    const remaining = client.ringBuffer.getRange(1, 60);
+    expect(remaining[0]?.seqId).toBe(11);
+    expect(remaining[remaining.length - 1]?.seqId).toBe(60);
 
     // Reconnect and receive STREAM_ACK with lastCommittedSeq=1; only the 50 newest frames (11..60) remain
     sockets[0].emitClose(1006, "Drop");
@@ -761,9 +769,11 @@ describe("AudioIngestClient", () => {
     sockets[1].emitOpen();
     sockets[1].emitJson({ event: "STREAM_ACK", lastReceivedSeq: 1, lastCommittedSeq: 1 });
 
-    expect(sockets[1].sent).toHaveLength(50);
-    expect(unpackAudioFrame(sockets[1].sent[0] as Uint8Array).seqId).toBe(11);
-    expect(unpackAudioFrame(sockets[1].sent[49] as Uint8Array).seqId).toBe(60);
+    expect(JSON.parse(sockets[1].sent[0] as string)).toMatchObject({
+      type: "BACKFILL_START",
+      fromSeq: 11,
+      toSeq: 60,
+    });
     client.disconnect();
   });
 
@@ -793,5 +803,469 @@ describe("AudioIngestClient", () => {
       Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
       client.disconnect();
     }
+  });
+
+  it("uses direct replay for <= 20 frames (<= 2s) without BACKFILL_START", () => {
+    vi.useFakeTimers();
+    const sockets: FakeWebSocket[] = [];
+    const onBackfillStart = vi.fn();
+    const client = new AudioIngestClient({
+      roomId: "rm_direct_replay",
+      token: "jwt_host_token",
+      wsBaseUrl: "ws://localhost:8000",
+      speechGatedBuffer: false,
+      webSocketFactory: (url) => {
+        const ws = new FakeWebSocket(url);
+        sockets.push(ws);
+        return ws as unknown as WebSocket;
+      },
+      callbacks: { onBackfillStart },
+    });
+
+    client.connect();
+    sockets[0].emitOpen();
+    sockets[0].emitJson({ event: "STREAM_ACK", lastReceivedSeq: 0, lastCommittedSeq: 0 });
+    for (let i = 1; i <= 20; i += 1) {
+      client.sendAudioFrame(new Uint8Array([i]), true);
+    }
+
+    sockets[0].emitClose(1006, "Drop");
+    vi.advanceTimersByTime(0);
+    sockets[1].emitOpen();
+    sockets[1].emitJson({ event: "STREAM_ACK", lastReceivedSeq: 0, lastCommittedSeq: 0 });
+
+    expect(onBackfillStart).not.toHaveBeenCalled();
+    expect(sockets[1].sent).toHaveLength(20);
+    expect(typeof sockets[1].sent[0]).not.toBe("string");
+    expect(unpackAudioFrame(sockets[1].sent[0] as Uint8Array).isBackfill).toBe(false);
+    client.disconnect();
+  });
+
+  it("streams > 20 frames with BACKFILL_START, FLAG_BACKFILL, 64KB backpressure, BACKFILL_ACK, and mid-backfill resume", () => {
+    vi.useFakeTimers();
+    const sockets: FakeWebSocket[] = [];
+    const onBackfillStart = vi.fn();
+    const onBackfillDone = vi.fn();
+    const client = new AudioIngestClient({
+      roomId: "rm_backfill_stream",
+      token: "jwt_host_token",
+      wsBaseUrl: "ws://localhost:8000",
+      speechGatedBuffer: false,
+      backfillSendRate: 1,
+      webSocketFactory: (url) => {
+        const ws = new FakeWebSocket(url);
+        sockets.push(ws);
+        return ws as unknown as WebSocket;
+      },
+      callbacks: { onBackfillStart, onBackfillDone },
+    });
+
+    client.connect();
+    sockets[0].emitOpen();
+    sockets[0].emitJson({ event: "STREAM_ACK", lastReceivedSeq: 0, lastCommittedSeq: 0 });
+    for (let i = 1; i <= 26; i += 1) {
+      client.sendAudioFrame(new Uint8Array([i]), true);
+    }
+
+    // Drop & reconnect
+    sockets[0].emitClose(1006, "Drop");
+    vi.advanceTimersByTime(0);
+    sockets[1].emitOpen();
+    sockets[1].emitJson({ event: "STREAM_ACK", lastReceivedSeq: 0, lastCommittedSeq: 0 });
+
+    expect(onBackfillStart).toHaveBeenCalledTimes(1);
+    expect(typeof sockets[1].sent[0]).toBe("string");
+    expect(JSON.parse(sockets[1].sent[0] as string)).toMatchObject({
+      type: "BACKFILL_START",
+      fromSeq: 1,
+      toSeq: 26,
+    });
+
+    // High bufferedAmount (> 64 KB) yields sending on the tick
+    sockets[1].bufferedAmount = 70 * 1024;
+    vi.advanceTimersByTime(100);
+    expect(sockets[1].sent).toHaveLength(1);
+
+    // Clear backpressure and send 5 frames
+    sockets[1].bufferedAmount = 0;
+    vi.advanceTimersByTime(500);
+    const binarySent = sockets[1].sent.filter((item) => typeof item !== "string") as Uint8Array[];
+    expect(binarySent.length).toBeGreaterThanOrEqual(5);
+    expect(unpackAudioFrame(binarySent[0]).isBackfill).toBe(true);
+    expect(unpackAudioFrame(binarySent[0]).seqId).toBe(1);
+
+    // Server ACKs up to seq 5
+    sockets[1].emitJson({
+      event: "BACKFILL_ACK",
+      backfillId: onBackfillStart.mock.calls[0][0].backfillId,
+      committedSeq: 5,
+    });
+    expect(client.ringBuffer.size).toBe(21);
+
+    // Drop mid-backfill and reconnect -> resumes from committedSeq + 1 = 6 (21 frames > 20 -> BACKFILL_START)
+    sockets[1].emitClose(1006, "Mid-backfill drop");
+    vi.advanceTimersByTime(0);
+    sockets[2].emitOpen();
+    sockets[2].emitJson({ event: "STREAM_ACK", lastReceivedSeq: 5, lastCommittedSeq: 5 });
+
+    const resumedStart = JSON.parse(sockets[2].sent[0] as string);
+    expect(resumedStart).toMatchObject({
+      type: "BACKFILL_START",
+      fromSeq: 6,
+      toSeq: 26,
+    });
+
+    // Advance enough ticks to finish remaining 21 frames + BACKFILL_END
+    vi.advanceTimersByTime(2500);
+    const lastText = sockets[2].sent.filter((item) => typeof item === "string").pop() as string;
+    expect(JSON.parse(lastText)).toMatchObject({ type: "BACKFILL_END" });
+
+    sockets[2].emitJson({
+      event: "BACKFILL_DONE",
+      backfillId: resumedStart.backfillId,
+      fromSeq: 6,
+      toSeq: 26,
+      segmentCount: 2,
+      backfillVersion: 1,
+    });
+    expect(onBackfillDone).toHaveBeenCalledTimes(1);
+    expect(client.hasPendingBacklog()).toBe(false);
+    client.disconnect();
+  });
+
+  it("protects backfill frames from live STREAM_ACK and resumes remaining slice when live audio runs concurrently", () => {
+    vi.useFakeTimers();
+    const sockets: FakeWebSocket[] = [];
+    const client = new AudioIngestClient({
+      roomId: "rm_concurrent_bf",
+      token: "jwt_host_token",
+      wsBaseUrl: "ws://localhost:8000",
+      speechGatedBuffer: false,
+      backfillSendRate: 1,
+      webSocketFactory: (url) => {
+        const ws = new FakeWebSocket(url);
+        sockets.push(ws);
+        return ws as unknown as WebSocket;
+      },
+    });
+
+    client.connect();
+    sockets[0].emitOpen();
+    sockets[0].emitJson({ event: "STREAM_ACK", lastReceivedSeq: 0, lastCommittedSeq: 0 });
+    for (let i = 1; i <= 26; i += 1) {
+      client.sendAudioFrame(new Uint8Array([i]), true);
+    }
+
+    // Reconnect -> BACKFILL_START [1..26]
+    sockets[0].emitClose(1006, "Drop");
+    vi.advanceTimersByTime(0);
+    sockets[1].emitOpen();
+    sockets[1].emitJson({ event: "STREAM_ACK", lastReceivedSeq: 0, lastCommittedSeq: 0 });
+
+    // Send 5 backfill frames and receive BACKFILL_ACK(5)
+    vi.advanceTimersByTime(500);
+    const start1 = JSON.parse(sockets[1].sent[0] as string);
+    sockets[1].emitJson({
+      event: "BACKFILL_ACK",
+      backfillId: start1.backfillId,
+      committedSeq: 5,
+    });
+
+    // Meanwhile live frames 27..30 are captured & server advances live STREAM_ACK past 26 (to 30)
+    for (let i = 27; i <= 30; i += 1) {
+      client.sendAudioFrame(new Uint8Array([i]), true);
+    }
+    sockets[1].emitJson({ event: "STREAM_ACK", lastReceivedSeq: 30, lastCommittedSeq: 28 });
+
+    // Frames 6..26 MUST still be in ringBuffer (not wiped by live STREAM_ACK 28)
+    expect(client.ringBuffer.getRange(6, 26)).toHaveLength(21);
+    // Live frames 27..28 were pruned, 29..30 remain
+    expect(client.ringBuffer.getRange(27, 28)).toHaveLength(0);
+    expect(client.ringBuffer.getRange(29, 30)).toHaveLength(2);
+
+    // Mid-backfill drop & reconnect with serverLastReceivedSeq=30 -> remaining [6..26] MUST resume!
+    sockets[1].emitClose(1006, "Drop mid-backfill");
+    vi.advanceTimersByTime(0);
+    sockets[2].emitOpen();
+    sockets[2].emitJson({ event: "STREAM_ACK", lastReceivedSeq: 30, lastCommittedSeq: 30 });
+
+    const resumedStart = JSON.parse(sockets[2].sent[0] as string);
+    expect(resumedStart).toMatchObject({
+      type: "BACKFILL_START",
+      fromSeq: 6,
+      toSeq: 26,
+    });
+    client.disconnect();
+  });
+
+  it("stops backfill timer on server ERROR and preserves backlog on ROOM_NOT_ACTIVE or preserveBacklog", () => {
+    vi.useFakeTimers();
+    const sockets: FakeWebSocket[] = [];
+    const client = new AudioIngestClient({
+      roomId: "rm_bf_err",
+      token: "jwt_host_token",
+      wsBaseUrl: "ws://localhost:8000",
+      speechGatedBuffer: false,
+      backfillSendRate: 1,
+      webSocketFactory: (url) => {
+        const ws = new FakeWebSocket(url);
+        sockets.push(ws);
+        return ws as unknown as WebSocket;
+      },
+    });
+
+    client.connect();
+    sockets[0].emitOpen();
+    sockets[0].emitJson({ event: "STREAM_ACK", lastReceivedSeq: 0, lastCommittedSeq: 0 });
+    for (let i = 1; i <= 25; i += 1) {
+      client.sendAudioFrame(new Uint8Array([i]), true);
+    }
+
+    sockets[0].emitClose(1006, "Drop");
+    vi.advanceTimersByTime(0);
+    sockets[1].emitOpen();
+    sockets[1].emitJson({ event: "STREAM_ACK", lastReceivedSeq: 0, lastCommittedSeq: 0 });
+    expect(JSON.parse(sockets[1].sent[0] as string)).toMatchObject({ type: "BACKFILL_START" });
+
+    // Server replies ROOM_NOT_ACTIVE -> timer stops immediately, backlog preserved
+    sockets[1].emitJson({ event: "ERROR", code: "ROOM_NOT_ACTIVE" });
+    const countAfterError = sockets[1].sent.length;
+    vi.advanceTimersByTime(1000);
+    expect(sockets[1].sent).toHaveLength(countAfterError);
+    expect(client.hasPendingBacklog()).toBe(true);
+
+    // Pause with preserveBacklog: true keeps buffer & resumes on connect()
+    client.disconnect({ preserveBacklog: true });
+    expect(client.hasPendingBacklog()).toBe(true);
+    client.connect();
+    sockets[2].emitOpen();
+    sockets[2].emitJson({ event: "STREAM_ACK", lastReceivedSeq: 0, lastCommittedSeq: 0 });
+    expect(JSON.parse(sockets[2].sent[0] as string)).toMatchObject({
+      type: "BACKFILL_START",
+      fromSeq: 1,
+      toSeq: 25,
+    });
+    client.disconnect();
+  });
+
+  it("keeps the backlog on close code 4409 and asks the owner to check the room status", () => {
+    const sockets: FakeWebSocket[] = [];
+    const onRoomNotActive = vi.fn();
+    const onError = vi.fn();
+    const client = new AudioIngestClient({
+      roomId: "rm_4409_keep",
+      token: "jwt_host_token",
+      wsBaseUrl: "ws://localhost:8000",
+      speechGatedBuffer: false,
+      webSocketFactory: (url) => {
+        const ws = new FakeWebSocket(url);
+        sockets.push(ws);
+        return ws as unknown as WebSocket;
+      },
+      callbacks: { onRoomNotActive, onError },
+    });
+
+    client.connect();
+    sockets[0].emitOpen();
+    sockets[0].emitJson({ event: "STREAM_ACK", lastReceivedSeq: 0, lastCommittedSeq: 0 });
+    client.sendAudioFrame(new Uint8Array([1, 2]), true);
+
+    // 4409 also means PAUSED, whose backlog must survive until RESUME (spec 03 §2.6.4.6).
+    sockets[0].emitClose(4409, "Room must be ACTIVE to ingest audio (current: PAUSED)");
+    expect(client.connectionState).toBe("ERROR");
+    expect(client.hasPendingBacklog()).toBe(true);
+    expect(client.ringBuffer.size).toBe(1);
+    expect(onRoomNotActive).toHaveBeenCalledTimes(1);
+    expect(onError).toHaveBeenCalledWith("Phòng không còn hoạt động nên luồng âm thanh đã dừng.");
+  });
+
+  function makeBackfillClient(roomId: string, callbacks = {}) {
+    const sockets: FakeWebSocket[] = [];
+    const client = new AudioIngestClient({
+      roomId,
+      token: "jwt_host_token",
+      wsBaseUrl: "ws://localhost:8000",
+      speechGatedBuffer: false,
+      backfillSendRate: 1,
+      webSocketFactory: (url) => {
+        const ws = new FakeWebSocket(url);
+        sockets.push(ws);
+        return ws as unknown as WebSocket;
+      },
+      callbacks,
+    });
+    return { client, sockets };
+  }
+
+  function dropWithBacklog(
+    client: AudioIngestClient,
+    sockets: FakeWebSocket[],
+    frames: number
+  ): void {
+    client.connect();
+    sockets[0].emitOpen();
+    sockets[0].emitJson({ event: "STREAM_ACK", lastReceivedSeq: 0, lastCommittedSeq: 0 });
+    sockets[0].emitClose(1006, "Drop");
+    for (let i = 1; i <= frames; i += 1) {
+      client.sendAudioFrame(new Uint8Array([i]), true);
+    }
+    vi.advanceTimersByTime(0);
+  }
+
+  function controlMessages(ws: FakeWebSocket): Array<Record<string, unknown>> {
+    return ws.sent
+      .filter((item): item is string => typeof item === "string")
+      .map((item) => JSON.parse(item) as Record<string, unknown>);
+  }
+
+  it("sends the reconnect backlog before live frames captured while the handshake was pending", () => {
+    vi.useFakeTimers();
+    const { client, sockets } = makeBackfillClient("rm_resync_order");
+    dropWithBacklog(client, sockets, 5);
+
+    sockets[1].emitOpen();
+    // Captured after the socket opened but before the server announced its watermark.
+    expect(client.sendAudioFrame(new Uint8Array([99]), true)).toBeNull();
+    expect(sockets[1].sent).toHaveLength(0);
+    sockets[1].emitJson({ event: "STREAM_ACK", lastReceivedSeq: 0, lastCommittedSeq: 0 });
+
+    const seqs = sockets[1].sent.map((item) => unpackAudioFrame(item as Uint8Array).seqId);
+    expect(seqs).toEqual([1, 2, 3, 4, 5, 6]);
+    client.disconnect();
+  });
+
+  it("puts a > 2s backlog into a backfill whose range excludes live frames", () => {
+    vi.useFakeTimers();
+    const { client, sockets } = makeBackfillClient("rm_resync_bf");
+    dropWithBacklog(client, sockets, 25);
+
+    sockets[1].emitOpen();
+    client.sendAudioFrame(new Uint8Array([99]), true);
+    sockets[1].emitJson({ event: "STREAM_ACK", lastReceivedSeq: 0, lastCommittedSeq: 0 });
+
+    expect(controlMessages(sockets[1])[0]).toMatchObject({
+      type: "BACKFILL_START",
+      fromSeq: 1,
+      toSeq: 25,
+    });
+    const live = sockets[1].sent.filter((item) => typeof item !== "string");
+    expect(live.map((item) => unpackAudioFrame(item as Uint8Array).seqId)).toEqual([26]);
+    client.disconnect();
+  });
+
+  it("stops buffering while paused so paused speech is never backfilled", () => {
+    vi.useFakeTimers();
+    const { client, sockets } = makeBackfillClient("rm_pause_capture");
+    client.connect();
+    sockets[0].emitOpen();
+    sockets[0].emitJson({ event: "STREAM_ACK", lastReceivedSeq: 0, lastCommittedSeq: 0 });
+
+    client.disconnect({ preserveBacklog: true });
+    expect(client.sendAudioFrame(new Uint8Array([1]), true)).toBeNull();
+    client.sendEndOfSpeech();
+    expect(client.hasPendingBacklog()).toBe(false);
+
+    client.connect();
+    sockets[1].emitOpen();
+    sockets[1].emitJson({ event: "STREAM_ACK", lastReceivedSeq: 0, lastCommittedSeq: 0 });
+    expect(client.sendAudioFrame(new Uint8Array([2]), true)).toBe(1);
+    client.disconnect();
+  });
+
+  it("only warns about pending backlog when audio has not reached the server", () => {
+    vi.useFakeTimers();
+    const { client, sockets } = makeBackfillClient("rm_pending");
+    client.connect();
+    sockets[0].emitOpen();
+    sockets[0].emitJson({ event: "STREAM_ACK", lastReceivedSeq: 0, lastCommittedSeq: 0 });
+    client.sendAudioFrame(new Uint8Array([1]), true);
+
+    expect(client.ringBuffer.size).toBe(1);
+    expect(client.hasPendingBacklog()).toBe(false);
+    sockets[0].emitClose(1006, "Drop");
+    expect(client.hasPendingBacklog()).toBe(true);
+    client.disconnect();
+  });
+
+  it("retries a backfill after STT_STREAM_ERROR from its committed seq, then gives up", () => {
+    vi.useFakeTimers();
+    const onError = vi.fn();
+    const { client, sockets } = makeBackfillClient("rm_bf_retry", { onError });
+    dropWithBacklog(client, sockets, 25);
+    sockets[1].emitOpen();
+    sockets[1].emitJson({ event: "STREAM_ACK", lastReceivedSeq: 0, lastCommittedSeq: 0 });
+    const first = controlMessages(sockets[1])[0];
+
+    sockets[1].emitJson({
+      event: "ERROR",
+      code: "STT_STREAM_ERROR",
+      backfillId: first.backfillId,
+      committedSeq: 10,
+    });
+    expect(onError).not.toHaveBeenCalled();
+    expect(client.hasPendingBacklog()).toBe(true);
+
+    vi.advanceTimersByTime(5_000);
+    const second = controlMessages(sockets[1]).filter((m) => m.type === "BACKFILL_START")[1];
+    expect(second).toMatchObject({ fromSeq: 11, toSeq: 25 });
+    expect(second.backfillId).not.toBe(first.backfillId);
+
+    sockets[1].emitJson({ event: "ERROR", code: "STT_STREAM_ERROR", backfillId: second.backfillId });
+    vi.advanceTimersByTime(5_000);
+    const third = controlMessages(sockets[1]).filter((m) => m.type === "BACKFILL_START")[2];
+    sockets[1].emitJson({ event: "ERROR", code: "STT_STREAM_ERROR", backfillId: third.backfillId });
+    vi.advanceTimersByTime(5_000);
+
+    // Third failure: the audio is reported lost instead of retrying forever.
+    expect(controlMessages(sockets[1]).filter((m) => m.type === "BACKFILL_START")).toHaveLength(3);
+    expect(client.hasPendingBacklog()).toBe(false);
+    expect(client.getBufferStats().lostAudioRange).not.toBeNull();
+    client.disconnect();
+  });
+
+  it("drops a backfill the server refuses, reports it lost, and ignores stray frame errors", () => {
+    vi.useFakeTimers();
+    const onError = vi.fn();
+    const { client, sockets } = makeBackfillClient("rm_bf_drop", { onError });
+    dropWithBacklog(client, sockets, 25);
+    sockets[1].emitOpen();
+    sockets[1].emitJson({ event: "STREAM_ACK", lastReceivedSeq: 0, lastCommittedSeq: 0 });
+
+    sockets[1].emitJson({ event: "ERROR", code: "BACKFILL_OUT_OF_RANGE" });
+    const sentAfterDrop = sockets[1].sent.length;
+    vi.advanceTimersByTime(1_000);
+    sockets[1].emitJson({ event: "ERROR", code: "BACKFILL_NOT_ACTIVE" });
+
+    expect(sockets[1].sent).toHaveLength(sentAfterDrop);
+    expect(onError).not.toHaveBeenCalled();
+    expect(client.hasPendingBacklog()).toBe(false);
+    expect(client.getBufferStats().lostAudioRange).not.toBeNull();
+    client.disconnect();
+  });
+
+  it("re-queues an interrupted backfill when the socket drops mid-stream", () => {
+    vi.useFakeTimers();
+    const { client, sockets } = makeBackfillClient("rm_bf_mid_drop");
+    dropWithBacklog(client, sockets, 25);
+    sockets[1].emitOpen();
+    sockets[1].emitJson({ event: "STREAM_ACK", lastReceivedSeq: 0, lastCommittedSeq: 0 });
+    const first = controlMessages(sockets[1])[0];
+    vi.advanceTimersByTime(1_000);
+    sockets[1].emitJson({ event: "BACKFILL_ACK", backfillId: first.backfillId, committedSeq: 8 });
+    // Live audio commits far beyond the backfill range while it is still streaming.
+    sockets[1].emitJson({ event: "STREAM_ACK", lastReceivedSeq: 40, lastCommittedSeq: 40 });
+
+    sockets[1].emitClose(1006, "Drop again");
+    vi.advanceTimersByTime(0);
+    sockets[2].emitOpen();
+    sockets[2].emitJson({ event: "STREAM_ACK", lastReceivedSeq: 40, lastCommittedSeq: 40 });
+
+    expect(controlMessages(sockets[2])[0]).toMatchObject({
+      type: "BACKFILL_START",
+      fromSeq: 9,
+      toSeq: 25,
+      frameCount: 17,
+    });
+    client.disconnect();
   });
 });

@@ -5,6 +5,7 @@ import pytest
 from app.schemas.ws_protocol import (
     CODEC_OPUS,
     CODEC_PCM_16KHZ,
+    FLAG_BACKFILL,
     FLAG_END_OF_TURN,
     FLAG_VAD_SPEECH,
     HEADER_SIZE_BYTES,
@@ -74,3 +75,21 @@ def test_field_range_validation() -> None:
 def test_supported_codecs_accepts_pcm_only_until_opus_decoding_is_added() -> None:
     assert CODEC_PCM_16KHZ in SUPPORTED_CODECS
     assert CODEC_OPUS not in SUPPORTED_CODECS
+
+
+def test_backfill_flag_golden_vector_roundtrip() -> None:
+    # Bit 0 (VAD) | Bit 2 (BACKFILL) = 0x05
+    backfill_hex = "0000000700000192b3c4d5e601050000aabb"
+    frame = BinaryAudioFrame(
+        seq_id=7,
+        timestamp_ms=1729592874470,
+        codec=CODEC_PCM_16KHZ,
+        flags=FLAG_VAD_SPEECH | FLAG_BACKFILL,
+        reserved=0,
+        audio_payload=bytes([0xAA, 0xBB]),
+    )
+    assert frame.to_bytes().hex() == backfill_hex
+    decoded = BinaryAudioFrame.from_bytes(bytes.fromhex(backfill_hex))
+    assert decoded.is_speech is True
+    assert decoded.end_of_turn is False
+    assert decoded.is_backfill is True

@@ -507,6 +507,16 @@ export default function HostRoomControlPage() {
                 setRoom((prev) => (prev ? { ...prev, status: "PAUSED" } : prev));
                 setStatusMessage(message);
               }}
+              onPauseRoom={async () => {
+                const updated = await transitionRoomState(room.roomId, "PAUSE");
+                setRoom(updated);
+                setStatusMessage(t("studio.stateTransitionSuccess", { status: updated.status }));
+              }}
+              onRoomNotActive={() => {
+                void getRoom(room.roomId)
+                  .then((updated) => setRoom(updated))
+                  .catch(() => undefined);
+              }}
             />
           </div>
         </section>

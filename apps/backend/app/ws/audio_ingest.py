@@ -43,6 +43,7 @@ from app.services.transcript_log import (
 )
 from app.services.translation_pipeline import RealtimeTranslationPipeline
 from app.services.tts_pipeline import RealtimeTtsPipeline
+from app.ws.backfill_session import BackfillSession
 from app.ws.ingest_replay import REPLAY_FRAME_INTERVAL_SECONDS, UncommittedAudioReplay
 from app.ws.session_clock import SessionClock
 from app.ws.subtitle_bus import SubtitlePublisher
@@ -169,6 +170,8 @@ class IngestStateSnapshot:
 
     last_received_seq: int
     last_committed_seq: int
+    # Server time of the last live frame; opens the offline gap that bounds backfill.
+    last_frame_at_ms: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -216,6 +219,11 @@ class AudioIngestService:
             ttl_seconds=self._transcript_ttl_seconds,
         )
         self._owner_lock_ttl_seconds = owner_lock_ttl_seconds
+
+    @property
+    def redis(self) -> aioredis.Redis:
+        """Text Redis client shared with room ingest state & transcript log."""
+        return self._redis
 
     async def claim_owner_lock(self, room_id: str, owner_id: str) -> str | None:
         """Take the room's active-speaker ingest lock, returning the previous owner if any.
@@ -285,9 +293,11 @@ class AudioIngestService:
             pipe.expire(state_key, self._state_ttl_seconds)
             await pipe.execute()
 
+        raw_frame_at = raw.get("last_frame_at_ms") if raw else None
         return IngestStateSnapshot(
             last_received_seq=last_received,
             last_committed_seq=last_committed,
+            last_frame_at_ms=int(raw_frame_at) if raw_frame_at else None,
         )
 
     async def ingest_frame(
@@ -494,9 +504,7 @@ async def _cancel_and_wait(tasks: Iterable[asyncio.Task[None]]) -> None:
                 await task
 
 
-async def _drain_then_cancel(
-    tasks: Iterable[asyncio.Task[None]], *, drain_seconds: float
-) -> None:
+async def _drain_then_cancel(tasks: Iterable[asyncio.Task[None]], *, drain_seconds: float) -> None:
     """Wait briefly for in-flight background tasks to finish before cancelling stragglers."""
     pending = {task for task in list(tasks) if not task.done()}
     if not pending:
@@ -524,6 +532,7 @@ class AudioIngestSession:
         on_silence_timeout: Callable[[], Awaitable[None]] | None = None,
         initial_last_received_seq: int = 0,
         initial_last_committed_seq: int = 0,
+        initial_last_frame_at_ms: int | None = None,
         source_lang: str = "en",
         target_langs: list[str] | None = None,
         transcribe_client: TranscribeClient | None = None,
@@ -580,9 +589,7 @@ class AudioIngestSession:
                     billing_session.record_mt_chars if billing_session is not None else None
                 ),
                 on_unbilled_chars=(
-                    billing_session.record_mt_partial_chars
-                    if billing_session is not None
-                    else None
+                    billing_session.record_mt_partial_chars if billing_session is not None else None
                 ),
             )
             if translate_client is not None and self._target_langs
@@ -600,7 +607,19 @@ class AudioIngestSession:
         self._replay_max_age_seconds = max(0.0, replay_max_age_seconds)
         self._replay_frame_interval_seconds = max(0.0, replay_frame_interval_seconds)
         self._replay_task: asyncio.Task[None] | None = None
+        self._backfill = BackfillSession(
+            room_id=room_id,
+            source_lang=source_lang,
+            target_langs=self._target_langs,
+            redis_client=ingest_service.redis,
+            transcribe_client=transcribe_client,
+            translate_client=translate_client,
+            subtitle_publisher=subtitle_publisher,
+            clock=self._clock,
+            send_json=self._send_json,
+        )
 
+        self._initial_last_frame_at_ms = initial_last_frame_at_ms
         self.last_received_seq = initial_last_received_seq
         self.last_committed_seq = initial_last_committed_seq
         self.frames_ingested = 0
@@ -661,6 +680,8 @@ class AudioIngestSession:
             )
         try:
             frame = BinaryAudioFrame.from_bytes(raw_bytes)
+            if frame.is_backfill:
+                return await self._handle_backfill_frame(websocket, frame)
             new_seq, accepted = await self._ingest_service.ingest_frame(
                 self._room_id,
                 frame,
@@ -692,6 +713,7 @@ class AudioIngestSession:
         if not accepted:
             return True
         self.frames_ingested += 1
+        await self._backfill.observe_live_frame(frame.seq_id)
         self._clock.observe_frame(
             seq_id=frame.seq_id,
             host_ts_ms=frame.timestamp_ms,
@@ -702,6 +724,15 @@ class AudioIngestSession:
         if frame.end_of_turn:
             await self._flush_stt_utterance()
         return True
+
+    async def _handle_backfill_frame(self, websocket: WebSocket, frame: BinaryAudioFrame) -> bool:
+        ok, err_code, err_msg = await self._backfill.feed_frame(frame)
+        if ok or err_code is None:
+            return True
+        # Counted like any bad frame so a client streaming rejected backfill gets closed.
+        return await self._reject_invalid_frame(
+            websocket, err_code, err_msg or "Invalid backfill frame"
+        )
 
     async def _reject_invalid_frame(self, websocket: WebSocket, code: str, message: str) -> bool:
         """Report a bad frame; close after too many in a row. Return False once closed."""
@@ -834,11 +865,42 @@ class AudioIngestSession:
             await self._send_ack(websocket)
             return
 
+        if control_type in ("BACKFILL_START", "BACKFILL_END"):
+            await self._handle_backfill_control(websocket, control_type, payload)
+            return
+
         await self._send_error(
             websocket,
             "UNKNOWN_CONTROL_TYPE",
             f"Unsupported control frame type: {control_type or 'missing'}",
         )
+
+    async def _handle_backfill_control(
+        self, websocket: WebSocket, control_type: str, payload: dict[str, object]
+    ) -> None:
+        if control_type == "BACKFILL_START":
+            status = await self._ingest_service.read_cached_room_status(self._room_id)
+            if status is not None and status != "ACTIVE":
+                await self._send_error(
+                    websocket,
+                    "ROOM_NOT_ACTIVE",
+                    "Backfill is only allowed while room is ACTIVE",
+                )
+                return
+            ok, code, msg = await self._backfill.start(
+                websocket,
+                backfill_id=payload.get("backfillId"),
+                from_seq=payload.get("fromSeq"),
+                to_seq=payload.get("toSeq"),
+                frame_count=payload.get("frameCount"),
+            )
+        else:
+            ok, code, msg = await self._backfill.finish(
+                websocket,
+                backfill_id=payload.get("backfillId"),
+            )
+        if not ok and code is not None:
+            await self._send_error(websocket, code, msg or "Backfill control error")
 
     async def _flush_stt_utterance(self) -> None:
         """Finalize the current STT utterance on explicit END_OF_SPEECH or binary end_of_turn."""
@@ -919,8 +981,7 @@ class AudioIngestSession:
                 await self._retire_stt_session("idle")
             elif stream_age >= self._stt_max_stream_age_seconds and (
                 not self._has_pending_speech
-                or stream_age
-                >= self._stt_max_stream_age_seconds + self._stt_rotation_grace_seconds
+                or stream_age >= self._stt_max_stream_age_seconds + self._stt_rotation_grace_seconds
             ):
                 await self._retire_stt_session("max stream age")
 
@@ -1203,9 +1264,7 @@ class AudioIngestSession:
             start_time_ms=start_time_ms,
             end_time_ms=end_time_ms,
         )
-        committed = await self._ingest_service.commit_final_segment(
-            self._room_id, record
-        )
+        committed = await self._ingest_service.commit_final_segment(self._room_id, record)
         self.last_committed_seq = max(self.last_committed_seq, committed)
         if not translations:
             return
@@ -1256,6 +1315,12 @@ class AudioIngestSession:
         self._last_speech_monotonic = time.monotonic()
         tasks: set[asyncio.Task[None]] = set()
         try:
+            # Record the offline gap before the first ACK: the client may answer that ACK
+            # with BACKFILL_START right away.
+            await self._backfill.open_gap(
+                last_received_seq=self.last_received_seq,
+                last_frame_at_ms=self._initial_last_frame_at_ms,
+            )
             # Immediately synchronize sequence watermarks so reconnecting/resuming clients
             # continue monotonically above the server's persisted last_received_seq.
             await self._send_ack(websocket)
@@ -1297,6 +1362,7 @@ class AudioIngestSession:
         self._accepting_audio = False
         if not self._superseded:
             await self._flush_and_wait_final_utterance()
+        await self._backfill.abort()
         await self._retire_stt_session("ingest session ended")
         if self._replay_task is not None:
             await _cancel_and_wait([self._replay_task])
