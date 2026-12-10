@@ -224,3 +224,17 @@ def test_request_resync_flags_every_local_subscriber_of_the_room() -> None:
     assert a2.resync_requested.is_set()
     assert not b1.resync_requested.is_set()
     assert hub.request_resync("missing") == 0
+
+
+def test_close_all_signals_every_subscriber_across_rooms() -> None:
+    hub = RoomSubtitleHub()
+    s1 = hub.subscribe("rm_1", "en-US")
+    s2 = hub.subscribe("rm_2", "ja-JP")
+
+    closed = hub.close_all(1012, "Server shutting down")
+    assert closed == 2
+    assert s1.close_requested.is_set()
+    assert s1.close_code == 1012
+    assert s1.close_reason == "Server shutting down"
+    assert s2.close_requested.is_set()
+    assert s2.close_code == 1012

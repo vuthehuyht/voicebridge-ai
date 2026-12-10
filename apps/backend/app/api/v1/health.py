@@ -12,6 +12,7 @@ from sqlalchemy import text
 from app.api.deps import get_redis
 from app.core.config import get_settings
 from app.core.db import get_db
+from app.core.lifecycle import get_drain_coordinator
 from app.schemas.responses.health import HealthResponse
 
 router = APIRouter(tags=["health"])
@@ -68,6 +69,15 @@ async def _probe_redis(request: Request) -> str:
 async def health_check(request: Request, response: Response) -> HealthResponse:
     """Verify database and Redis connectivity and return runtime service health metadata."""
     settings = get_settings()
+    if get_drain_coordinator().is_draining:
+        # Return 503 immediately while draining so the ALB stops routing new connections.
+        response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+        return HealthResponse(
+            status="draining",
+            service=settings.app_name,
+            env=settings.env,
+            checks={"drain": "draining"},
+        )
     db_status, redis_status = await asyncio.gather(
         _probe_database(request),
         _probe_redis(request),

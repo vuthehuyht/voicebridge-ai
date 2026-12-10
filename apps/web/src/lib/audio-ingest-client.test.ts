@@ -13,6 +13,7 @@ class FakeWebSocket {
   binaryType = "blob";
   readyState = FakeWebSocket.CONNECTING;
   bufferedAmount = 0;
+  closeCode?: number;
   sent: Array<Uint8Array | string> = [];
 
   onopen: (() => void) | null = null;
@@ -29,6 +30,7 @@ class FakeWebSocket {
   }
 
   close(code = 1000, reason = ""): void {
+    this.closeCode = code;
     this.readyState = FakeWebSocket.CLOSED;
     this.onclose?.({ code, reason } as CloseEvent);
   }
@@ -866,6 +868,7 @@ describe("AudioIngestClient", () => {
       wsBaseUrl: "ws://localhost:8000",
       speechGatedBuffer: false,
       backfillSendRate: 1,
+      ackTimeoutMs: 0,
       webSocketFactory: (url) => {
         const ws = new FakeWebSocket(url);
         sockets.push(ws);
@@ -1093,7 +1096,11 @@ describe("AudioIngestClient", () => {
     expect(onError).toHaveBeenCalledWith("Phòng không còn hoạt động nên luồng âm thanh đã dừng.");
   });
 
-  function makeBackfillClient(roomId: string, callbacks = {}) {
+  function makeBackfillClient(
+    roomId: string,
+    callbacks = {},
+    extra: { ackTimeoutMs?: number } = {}
+  ) {
     const sockets: FakeWebSocket[] = [];
     const client = new AudioIngestClient({
       roomId,
@@ -1101,6 +1108,7 @@ describe("AudioIngestClient", () => {
       wsBaseUrl: "ws://localhost:8000",
       speechGatedBuffer: false,
       backfillSendRate: 1,
+      ackTimeoutMs: extra.ackTimeoutMs,
       webSocketFactory: (url) => {
         const ws = new FakeWebSocket(url);
         sockets.push(ws);
@@ -1204,7 +1212,11 @@ describe("AudioIngestClient", () => {
   it("retries a backfill after STT_STREAM_ERROR from its committed seq, then gives up", () => {
     vi.useFakeTimers();
     const onError = vi.fn();
-    const { client, sockets } = makeBackfillClient("rm_bf_retry", { onError });
+    const { client, sockets } = makeBackfillClient(
+      "rm_bf_retry",
+      { onError },
+      { ackTimeoutMs: 0 }
+    );
     dropWithBacklog(client, sockets, 25);
     sockets[1].emitOpen();
     sockets[1].emitJson({ event: "STREAM_ACK", lastReceivedSeq: 0, lastCommittedSeq: 0 });
@@ -1280,6 +1292,187 @@ describe("AudioIngestClient", () => {
       toSeq: 25,
       frameCount: 17,
     });
+    client.disconnect();
+  });
+
+  it("performs make-before-break handover on PREPARE_HANDOVER without dropping frames or flashing RECONNECTING", () => {
+    const sockets: FakeWebSocket[] = [];
+    const states: string[] = [];
+    const onHandover = vi.fn();
+    const client = new AudioIngestClient({
+      roomId: "rm_handover_ok",
+      token: "jwt_host_token",
+      wsBaseUrl: "ws://localhost:8000",
+      speechGatedBuffer: false,
+      webSocketFactory: (url) => {
+        const ws = new FakeWebSocket(url);
+        sockets.push(ws);
+        return ws as unknown as WebSocket;
+      },
+      callbacks: {
+        onStateChange: (state) => states.push(state),
+        onHandover,
+      },
+    });
+
+    client.connect();
+    sockets[0].emitOpen();
+    sockets[0].emitJson({ event: "STREAM_ACK", lastReceivedSeq: 0, lastCommittedSeq: 0 });
+    expect(client.sendAudioFrame(new Uint8Array([1]), true)).toBe(1);
+    expect(client.sendAudioFrame(new Uint8Array([2]), true)).toBe(2);
+    sockets[0].emitJson({ event: "STREAM_ACK", lastReceivedSeq: 2, lastCommittedSeq: 2 });
+
+    // Server enters draining and sends PREPARE_HANDOVER after Final.
+    sockets[0].emitJson({ event: "PREPARE_HANDOVER", resumeFromSeq: 3, reason: "TASK_DRAINING" });
+    expect(onHandover).toHaveBeenCalledWith({ resumeFromSeq: 3, reason: "TASK_DRAINING" });
+    expect(sockets).toHaveLength(2);
+    // Old socket stays open until Conn B receives its first STREAM_ACK.
+    expect(sockets[0].readyState).toBe(1);
+    expect(states).not.toContain("RECONNECTING");
+
+    // Frames captured while Conn B is connecting are held unnumbered until Conn B ACKs.
+    expect(client.sendAudioFrame(new Uint8Array([3]), true)).toBeNull();
+
+    sockets[1].emitOpen();
+    expect(sockets[0].readyState).toBe(1);
+    sockets[1].emitJson({ event: "STREAM_ACK", lastReceivedSeq: 2, lastCommittedSeq: 2 });
+
+    expect(sockets[0].readyState).toBe(3);
+    expect(sockets[0].closeCode).toBe(1000);
+    const sentOnNew = sockets[1].sent.filter((item) => item instanceof Uint8Array) as Uint8Array[];
+    expect(sentOnNew.map((buf) => unpackAudioFrame(buf).seqId)).toEqual([3]);
+    expect(client.connectionState).toBe("CONNECTED");
+    expect(states).not.toContain("RECONNECTING");
+
+    client.disconnect();
+  });
+
+  it("falls back to RECONNECTING if the standby handover socket fails or times out", () => {
+    vi.useFakeTimers();
+    const sockets: FakeWebSocket[] = [];
+    const client = new AudioIngestClient({
+      roomId: "rm_handover_fb",
+      token: "jwt_host_token",
+      wsBaseUrl: "ws://localhost:8000",
+      handoverTimeoutMs: 1_000,
+      webSocketFactory: (url) => {
+        const ws = new FakeWebSocket(url);
+        sockets.push(ws);
+        return ws as unknown as WebSocket;
+      },
+    });
+
+    client.connect();
+    sockets[0].emitOpen();
+    sockets[0].emitJson({ event: "STREAM_ACK", lastReceivedSeq: 0, lastCommittedSeq: 0 });
+    sockets[0].emitJson({ event: "PREPARE_HANDOVER", resumeFromSeq: 1, reason: "TASK_DRAINING" });
+    expect(sockets).toHaveLength(2);
+
+    // Standby socket never responds within handoverTimeoutMs -> closes retiringWs & schedules reconnect.
+    vi.advanceTimersByTime(1_000);
+    expect(sockets[0].readyState).toBe(3);
+    expect(sockets[1].readyState).toBe(3);
+    expect(client.connectionState).toBe("RECONNECTING");
+
+    vi.advanceTimersByTime(1);
+    expect(sockets).toHaveLength(3);
+    client.disconnect();
+  });
+
+  it("triggers immediate reconnect when ACK watchdog expires and resets on STREAM_ACK", () => {
+    vi.useFakeTimers();
+    const sockets: FakeWebSocket[] = [];
+    const client = new AudioIngestClient({
+      roomId: "rm_ack_wd",
+      token: "jwt_host_token",
+      wsBaseUrl: "ws://localhost:8000",
+      ackTimeoutMs: 2_000,
+      webSocketFactory: (url) => {
+        const ws = new FakeWebSocket(url);
+        sockets.push(ws);
+        return ws as unknown as WebSocket;
+      },
+    });
+
+    client.connect();
+    sockets[0].emitOpen();
+    sockets[0].emitJson({ event: "STREAM_ACK", lastReceivedSeq: 0, lastCommittedSeq: 0 });
+
+    // Advance 1.5s then receive an ACK -> watchdog resets.
+    vi.advanceTimersByTime(1_500);
+    expect(sockets[0].readyState).toBe(1);
+    sockets[0].emitJson({ event: "STREAM_ACK", lastReceivedSeq: 0, lastCommittedSeq: 0 });
+
+    // Advance another 1.5s (total 3s since start, 1.5s since last ACK) -> still open.
+    vi.advanceTimersByTime(1_500);
+    expect(sockets[0].readyState).toBe(1);
+
+    // 500ms more without any server message -> watchdog closes socket and reconnects immediately.
+    vi.advanceTimersByTime(500);
+    expect(sockets[0].readyState).toBe(3);
+    expect(sockets[0].closeCode).toBe(4000);
+    expect(client.connectionState).toBe("RECONNECTING");
+
+    vi.advanceTimersByTime(1);
+    expect(sockets).toHaveLength(2);
+    client.disconnect();
+  });
+
+  it("triggers ACK watchdog if socket hangs right after onopen before first STREAM_ACK", () => {
+    vi.useFakeTimers();
+    const sockets: FakeWebSocket[] = [];
+    const client = new AudioIngestClient({
+      roomId: "rm_ack_onopen",
+      token: "jwt_host_token",
+      wsBaseUrl: "ws://localhost:8000",
+      ackTimeoutMs: 2_000,
+      webSocketFactory: (url) => {
+        const ws = new FakeWebSocket(url);
+        sockets.push(ws);
+        return ws as unknown as WebSocket;
+      },
+    });
+
+    client.connect();
+    sockets[0].emitOpen();
+    vi.advanceTimersByTime(2_000);
+    expect(sockets[0].readyState).toBe(3);
+    expect(sockets[0].closeCode).toBe(4000);
+    expect(client.connectionState).toBe("RECONNECTING");
+
+    vi.advanceTimersByTime(1);
+    expect(sockets).toHaveLength(2);
+    client.disconnect();
+  });
+
+  it("handles non-retryable 4409 on standby handover socket without reconnecting", () => {
+    const sockets: FakeWebSocket[] = [];
+    const onRoomNotActive = vi.fn();
+    const onError = vi.fn();
+    const client = new AudioIngestClient({
+      roomId: "rm_handover_4409",
+      token: "jwt_host_token",
+      wsBaseUrl: "ws://localhost:8000",
+      webSocketFactory: (url) => {
+        const ws = new FakeWebSocket(url);
+        sockets.push(ws);
+        return ws as unknown as WebSocket;
+      },
+      callbacks: { onRoomNotActive, onError },
+    });
+
+    client.connect();
+    sockets[0].emitOpen();
+    sockets[0].emitJson({ event: "STREAM_ACK", lastReceivedSeq: 0, lastCommittedSeq: 0 });
+    sockets[0].emitJson({ event: "PREPARE_HANDOVER", resumeFromSeq: 1, reason: "TASK_DRAINING" });
+    expect(sockets).toHaveLength(2);
+
+    sockets[1].emitClose(4409, "Room not ACTIVE");
+    expect(sockets[0].readyState).toBe(3);
+    expect(client.connectionState).toBe("ERROR");
+    expect(onRoomNotActive).toHaveBeenCalledTimes(1);
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(sockets).toHaveLength(2);
     client.disconnect();
   });
 });

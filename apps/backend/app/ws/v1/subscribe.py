@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.api.deps import get_redis
 from app.core.config import get_settings
 from app.core.exceptions import UnauthorizedException
+from app.core.lifecycle import get_drain_coordinator
 from app.core.security import decode_ephemeral_listener_token
 from app.services.listener_presence import is_listener_active
 from app.services.transcript_log import TranscriptLog
@@ -24,6 +25,7 @@ from app.ws.backfill_session import room_meta_hash_key
 from app.ws.handshake import (
     WS_CLOSE_CONFLICT,
     WS_CLOSE_FORBIDDEN,
+    WS_CLOSE_SERVICE_RESTART,
     WS_CLOSE_SERVICE_UNAVAILABLE,
     WS_CLOSE_UNAUTHORIZED,
     authenticate_host_or_reject,
@@ -50,7 +52,6 @@ SUBSCRIBE_SEND_TIMEOUT_SECONDS = 10.0
 # Cap on flushing already-queued subtitles before a bus-requested close (ROOM_ENDED, resync).
 SUBSCRIBE_CLOSE_DRAIN_TIMEOUT_SECONDS = 2.0
 SUBSCRIBE_CATCHUP_LIMIT = 500
-WS_CLOSE_SERVICE_RESTART = 1012
 RELAY_RESYNC_CLOSE_REASON = "Subtitle bus resync failed"
 
 
@@ -448,6 +449,13 @@ async def _serve_subtitle_subscriber(
     await _await_first_task(tasks)
 
 
+async def _reject_if_draining(websocket: WebSocket) -> bool:
+    if not get_drain_coordinator().is_draining:
+        return False
+    await reject_with_close_code(websocket, WS_CLOSE_SERVICE_RESTART, "Server shutting down")
+    return True
+
+
 @router.websocket("/ws/v1/rooms/{room_id}/subscribe")
 async def websocket_subtitle_subscribe(
     websocket: WebSocket,
@@ -461,6 +469,9 @@ async def websocket_subtitle_subscribe(
     after_seq: Annotated[str | None, Query(alias="afterSeq")] = None,
 ) -> None:
     """Subscribe a Listener or Host to live `SUBTITLE_SEGMENT` fan-out for a room."""
+    if await _reject_if_draining(websocket):
+        return
+
     resolved_token = extract_bearer_token(websocket, token)
     if not resolved_token:
         await reject_with_close_code(websocket, WS_CLOSE_UNAUTHORIZED, "Unauthorized")
@@ -512,12 +523,41 @@ async def websocket_subtitle_subscribe(
     if subscriber is None:
         return
 
+    await _run_subscribe_session(
+        websocket=websocket,
+        hub=hub,
+        subscriber=subscriber,
+        room_id=room_id,
+        resolved_lang=resolved_lang,
+        allowed_langs=allowed_langs,
+        redis_client=redis_client,
+        listener_id=listener_id,
+        after_seq=after_seq,
+    )
+
+
+async def _run_subscribe_session(
+    *,
+    websocket: WebSocket,
+    hub: RoomSubtitleHub,
+    subscriber: SubtitleSubscriber,
+    room_id: str,
+    resolved_lang: str,
+    allowed_langs: set[str],
+    redis_client: aioredis.Redis,
+    listener_id: str | None,
+    after_seq: str | None,
+) -> None:
     relay = get_subtitle_relay()
+    relay_acquired = False
     try:
+        if await _reject_if_draining(websocket):
+            return
         if relay is not None:
             # Send the room channel SUBSCRIBE before accepting. A Final published in the
             # brief gap before Redis applies it is covered by the client's REST hydrate.
             await relay.acquire_room(room_id)
+            relay_acquired = True
         await websocket.accept()
         await _serve_subtitle_subscriber(
             websocket,
@@ -532,5 +572,5 @@ async def websocket_subtitle_subscribe(
         )
     finally:
         hub.unsubscribe(room_id, subscriber)
-        if relay is not None:
+        if relay is not None and relay_acquired:
             await relay.release_room(room_id)

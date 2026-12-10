@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.api.deps import get_binary_redis, get_redis
 from app.core.config import get_settings
 from app.core.exceptions import InvalidRoomStateTransitionException
+from app.core.lifecycle import get_drain_coordinator
 from app.integrations.appsync import get_appsync_client
 from app.integrations.s3 import get_s3_client
 from app.integrations.transcribe import get_transcribe_client
@@ -38,6 +39,7 @@ from app.utils.time import ensure_utc
 from app.ws.audio_ingest import AudioIngestService, AudioIngestSession, IngestStateSnapshot
 from app.ws.handshake import (
     WS_CLOSE_CONFLICT,
+    WS_CLOSE_SERVICE_RESTART,
     WS_CLOSE_SERVICE_UNAVAILABLE,
     authenticate_host_or_reject,
     extract_bearer_token,
@@ -237,6 +239,8 @@ def _build_ingest_session(
         billing_session=billing_session,
         billing_tick_interval_seconds=settings.billing.tick_interval_seconds,
         billing_flush_interval_seconds=settings.billing.flush_interval_seconds,
+        drain_utterance_timeout_seconds=settings.audio_ingest.drain_utterance_timeout_seconds,
+        handover_close_grace_seconds=settings.audio_ingest.handover_close_grace_seconds,
         on_quota_exhausted=on_quota_exhausted,
     )
 
@@ -254,6 +258,10 @@ async def websocket_audio_ingest(
     last_committed_seq: Annotated[int, Query(alias="lastCommittedSeq", ge=0)] = 0,
 ) -> None:
     """Authenticate Host/Speaker and stream 16-byte binary PCM frames into Redis Stream."""
+    if get_drain_coordinator().is_draining:
+        await reject_with_close_code(websocket, WS_CLOSE_SERVICE_RESTART, "Server shutting down")
+        return
+
     resolved_token = extract_bearer_token(websocket, token)
 
     # Open a short-lived DB session strictly for handshake auth & room validation so a long
@@ -299,6 +307,7 @@ async def websocket_audio_ingest(
                 session_factory, redis_client, host_user, room_id, "END_ROOM"
             )
 
+    drain_coordinator = get_drain_coordinator()
     billing_session: RoomBillingSession | None = None
     session: AudioIngestSession | None = None
     session_ran = False
@@ -317,10 +326,13 @@ async def websocket_audio_ingest(
             on_silence_timeout=pause_room_on_silence,
             on_quota_exhausted=end_room_on_quota_exhausted,
         )
+        drain_coordinator.register_ingest_session(session)
         logger.info("Audio ingest WS connected for room %s by host %s", room_id, host_user.id)
         session_ran = True
         await session.run(websocket)
     finally:
+        if session is not None:
+            drain_coordinator.unregister_ingest_session(session)
         if billing_session is not None and not session_ran:
             with contextlib.suppress(Exception):
                 await billing_session.release()

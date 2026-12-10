@@ -14,6 +14,7 @@ from app.core.exceptions import (
     ServiceUnavailableException,
     UnauthorizedException,
 )
+from app.core.lifecycle import WS_CLOSE_SERVICE_RESTART as WS_CLOSE_SERVICE_RESTART
 from app.core.security import extract_bearer_token as parse_bearer_header
 from app.models.room import Room
 from app.models.user import User

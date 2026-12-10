@@ -142,6 +142,15 @@ class RoomSubtitleHub:
                 delivered += 1
         return delivered
 
+    def close_all(self, code: int = 1012, reason: str = "Server shutting down") -> int:
+        """Request every local subscriber across all rooms to close (used on task drain)."""
+        closed = 0
+        for subs in list(self._rooms.values()):
+            for sub in list(subs):
+                sub.request_close(code, reason)
+                closed += 1
+        return closed
+
     @staticmethod
     def _is_droppable_partial(payload: dict[str, object]) -> bool:
         return payload.get("isFinal") is False

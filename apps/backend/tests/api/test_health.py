@@ -6,6 +6,7 @@ from httpx import AsyncClient
 
 from app.api.deps import get_redis
 from app.core.db import get_db
+from app.core.lifecycle import get_drain_coordinator, reset_drain_coordinator
 from app.main import app
 
 
@@ -50,3 +51,16 @@ async def test_health_endpoint_returns_503_when_redis_or_db_unavailable(
             app.dependency_overrides[get_redis] = original_redis
         if original_db is not None:
             app.dependency_overrides[get_db] = original_db
+
+
+async def test_health_endpoint_returns_503_when_draining(async_client: AsyncClient) -> None:
+    reset_drain_coordinator()
+    try:
+        get_drain_coordinator().begin_drain("TASK_DRAINING")
+        response = await async_client.get("/api/v1/health")
+        assert response.status_code == 503
+        payload = response.json()
+        assert payload["status"] == "draining"
+        assert payload["checks"] == {"drain": "draining"}
+    finally:
+        reset_drain_coordinator()

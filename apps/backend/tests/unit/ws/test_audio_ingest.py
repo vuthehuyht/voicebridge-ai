@@ -596,7 +596,7 @@ class _RecordingBilling:
     def record_mt_partial_chars(self, chars: int) -> None:
         self.mt_partial_chars.append(chars)
 
-    async def release(self) -> None:
+    async def release(self, **_kwargs: object) -> None:
         return None
 
 
@@ -3045,5 +3045,125 @@ async def test_session_marks_speaker_online_on_ack_ticks_and_clears_on_shutdown(
 
     await session._shutdown(set())
     assert await text_redis.get(ingest_online_key("rm_presence_s")) is None
+    await text_redis.aclose()
+    await bin_redis.aclose()
+
+
+async def test_session_request_handover_flushes_billing_and_sends_prepare_handover() -> None:
+    from decimal import Decimal
+
+    from tests.conftest import TestSessionFactory
+
+    from app.integrations.transcribe import MockTranscribeClient
+    from app.services.billing_engine import RoomBillingSession
+    from app.ws.handshake import WS_CLOSE_SERVICE_RESTART
+
+    text_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    bin_redis = fakeredis.aioredis.FakeRedis(decode_responses=False)
+    service = AudioIngestService(redis_client=text_redis, binary_redis_client=bin_redis)
+    billing_session = RoomBillingSession(
+        room_id="rm_handover_s",
+        host_id="host_handover_s",
+        redis_client=text_redis,
+        session_factory=TestSessionFactory,
+        baseline_burn_rate_per_min=Decimal("6.90"),
+    )
+    await billing_session.initialize(
+        promo_credits=Decimal("0.00"),
+        plan_credits=Decimal("10.00"),
+        topup_credits=Decimal("0.00"),
+        version=0,
+    )
+
+    class _KeepOpenSocket(_StubWebSocket):
+        async def receive(self) -> dict[str, object]:
+            if not self._incoming.empty():
+                return await self._incoming.get()
+            await asyncio.sleep(5.0)
+            return {"type": "websocket.disconnect"}
+
+    ws = _KeepOpenSocket(
+        [{"type": "websocket.receive", "bytes": _make_pcm_frame(1, is_speech=True).to_bytes()}]
+    )
+    session = AudioIngestSession(
+        room_id="rm_handover_s",
+        ingest_service=service,
+        ack_interval_seconds=5.0,
+        silence_timeout_seconds=60.0,
+        source_lang="vi-VN",
+        target_langs=["en-US"],
+        transcribe_client=MockTranscribeClient(),
+        billing_session=billing_session,
+        billing_tick_interval_seconds=0.05,
+        drain_utterance_timeout_seconds=0.2,
+        handover_close_grace_seconds=0.05,
+    )
+
+    async def _trigger_handover() -> None:
+        await asyncio.sleep(0.08)
+        session.request_handover("TASK_DRAINING")
+
+    trigger_task = asyncio.create_task(_trigger_handover())
+    await session.run(ws)  # type: ignore[arg-type]
+    await trigger_task
+
+    handover_msgs = [m for m in ws.sent if m.get("event") == "PREPARE_HANDOVER"]
+    assert len(handover_msgs) == 1
+    assert handover_msgs[0]["reason"] == "TASK_DRAINING"
+    assert handover_msgs[0]["resumeFromSeq"] == session.last_committed_seq + 1
+    assert ws.closed_code == WS_CLOSE_SERVICE_RESTART
+    # Handover keeps the room active in Redis active_rooms so Conn B takes over seamlessly.
+    assert await text_redis.sismember("wallet:{host_handover_s}:active_rooms", "rm_handover_s")
+
+    await text_redis.aclose()
+    await bin_redis.aclose()
+
+
+async def test_ack_loop_closes_with_1012_instead_of_4410_during_handover() -> None:
+    from app.ws.handshake import WS_CLOSE_SERVICE_RESTART
+
+    text_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    bin_redis = fakeredis.aioredis.FakeRedis(decode_responses=False)
+    service = AudioIngestService(redis_client=text_redis, binary_redis_client=bin_redis)
+    await service.claim_owner_lock("rm_ho_lock", "owner-old")
+    session = AudioIngestSession(
+        room_id="rm_ho_lock",
+        ingest_service=service,
+        owner_id="owner-old",
+        ack_interval_seconds=0.05,
+        silence_timeout_seconds=60.0,
+    )
+    session.request_handover("TASK_DRAINING")
+    await service.claim_owner_lock("rm_ho_lock", "owner-new")
+
+    ws = _StubWebSocket([])
+    await session._ack_loop(ws)  # type: ignore[arg-type]
+
+    assert ws.closed_code == WS_CLOSE_SERVICE_RESTART
+    await text_redis.aclose()
+    await bin_redis.aclose()
+
+
+async def test_handover_yields_when_closing_for_quota() -> None:
+    text_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    bin_redis = fakeredis.aioredis.FakeRedis(decode_responses=False)
+    service = AudioIngestService(redis_client=text_redis, binary_redis_client=bin_redis)
+    session = AudioIngestSession(
+        room_id="rm_ho_quota",
+        ingest_service=service,
+        ack_interval_seconds=5.0,
+        silence_timeout_seconds=60.0,
+    )
+    session._closing_for_quota = True
+    session.request_handover("TASK_DRAINING")
+    ws = _StubWebSocket([])
+
+    task = asyncio.create_task(session._handover_loop(ws))  # type: ignore[arg-type]
+    await asyncio.sleep(0.05)
+    assert not task.done()
+    assert ws.sent == []
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
     await text_redis.aclose()
     await bin_redis.aclose()

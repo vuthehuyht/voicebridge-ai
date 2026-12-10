@@ -88,21 +88,21 @@ flowchart TB
 
 ### 2.1. Kịch bản 1: Container xử lý âm thanh bị sập đột ngột (Crash / OOM Failover)
 Khi `ECS Task #1` đang xử lý câu nói dở dang của Speaker mà bị crash:
-1. **Phát hiện nhanh (`< 300ms`)**: Giao thức WebSocket giữa Speaker Client và ECS Task sử dụng cơ chế xác nhận `ACK` mỗi 500ms. Khi socket đóng hoặc quá `300ms` không nhận được `ACK`, Speaker Client lập tức mở kết nối mới qua ALB kèm theo tham số `room_id` và `last_sent_seq`.
+1. **Phát hiện nhanh (`ackTimeoutMs = 2.000ms` hoặc đóng socket tức thì)**: Giao thức WebSocket giữa Speaker Client và ECS Task sử dụng cơ chế xác nhận `ACK` mỗi `500ms`. Khi socket đóng hoặc quá `2.000ms` (4 chu kỳ ACK) không nhận được thông điệp nào từ server, ACK watchdog chủ động đóng socket và Speaker Client lập tức kết nối lại (attempt 1 delay `0ms`) qua ALB kèm `lastCommittedSeq`.
 2. **Tiếp quản & Khôi phục từ Redis Ring Buffer**:
    - ALB định tuyến kết nối mới vào `ECS Task #2` (đang chạy sẵn trong cùng `AZ-a`).
-   - `ECS Task #2` truy vấn Redis key `room:{id}:state` để lấy `last_committed_seq` (số thứ tự frame cuối cùng của câu `Final` trước đó).
+   - `ECS Task #2` truy vấn Redis key `room:{id}:ingest_state` để lấy `last_committed_seq` và `last_received_seq`.
    - `ECS Task #2` đọc các frame tiếng nói từ `last_committed_seq + 1` đến `last_received_seq` trong Redis Stream `room:{id}:audio_buffer` và replay ở nền vào một phiên **Amazon Transcribe Streaming** riêng theo nhịp `1×` thời gian thực (AWS khuyến nghị gửi gần thời gian thực, gửi nhanh hơn có thể bị `LimitExceededException`); phần âm thanh này không tính cước lần hai. Luồng live mở phiên Transcribe chính và nhận frame mới từ Speaker Client ngay, không phải đợi replay (`app/ws/ingest_replay.py`).
-   - **Kết quả**: Câu đang nói dở vẫn được nhận diện và dịch trọn vẹn, không mất chữ nào; 1.000 người nghe trên AppSync Events không hề bị ngắt kết nối.
+   - **Kết quả**: Câu đang nói dở vẫn được nhận diện và dịch trọn vẹn, không mất chữ nào; 1.000 người nghe không hề bị mất câu nhờ `/subscribe` + `afterSeq`.
 
-### 2.2. Kịch bản 2: Thu hẹp hệ thống (Scale-In) hoặc Cập nhật phần mềm (Rolling Deploy) *(Planned — `EP09-S1`, chưa implement)*
+### 2.2. Kịch bản 2: Thu hẹp hệ thống (Scale-In) hoặc Cập nhật phần mềm (Rolling Deploy) *(Implemented — `EP09-S1`)*
 Để đảm bảo **0ms gián đoạn** khi tắt một container chủ động:
-1. **ECS Task Scale-in Protection**: Các Task đang có `active_speaker_streams > 0` tự động gọi API `UpdateTaskProtection(protectionEnabled=true)` để hệ thống Auto Scaling chỉ tắt các Task đang rảnh rỗi.
+1. **ECS Task Scale-in Protection** *(Follow-up khi bật multi-task Auto Scaling)*: Các Task đang có `active_speaker_streams > 0` sẽ gọi `UpdateTaskProtection(protectionEnabled=true)` để Auto Scaling ưu tiên tắt các Task rảnh.
 2. **Giao thức Chuyển giao Chủ động (Make-Before-Break Handover)**:
-   - Khi một Task bắt buộc phải dừng (nhận tín hiệu `SIGTERM` khi deploy phiên bản mới, với thời gian chờ `stopTimeout = 120s`), Task đánh dấu trạng thái `DRAINING`.
-   - Ngay khi người nói vừa kết thúc câu hiện tại (`Transcribe IsPartial == false`), Task gửi gói tin điều khiển `{"event": "PREPARE_HANDOVER"}` về cho Speaker Client.
-   - Speaker Client giữ nguyên kết nối cũ (`Conn A`), đồng thời mở kết nối mới (`Conn B`) tới một Task khỏe mạnh khác trên ALB.
-   - Khi `Conn B` trả về tín hiệu `{"event": "HANDOVER_READY"}`, Speaker Client bắt đầu gửi frame âm thanh tiếp theo (`seq_id + 1`) qua `Conn B` và đóng `Conn A`.
+   - Khi Task nhận tín hiệu `SIGTERM` (`stopTimeout = 120s`), `DrainCoordinator` (`app/core/lifecycle.py`) đánh dấu `DRAINING`: `/api/v1/health` trả `503`, các kết nối `/ingest` và `/subscribe` mới bị từ chối với mã `1012` (`WS_CLOSE_SERVICE_RESTART`), và toàn bộ `/subscribe` cục bộ được yêu cầu đóng bằng `1012` để listener tự reconnect sang Task khác kèm `afterSeq`.
+   - Với các phiên `/ingest` đang chạy: Task đợi câu đang nói kết thúc (`isFinal = true`, tối đa `drain_utterance_timeout_seconds = 8s`), flush STT & flush billing (không đóng phòng), rồi gửi `{"event": "PREPARE_HANDOVER", "resumeFromSeq": last_committed_seq + 1, "reason": "TASK_DRAINING"}` về cho Speaker Client.
+   - Speaker Client giữ nguyên kết nối cũ (`retiringWs` / `Conn A`) trong khi mở kết nối mới (`Conn B`) tới một Task khỏe mạnh khác trên ALB và đệm tạm các frame mới phát sinh trong lúc chờ.
+   - Ngay khi `Conn B` gửi `STREAM_ACK` đầu tiên, Speaker Client gửi nối tiếp các frame còn lại qua `Conn B` và đóng `Conn A` (`1000`). Nếu `Conn B` lỗi hoặc quá `handoverTimeoutMs` (`5s`), client tự fallback về luồng reconnect tiêu chuẩn kèm đệm 3 phút.
 
 ### 2.3. Cấu hình Auto-Scaling cho ECS Fargate
 - **Kích thước mỗi Task**: `1 vCPU`, `2 GB Memory` (hỗ trợ tối đa `30` luồng Speaker đồng thời/Task).

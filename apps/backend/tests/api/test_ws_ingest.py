@@ -975,3 +975,26 @@ async def test_ws_subscribe_closes_with_4409_when_host_ends_room_over_rest(
         with pytest.raises(WebSocketDisconnect) as exc_closed:
             sub_ws.receive_json()
         assert exc_closed.value.code == WS_CLOSE_CONFLICT
+
+
+async def test_ws_ingest_and_subscribe_reject_with_1012_when_draining(
+    ws_test_env: WsTestEnv,
+) -> None:
+    from app.core.lifecycle import get_drain_coordinator, reset_drain_coordinator
+    from app.ws.handshake import WS_CLOSE_SERVICE_RESTART
+
+    client, _text_redis, _bin_redis = ws_test_env
+    reset_drain_coordinator()
+    try:
+        get_drain_coordinator().begin_drain("TASK_DRAINING")
+        with pytest.raises(WebSocketDisconnect) as exc_ingest:
+            with client.websocket_connect("/ws/v1/rooms/rm_drain/ingest") as ws:
+                ws.receive_json()
+        assert exc_ingest.value.code == WS_CLOSE_SERVICE_RESTART
+
+        with pytest.raises(WebSocketDisconnect) as exc_sub:
+            with client.websocket_connect("/ws/v1/rooms/rm_drain/subscribe") as ws:
+                ws.receive_json()
+        assert exc_sub.value.code == WS_CLOSE_SERVICE_RESTART
+    finally:
+        reset_drain_coordinator()

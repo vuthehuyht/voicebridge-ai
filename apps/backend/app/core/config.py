@@ -208,6 +208,8 @@ class AudioIngestConfig(BaseModel):
     # Must outlive a long PAUSE and the post-END_ROOM export window, so it is far longer
     # than the ingest checkpoint TTL (spec 03 §2.4.4 / §3.2: 12h, same as room meta).
     transcript_ttl_seconds: int = 43200
+    drain_utterance_timeout_seconds: float = Field(default=8.0, ge=0.05, le=60.0)
+    handover_close_grace_seconds: float = Field(default=5.0, ge=0.05, le=30.0)
 
 
 # -----------------------------------------------------------------------------
@@ -307,6 +309,8 @@ class Settings(BaseSettings):
     audio_ingest_silence_auto_pause_seconds: int = 900
     audio_ingest_max_frame_bytes: int = 16384
     audio_ingest_transcript_ttl_seconds: int = 43200
+    audio_ingest_drain_utterance_timeout_seconds: float = 8.0
+    audio_ingest_handover_close_grace_seconds: float = 5.0
 
     # Per-Second Credit Billing (EPIC-07)
     billing_stt_credits_per_min: Decimal = Decimal("5.50")
@@ -476,6 +480,8 @@ class Settings(BaseSettings):
             silence_auto_pause_seconds=self.audio_ingest_silence_auto_pause_seconds,
             max_frame_bytes=self.audio_ingest_max_frame_bytes,
             transcript_ttl_seconds=self.audio_ingest_transcript_ttl_seconds,
+            drain_utterance_timeout_seconds=self.audio_ingest_drain_utterance_timeout_seconds,
+            handover_close_grace_seconds=self.audio_ingest_handover_close_grace_seconds,
         )
 
     @property
