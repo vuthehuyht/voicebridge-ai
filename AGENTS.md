@@ -45,7 +45,7 @@ voicebridgeai/
 │       ├── app/
 │       │   ├── main.py               # Entrypoint (/api/v1, /ws/v1, Lifespan background tasks)
 │       │   ├── api/                  # Routes (auth, users, rooms, plans, subscriptions, wallets, webhooks, health) & deps.py
-│       │   ├── core/                 # config.py, db.py (async engine), lifecycle.py (DrainCoordinator SIGTERM handover), security.py, exceptions/ (domain exception package)
+│       │   ├── core/                 # config.py, db.py (async engine), lifecycle.py (DrainCoordinator SIGTERM handover), logging_config.py, metrics.py (CloudWatch EMF), security.py, exceptions/ (domain exception package)
 │       │   ├── models/               # SQLAlchemy 2.0 ORM Models (16 PostgreSQL tables)
 │       │   ├── schemas/              # Pydantic v2 Models & Binary Audio protocol
 │       │   ├── services/             # Business Logic (auth, rooms, billing, transcripts, email rendering)
@@ -54,7 +54,7 @@ voicebridgeai/
 │       │   ├── utils/                # Pure helpers with no business logic or I/O (time, credits, billing_display)
 │       │   ├── integrations/         # AWS Clients (Cognito, S3, Transcribe, Translate, Polly, Bedrock, AppSync)
 │       │   ├── ws/                   # v1/ WS routers (ingest, subscribe) like api/v1; handshake, Binary Audio Ingest, 500ms ACK, BackfillSession (FLAG_BACKFILL) bounded by persisted offline gaps (backfill_gaps, capped at pausedAtMs), speaker presence (ingest_online + per-task SpeakerStatusWatcher -> SPEAKER_STATUS), afterSeq catch-up & RESYNC, subtitle hub + Redis Pub/Sub subtitle bus, SIGTERM DrainCoordinator & PREPARE_HANDOVER (EP09-S1)
-│       │   └── workers/              # Asyncio tasks: Per-Second Credit Billing, Cron Sweep, Transcript Export Worker (S3) & Speaker Offline auto-PAUSE (15 min)
+│       │   └── workers/              # Asyncio tasks: Per-Second Credit Billing, Cron Sweep, Transcript Export Worker (S3), Speaker Offline auto-PAUSE (15 min), CloudWatch EMF Metrics Reporter
 │       └── tests/                    # pytest + pytest-asyncio + mocks
 ├── infra/terraform/                  # Terraform stacks: aws/environments/{local,dev,prod} + Azure AI Speech
 └── Makefile                          # install, lint, test, dev-fe/dev-be, db-migrate, deploy-local|dev|prod

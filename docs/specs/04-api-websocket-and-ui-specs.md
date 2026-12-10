@@ -89,7 +89,7 @@ Mọi phản hồi lỗi REST trả về cấu trúc JSON thống nhất:
 
 | Method | Endpoint | Quyền | Trạng thái | Mô tả & Payload chính |
 | :---: | :--- | :---: | :---: | :--- |
-| `GET` | `/api/v1/health` | Public | `DONE` | Health & Dependency Probe (`200`: `{"status": "ok", "service": ..., "env": ..., "checks": {"database": "ok", "redis": "ok"}}`; trả `503` `status: "degraded"` khi DB hoặc Redis lỗi). |
+| `GET` | `/api/v1/health` | Public | `DONE` | Health & Dependency Probe (`200`: `{"status": "ok", "service": ..., "env": ..., "checks": {"database": "ok", "redis": "ok"}, "latenciesMs": {"database": ..., "redis": ...}}`; trả `503` `status: "degraded"` khi DB hoặc Redis lỗi, hoặc `status: "draining"` khi ECS Task đang `SIGTERM` draining). |
 | `POST` | `/api/v1/auth/register` | Public | `DONE` | Đăng ký Host (`email`, `password`, `fullName`, tuỳ chọn `role` = `HOST` \| `LISTENER`, mặc định `HOST`, giá trị khác bị `422`; tài khoản luôn được tạo với vai trò `HOST`; `confirmPassword` chỉ kiểm tra ở frontend, không gửi lên API) qua Cognito `SignUp` + `AntiAbuseService` -> `201 Created` (`CONFIRMATION_REQUIRED`) hoặc `409 Conflict` khi email đã tồn tại. |
 | `POST` | `/api/v1/auth/confirm` | Public | `DONE` | Xác thực OTP 6 số (`email`, `otpCode`) -> `200 OK` (`{"status": "CONFIRMED"}`). Transaction ACID khởi tạo `users`, `user_profiles`, `wallets` (Welcome Bonus `200 Cr`) và `payment_transactions`. |
 | `POST` | `/api/v1/auth/resend-otp` | Public | `DONE` | Gửi lại OTP kích hoạt (`email`) với Redis cooldown 60s (`retryAfter: 60`). |

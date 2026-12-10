@@ -23,6 +23,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import BillingConfig, get_settings
+from app.core.metrics import METRIC_BILLING_ERRORS, get_metrics_emitter
 from app.models.plan import CreditLedger
 from app.models.room import UsageLedger
 from app.models.wallet import Wallet
@@ -1272,14 +1273,22 @@ class RoomBillingSession:
             active_listeners=active_listeners,
             language_counts=language_counts,
         )
-        wallet_state = await self._journal_usage()
-        if wallet_state is None:
-            # A missing wallet usually means Redis lost data; the journal may be gone too.
-            await self._restore_lost_journal()
-            # The reseed already subtracts this tick's deductible (it is in the journal), so
-            # only read the balance back instead of deducting it a second time.
-            await self._reseed_redis_wallet_from_db()
-            wallet_state = await self._ledger.deduct_atomic(self.host_id, ZERO_CREDITS)
+        try:
+            wallet_state = await self._journal_usage()
+            if wallet_state is None:
+                # A missing wallet usually means Redis lost data; the journal may be gone too.
+                await self._restore_lost_journal()
+                # The reseed already subtracts this tick's deductible (it is in the journal), so
+                # only read the balance back instead of deducting it a second time.
+                await self._reseed_redis_wallet_from_db()
+                wallet_state = await self._ledger.deduct_atomic(self.host_id, ZERO_CREDITS)
+        except Exception:
+            get_metrics_emitter().emit_count(
+                METRIC_BILLING_ERRORS,
+                1,
+                properties={"roomId": self.room_id, "stage": "tick"},
+            )
+            raise
         if wallet_state is None:
             wallet_state = RedisWalletState(
                 promo=ZERO_CREDITS, plan=ZERO_CREDITS, topup=ZERO_CREDITS
@@ -1529,6 +1538,11 @@ class RoomBillingSession:
         try:
             await self.flush_to_db(cap_to_balance=True, final=True)
         except Exception as exc:
+            get_metrics_emitter().emit_count(
+                METRIC_BILLING_ERRORS,
+                1,
+                properties={"roomId": self.room_id, "stage": "final_flush"},
+            )
             # The usage stays journaled in Redis until the room's next ingest session or
             # REST END_ROOM recovers it; leave a trail in case neither ever happens.
             unflushed = self._unflushed_credits()

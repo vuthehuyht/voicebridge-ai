@@ -118,3 +118,16 @@ variable "bedrock_region" {
   type        = string
   default     = ""
 }
+
+variable "alert_email" {
+  description = "Optional email address for CloudWatch SNS alerts in dev"
+  type        = string
+  default     = ""
+}
+
+variable "slack_webhook_url" {
+  description = "Optional HTTPS webhook URL subscribed to dev CloudWatch alerts"
+  type        = string
+  default     = ""
+  sensitive   = true
+}

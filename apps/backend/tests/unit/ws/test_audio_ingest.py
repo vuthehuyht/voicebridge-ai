@@ -3167,3 +3167,151 @@ async def test_handover_yields_when_closing_for_quota() -> None:
         await task
     await text_redis.aclose()
     await bin_redis.aclose()
+
+
+async def test_audio_ingest_emits_pipeline_latency_and_billing_error_metrics() -> None:
+    from app.core.metrics import (
+        METRIC_BILLING_ERRORS,
+        METRIC_E2E_LATENCY,
+        METRIC_MT_LATENCY,
+        METRIC_STT_LATENCY,
+        METRIC_TTS_LATENCY,
+        MetricsEmitter,
+        reset_metrics_emitter,
+        set_metrics_emitter,
+    )
+    from app.integrations.s3 import MockS3Client
+    from app.integrations.transcribe import MockTranscribeClient
+    from app.integrations.translate import MockTranslateClient
+    from app.integrations.tts import MockTTSClient
+    from app.services.tts_pipeline import RealtimeTtsPipeline
+
+    captured: list[dict[str, Any]] = []
+    set_metrics_emitter(
+        MetricsEmitter(
+            enabled=True,
+            namespace="VoiceBridgeAI",
+            environment="test",
+            sink=captured.append,
+        )
+    )
+    text_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    bin_redis = fakeredis.aioredis.FakeRedis(decode_responses=False)
+    await text_redis.hset("room:{rm_obs}:tts_count", "en-US", "1")
+    service = AudioIngestService(redis_client=text_redis, binary_redis_client=bin_redis)
+
+    class _DelayedDisconnectWs(_StubWebSocket):
+        async def receive(self) -> dict[str, Any]:
+            item = await super().receive()
+            if item.get("type") == "websocket.disconnect":
+                await asyncio.sleep(0.1)
+            return item
+
+    ws = _DelayedDisconnectWs(
+        [
+            {"type": "websocket.receive", "bytes": _make_pcm_frame(1, is_speech=True).to_bytes()},
+            {"type": "websocket.receive", "text": json.dumps({"type": "END_OF_SPEECH"})},
+            {"type": "websocket.disconnect"},
+        ]
+    )
+    tts_pipeline = RealtimeTtsPipeline(
+        tts_client=MockTTSClient(),
+        s3_client=MockS3Client(),
+        redis_client=text_redis,
+    )
+    from unittest.mock import MagicMock
+
+    failing_billing = MagicMock()
+    failing_billing.flush_to_db = AsyncMock(side_effect=RuntimeError("PG flush error"))
+    failing_billing.release = AsyncMock()
+
+    session = AudioIngestSession(
+        room_id="rm_obs",
+        ingest_service=service,
+        ack_interval_seconds=5.0,
+        silence_timeout_seconds=60.0,
+        source_lang="vi-VN",
+        target_langs=["en-US"],
+        transcribe_client=MockTranscribeClient(),
+        translate_client=MockTranslateClient(),
+        tts_pipeline=tts_pipeline,
+        billing_session=failing_billing,
+    )
+    try:
+        await session.run(ws)  # type: ignore[arg-type]
+        await session._flush_periodic_billing(0)
+    finally:
+        reset_metrics_emitter()
+        await text_redis.aclose()
+        await bin_redis.aclose()
+
+    emitted_names = {
+        metric["Name"]
+        for payload in captured
+        for metric in payload["_aws"]["CloudWatchMetrics"][0]["Metrics"]
+    }
+    assert {
+        METRIC_STT_LATENCY,
+        METRIC_MT_LATENCY,
+        METRIC_TTS_LATENCY,
+        METRIC_E2E_LATENCY,
+        METRIC_BILLING_ERRORS,
+    }.issubset(emitted_names)
+
+
+async def test_audio_ingest_skips_e2e_and_stt_latency_when_rx_mono_missing() -> None:
+    from app.core.metrics import (
+        METRIC_E2E_LATENCY,
+        METRIC_MT_LATENCY,
+        METRIC_STT_LATENCY,
+        MetricsEmitter,
+        reset_metrics_emitter,
+        set_metrics_emitter,
+    )
+    from app.integrations.transcribe import TranscriptSegmentEvent
+    from app.integrations.translate import MockTranslateClient
+
+    captured: list[dict[str, Any]] = []
+    set_metrics_emitter(
+        MetricsEmitter(
+            enabled=True,
+            namespace="VoiceBridgeAI",
+            environment="test",
+            sink=captured.append,
+        )
+    )
+    text_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    bin_redis = fakeredis.aioredis.FakeRedis(decode_responses=False)
+    service = AudioIngestService(redis_client=text_redis, binary_redis_client=bin_redis)
+    session = AudioIngestSession(
+        room_id="rm_no_rx",
+        ingest_service=service,
+        source_lang="vi-VN",
+        target_langs=["en-US"],
+        translate_client=MockTranslateClient(),
+    )
+    ws = _StubWebSocket([])
+    seg = TranscriptSegmentEvent(
+        segment_id="seg-replay",
+        seq_start=1,
+        seq_end=5,
+        text="Xin chao",
+        is_final=True,
+        language_code="vi-VN",
+        timestamp_ms=1000,
+    )
+    try:
+        await session._process_segment(ws, seg)  # type: ignore[arg-type]
+    finally:
+        reset_metrics_emitter()
+        await text_redis.aclose()
+        await bin_redis.aclose()
+
+    emitted_names = {
+        metric["Name"]
+        for payload in captured
+        for metric in payload["_aws"]["CloudWatchMetrics"][0]["Metrics"]
+    }
+    assert METRIC_MT_LATENCY in emitted_names
+    assert METRIC_STT_LATENCY not in emitted_names
+    assert METRIC_E2E_LATENCY not in emitted_names

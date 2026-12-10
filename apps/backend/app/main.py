@@ -35,6 +35,7 @@ from app.integrations.stripe import close_stripe_client
 from app.integrations.translate import close_translate_client, init_translate_client
 from app.integrations.tts import close_tts_client, init_tts_client
 from app.workers.credit_sweep_worker import CreditSweepWorker
+from app.workers.metrics_reporter_worker import MetricsReporterWorker
 from app.workers.speaker_offline_worker import SpeakerOfflineWorker
 from app.workers.transcript_export_worker import TranscriptExportWorker
 from app.ws.speaker_presence import start_speaker_status_watcher, stop_speaker_status_watcher
@@ -103,6 +104,14 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
             )
             worker_tasks.append(
                 asyncio.create_task(export_worker.run_forever(), name="transcript-export-worker")
+            )
+        if settings.env != "test" and settings.metrics.enabled:
+            metrics_worker = MetricsReporterWorker(
+                session_factory=get_session_factory(),
+                redis_client=await get_redis(),
+            )
+            worker_tasks.append(
+                asyncio.create_task(metrics_worker.run_forever(), name="metrics-reporter-worker")
             )
         yield
     finally:

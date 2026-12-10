@@ -2370,3 +2370,57 @@ async def test_billing_session_flushes_peak_listeners_and_language_seconds() -> 
     assert rows[0].listener_seconds == 5
     assert rows[0].language_listener_seconds == {"en-US": 4, "ja-JP": 1}
     await redis_client.aclose()
+
+
+async def test_billing_session_emits_error_metrics_on_tick_and_release_failures() -> None:
+    from unittest.mock import AsyncMock, patch
+
+    from redis.exceptions import RedisError
+
+    from app.core.metrics import (
+        METRIC_BILLING_ERRORS,
+        MetricsEmitter,
+        reset_metrics_emitter,
+        set_metrics_emitter,
+    )
+
+    captured: list[dict[str, Any]] = []
+    set_metrics_emitter(
+        MetricsEmitter(
+            enabled=True,
+            namespace="VoiceBridgeAI",
+            environment="test",
+            sink=captured.append,
+        )
+    )
+    redis_client = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    session = RoomBillingSession(
+        room_id="rm_err_metric",
+        host_id="host_err_metric",
+        redis_client=redis_client,
+        session_factory=TestSessionFactory,
+        baseline_burn_rate_per_min=Decimal("1.00"),
+    )
+    await session.initialize(
+        promo_credits=Decimal("10.00"),
+        plan_credits=Decimal("0.00"),
+        topup_credits=Decimal("0.00"),
+        version=0,
+    )
+    try:
+        with patch.object(session, "_journal_usage", side_effect=RedisError("Redis down")):
+            with pytest.raises(RedisError):
+                await session.tick_once()
+
+        with (
+            patch.object(session, "flush_to_db", side_effect=RuntimeError("PG down")),
+            patch.object(session, "_release_redis_on_flush_error", new=AsyncMock()),
+        ):
+            with pytest.raises(RuntimeError):
+                await session.release()
+    finally:
+        reset_metrics_emitter()
+        await redis_client.aclose()
+
+    stages = [payload["stage"] for payload in captured if METRIC_BILLING_ERRORS in payload]
+    assert stages == ["tick", "final_flush"]

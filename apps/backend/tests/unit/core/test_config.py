@@ -297,3 +297,39 @@ def test_audio_ingest_drain_timeout_settings_and_validation() -> None:
         AudioIngestConfig(drain_utterance_timeout_seconds=0.01)
     with pytest.raises(ValidationError):
         AudioIngestConfig(handover_close_grace_seconds=0.01)
+
+
+def test_metrics_settings_defaults_and_overrides() -> None:
+    local_settings = Settings()
+    assert local_settings.metrics.enabled is False
+    assert local_settings.metrics.namespace == "VoiceBridgeAI"
+    assert local_settings.metrics.gauge_interval_seconds == 60
+
+    with mock.patch.dict(
+        os.environ,
+        {
+            "ENV": "dev",
+            "COGNITO_USER_POOL_ID": "ap-southeast-1_LivePool123",
+            "COGNITO_CLIENT_ID": "liveclientid123",
+            "JWT_SECRET_KEY": "explicit-dev-jwt-secret-key-at-least-32-chars!!",
+            "EMAIL_HASH_PEPPER": "explicit-dev-email-hash-pepper-32-chars-minimum!",
+            "CORS_ORIGINS": '["https://dev.example.com"]',
+        },
+        clear=False,
+    ):
+        dev_settings = Settings()
+    assert dev_settings.metrics.enabled is True
+
+    with mock.patch.dict(
+        os.environ,
+        {
+            "METRICS_ENABLED": "true",
+            "METRICS_NAMESPACE": "CustomNS",
+            "METRICS_GAUGE_INTERVAL_SECONDS": "30",
+        },
+        clear=False,
+    ):
+        custom = Settings()
+    assert custom.metrics.enabled is True
+    assert custom.metrics.namespace == "CustomNS"
+    assert custom.metrics.gauge_interval_seconds == 30

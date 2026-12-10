@@ -500,7 +500,7 @@ Cơ sở dữ liệu chính của hệ thống là **PostgreSQL 16**, kết nố
 | **AI Meeting Summary (LLM)** | **Amazon Bedrock** (`global.anthropic.claude-haiku-4-5-20251001-v1:0` / `apac.amazon.nova-lite-v1:0`) | Bọc qua `app/integrations/bedrock.py` (Converse API + forced tool use `record_summary`, cấu hình qua `BEDROCK_MODEL_ID` / `BEDROCK_REGION`). Gọi đồng bộ khi Host bấm *"Tóm tắt AI"*, tính phí theo Input/Output Tokens và lưu cache trong prefix `transcripts/{roomId}/summary/{generationId}.json` theo hạn `room_transcripts.expires_at` (S3 Lifecycle `365 ngày` làm lưới an toàn). |
 | **Primary Relational DB** | **Amazon RDS for PostgreSQL 16** (Local: PostgreSQL 16 Docker / DevBox) | Cơ sở dữ liệu quan hệ ACID chính (16 bảng), kết nối qua `asyncpg` & SQLAlchemy 2.0, migration qua Alembic (`0001`..`0012`). |
 | **Authentication** | **Amazon Cognito** | Quản lý tài khoản Host; Backend FastAPI trực tiếp xác thực Cognito JWT và cấp Ephemeral JWT cho người nghe. |
-| **Monitoring & Tracing** | **Amazon CloudWatch** + **AWS X-Ray** | Thu thập Container Logs, Custom Metrics (Latency STT/MT/TTS), cảnh báo lỗi và theo dõi cước phí. |
+| **Monitoring & Tracing** | **Amazon CloudWatch** (EMF + Dashboard + SNS Alarms) | Thu thập Container Logs (`/ecs/...`), CloudWatch Embedded Metric Format (`VoiceBridgeAI`: `SttLatencyMs`, `MtLatencyMs`, `TtsLatencyMs`, `EndToEndLatencyMs`, `ActiveRoomsCount`, `TotalListenersCount`, `BillingDeductionErrorsCount`), Dashboard vận hành và Alarm `EndToEndLatencyMs P95 > 1500ms` (3 phút) / `BillingDeductionErrorsCount >= 1` qua SNS. |
 
 ---
 
@@ -546,7 +546,7 @@ flowchart LR
    - **Stage 1 (`builder`)**: Dùng `python:3.12-slim` kết hợp trình quản lý gói tốc độ cao **`uv`** (`ghcr.io/astral-sh/uv`), biên dịch toàn bộ thư viện (`fastapi`, `uvicorn[standard]`, `uvloop`, `amazon-transcribe`, `aioboto3`, `redis`) vào môi trường ảo `/opt/venv`.
    - **Stage 2 (`runner`)**: Dùng `python:3.12-slim`, cài đặt `libopus0` / `ffmpeg` (phục vụ xử lý frame âm thanh Opus/PCM), chạy dưới quyền user `appuser` (non-root), mở cổng `8000`.
    - **Entrypoint**: `uvicorn app.main:app --host 0.0.0.0 --port 8000 --loop uvloop --http httptools --ws websockets-sansio --timeout-graceful-shutdown 120`.
-   - **Healthcheck**: `GET /api/v1/health` (kiểm tra kết nối Redis ping `< 5ms`) trả về `200 OK`.
+   - **Healthcheck**: `GET /api/v1/health` kiểm tra sâu PostgreSQL (`SELECT 1`) + Redis (`PING`) kèm `latenciesMs` (`200 OK` khi khỏe, `503` khi `degraded` hoặc `draining`).
 
 ### 5.3. Quy trình Chi tiết trên GitHub Actions (`.github/workflows/`)
 

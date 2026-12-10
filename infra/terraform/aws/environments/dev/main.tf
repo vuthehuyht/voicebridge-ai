@@ -355,3 +355,19 @@ module "ecs" {
   bedrock_region           = var.bedrock_region
   trusted_proxy_cidrs      = module.vpc.vpc_cidr_block
 }
+
+# 14. CloudWatch Observability Dashboard & Alarms (FR-603)
+module "observability" {
+  source = "../../modules/observability"
+
+  project_name                    = var.project_name
+  environment                     = var.environment
+  app_env                         = "dev"
+  aws_region                      = var.aws_region
+  alert_email                     = var.alert_email
+  slack_webhook_url               = var.slack_webhook_url
+  alb_arn_suffix                  = module.alb.alb_arn_suffix
+  backend_target_group_arn_suffix = module.alb.backend_target_group_arn_suffix
+  ecs_cluster_name                = module.ecs.cluster_name
+  ecs_backend_service_name        = module.ecs.backend_service_name
+}

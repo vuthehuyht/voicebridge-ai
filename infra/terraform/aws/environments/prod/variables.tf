@@ -124,3 +124,10 @@ variable "bedrock_region" {
   type        = string
   default     = ""
 }
+
+variable "slack_webhook_url" {
+  description = "Optional HTTPS webhook URL subscribed to production CloudWatch alerts"
+  type        = string
+  default     = ""
+  sensitive   = true
+}
