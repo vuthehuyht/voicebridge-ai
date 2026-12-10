@@ -483,3 +483,31 @@ async def test_prune_and_snapshot_lua_and_errors(caplog: pytest.LogCaptureFixtur
     with caplog.at_level(logging.WARNING):
         assert await prune_and_snapshot_listeners(mock_redis, "rm-snap-redis-err") == (0, {})
     assert "rm-snap-redis-err" in caplog.text
+
+
+async def test_count_online_listeners_batches_and_handles_redis_errors() -> None:
+    from unittest.mock import MagicMock
+
+    import fakeredis.aioredis
+
+    from app.services.listener_presence import count_online_listeners
+
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    cutoff = 1_000.0
+    await redis.zadd(listeners_key("rm-1"), {"a": cutoff + 1, "b": cutoff})
+    await redis.zadd(listeners_key("rm-2"), {"c": cutoff + 5})
+
+    assert await count_online_listeners(redis, [], cutoff=cutoff) == 0
+    assert await count_online_listeners(redis, ["rm-1", "rm-2"], cutoff=cutoff, batch_size=1) == 2
+    await redis.aclose()
+
+    pipe = MagicMock()
+    pipe.zcount = MagicMock()
+    pipe.execute = AsyncMock(side_effect=RedisError("pipeline down"))
+    pipe_cm = AsyncMock()
+    pipe_cm.__aenter__.return_value = pipe
+    pipe_cm.__aexit__.return_value = None
+    broken = MagicMock()
+    broken.pipeline.return_value = pipe_cm
+
+    assert await count_online_listeners(broken, ["rm-1"], cutoff=cutoff) is None

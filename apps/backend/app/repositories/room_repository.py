@@ -5,7 +5,7 @@ Provides data access methods for Room sessions, compiled Transcripts, and Usage 
 
 import uuid
 from collections.abc import Sequence
-from datetime import datetime
+from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Literal
 
@@ -445,6 +445,7 @@ class RoomRepository(BaseRepository[Room]):
         transcript.summary_s3_key = s3_key
         transcript.summary_cost_usd = cost_usd
         transcript.summary_started_at = None
+        transcript.summary_completed_at = datetime.now(UTC)
         await self.session.flush()
 
     async def reset_summary(

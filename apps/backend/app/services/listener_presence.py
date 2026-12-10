@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 import logging
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from typing import Any, cast
 
 import redis.asyncio as aioredis
@@ -406,3 +406,31 @@ async def is_listener_active(
     if score is None:
         return False
     return float(score) > cutoff
+
+
+async def count_online_listeners(
+    redis_client: aioredis.Redis,
+    room_ids: Sequence[str],
+    *,
+    cutoff: float,
+    batch_size: int = 200,
+) -> int | None:
+    """Count online listeners across active rooms via batched Redis ZCOUNT pipelines.
+
+    Returns `None` when Redis fails so callers avoid reporting false zero gauges.
+    """
+    if not room_ids:
+        return 0
+    total = 0
+    for start in range(0, len(room_ids), batch_size):
+        batch = room_ids[start : start + batch_size]
+        try:
+            async with redis_client.pipeline(transaction=False) as pipe:
+                for room_id in batch:
+                    pipe.zcount(listeners_key(room_id), f"({cutoff}", "+inf")
+                counts = await pipe.execute()
+            total += sum(int(count or 0) for count in counts)
+        except RedisError as exc:
+            logger.warning("Failed to count online listeners in Redis: %s", exc)
+            return None
+    return total

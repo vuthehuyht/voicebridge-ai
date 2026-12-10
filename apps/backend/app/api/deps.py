@@ -15,6 +15,7 @@ from app.core.config import get_settings
 from app.core.db import get_db
 from app.core.exceptions import (
     AccountNotActiveOrSuspendedException,
+    AdminAccessRequiredException,
     ListenerTokenNotAllowedException,
     MissingBearerTokenException,
     TokenMissingSubjectException,
@@ -29,11 +30,14 @@ from app.core.security import (
 )
 from app.integrations.cognito import get_cognito_client
 from app.models.user import User
+from app.repositories.admin_repository import AdminRepository
 from app.repositories.plan_repository import PlanRepository
 from app.repositories.room_repository import RoomRepository
 from app.repositories.user_repository import UserRepository
 from app.repositories.wallet_repository import WalletRepository
 from app.services import token_blocklist
+from app.services.admin_audit_service import AdminAuditService
+from app.services.admin_stats_service import AdminStatsService
 from app.services.ai_summary_service import AiSummaryService
 from app.services.analytics_pdf_service import AnalyticsPdfService
 from app.services.anti_abuse_service import AntiAbuseService
@@ -127,6 +131,13 @@ def get_plan_repository(
     return PlanRepository(session=db)
 
 
+def get_admin_repository(
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> AdminRepository:
+    """Provide AdminRepository instance bound to current AsyncSession."""
+    return AdminRepository(session=db)
+
+
 # Service dependencies
 def get_entitlement_guard(
     plan_repo: Annotated[PlanRepository, Depends(get_plan_repository)],
@@ -155,6 +166,26 @@ def get_plan_service(
 ) -> PlanService:
     """Provide PlanService wired with PlanRepository."""
     return PlanService(plan_repo=plan_repo)
+
+
+def get_admin_audit_service(
+    admin_repo: Annotated[AdminRepository, Depends(get_admin_repository)],
+) -> AdminAuditService:
+    """Provide AdminAuditService wired with AdminRepository."""
+    return AdminAuditService(admin_repo=admin_repo)
+
+
+def get_admin_stats_service(
+    admin_repo: Annotated[AdminRepository, Depends(get_admin_repository)],
+    room_repo: Annotated[RoomRepository, Depends(get_room_repository)],
+    redis_client: Annotated[aioredis.Redis, Depends(get_redis)],
+) -> AdminStatsService:
+    """Provide AdminStatsService wired with AdminRepository, RoomRepository, and Redis."""
+    return AdminStatsService(
+        admin_repo=admin_repo,
+        room_repo=room_repo,
+        redis_client=redis_client,
+    )
 
 
 def get_auth_service(
@@ -392,6 +423,15 @@ async def get_current_user(
     if user.status != "ACTIVE":
         raise AccountNotActiveOrSuspendedException()
     return user
+
+
+async def require_admin(
+    current_user: Annotated[User, Depends(get_current_user)],
+) -> User:
+    """Enforce System Admin role (`role == 'ADMIN'`) on `/api/v1/admin/*` endpoints."""
+    if current_user.role != "ADMIN":
+        raise AdminAccessRequiredException()
+    return current_user
 
 
 @dataclass(frozen=True, slots=True)

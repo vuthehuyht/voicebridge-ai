@@ -19,7 +19,10 @@ from app.core.metrics import (
     get_metrics_emitter,
 )
 from app.repositories.room_repository import RoomRepository
-from app.services.listener_presence import LISTENER_PRESENCE_TTL_SECONDS, listeners_key
+from app.services.listener_presence import (
+    LISTENER_PRESENCE_TTL_SECONDS,
+    count_online_listeners,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -62,7 +65,12 @@ class MetricsReporterWorker:
         room_ids = [str(room_id) for room_id, _host_id in rooms]
         current_ts = time.time() if now_seconds is None else now_seconds
         cutoff = current_ts - LISTENER_PRESENCE_TTL_SECONDS
-        total_listeners = await self._count_online_listeners(room_ids, cutoff=cutoff)
+        total_listeners = await count_online_listeners(
+            self.redis,
+            room_ids,
+            cutoff=cutoff,
+            batch_size=SCAN_BATCH_SIZE,
+        )
 
         batch: list[tuple[str, float | int, str]] = [
             (METRIC_ACTIVE_ROOMS, len(room_ids), "Count"),
@@ -74,23 +82,6 @@ class MetricsReporterWorker:
             active_rooms=len(room_ids),
             total_listeners=total_listeners,
         )
-
-    async def _count_online_listeners(self, room_ids: list[str], *, cutoff: float) -> int | None:
-        if not room_ids:
-            return 0
-        total = 0
-        for start in range(0, len(room_ids), SCAN_BATCH_SIZE):
-            batch = room_ids[start : start + SCAN_BATCH_SIZE]
-            try:
-                async with self.redis.pipeline(transaction=False) as pipe:
-                    for room_id in batch:
-                        pipe.zcount(listeners_key(room_id), f"({cutoff}", "+inf")
-                    counts = await pipe.execute()
-                total += sum(int(count or 0) for count in counts)
-            except RedisError as exc:
-                logger.warning("Failed to count online listeners for metrics: %s", exc)
-                return None
-        return total
 
     async def _acquire_lock(self, ttl_seconds: int) -> bool:
         try:

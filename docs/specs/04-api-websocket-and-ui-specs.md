@@ -172,7 +172,7 @@ Tất cả các endpoint ghi/sửa/xóa dưới đây bắt buộc gửi trườ
 
 | Method | Endpoint | Chức năng | Mô tả & Payload chính |
 | :---: | :--- | :---: | :--- |
-| `GET` | `/api/v1/admin/stats/overview` | `FR-604` | Tổng quan Doanh thu (Stripe/VietQR), Credit cấp/dùng/hết hạn, AWS/Azure COGS, Gross Margin % & số phòng/người nghe realtime. |
+| `GET` | `/api/v1/admin/stats/overview` | `FR-604` | `DONE` — Tổng quan Doanh thu (Stripe/VietQR/Refund), Credit cấp/dùng/hết hạn, AWS/Azure/Bedrock COGS, Gross Margin % (`< 55%` cảnh báo `isLowMarginAlert`), phòng live, người nghe online & DAU/MAU (`?period=day\|week\|month\|custom&startDate=&endDate=`). |
 | `GET` | `/api/v1/admin/hosts` | `FR-605` | Danh sách Host (tìm email/tên/ID, lọc theo `planCode`, `status`). |
 | `GET` | `/api/v1/admin/hosts/{hostId}` | `FR-605` | Hồ sơ 360° của 1 Host (Profile + VAT, Subscription, Ví 3 ngăn, Lịch sử Nạp/Sử dụng, Danh sách phòng). |
 | `POST` | `/api/v1/admin/hosts/{hostId}/status` | `FR-605` | Khóa / Mở khóa tài khoản (`{"status": "SUSPENDED" | "ACTIVE", "reason": "..."}`). Khi `SUSPENDED` -> `GlobalSignOut` + đóng an toàn phòng đang chạy. |
