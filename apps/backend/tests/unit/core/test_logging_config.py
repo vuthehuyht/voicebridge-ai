@@ -6,8 +6,10 @@ import pytest
 
 from app.core.logging_config import (
     APP_LOGGER_NAME,
+    METRICS_LOGGER_NAME,
     UVICORN_LOGGER_NAMES,
     AppStdoutHandler,
+    MetricsStdoutHandler,
     RedactQuerySecretsFilter,
     configure_logging,
     redact_query_secrets,
@@ -19,7 +21,7 @@ JWT = "eyJraWQiOiJhYmMifQ.eyJzdWIiOiIxMjMifQ.c2lnbmF0dXJl"
 @pytest.fixture
 def restore_loggers() -> Iterator[None]:
     """Undo configure_logging() side effects on the process-wide loggers."""
-    names = (APP_LOGGER_NAME, *UVICORN_LOGGER_NAMES)
+    names = (APP_LOGGER_NAME, METRICS_LOGGER_NAME, *UVICORN_LOGGER_NAMES)
     saved = {
         name: (
             logging.getLogger(name).level,
@@ -153,3 +155,22 @@ def test_configure_logging_redacts_tokens_in_uvicorn_output(
 
     assert JWT not in caplog.text
     assert "token=<redacted>" in caplog.text
+
+
+@pytest.mark.usefixtures("restore_loggers")
+def test_configure_logging_isolates_metrics_logger_with_raw_formatter() -> None:
+    configure_logging("WARNING")
+    configure_logging("INFO")
+
+    metrics_logger = logging.getLogger(METRICS_LOGGER_NAME)
+    assert metrics_logger.propagate is False
+    assert sum(isinstance(h, MetricsStdoutHandler) for h in metrics_logger.handlers) == 1
+    handler = next(h for h in metrics_logger.handlers if isinstance(h, MetricsStdoutHandler))
+    buf = io.StringIO()
+    original_stream = handler.setStream(buf)
+    try:
+        metrics_logger.info('{"_aws":{"Timestamp":1}}')
+    finally:
+        if original_stream is not None:
+            handler.setStream(original_stream)
+    assert buf.getvalue() == '{"_aws":{"Timestamp":1}}\n'

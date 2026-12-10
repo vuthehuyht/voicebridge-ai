@@ -26,6 +26,14 @@ from fastapi import WebSocket, WebSocketDisconnect
 from redis.exceptions import RedisError, ResponseError
 
 from app.core.lifecycle import WS_CLOSE_SERVICE_RESTART
+from app.core.metrics import (
+    METRIC_BILLING_ERRORS,
+    METRIC_E2E_LATENCY,
+    METRIC_MT_LATENCY,
+    METRIC_STT_LATENCY,
+    METRIC_TTS_LATENCY,
+    get_metrics_emitter,
+)
 from app.integrations.appsync import AppSyncClient
 from app.integrations.transcribe import (
     TranscribeClient,
@@ -610,6 +618,7 @@ class AudioIngestSession:
         self._superseded = False
         self._closing_for_quota = False
         self._init_handover_state(drain_utterance_timeout_seconds, handover_close_grace_seconds)
+        self._frame_rx_mono: dict[int, float] = {}
         self._tts_tasks: set[asyncio.Task[None]] = set()
         self._appsync_tasks: set[asyncio.Task[None]] = set()
         self._appsync_sem = asyncio.Semaphore(APPSYNC_MAX_CONCURRENT_PUBLISHES)
@@ -781,6 +790,7 @@ class AudioIngestSession:
         if not accepted:
             return True
         self.frames_ingested += 1
+        self._record_frame_rx_mono(frame.seq_id)
         await self._backfill.observe_live_frame(frame.seq_id)
         self._clock.observe_frame(
             seq_id=frame.seq_id,
@@ -1145,6 +1155,20 @@ class AudioIngestSession:
         self._tts_tasks.add(task)
         task.add_done_callback(self._tts_tasks.discard)
 
+    def _record_frame_rx_mono(self, seq_id: int) -> None:
+        self._frame_rx_mono[seq_id] = time.monotonic()
+        if len(self._frame_rx_mono) > 512:
+            oldest_seq = next(iter(self._frame_rx_mono))
+            del self._frame_rx_mono[oldest_seq]
+
+    def _consume_frame_rx_mono(self, seq_end: int, *, is_final: bool) -> float | None:
+        rx_mono = self._frame_rx_mono.get(seq_end)
+        if is_final:
+            stale = [seq for seq in self._frame_rx_mono if seq <= seq_end]
+            for seq in stale:
+                del self._frame_rx_mono[seq]
+        return rx_mono
+
     async def _tts_followup(
         self,
         websocket: WebSocket,
@@ -1153,6 +1177,7 @@ class AudioIngestSession:
         timing: dict[str, int | None],
     ) -> None:
         assert self._tts_pipeline is not None
+        tts_start = time.monotonic()
         try:
             tts_urls = await self._tts_pipeline.synthesize_segment(
                 room_id=self._room_id,
@@ -1172,6 +1197,11 @@ class AudioIngestSession:
             return
         if not tts_urls:
             return
+        get_metrics_emitter().emit_latency(
+            METRIC_TTS_LATENCY,
+            (time.monotonic() - tts_start) * 1000,
+            properties={"roomId": self._room_id},
+        )
 
         appsync_publishes: list[Awaitable[bool]] = []
         for target_lang, audio_url in tts_urls.items():
@@ -1292,6 +1322,14 @@ class AudioIngestSession:
 
     async def _process_segment(self, websocket: WebSocket, seg: TranscriptSegmentEvent) -> None:
         """Echo, translate, atomically commit Final, fan out and schedule TTS."""
+        process_started_mono = time.monotonic()
+        rx_mono = self._consume_frame_rx_mono(seg.seq_end, is_final=seg.is_final)
+        if rx_mono is not None:
+            get_metrics_emitter().emit_latency(
+                METRIC_STT_LATENCY,
+                (process_started_mono - rx_mono) * 1000,
+                properties={"roomId": self._room_id},
+            )
         start_time_ms, end_time_ms = self._clock.segment_timing(
             seq_start=seg.seq_start,
             seq_end=seg.seq_end,
@@ -1322,9 +1360,14 @@ class AudioIngestSession:
             await self._commit_and_publish_final(
                 websocket, seg, translations, timing, start_time_ms, end_time_ms
             )
-            return
-        if translations:
+        elif translations:
             await self._publish_translations(websocket, seg, translations, timing)
+        if translations and rx_mono is not None:
+            get_metrics_emitter().emit_latency(
+                METRIC_E2E_LATENCY,
+                (time.monotonic() - rx_mono) * 1000,
+                properties={"roomId": self._room_id},
+            )
 
     async def _commit_and_publish_final(
         self,
@@ -1376,8 +1419,9 @@ class AudioIngestSession:
         self, pipeline: RealtimeTranslationPipeline, seg: TranscriptSegmentEvent
     ) -> dict[str, str]:
         """Translate into every target language; an MT failure yields no subtitles, not an error."""
+        mt_start = time.monotonic()
         try:
-            return await pipeline.translate_segment(
+            translations = await pipeline.translate_segment(
                 segment_id=seg.segment_id,
                 text=seg.text,
                 is_final=seg.is_final,
@@ -1392,6 +1436,13 @@ class AudioIngestSession:
                 exc,
             )
             return {}
+        if translations:
+            get_metrics_emitter().emit_latency(
+                METRIC_MT_LATENCY,
+                (time.monotonic() - mt_start) * 1000,
+                properties={"roomId": self._room_id},
+            )
+        return translations
 
     async def run(self, websocket: WebSocket) -> None:
         """Send initial watermark ACK and run receive, ACK, STT, and watchdog coroutines."""
@@ -1556,6 +1607,11 @@ class AudioIngestSession:
             return 0
         except Exception as exc:
             consecutive_failures += 1
+            get_metrics_emitter().emit_count(
+                METRIC_BILLING_ERRORS,
+                1,
+                properties={"roomId": self._room_id, "stage": "periodic_flush"},
+            )
             logger.warning(
                 "Periodic billing flush failed for room %s (attempt %d/%d): %s",
                 self._room_id,

@@ -4,6 +4,7 @@ import asyncio
 import contextlib
 import inspect
 import logging
+import time
 from typing import Any
 
 from fastapi import APIRouter, Request, Response, status
@@ -20,8 +21,9 @@ logger = logging.getLogger(__name__)
 _HEALTH_PROBE_TIMEOUT_SECONDS = 2.0
 
 
-async def _probe_database(request: Request) -> str:
+async def _probe_database(request: Request) -> tuple[str, float]:
     provider: Any = request.app.dependency_overrides.get(get_db, get_db)
+    start = time.perf_counter()
     try:
         gen = provider()
         if inspect.isasyncgen(gen):
@@ -41,24 +43,28 @@ async def _probe_database(request: Request) -> str:
             )
         else:
             raise TypeError(f"Unsupported DB provider return type: {type(gen).__name__}")
+        status_str = "ok"
     except Exception as exc:
         logger.warning("Health check database probe failed: %s", exc)
-        return "error"
-    return "ok"
+        status_str = "error"
+    return status_str, round((time.perf_counter() - start) * 1000, 2)
 
 
-async def _probe_redis(request: Request) -> str:
+async def _probe_redis(request: Request) -> tuple[str, float]:
     provider: Any = request.app.dependency_overrides.get(get_redis, get_redis)
+    start = time.perf_counter()
     try:
         client = provider() if callable(provider) else provider
         if inspect.isawaitable(client):
             client = await asyncio.wait_for(client, timeout=_HEALTH_PROBE_TIMEOUT_SECONDS)
         if not await asyncio.wait_for(client.ping(), timeout=_HEALTH_PROBE_TIMEOUT_SECONDS):
-            return "error"
+            status_str = "error"
+        else:
+            status_str = "ok"
     except Exception as exc:
         logger.warning("Health check Redis probe failed: %s", exc)
-        return "error"
-    return "ok"
+        status_str = "error"
+    return status_str, round((time.perf_counter() - start) * 1000, 2)
 
 
 @router.get(
@@ -78,11 +84,12 @@ async def health_check(request: Request, response: Response) -> HealthResponse:
             env=settings.env,
             checks={"drain": "draining"},
         )
-    db_status, redis_status = await asyncio.gather(
+    (db_status, db_ms), (redis_status, redis_ms) = await asyncio.gather(
         _probe_database(request),
         _probe_redis(request),
     )
     checks = {"database": db_status, "redis": redis_status}
+    latencies_ms = {"database": db_ms, "redis": redis_ms}
     healthy = db_status == "ok" and redis_status == "ok"
     if not healthy:
         response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
@@ -91,4 +98,5 @@ async def health_check(request: Request, response: Response) -> HealthResponse:
         service=settings.app_name,
         env=settings.env,
         checks=checks,
+        latencies_ms=latencies_ms,
     )

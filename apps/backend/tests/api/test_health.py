@@ -17,6 +17,10 @@ async def test_health_endpoint_returns_ok(async_client: AsyncClient) -> None:
     assert payload["status"] == "ok"
     assert payload["service"] == "voicebridgeai-backend"
     assert payload["checks"] == {"database": "ok", "redis": "ok"}
+    assert isinstance(payload["latenciesMs"]["database"], (int, float))
+    assert isinstance(payload["latenciesMs"]["redis"], (int, float))
+    assert payload["latenciesMs"]["database"] >= 0
+    assert payload["latenciesMs"]["redis"] >= 0
 
 
 async def test_health_endpoint_returns_503_when_redis_or_db_unavailable(
@@ -33,6 +37,8 @@ async def test_health_endpoint_returns_503_when_redis_or_db_unavailable(
         assert redis_down.status_code == 503
         assert redis_down.json()["status"] == "degraded"
         assert redis_down.json()["checks"] == {"database": "ok", "redis": "error"}
+        assert redis_down.json()["latenciesMs"]["database"] >= 0
+        assert redis_down.json()["latenciesMs"]["redis"] >= 0
 
         if original_redis is not None:
             app.dependency_overrides[get_redis] = original_redis
@@ -46,6 +52,8 @@ async def test_health_endpoint_returns_503_when_redis_or_db_unavailable(
         assert db_down.status_code == 503
         assert db_down.json()["status"] == "degraded"
         assert db_down.json()["checks"] == {"database": "error", "redis": "ok"}
+        assert db_down.json()["latenciesMs"]["database"] >= 0
+        assert db_down.json()["latenciesMs"]["redis"] >= 0
     finally:
         if original_redis is not None:
             app.dependency_overrides[get_redis] = original_redis
@@ -62,5 +70,6 @@ async def test_health_endpoint_returns_503_when_draining(async_client: AsyncClie
         payload = response.json()
         assert payload["status"] == "draining"
         assert payload["checks"] == {"drain": "draining"}
+        assert payload["latenciesMs"] == {}
     finally:
         reset_drain_coordinator()

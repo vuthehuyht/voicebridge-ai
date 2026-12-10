@@ -212,6 +212,14 @@ class AudioIngestConfig(BaseModel):
     handover_close_grace_seconds: float = Field(default=5.0, ge=0.05, le=30.0)
 
 
+class MetricsConfig(BaseModel):
+    """CloudWatch Embedded Metric Format (EMF) observability settings (FR-603)."""
+
+    enabled: bool = False
+    namespace: str = "VoiceBridgeAI"
+    gauge_interval_seconds: int = Field(default=60, ge=10, le=3600)
+
+
 # -----------------------------------------------------------------------------
 # Root Settings Class with Dynamic Fallback & Backward Compatibility
 # -----------------------------------------------------------------------------
@@ -311,6 +319,11 @@ class Settings(BaseSettings):
     audio_ingest_transcript_ttl_seconds: int = 43200
     audio_ingest_drain_utterance_timeout_seconds: float = 8.0
     audio_ingest_handover_close_grace_seconds: float = 5.0
+
+    # CloudWatch EMF Observability (FR-603)
+    metrics_enabled: bool | None = None
+    metrics_namespace: str = "VoiceBridgeAI"
+    metrics_gauge_interval_seconds: int = 60
 
     # Per-Second Credit Billing (EPIC-07)
     billing_stt_credits_per_min: Decimal = Decimal("5.50")
@@ -494,6 +507,19 @@ class Settings(BaseSettings):
             tick_interval_seconds=self.billing_tick_interval_seconds,
             flush_interval_seconds=self.billing_flush_interval_seconds,
             burn_rate_window_seconds=self.billing_burn_rate_window_seconds,
+        )
+
+    @property
+    def metrics(self) -> MetricsConfig:
+        enabled = (
+            self.metrics_enabled
+            if self.metrics_enabled is not None
+            else self.env not in ("local", "test")
+        )
+        return MetricsConfig(
+            enabled=enabled,
+            namespace=self.metrics_namespace,
+            gauge_interval_seconds=self.metrics_gauge_interval_seconds,
         )
 
 

@@ -72,3 +72,13 @@ output "ses_sender_email" {
   description = "Verified SES sender address used by the backend"
   value       = local.ses_sender_email
 }
+
+output "alerts_sns_topic_arn" {
+  description = "SNS Topic ARN for CloudWatch dev alarms"
+  value       = module.observability.alerts_sns_topic_arn
+}
+
+output "cloudwatch_dashboard_name" {
+  description = "CloudWatch observability dashboard name"
+  value       = module.observability.cloudwatch_dashboard_name
+}

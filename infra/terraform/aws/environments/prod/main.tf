@@ -447,3 +447,20 @@ resource "aws_cloudwatch_metric_alarm" "backend_cpu_high" {
     ServiceName = module.ecs.backend_service_name
   }
 }
+
+# 16. CloudWatch Observability Dashboard & Pipeline Alarms (FR-603)
+module "observability" {
+  source = "../../modules/observability"
+
+  project_name                    = var.project_name
+  environment                     = var.environment
+  app_env                         = "production"
+  aws_region                      = var.aws_region
+  create_sns_topic                = false
+  sns_topic_arn                   = aws_sns_topic.alerts.arn
+  slack_webhook_url               = var.slack_webhook_url
+  alb_arn_suffix                  = module.alb.alb_arn_suffix
+  backend_target_group_arn_suffix = module.alb.backend_target_group_arn_suffix
+  ecs_cluster_name                = module.ecs.cluster_name
+  ecs_backend_service_name        = module.ecs.backend_service_name
+}

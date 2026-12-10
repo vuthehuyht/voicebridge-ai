@@ -5,6 +5,7 @@ import re
 import sys
 
 APP_LOGGER_NAME = "app"
+METRICS_LOGGER_NAME = "app.metrics"
 # uvicorn writes HTTP access lines to `uvicorn.access` and WebSocket handshake lines
 # ("WebSocket /ws/v1/...?token=..." [accepted]) to `uvicorn.error`.
 UVICORN_LOGGER_NAMES = ("uvicorn.access", "uvicorn.error")
@@ -49,6 +50,14 @@ class AppStdoutHandler(logging.StreamHandler):  # type: ignore[type-arg]
         self.addFilter(RedactQuerySecretsFilter())
 
 
+class MetricsStdoutHandler(logging.StreamHandler):  # type: ignore[type-arg]
+    """Raw stdout handler for CloudWatch EMF JSON lines without log-level prefixes."""
+
+    def __init__(self) -> None:
+        super().__init__(sys.stdout)
+        self.setFormatter(logging.Formatter("%(message)s"))
+
+
 def configure_logging(level: str) -> None:
     """Idempotently wire `app.*` loggers to stdout and attach the redaction filter to uvicorn.
 
@@ -59,6 +68,12 @@ def configure_logging(level: str) -> None:
     app_logger.setLevel(level.upper())
     if not any(isinstance(handler, AppStdoutHandler) for handler in app_logger.handlers):
         app_logger.addHandler(AppStdoutHandler())
+
+    metrics_logger = logging.getLogger(METRICS_LOGGER_NAME)
+    metrics_logger.setLevel(logging.INFO)
+    metrics_logger.propagate = False
+    if not any(isinstance(handler, MetricsStdoutHandler) for handler in metrics_logger.handlers):
+        metrics_logger.addHandler(MetricsStdoutHandler())
 
     for name in UVICORN_LOGGER_NAMES:
         uvicorn_logger = logging.getLogger(name)
