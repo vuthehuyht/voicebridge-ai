@@ -310,6 +310,14 @@ export const ERROR_MESSAGES_VI: Record<ErrorCode, ErrorMessageFormatter> = {
   [ERROR_CODES.BACKFILL_OUT_OF_RANGE]: "Đoạn audio cần đồng bộ nằm ngoài khoảng mất kết nối.",
   [ERROR_CODES.BACKFILL_FRAME_LIMIT]: "Số gói audio đồng bộ vượt quá số đã khai báo.",
   [ERROR_CODES.BACKFILL_BUDGET_EXHAUSTED]: "Đã đồng bộ tối đa lượng audio cho lần mất kết nối này.",
+
+  // System Admin Portal
+  [ERROR_CODES.ADMIN_ACCESS_REQUIRED]:
+    "Bạn cần quyền quản trị viên hệ thống (ADMIN) để truy cập mục này.",
+  [ERROR_CODES.AUDIT_REASON_REQUIRED]:
+    "Vui lòng nhập lý do thao tác hợp lệ (3–1000 ký tự) để lưu nhật ký kiểm toán.",
+  [ERROR_CODES.INVALID_ADMIN_DATE_RANGE]:
+    "Khoảng thời gian báo cáo không hợp lệ. Vui lòng chọn ngày bắt đầu nhỏ hơn ngày kết thúc (tối đa 366 ngày).",
 };
 
 export const ERROR_MESSAGES_EN: Record<ErrorCode, ErrorMessageFormatter> = {
@@ -556,6 +564,14 @@ export const ERROR_MESSAGES_EN: Record<ErrorCode, ErrorMessageFormatter> = {
   [ERROR_CODES.BACKFILL_OUT_OF_RANGE]: "The audio to sync is outside the disconnected period.",
   [ERROR_CODES.BACKFILL_FRAME_LIMIT]: "More audio frames were synced than declared.",
   [ERROR_CODES.BACKFILL_BUDGET_EXHAUSTED]: "The maximum amount of audio for this disconnection has been synced.",
+
+  // System Admin Portal
+  [ERROR_CODES.ADMIN_ACCESS_REQUIRED]:
+    "System administrator privileges (ADMIN) are required to access this area.",
+  [ERROR_CODES.AUDIT_REASON_REQUIRED]:
+    "Please enter a valid audit reason (3–1000 characters) for this administrative action.",
+  [ERROR_CODES.INVALID_ADMIN_DATE_RANGE]:
+    "Invalid reporting date range. Start date must be earlier than end date (max 366 days).",
 };
 
 /**

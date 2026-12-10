@@ -1,7 +1,7 @@
 import React from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen } from "@testing-library/react";
-import { resetLocaleStoreForTests } from "@/lib/i18n/locale-store";
+import { resetLocaleStoreForTests, setCurrentLocale } from "@/lib/i18n/locale-store";
 import { I18nProvider } from "@/lib/i18n/provider";
 import { DashboardHeader } from "./dashboard-header";
 
@@ -98,5 +98,24 @@ describe("DashboardHeader", () => {
     const inner = container.querySelector("header > div");
     expect(inner).toHaveClass("w-full");
     expect(inner).not.toHaveClass("max-w-7xl");
+  });
+
+  it("shows Admin Portal link in account menu only when isAdmin is true", () => {
+    setCurrentLocale("en");
+    const { rerender } = render(
+      <I18nProvider>
+        <DashboardHeader userName="Host" userEmail="host@example.com" isAdmin={false} />
+      </I18nProvider>
+    );
+    fireEvent.click(screen.getByRole("button", { name: /open account menu/i }));
+    expect(screen.queryByRole("menuitem", { name: "Admin Portal" })).not.toBeInTheDocument();
+
+    rerender(
+      <I18nProvider>
+        <DashboardHeader userName="Admin" userEmail="adm@example.com" isAdmin={true} />
+      </I18nProvider>
+    );
+    const adminLink = screen.getByRole("menuitem", { name: "Admin Portal" });
+    expect(adminLink).toHaveAttribute("href", "/admin");
   });
 });

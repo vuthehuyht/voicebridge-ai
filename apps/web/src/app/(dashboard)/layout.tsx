@@ -29,6 +29,7 @@ export default function DashboardLayout({
   const [session, setSession] = useState<AuthSession | null>(null);
   const [isReady, setIsReady] = useState(false);
   const [planCode, setPlanCode] = useState<string | null>(null);
+  const [isAdmin, setIsAdmin] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -132,13 +133,16 @@ export default function DashboardLayout({
   useEffect(() => {
     if (!session) {
       setPlanCode(null);
+      setIsAdmin(false);
       return;
     }
+    setIsAdmin(session.user.role === "ADMIN" && session.user.status === "ACTIVE");
     let cancelled = false;
     void getMe()
       .then((me) => {
         if (!cancelled) {
           setPlanCode(me.subscription?.planCode ?? null);
+          setIsAdmin(me.role === "ADMIN" && me.status === "ACTIVE");
         }
       })
       .catch(() => {
@@ -164,6 +168,7 @@ export default function DashboardLayout({
           userEmail={session?.user.email}
           avatarUrl={session?.user.avatarUrl}
           planCode={planCode}
+          isAdmin={isAdmin}
           fullWidth={isStudioRoom}
         />
         <main

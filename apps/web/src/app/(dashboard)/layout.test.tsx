@@ -47,12 +47,18 @@ vi.mock("@/lib/user-api", () => ({
 vi.mock("@/components/dashboard/dashboard-header", () => ({
   DashboardHeader: ({
     planCode,
+    isAdmin,
     fullWidth,
   }: {
     planCode?: string | null;
+    isAdmin?: boolean;
     fullWidth?: boolean;
   }) => (
-    <div data-testid="dashboard-header" data-full-width={String(Boolean(fullWidth))}>
+    <div
+      data-testid="dashboard-header"
+      data-full-width={String(Boolean(fullWidth))}
+      data-is-admin={String(Boolean(isAdmin))}
+    >
       plan:{planCode ?? "none"}
     </div>
   ),
@@ -105,5 +111,23 @@ describe("DashboardLayout", () => {
     expect(main).toHaveClass("w-full");
     expect(main).not.toHaveClass("max-w-7xl");
     mockPathname = "/dashboard";
+  });
+
+  it("passes isAdmin=true from getMe() when user is active ADMIN", async () => {
+    getMeMock.mockResolvedValue({
+      role: "ADMIN",
+      status: "ACTIVE",
+      subscription: { planCode: "ENTERPRISE" },
+    });
+
+    render(
+      <DashboardLayout>
+        <div>admin host</div>
+      </DashboardLayout>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("dashboard-header")).toHaveAttribute("data-is-admin", "true");
+    });
   });
 });
