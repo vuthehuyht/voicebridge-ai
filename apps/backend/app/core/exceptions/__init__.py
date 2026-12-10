@@ -1,5 +1,10 @@
 """Domain exception package — re-exports the public exception API."""
 
+from app.core.exceptions.admin import (
+    AdminAccessRequiredException,
+    AuditReasonRequiredException,
+    InvalidAdminDateRangeException,
+)
 from app.core.exceptions.auth import (
     AccountNotActiveException,
     AccountNotActiveOrSuspendedException,
@@ -139,8 +144,10 @@ __all__ = [
     "AccountNotActiveOrSuspendedException",
     "AccountReRegistrationCooldownException",
     "AccountSuspendedException",
+    "AdminAccessRequiredException",
     "AlreadySubscribedToPlanException",
     "AppException",
+    "AuditReasonRequiredException",
     "AutoTopupPackCodeRequiredException",
     "AutoTopupPaymentMethodRequiredException",
     "AutoTopupThresholdRequiredException",
@@ -167,6 +174,7 @@ __all__ = [
     "InsufficientCreditsToResumeException",
     "InsufficientWalletBalanceException",
     "InvalidAccessTokenException",
+    "InvalidAdminDateRangeException",
     "InvalidConfirmationCodeException",
     "InvalidCredentialsException",
     "InvalidMockUploadKeyException",

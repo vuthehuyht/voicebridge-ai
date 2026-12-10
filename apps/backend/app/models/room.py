@@ -130,6 +130,9 @@ class RoomTranscript(Base, TimestampMixin):
     summary_started_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    summary_completed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     summary_s3_key: Mapped[str | None] = mapped_column(String(512), nullable=True)
     summary_cost_usd: Mapped[Decimal] = mapped_column(
         Numeric(8, 4),
