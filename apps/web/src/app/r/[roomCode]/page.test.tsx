@@ -926,4 +926,89 @@ describe("GuestRoomJoinPage (/r/[roomCode])", () => {
       globalThis.Audio = originalAudio;
     }
   });
+
+  it("shows the localized room-ended notice when a language switch finds the room gone", async () => {
+    const originalWebSocket = globalThis.WebSocket;
+    class MockWS {
+      readyState = 0;
+      close = vi.fn();
+      send = vi.fn();
+      onopen: (() => void) | null = null;
+      onmessage: ((e: MessageEvent) => void) | null = null;
+      onerror: ((e: Event) => void) | null = null;
+      onclose: ((e: CloseEvent) => void) | null = null;
+    }
+    globalThis.WebSocket = MockWS as unknown as typeof WebSocket;
+    const room = {
+      roomId: "rm_gone_fe",
+      roomCode: "849-201",
+      title: "Gone Room",
+      mode: "BROADCAST",
+      status: "ACTIVE",
+      sourceLang: "vi-VN",
+      targetLangs: [
+        { code: "en-US", ttsSupported: false },
+        { code: "ja-JP", ttsSupported: false },
+      ],
+      activeListeners: 1,
+    };
+    const json = (body: unknown, status = 200) =>
+      Promise.resolve(
+        new Response(JSON.stringify(body), {
+          status,
+          headers: { "Content-Type": "application/json" },
+        })
+      );
+    let roomGone = false;
+    vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
+      const url = String(input);
+      if (url.includes("/api/v1/rooms/check/")) {
+        return json({ ...room, requiresPasscode: false, maxListeners: 100, isFull: false });
+      }
+      if (url.endsWith("/api/v1/rooms/join")) {
+        return json({
+          roomId: room.roomId,
+          roomCode: room.roomCode,
+          listenerId: "lst_gone",
+          displayName: "Lan",
+          preferredLang: "en-US",
+          ephemeralToken: "eph-gone-1",
+          expiresIn: 14400,
+          appSyncEndpoint: "wss://mock/appsync",
+          channelPrefix: "rooms/rm_gone_fe/lang/",
+          room,
+        });
+      }
+      if (url.includes("/transcripts")) {
+        return json({ roomId: room.roomId, lang: "en-US", segments: [] });
+      }
+      if (roomGone) {
+        return json({ error: { code: "ROOM_ENDED", message: "Room has ended" } }, 410);
+      }
+      return json({ activeListeners: 1, ttsEnabled: false });
+    });
+
+    try {
+      render(
+        <I18nProvider>
+          <GuestRoomJoinPage />
+        </I18nProvider>
+      );
+      expect(await screen.findByText("Gone Room")).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "English" }));
+      fireEvent.change(screen.getByLabelText("Your display name"), { target: { value: "Lan" } });
+      fireEvent.click(screen.getByRole("button", { name: "Join room now" }));
+
+      const jaPill = await screen.findByRole("button", { name: "ja-JP" });
+      roomGone = true;
+      fireEvent.click(jaPill);
+
+      // Localized from the i18n dictionary, not a hardcoded Vietnamese string.
+      expect(
+        await screen.findByText("The Host has ended this translation room.")
+      ).toBeInTheDocument();
+    } finally {
+      globalThis.WebSocket = originalWebSocket;
+    }
+  });
 });
