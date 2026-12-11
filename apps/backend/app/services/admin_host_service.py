@@ -57,6 +57,7 @@ from app.services.wallet_service import WalletService
 from app.utils.credits import TWO_DP, ZERO_CREDITS, ledger_bucket_breakdown
 
 if TYPE_CHECKING:
+    from app.models.room import Room
     from app.services.room_service import RoomService
 
 logger = logging.getLogger(__name__)
@@ -184,13 +185,10 @@ class AdminHostService:
         if admin.id == host_id:
             raise AdminSelfActionForbiddenException()
 
-        user = await self._host_repo.get_host_360(host_id)
-        if user is None:
-            raise UserNotFoundException("Host account not found.")
-        if user.status == "DELETED":
-            raise AdminInvalidStatusTransitionException(
-                "Deleted accounts cannot change status via admin status update."
-            )
+        user = await self._require_mutable_host(
+            host_id,
+            "Deleted accounts cannot change status via admin status update.",
+        )
 
         before_state = {"status": user.status}
         user.status = payload.status
@@ -226,13 +224,10 @@ class AdminHostService:
         ip_address: str | None,
     ) -> AdminHostSubscriptionResponse:
         """Assign or extend a manual B2B subscription and optionally grant monthly credits."""
-        user = await self._host_repo.get_host_360(host_id)
-        if user is None:
-            raise UserNotFoundException("Host account not found.")
-        if user.status == "DELETED":
-            raise AdminInvalidStatusTransitionException(
-                "Deleted accounts cannot be assigned a subscription."
-            )
+        await self._require_mutable_host(
+            host_id,
+            "Deleted accounts cannot be assigned a subscription.",
+        )
 
         plan = await self._plan_repo.get_plan_by_code(payload.plan_code.strip().upper())
         if plan is None:
@@ -319,13 +314,10 @@ class AdminHostService:
         ip_address: str | None,
     ) -> AdminWalletAdjustResponse:
         """Credit or debit one wallet bucket (PROMO, PLAN, TOPUP) and sync Redis post-commit."""
-        user = await self._host_repo.get_host_360(host_id)
-        if user is None:
-            raise UserNotFoundException("Host account not found.")
-        if user.status == "DELETED":
-            raise AdminInvalidStatusTransitionException(
-                "Deleted accounts cannot receive manual wallet adjustments."
-            )
+        await self._require_mutable_host(
+            host_id,
+            "Deleted accounts cannot receive manual wallet adjustments.",
+        )
 
         existing_wallet = await self._wallet_repo.get_by_host_id(host_id, for_update=True)
         if existing_wallet is None:
@@ -350,43 +342,29 @@ class AdminHostService:
                 expires_at=expires_at,
                 source_reference=reference_id if payload.bucket == "PROMO" else None,
             )
-            bucket_delta = {payload.bucket.lower(): delta}
-            ledger = await self._plan_repo.record_credit_ledger(
-                CreditLedger(
-                    host_id=host_id,
-                    event_type="ADMIN_ADJUSTMENT",
-                    reference_id=reference_id,
-                    description=(
-                        f"Admin adjust (+{delta} {payload.bucket}): {payload.reason[:120]}"
-                    ),
-                    credits_delta=delta,
-                    bucket_breakdown=ledger_bucket_breakdown(**bucket_delta),
-                    balance_after=wallet.total_credits,
-                )
-            )
-            ledger_id = str(ledger.id)
         else:
-            abs_amount = abs(delta)
             wallet = await self._wallet_repo.debit_bucket_atomic(
                 host_id=host_id,
                 bucket=payload.bucket,
-                amount=abs_amount,
+                amount=abs(delta),
             )
-            bucket_delta = {payload.bucket.lower(): -abs_amount}
-            ledger = await self._plan_repo.record_credit_ledger(
-                CreditLedger(
-                    host_id=host_id,
-                    event_type="ADMIN_ADJUSTMENT",
-                    reference_id=reference_id,
-                    description=(
-                        f"Admin adjust (-{abs_amount} {payload.bucket}): {payload.reason[:120]}"
-                    ),
-                    credits_delta=delta,
-                    bucket_breakdown=ledger_bucket_breakdown(**bucket_delta),
-                    balance_after=wallet.total_credits,
-                )
+
+        bucket_delta = {payload.bucket.lower(): delta}
+        sign = "+" if delta > ZERO_CREDITS else ""
+        ledger = await self._plan_repo.record_credit_ledger(
+            CreditLedger(
+                host_id=host_id,
+                event_type="ADMIN_ADJUSTMENT",
+                reference_id=reference_id,
+                description=(
+                    f"Admin adjust ({sign}{delta} {payload.bucket}): {payload.reason[:120]}"
+                ),
+                credits_delta=delta,
+                bucket_breakdown=ledger_bucket_breakdown(**bucket_delta),
+                balance_after=wallet.total_credits,
             )
-            ledger_id = str(ledger.id)
+        )
+        ledger_id = str(ledger.id)
 
         await self._audit.record(
             admin_id=admin.id,
@@ -500,6 +478,14 @@ class AdminHostService:
             revoked_at=link.revoked_at,
         )
 
+    async def _require_mutable_host(self, host_id: str, deleted_message: str) -> User:
+        user = await self._host_repo.get_host_360(host_id)
+        if user is None:
+            raise UserNotFoundException("Host account not found.")
+        if user.status == "DELETED":
+            raise AdminInvalidStatusTransitionException(deleted_message)
+        return user
+
     @staticmethod
     def _compute_grant_expiry(
         payload: AdminWalletAdjustRequest,
@@ -597,10 +583,7 @@ class AdminHostService:
         )
 
     @staticmethod
-    def _map_room(room: object) -> AdminHostRoomItem:
-        from app.models.room import Room
-
-        assert isinstance(room, Room)
+    def _map_room(room: Room) -> AdminHostRoomItem:
         latest_transcript = room.transcripts[0] if room.transcripts else None
         return AdminHostRoomItem(
             id=room.id,

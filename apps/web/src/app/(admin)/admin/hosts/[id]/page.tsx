@@ -77,23 +77,14 @@ export default function AdminHostDetailPage() {
     void loadDetail(hostId);
   }, [hostId, loadDetail]);
 
-  const handleConfirmReasonAction = async (reason: string) => {
-    if (!confirmAction || isSubmitting) return;
+  const runModalMutation = async (task: () => Promise<void>, onSuccess: () => void) => {
+    if (isSubmitting) return;
     setIsSubmitting(true);
     setModalError(null);
     setFeedbackMsg(null);
     try {
-      if (confirmAction.kind === "status") {
-        await updateAdminHostStatus(hostId, { status: confirmAction.nextStatus, reason });
-        setFeedbackMsg(t("hostDetail.statusUpdated"));
-      } else if (confirmAction.kind === "retryExport") {
-        await retryAdminRoomExport(confirmAction.roomId, reason);
-        setFeedbackMsg(t("hostDetail.retryExportSuccess"));
-      } else {
-        await revokeAdminShareLink(confirmAction.linkId, reason);
-        setFeedbackMsg(t("hostDetail.revokeShareLinkSuccess"));
-      }
-      setConfirmAction(null);
+      await task();
+      onSuccess();
       await loadDetail(hostId);
     } catch (error) {
       setModalError(apiErrorMessage(error, t("hostDetail.loadError")));
@@ -102,49 +93,52 @@ export default function AdminHostDetailPage() {
     }
   };
 
-  const handleAssignSub = async (payload: {
+  const handleConfirmReasonAction = (reason: string) => {
+    if (!confirmAction) return Promise.resolve();
+    return runModalMutation(
+      async () => {
+        if (confirmAction.kind === "status") {
+          await updateAdminHostStatus(hostId, { status: confirmAction.nextStatus, reason });
+          setFeedbackMsg(t("hostDetail.statusUpdated"));
+        } else if (confirmAction.kind === "retryExport") {
+          await retryAdminRoomExport(confirmAction.roomId, reason);
+          setFeedbackMsg(t("hostDetail.retryExportSuccess"));
+        } else {
+          await revokeAdminShareLink(confirmAction.linkId, reason);
+          setFeedbackMsg(t("hostDetail.revokeShareLinkSuccess"));
+        }
+      },
+      () => setConfirmAction(null)
+    );
+  };
+
+  const handleAssignSub = (payload: {
     planCode: string;
     durationDays: number;
     grantMonthlyCredits: boolean;
     reason: string;
-  }) => {
-    if (isSubmitting) return;
-    setIsSubmitting(true);
-    setModalError(null);
-    setFeedbackMsg(null);
-    try {
-      await assignAdminHostSubscription(hostId, payload);
-      setIsSubModalOpen(false);
-      setFeedbackMsg(t("hostDetail.subModal.success"));
-      await loadDetail(hostId);
-    } catch (error) {
-      setModalError(apiErrorMessage(error, t("hostDetail.loadError")));
-    } finally {
-      setIsSubmitting(false);
-    }
-  };
+  }) =>
+    runModalMutation(
+      async () => {
+        await assignAdminHostSubscription(hostId, payload);
+        setFeedbackMsg(t("hostDetail.subModal.success"));
+      },
+      () => setIsSubModalOpen(false)
+    );
 
-  const handleAdjustWallet = async (payload: {
+  const handleAdjustWallet = (payload: {
     bucket: AdminWalletBucket;
     creditsDelta: number;
     expiresDays?: number;
     reason: string;
-  }) => {
-    if (isSubmitting) return;
-    setIsSubmitting(true);
-    setModalError(null);
-    setFeedbackMsg(null);
-    try {
-      await adjustAdminHostWallet(hostId, payload);
-      setIsWalletModalOpen(false);
-      setFeedbackMsg(t("hostDetail.walletModal.success"));
-      await loadDetail(hostId);
-    } catch (error) {
-      setModalError(apiErrorMessage(error, t("hostDetail.loadError")));
-    } finally {
-      setIsSubmitting(false);
-    }
-  };
+  }) =>
+    runModalMutation(
+      async () => {
+        await adjustAdminHostWallet(hostId, payload);
+        setFeedbackMsg(t("hostDetail.walletModal.success"));
+      },
+      () => setIsWalletModalOpen(false)
+    );
 
   const confirmModalTitle = (() => {
     if (!confirmAction) return "";

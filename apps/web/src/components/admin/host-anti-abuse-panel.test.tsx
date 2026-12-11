@@ -111,5 +111,77 @@ describe("HostAntiAbusePanel", () => {
     await waitFor(() => {
       expect(clearAdminDeletedCooldown).toHaveBeenCalledWith("cd-1", "Customer support request");
     });
+
+    // Targeted reloads: domains never re-fetched after initial load; rateLimits only re-fetched once on unblock
+    expect(getAdminAntiAbuseDomains).toHaveBeenCalledTimes(1);
+    expect(listAdminRateLimits).toHaveBeenCalledTimes(2);
+  });
+
+  it("searches deleted cooldowns by email without re-fetching domains or rate limits", async () => {
+    render(
+      <I18nProvider>
+        <HostAntiAbusePanel />
+      </I18nProvider>
+    );
+
+    expect(await screen.findByText("spam.example")).toBeInTheDocument();
+
+    fireEvent.change(screen.getByPlaceholderText("Lookup by exact email..."), {
+      target: { value: "oops@example.com" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Lookup" }));
+
+    await waitFor(() => {
+      expect(listAdminDeletedCooldowns).toHaveBeenLastCalledWith({
+        email: "oops@example.com",
+        activeOnly: true,
+      });
+    });
+
+    expect(getAdminAntiAbuseDomains).toHaveBeenCalledTimes(1);
+    expect(listAdminRateLimits).toHaveBeenCalledTimes(1);
+    expect(screen.getByText("spam.example")).toBeInTheDocument();
+  });
+
+  it("closes modal on unblockIp refresh failure and preserves cooldownEmail on Retry", async () => {
+    vi.mocked(clearAdminRateLimit).mockResolvedValueOnce(undefined);
+    vi.mocked(listAdminRateLimits)
+      .mockResolvedValueOnce({
+        items: [{ ip: "198.51.100.9", attempts: 4, maxAttempts: 5, ttlSeconds: 600 }],
+      })
+      .mockRejectedValueOnce(new Error("Redis timeout"));
+
+    render(
+      <I18nProvider>
+        <HostAntiAbusePanel />
+      </I18nProvider>
+    );
+
+    expect(await screen.findByText("198.51.100.9")).toBeInTheDocument();
+
+    // Set cooldownEmail filter first
+    fireEvent.change(screen.getByPlaceholderText("Lookup by exact email..."), {
+      target: { value: "keep@example.com" },
+    });
+
+    // Unblock IP -> mutation succeeds, refresh fails -> modal closes and error banner shows Retry
+    fireEvent.click(screen.getByRole("button", { name: "Unblock IP" }));
+    fireEvent.change(screen.getByPlaceholderText(/Enter a clear reason/i), {
+      target: { value: "False positive" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Confirm Action" }));
+
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+    expect(await screen.findByRole("alert")).toHaveTextContent("Unable to load anti-abuse data.");
+
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => {
+      expect(listAdminDeletedCooldowns).toHaveBeenLastCalledWith({
+        email: "keep@example.com",
+        activeOnly: true,
+      });
+    });
   });
 });

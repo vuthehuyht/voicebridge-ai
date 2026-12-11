@@ -1,5 +1,6 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ApiError } from "@/lib/api-base";
 import {
   adjustAdminHostWallet,
   assignAdminHostSubscription,
@@ -185,5 +186,35 @@ describe("AdminHostDetailPage", () => {
     await waitFor(() => {
       expect(revokeAdminShareLink).toHaveBeenCalledWith("lnk-1", "Link leaked");
     });
+  });
+
+  it("keeps modal open and surfaces translated API error when runModalMutation fails", async () => {
+    vi.mocked(adjustAdminHostWallet).mockRejectedValueOnce(
+      new ApiError(400, "ADMIN_INSUFFICIENT_BUCKET_BALANCE", "Insufficient balance")
+    );
+
+    render(
+      <I18nProvider>
+        <AdminHostDetailPage />
+      </I18nProvider>
+    );
+
+    expect(
+      await screen.findByRole("heading", { name: "Host NinetyNine" })
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Adjust Credits" }));
+    fireEvent.change(screen.getByLabelText("Credits delta (+ credit / - debit)"), {
+      target: { value: "-9999" },
+    });
+    fireEvent.change(screen.getByLabelText("Audit reason (3–1000 characters)"), {
+      target: { value: "Overdraft test" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Apply Adjustment" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      /Insufficient balance in the selected credit bucket/i
+    );
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
   });
 });

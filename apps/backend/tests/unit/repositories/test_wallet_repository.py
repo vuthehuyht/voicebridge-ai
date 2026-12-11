@@ -420,3 +420,9 @@ async def test_wallet_repository_debit_bucket_atomic(db_session: AsyncSession) -
     # Insufficient balance in target bucket raises AdminInsufficientBucketBalanceException
     with pytest.raises(AdminInsufficientBucketBalanceException):
         await repo.debit_bucket_atomic(host_id, "TOPUP", Decimal("50.00"))
+
+    # Unsupported bucket raises ValueError
+    from typing import Any, cast
+
+    with pytest.raises(ValueError, match="Unsupported credit bucket"):
+        await repo.debit_bucket_atomic(host_id, cast(Any, "INVALID"), Decimal("5.00"))
