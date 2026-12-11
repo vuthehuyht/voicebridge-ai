@@ -326,6 +326,14 @@ export const ERROR_MESSAGES_VI: Record<ErrorCode, ErrorMessageFormatter> = {
     "Số dư trong ngăn Credit đã chọn không đủ để trừ.",
   [ERROR_CODES.ADMIN_TRANSCRIPT_NOT_FAILED]:
     "Chỉ có thể thử xuất lại biên bản khi trạng thái xuất đang là FAILED.",
+  [ERROR_CODES.TRANSACTION_NOT_RECONCILABLE]:
+    "Chỉ có thể khớp tay giao dịch VietQR đang ở trạng thái PENDING hoặc EXPIRED.",
+  [ERROR_CODES.TRANSACTION_NOT_REFUNDABLE]:
+    "Chỉ có thể hoàn tiền giao dịch Stripe/VietQR đã thanh toán thành công.",
+  [ERROR_CODES.STRIPE_REFUND_REFERENCE_MISSING]:
+    "Giao dịch Stripe thiếu mã tham chiếu thanh toán để hoàn tiền.",
+  [ERROR_CODES.STRIPE_REFUND_FAILED]:
+    "Yêu cầu hoàn tiền trên Stripe thất bại. Vui lòng thử lại hoặc kiểm tra Stripe Dashboard.",
 };
 
 export const ERROR_MESSAGES_EN: Record<ErrorCode, ErrorMessageFormatter> = {
@@ -588,6 +596,14 @@ export const ERROR_MESSAGES_EN: Record<ErrorCode, ErrorMessageFormatter> = {
     "Insufficient balance in the selected credit bucket for this deduction.",
   [ERROR_CODES.ADMIN_TRANSCRIPT_NOT_FAILED]:
     "Transcript export can only be retried when export status is FAILED.",
+  [ERROR_CODES.TRANSACTION_NOT_RECONCILABLE]:
+    "Only PENDING or EXPIRED VietQR transactions can be manually reconciled.",
+  [ERROR_CODES.TRANSACTION_NOT_REFUNDABLE]:
+    "Only SUCCEEDED Stripe or VietQR transactions can be refunded.",
+  [ERROR_CODES.STRIPE_REFUND_REFERENCE_MISSING]:
+    "Stripe payment reference is missing on this transaction.",
+  [ERROR_CODES.STRIPE_REFUND_FAILED]:
+    "Stripe refund could not be completed. Please retry or check Stripe Dashboard.",
 };
 
 /**

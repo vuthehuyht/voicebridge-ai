@@ -60,14 +60,49 @@ class WalletRepository(BaseRepository[Wallet]):
         result = await self.session.execute(stmt)
         return result.scalar_one_or_none()
 
+    async def _deduct_wallet_buckets(
+        self,
+        wallet: Wallet,
+        normalized_amount: Decimal,
+        preferred_bucket: CreditBucket | None,
+    ) -> dict[str, Decimal]:
+        """Deduct `normalized_amount` across buckets, prioritizing `preferred_bucket` if set."""
+        order: list[CreditBucket] = ["PROMO", "PLAN", "TOPUP"]
+        if preferred_bucket is not None and preferred_bucket in order:
+            order = [preferred_bucket, *[b for b in order if b != preferred_bucket]]
+
+        remaining = normalized_amount
+        deducted: dict[str, Decimal] = {
+            "promo": ZERO_CREDITS,
+            "plan": ZERO_CREDITS,
+            "topup": ZERO_CREDITS,
+        }
+        for bucket_name in order:
+            if remaining <= ZERO_CREDITS:
+                break
+            attr = _BUCKET_ATTR_MAP[bucket_name]
+            available = Decimal(getattr(wallet, attr))
+            take = min(available, remaining)
+            if take <= ZERO_CREDITS:
+                continue
+            setattr(wallet, attr, available - take)
+            deducted[bucket_name.lower()] = take
+            remaining -= take
+            if bucket_name == "PROMO":
+                await self._consume_promo_grants_fefo(wallet, take)
+                if wallet.promo_credits == ZERO_CREDITS:
+                    wallet.promo_expires_at = None
+        return deducted
+
     async def deduct_credits_atomic(
         self,
         host_id: str,
         amount: Decimal,
         *,
         cap_to_balance: bool = False,
+        preferred_bucket: CreditBucket | None = None,
     ) -> tuple[Wallet, dict[str, Decimal]]:
-        """Atomically deduct credits strictly in order: Promo -> Plan -> Top-up.
+        """Atomically deduct credits (Promo -> Plan -> Top-up, or `preferred_bucket` first).
 
         Uses SELECT ... FOR UPDATE to serialize concurrent deductions across multiple rooms.
         When `cap_to_balance` is True (used during room-end / quota-exhausted flushes),
@@ -99,31 +134,9 @@ class WalletRepository(BaseRepository[Wallet]):
                     "topup": ZERO_CREDITS,
                 }
 
-        remaining = normalized_amount
-        promo_deduct = min(wallet.promo_credits, remaining)
-        remaining -= promo_deduct
-
-        plan_deduct = min(wallet.plan_credits, remaining)
-        remaining -= plan_deduct
-
-        topup_deduct = min(wallet.topup_credits, remaining)
-
-        wallet.promo_credits = wallet.promo_credits - promo_deduct
-        if promo_deduct > ZERO_CREDITS:
-            await self._consume_promo_grants_fefo(wallet, promo_deduct)
-        if wallet.promo_credits == ZERO_CREDITS:
-            wallet.promo_expires_at = None
-        wallet.plan_credits = wallet.plan_credits - plan_deduct
-        wallet.topup_credits = wallet.topup_credits - topup_deduct
-
+        breakdown = await self._deduct_wallet_buckets(wallet, normalized_amount, preferred_bucket)
         await self.session.flush()
         await self.session.refresh(wallet)
-
-        breakdown = {
-            "promo": promo_deduct,
-            "plan": plan_deduct,
-            "topup": topup_deduct,
-        }
         return wallet, breakdown
 
     async def credit_bucket_atomic(

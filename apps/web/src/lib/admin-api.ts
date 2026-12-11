@@ -1,4 +1,4 @@
-import { apiRequest } from "./api-client";
+import { apiRequest, apiRequestBlob } from "./api-client";
 
 export type AdminPeriod = "day" | "week" | "month" | "custom";
 
@@ -576,4 +576,107 @@ export function updateAdminPricing(
     auth: true,
     body: JSON.stringify(payload),
   });
+}
+
+export interface AdminTransactionVatInfo {
+  companyName: string | null;
+  taxCode: string | null;
+  address: string | null;
+}
+
+export interface AdminTransactionItem {
+  id: string;
+  transactionId: string;
+  hostId: string;
+  hostEmail: string;
+  hostFullName: string | null;
+  type: string;
+  provider: string;
+  status: string;
+  amountUsd: number;
+  creditsGranted: number;
+  bonusCredits: number;
+  bucket: string | null;
+  bankRefCode: string | null;
+  refundId: string | null;
+  creditsClawedBack: number | null;
+  createdAt: string;
+  completedAt: string | null;
+  vatInfo: AdminTransactionVatInfo | null;
+}
+
+export interface AdminTransactionListResponse {
+  items: AdminTransactionItem[];
+  total: number;
+  page: number;
+  pageSize: number;
+  totalPages: number;
+}
+
+export interface AdminTransactionActionResponse {
+  transaction: AdminTransactionItem;
+  creditsDelta: number;
+  walletTotalCredits: number;
+}
+
+export interface AdminTransactionsQuery {
+  provider?: string;
+  status?: string;
+  type?: string;
+  q?: string;
+  dateFrom?: string;
+  dateTo?: string;
+  page?: number;
+  pageSize?: number;
+}
+
+function buildTransactionsQueryString(params: AdminTransactionsQuery = {}): string {
+  const search = new URLSearchParams();
+  if (params.provider?.trim()) search.set("provider", params.provider.trim());
+  if (params.status?.trim()) search.set("status", params.status.trim());
+  if (params.type?.trim()) search.set("type", params.type.trim());
+  if (params.q?.trim()) search.set("q", params.q.trim());
+  if (params.dateFrom?.trim()) search.set("dateFrom", params.dateFrom.trim());
+  if (params.dateTo?.trim()) search.set("dateTo", params.dateTo.trim());
+  if (params.page) search.set("page", String(params.page));
+  if (params.pageSize) search.set("pageSize", String(params.pageSize));
+  return search.toString();
+}
+
+export function listAdminTransactions(
+  params: AdminTransactionsQuery = {}
+): Promise<AdminTransactionListResponse> {
+  const query = buildTransactionsQueryString(params);
+  return apiRequest<AdminTransactionListResponse>(
+    query ? `/api/v1/admin/transactions?${query}` : "/api/v1/admin/transactions",
+    { method: "GET", auth: true }
+  );
+}
+
+export function exportAdminTransactionsCsv(params: AdminTransactionsQuery = {}): Promise<Blob> {
+  const query = buildTransactionsQueryString(params);
+  return apiRequestBlob(
+    query ? `/api/v1/admin/transactions/export?${query}` : "/api/v1/admin/transactions/export",
+    { method: "GET", auth: true }
+  );
+}
+
+export function reconcileAdminTransaction(
+  txId: string,
+  payload: { bankRefCode: string; reason: string }
+): Promise<AdminTransactionActionResponse> {
+  return apiRequest<AdminTransactionActionResponse>(
+    `/api/v1/admin/transactions/${encodeURIComponent(txId)}/reconcile`,
+    { method: "POST", auth: true, body: JSON.stringify(payload) }
+  );
+}
+
+export function refundAdminTransaction(
+  txId: string,
+  payload: { deductCredits: boolean; reason: string }
+): Promise<AdminTransactionActionResponse> {
+  return apiRequest<AdminTransactionActionResponse>(
+    `/api/v1/admin/transactions/${encodeURIComponent(txId)}/refund`,
+    { method: "POST", auth: true, body: JSON.stringify(payload) }
+  );
 }

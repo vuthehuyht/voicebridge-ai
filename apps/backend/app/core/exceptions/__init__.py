@@ -8,6 +8,10 @@ from app.core.exceptions.admin import (
     AdminTranscriptNotFailedException,
     AuditReasonRequiredException,
     InvalidAdminDateRangeException,
+    StripeRefundFailedException,
+    StripeRefundReferenceMissingException,
+    TransactionNotReconcilableException,
+    TransactionNotRefundableException,
 )
 from app.core.exceptions.auth import (
     AccountNotActiveException,
@@ -236,6 +240,8 @@ __all__ = [
     "ShareLinkNotFoundException",
     "ShareLinkRateLimitedException",
     "StripeCustomerProfileMissingException",
+    "StripeRefundFailedException",
+    "StripeRefundReferenceMissingException",
     "SubscriptionAlreadyCancelledException",
     "SummaryGenerationFailedException",
     "SummaryInProgressException",
@@ -252,6 +258,8 @@ __all__ = [
     "TranscriptLanguageNotAvailableException",
     "TranscriptNotFoundException",
     "TranscriptNotReadyException",
+    "TransactionNotReconcilableException",
+    "TransactionNotRefundableException",
     "UnauthorizedException",
     "UnsupportedQrFormatException",
     "UpgradeRequiredException",

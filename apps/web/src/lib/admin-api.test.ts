@@ -4,6 +4,7 @@ import {
   assignAdminHostSubscription,
   clearAdminDeletedCooldown,
   clearAdminRateLimit,
+  exportAdminTransactionsCsv,
   getAdminAntiAbuseDomains,
   getAdminHostDetail,
   getAdminOverview,
@@ -13,6 +14,9 @@ import {
   listAdminHosts,
   listAdminPlans,
   listAdminRateLimits,
+  listAdminTransactions,
+  reconcileAdminTransaction,
+  refundAdminTransaction,
   retryAdminRoomExport,
   revokeAdminShareLink,
   updateAdminAntiAbuseDomains,
@@ -21,13 +25,15 @@ import {
   updateAdminPlan,
   updateAdminPricing,
 } from "./admin-api";
-import { apiRequest } from "./api-client";
+import { apiRequest, apiRequestBlob } from "./api-client";
 
 vi.mock("./api-client", () => ({
   apiRequest: vi.fn(),
+  apiRequestBlob: vi.fn(),
 }));
 
 const mockedApiRequest = vi.mocked(apiRequest);
+const mockedApiRequestBlob = vi.mocked(apiRequestBlob);
 
 describe("admin-api", () => {
   beforeEach(() => {
@@ -207,6 +213,40 @@ describe("admin-api", () => {
       method: "PUT",
       auth: true,
       body: expect.any(String),
+    });
+  });
+
+  it("calls ADM-04 transaction list, CSV export, reconcile, and refund endpoints", async () => {
+    mockedApiRequest.mockResolvedValue({ items: [] } as never);
+    mockedApiRequestBlob.mockResolvedValueOnce(new Blob(["csv"]));
+
+    await listAdminTransactions({ provider: "VIETQR", status: "PENDING", page: 2 });
+    expect(mockedApiRequest).toHaveBeenCalledWith(
+      "/api/v1/admin/transactions?provider=VIETQR&status=PENDING&page=2",
+      { method: "GET", auth: true }
+    );
+
+    await exportAdminTransactionsCsv({ q: "host@example.com" });
+    expect(mockedApiRequestBlob).toHaveBeenCalledWith(
+      "/api/v1/admin/transactions/export?q=host%40example.com",
+      { method: "GET", auth: true }
+    );
+
+    await reconcileAdminTransaction("tx-1", {
+      bankRefCode: "FT2601",
+      reason: "Matched statement",
+    });
+    expect(mockedApiRequest).toHaveBeenCalledWith("/api/v1/admin/transactions/tx-1/reconcile", {
+      method: "POST",
+      auth: true,
+      body: JSON.stringify({ bankRefCode: "FT2601", reason: "Matched statement" }),
+    });
+
+    await refundAdminTransaction("tx-2", { deductCredits: true, reason: "Refund" });
+    expect(mockedApiRequest).toHaveBeenCalledWith("/api/v1/admin/transactions/tx-2/refund", {
+      method: "POST",
+      auth: true,
+      body: JSON.stringify({ deductCredits: true, reason: "Refund" }),
     });
   });
 });
