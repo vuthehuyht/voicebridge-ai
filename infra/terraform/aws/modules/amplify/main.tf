@@ -10,6 +10,7 @@ locals {
   # `<id>` matches a single path segment, so a nested page under a dynamic segment (the SCR-05
   # history screen) needs its own entry; nested entries come first to keep the list readable.
   dynamic_routes = [
+    { prefix = "/admin/hosts", suffix = "" },
     { prefix = "/dashboard/rooms", suffix = "/history" },
     { prefix = "/dashboard/rooms", suffix = "" },
     { prefix = "/r", suffix = "" },

@@ -370,3 +370,53 @@ async def test_wallet_repo_promo_grants_fefo_legacy_backfill_and_expiring_sum(
     assert remaining_grants[0].remaining_credits == Decimal("80.00")
     assert wallet.promo_expires_at is not None
     assert abs((ensure_utc(wallet.promo_expires_at) - exp_new).total_seconds()) < 1
+
+
+async def test_wallet_repository_debit_bucket_atomic(db_session: AsyncSession) -> None:
+    from app.core.exceptions import AdminInsufficientBucketBalanceException
+    from app.models.wallet import WalletPromoGrant
+
+    repo = WalletRepository(session=db_session)
+    host_id = "wallet-host-debit-1"
+    now = datetime.now(UTC)
+
+    user = User(id=host_id, email="debit1@example.com")
+    wallet = Wallet(
+        host_id=host_id,
+        promo_credits=Decimal("50.00"),
+        promo_expires_at=now + timedelta(days=5),
+        plan_credits=Decimal("100.00"),
+        topup_credits=Decimal("30.00"),
+    )
+    grant1 = WalletPromoGrant(
+        host_id=host_id,
+        initial_credits=Decimal("20.00"),
+        remaining_credits=Decimal("20.00"),
+        expires_at=now + timedelta(days=5),
+        source_reference="g1",
+    )
+    grant2 = WalletPromoGrant(
+        host_id=host_id,
+        initial_credits=Decimal("30.00"),
+        remaining_credits=Decimal("30.00"),
+        expires_at=now + timedelta(days=10),
+        source_reference="g2",
+    )
+    db_session.add_all([user, wallet, grant1, grant2])
+    await db_session.flush()
+
+    # Debit PROMO FEFO (consumes grant1 + 5 from grant2 -> earliest expiry shifts to +10d)
+    updated = await repo.debit_bucket_atomic(host_id, "PROMO", Decimal("25.00"))
+    assert updated.promo_credits == Decimal("25.00")
+    assert ensure_utc(updated.promo_expires_at) >= now + timedelta(days=9)
+
+    # Debit PLAN and TOPUP buckets independently
+    updated = await repo.debit_bucket_atomic(host_id, "PLAN", Decimal("40.00"))
+    assert updated.plan_credits == Decimal("60.00")
+
+    updated = await repo.debit_bucket_atomic(host_id, "TOPUP", Decimal("10.00"))
+    assert updated.topup_credits == Decimal("20.00")
+
+    # Insufficient balance in target bucket raises AdminInsufficientBucketBalanceException
+    with pytest.raises(AdminInsufficientBucketBalanceException):
+        await repo.debit_bucket_atomic(host_id, "TOPUP", Decimal("50.00"))

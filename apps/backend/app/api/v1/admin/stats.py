@@ -1,4 +1,4 @@
-"""System Admin Portal REST API Router (`/api/v1/admin/*`)."""
+"""Admin Executive Overview endpoints (ADM-01 / FR-604)."""
 
 from __future__ import annotations
 
@@ -7,15 +7,11 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query
 
-from app.api.deps import get_admin_stats_service, require_admin
+from app.api.deps import get_admin_stats_service
 from app.schemas.responses.admin import AdminOverviewResponse
 from app.services.admin_stats_service import AdminPeriod, AdminStatsService
 
-router = APIRouter(
-    prefix="/admin",
-    tags=["admin"],
-    dependencies=[Depends(require_admin)],
-)
+router = APIRouter()
 
 
 @router.get(

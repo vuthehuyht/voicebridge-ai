@@ -63,7 +63,102 @@ export type AdminMessageKey =
   | "confirmModal.reasonErrorLength"
   | "confirmModal.confirm"
   | "confirmModal.submitting"
-  | "confirmModal.cancel";
+  | "confirmModal.cancel"
+  | "hosts.title"
+  | "hosts.subtitle"
+  | "hosts.tabs.directory"
+  | "hosts.tabs.antiAbuse"
+  | "hosts.filters.searchPlaceholder"
+  | "hosts.filters.allPlans"
+  | "hosts.filters.allStatuses"
+  | "hosts.filters.searchButton"
+  | "hosts.table.host"
+  | "hosts.table.plan"
+  | "hosts.table.status"
+  | "hosts.table.credits"
+  | "hosts.table.createdAt"
+  | "hosts.table.actions"
+  | "hosts.table.inspect"
+  | "hosts.table.empty"
+  | "hosts.pagination"
+  | "hosts.prevPage"
+  | "hosts.nextPage"
+  | "hosts.loadError"
+  | "hostDetail.backToList"
+  | "hostDetail.loadError"
+  | "hostDetail.suspendAction"
+  | "hostDetail.activateAction"
+  | "hostDetail.suspendTitle"
+  | "hostDetail.activateTitle"
+  | "hostDetail.statusUpdated"
+  | "hostDetail.profileTitle"
+  | "hostDetail.fullName"
+  | "hostDetail.phone"
+  | "hostDetail.timezone"
+  | "hostDetail.company"
+  | "hostDetail.taxCode"
+  | "hostDetail.address"
+  | "hostDetail.subscriptionTitle"
+  | "hostDetail.assignPlanAction"
+  | "hostDetail.planName"
+  | "hostDetail.provider"
+  | "hostDetail.periodEnd"
+  | "hostDetail.noSubscription"
+  | "hostDetail.walletTitle"
+  | "hostDetail.adjustWalletAction"
+  | "hostDetail.promoBucket"
+  | "hostDetail.planBucket"
+  | "hostDetail.topupBucket"
+  | "hostDetail.totalCredits"
+  | "hostDetail.transactionsTitle"
+  | "hostDetail.noTransactions"
+  | "hostDetail.roomsTitle"
+  | "hostDetail.noRooms"
+  | "hostDetail.retryExport"
+  | "hostDetail.retryExportTitle"
+  | "hostDetail.retryExportSuccess"
+  | "hostDetail.revokeShareLink"
+  | "hostDetail.revokeShareLinkTitle"
+  | "hostDetail.revokeShareLinkSuccess"
+  | "hostDetail.revokedBadge"
+  | "hostDetail.subModal.title"
+  | "hostDetail.subModal.planLabel"
+  | "hostDetail.subModal.durationLabel"
+  | "hostDetail.subModal.grantCreditsLabel"
+  | "hostDetail.subModal.reasonLabel"
+  | "hostDetail.subModal.submit"
+  | "hostDetail.subModal.invalidDuration"
+  | "hostDetail.subModal.success"
+  | "hostDetail.walletModal.title"
+  | "hostDetail.walletModal.bucketLabel"
+  | "hostDetail.walletModal.deltaLabel"
+  | "hostDetail.walletModal.expiresLabel"
+  | "hostDetail.walletModal.reasonLabel"
+  | "hostDetail.walletModal.submit"
+  | "hostDetail.walletModal.invalidDelta"
+  | "hostDetail.walletModal.invalidExpires"
+  | "hostDetail.walletModal.success"
+  | "antiAbuse.domainsTitle"
+  | "antiAbuse.domainsSubtitle"
+  | "antiAbuse.domainPlaceholder"
+  | "antiAbuse.addDomainButton"
+  | "antiAbuse.addDomainModalTitle"
+  | "antiAbuse.removeDomainModalTitle"
+  | "antiAbuse.customDomains"
+  | "antiAbuse.builtinDomains"
+  | "antiAbuse.noCustomDomains"
+  | "antiAbuse.rateLimitsTitle"
+  | "antiAbuse.noRateLimits"
+  | "antiAbuse.unblockIp"
+  | "antiAbuse.unblockIpModalTitle"
+  | "antiAbuse.cooldownsTitle"
+  | "antiAbuse.cooldownEmailPlaceholder"
+  | "antiAbuse.searchCooldown"
+  | "antiAbuse.noCooldowns"
+  | "antiAbuse.clearCooldown"
+  | "antiAbuse.clearCooldownModalTitle"
+  | "antiAbuse.loadError"
+  | "antiAbuse.actionSuccess";
 
 export const adminMessages: LocaleMessages<AdminMessageKey> = {
   vi: {
@@ -134,6 +229,101 @@ export const adminMessages: LocaleMessages<AdminMessageKey> = {
     "confirmModal.confirm": "Xác nhận thực hiện",
     "confirmModal.submitting": "Đang xử lý...",
     "confirmModal.cancel": "Hủy",
+    "hosts.title": "Quản lý Host 360° & Anti-Abuse",
+    "hosts.subtitle": "Tra cứu hồ sơ Host, điều chỉnh Credit 3 ngăn, gán gói B2B và quản trị Anti-Abuse.",
+    "hosts.tabs.directory": "Danh sách Host",
+    "hosts.tabs.antiAbuse": "Anti-Abuse",
+    "hosts.filters.searchPlaceholder": "Tìm email, họ tên hoặc Host ID...",
+    "hosts.filters.allPlans": "Tất cả gói",
+    "hosts.filters.allStatuses": "Tất cả trạng thái",
+    "hosts.filters.searchButton": "Tìm kiếm",
+    "hosts.table.host": "Host",
+    "hosts.table.plan": "Gói",
+    "hosts.table.status": "Trạng thái",
+    "hosts.table.credits": "Tổng Credit",
+    "hosts.table.createdAt": "Ngày tạo",
+    "hosts.table.actions": "Thao tác",
+    "hosts.table.inspect": "Hồ sơ 360°",
+    "hosts.table.empty": "Không tìm thấy tài khoản Host phù hợp.",
+    "hosts.pagination": "Trang {page} / {totalPages} ({total} tài khoản)",
+    "hosts.prevPage": "Trang trước",
+    "hosts.nextPage": "Trang sau",
+    "hosts.loadError": "Không thể tải danh sách Host.",
+    "hostDetail.backToList": "Quay lại danh sách Host",
+    "hostDetail.loadError": "Không thể tải hồ sơ 360° của Host.",
+    "hostDetail.suspendAction": "Khóa tài khoản",
+    "hostDetail.activateAction": "Mở khóa tài khoản",
+    "hostDetail.suspendTitle": "Xác nhận khóa tài khoản Host",
+    "hostDetail.activateTitle": "Xác nhận mở khóa tài khoản Host",
+    "hostDetail.statusUpdated": "Đã cập nhật trạng thái tài khoản Host.",
+    "hostDetail.profileTitle": "Hồ sơ & Thông tin VAT",
+    "hostDetail.fullName": "Họ tên",
+    "hostDetail.phone": "Số điện thoại",
+    "hostDetail.timezone": "Múi giờ",
+    "hostDetail.company": "Công ty",
+    "hostDetail.taxCode": "Mã số thuế",
+    "hostDetail.address": "Địa chỉ",
+    "hostDetail.subscriptionTitle": "Gói dịch vụ & B2B",
+    "hostDetail.assignPlanAction": "Gán gói B2B",
+    "hostDetail.planName": "Gói hiện tại",
+    "hostDetail.provider": "Nguồn thanh toán",
+    "hostDetail.periodEnd": "Hết hạn chu kỳ",
+    "hostDetail.noSubscription": "Chưa có bản ghi gói dịch vụ.",
+    "hostDetail.walletTitle": "Ví Credit 3 ngăn",
+    "hostDetail.adjustWalletAction": "Cộng / Trừ Credit",
+    "hostDetail.promoBucket": "PROMO",
+    "hostDetail.planBucket": "PLAN",
+    "hostDetail.topupBucket": "TOPUP",
+    "hostDetail.totalCredits": "Tổng khả dụng",
+    "hostDetail.transactionsTitle": "Giao dịch gần đây",
+    "hostDetail.noTransactions": "Chưa có giao dịch thanh toán.",
+    "hostDetail.roomsTitle": "Phòng gần đây & Cứu hộ Biên bản",
+    "hostDetail.noRooms": "Chưa có phòng nào.",
+    "hostDetail.retryExport": "Xuất lại S3",
+    "hostDetail.retryExportTitle": "Xác nhận thử xuất lại biên bản S3",
+    "hostDetail.retryExportSuccess": "Đã đưa biên bản vào hàng đợi xuất lại.",
+    "hostDetail.revokeShareLink": "Thu hồi link",
+    "hostDetail.revokeShareLinkTitle": "Xác nhận thu hồi khẩn cấp link chia sẻ",
+    "hostDetail.revokeShareLinkSuccess": "Đã thu hồi link chia sẻ.",
+    "hostDetail.revokedBadge": "Đã thu hồi",
+    "hostDetail.subModal.title": "Gán / Gia hạn gói B2B thủ công",
+    "hostDetail.subModal.planLabel": "Chọn gói",
+    "hostDetail.subModal.durationLabel": "Thời hạn (ngày)",
+    "hostDetail.subModal.grantCreditsLabel": "Cộng kèm Credit hàng tháng của gói vào ngăn PLAN",
+    "hostDetail.subModal.reasonLabel": "Lý do kiểm toán (3–1000 ký tự)",
+    "hostDetail.subModal.submit": "Lưu gói B2B",
+    "hostDetail.subModal.invalidDuration": "Thời hạn phải là số nguyên từ 1 đến 3650 ngày.",
+    "hostDetail.subModal.success": "Đã gán gói B2B thành công.",
+    "hostDetail.walletModal.title": "Điều chỉnh Credit thủ công theo ngăn",
+    "hostDetail.walletModal.bucketLabel": "Ngăn Credit",
+    "hostDetail.walletModal.deltaLabel": "Số Credit (+ cộng / - trừ)",
+    "hostDetail.walletModal.expiresLabel": "Hạn dùng (ngày, tùy chọn cho PROMO/PLAN)",
+    "hostDetail.walletModal.reasonLabel": "Lý do kiểm toán (3–1000 ký tự)",
+    "hostDetail.walletModal.submit": "Xác nhận điều chỉnh",
+    "hostDetail.walletModal.invalidDelta": "Vui lòng nhập số Credit khác 0.",
+    "hostDetail.walletModal.invalidExpires": "Hạn dùng phải là số nguyên từ 1 đến 3650 ngày.",
+    "hostDetail.walletModal.success": "Đã cập nhật số dư ví Credit.",
+    "antiAbuse.domainsTitle": "Danh sách chặn Email rác (Disposable Domains)",
+    "antiAbuse.domainsSubtitle": "Quản lý danh sách domain tùy chỉnh trên Redis bên cạnh danh sách mặc định.",
+    "antiAbuse.domainPlaceholder": "vd: tempmail.example",
+    "antiAbuse.addDomainButton": "Thêm domain",
+    "antiAbuse.addDomainModalTitle": "Xác nhận thêm domain email rác",
+    "antiAbuse.removeDomainModalTitle": "Xác nhận gỡ domain khỏi danh sách chặn",
+    "antiAbuse.customDomains": "Domain tùy chỉnh (Redis)",
+    "antiAbuse.builtinDomains": "Domain mặc định (Hệ thống)",
+    "antiAbuse.noCustomDomains": "Chưa có domain tùy chỉnh nào.",
+    "antiAbuse.rateLimitsTitle": "IP bị giới hạn đăng ký gói FREE",
+    "antiAbuse.noRateLimits": "Hiện không có IP nào đang bị giới hạn đăng ký.",
+    "antiAbuse.unblockIp": "Gỡ chặn IP",
+    "antiAbuse.unblockIpModalTitle": "Xác nhận gỡ chặn IP rate-limit",
+    "antiAbuse.cooldownsTitle": "Cooldown tài khoản đã xóa (7 ngày)",
+    "antiAbuse.cooldownEmailPlaceholder": "Tìm chính xác theo email...",
+    "antiAbuse.searchCooldown": "Tra cứu",
+    "antiAbuse.noCooldowns": "Không có bản ghi cooldown đang hoạt động.",
+    "antiAbuse.clearCooldown": "Gỡ cooldown",
+    "antiAbuse.clearCooldownModalTitle": "Xác nhận gỡ sớm cooldown đăng ký lại",
+    "antiAbuse.loadError": "Không thể tải dữ liệu Anti-Abuse.",
+    "antiAbuse.actionSuccess": "Đã cập nhật cấu hình Anti-Abuse.",
   },
   en: {
     "shell.brandTitle": "VoiceBridgeAI Admin",
@@ -203,5 +393,100 @@ export const adminMessages: LocaleMessages<AdminMessageKey> = {
     "confirmModal.confirm": "Confirm Action",
     "confirmModal.submitting": "Processing...",
     "confirmModal.cancel": "Cancel",
+    "hosts.title": "Hosts 360° & Anti-Abuse",
+    "hosts.subtitle": "Inspect host profiles, adjust 3-bucket credits, assign B2B plans, and manage anti-abuse rules.",
+    "hosts.tabs.directory": "Hosts Directory",
+    "hosts.tabs.antiAbuse": "Anti-Abuse",
+    "hosts.filters.searchPlaceholder": "Search by email, name, or Host ID...",
+    "hosts.filters.allPlans": "All plans",
+    "hosts.filters.allStatuses": "All statuses",
+    "hosts.filters.searchButton": "Search",
+    "hosts.table.host": "Host",
+    "hosts.table.plan": "Plan",
+    "hosts.table.status": "Status",
+    "hosts.table.credits": "Total Credits",
+    "hosts.table.createdAt": "Created",
+    "hosts.table.actions": "Actions",
+    "hosts.table.inspect": "360° View",
+    "hosts.table.empty": "No matching host accounts found.",
+    "hosts.pagination": "Page {page} of {totalPages} ({total} accounts)",
+    "hosts.prevPage": "Previous",
+    "hosts.nextPage": "Next",
+    "hosts.loadError": "Unable to load host directory.",
+    "hostDetail.backToList": "Back to Hosts",
+    "hostDetail.loadError": "Unable to load host 360° profile.",
+    "hostDetail.suspendAction": "Suspend Account",
+    "hostDetail.activateAction": "Activate Account",
+    "hostDetail.suspendTitle": "Confirm Host Account Suspension",
+    "hostDetail.activateTitle": "Confirm Host Account Activation",
+    "hostDetail.statusUpdated": "Host account status updated.",
+    "hostDetail.profileTitle": "Profile & VAT Billing",
+    "hostDetail.fullName": "Full Name",
+    "hostDetail.phone": "Phone",
+    "hostDetail.timezone": "Timezone",
+    "hostDetail.company": "Company",
+    "hostDetail.taxCode": "Tax Code",
+    "hostDetail.address": "Address",
+    "hostDetail.subscriptionTitle": "Subscription & B2B",
+    "hostDetail.assignPlanAction": "Assign B2B Plan",
+    "hostDetail.planName": "Current Plan",
+    "hostDetail.provider": "Provider",
+    "hostDetail.periodEnd": "Period End",
+    "hostDetail.noSubscription": "No subscription record found.",
+    "hostDetail.walletTitle": "3-Bucket Credit Wallet",
+    "hostDetail.adjustWalletAction": "Adjust Credits",
+    "hostDetail.promoBucket": "PROMO",
+    "hostDetail.planBucket": "PLAN",
+    "hostDetail.topupBucket": "TOPUP",
+    "hostDetail.totalCredits": "Total Available",
+    "hostDetail.transactionsTitle": "Recent Transactions",
+    "hostDetail.noTransactions": "No payment transactions found.",
+    "hostDetail.roomsTitle": "Recent Rooms & Transcript Rescue",
+    "hostDetail.noRooms": "No rooms found.",
+    "hostDetail.retryExport": "Retry S3 Export",
+    "hostDetail.retryExportTitle": "Confirm Transcript Export Retry",
+    "hostDetail.retryExportSuccess": "Transcript export re-queued.",
+    "hostDetail.revokeShareLink": "Revoke Link",
+    "hostDetail.revokeShareLinkTitle": "Confirm Emergency Share Link Revocation",
+    "hostDetail.revokeShareLinkSuccess": "Share link revoked.",
+    "hostDetail.revokedBadge": "Revoked",
+    "hostDetail.subModal.title": "Assign / Extend Manual B2B Plan",
+    "hostDetail.subModal.planLabel": "Plan",
+    "hostDetail.subModal.durationLabel": "Duration (days)",
+    "hostDetail.subModal.grantCreditsLabel": "Also grant plan monthly credits into PLAN bucket",
+    "hostDetail.subModal.reasonLabel": "Audit reason (3–1000 characters)",
+    "hostDetail.subModal.submit": "Assign B2B Plan",
+    "hostDetail.subModal.invalidDuration": "Duration must be an integer between 1 and 3650 days.",
+    "hostDetail.subModal.success": "B2B subscription assigned.",
+    "hostDetail.walletModal.title": "Manual 3-Bucket Wallet Adjustment",
+    "hostDetail.walletModal.bucketLabel": "Bucket",
+    "hostDetail.walletModal.deltaLabel": "Credits delta (+ credit / - debit)",
+    "hostDetail.walletModal.expiresLabel": "Expiry (days, optional for PROMO/PLAN)",
+    "hostDetail.walletModal.reasonLabel": "Audit reason (3–1000 characters)",
+    "hostDetail.walletModal.submit": "Apply Adjustment",
+    "hostDetail.walletModal.invalidDelta": "Please enter a non-zero credit delta.",
+    "hostDetail.walletModal.invalidExpires": "Expiry must be an integer between 1 and 3650 days.",
+    "hostDetail.walletModal.success": "Wallet balance adjusted.",
+    "antiAbuse.domainsTitle": "Disposable Email Blocklist",
+    "antiAbuse.domainsSubtitle": "Manage custom Redis-backed disposable domains alongside built-in domains.",
+    "antiAbuse.domainPlaceholder": "e.g. tempmail.example",
+    "antiAbuse.addDomainButton": "Add domain",
+    "antiAbuse.addDomainModalTitle": "Confirm Adding Disposable Domain",
+    "antiAbuse.removeDomainModalTitle": "Confirm Removing Disposable Domain",
+    "antiAbuse.customDomains": "Custom Domains (Redis)",
+    "antiAbuse.builtinDomains": "Built-in Domains",
+    "antiAbuse.noCustomDomains": "No custom domains configured.",
+    "antiAbuse.rateLimitsTitle": "Rate-Limited Registration IPs",
+    "antiAbuse.noRateLimits": "No registration IPs are currently rate-limited.",
+    "antiAbuse.unblockIp": "Unblock IP",
+    "antiAbuse.unblockIpModalTitle": "Confirm IP Rate-Limit Removal",
+    "antiAbuse.cooldownsTitle": "Deleted Account Cooldowns (7-Day)",
+    "antiAbuse.cooldownEmailPlaceholder": "Lookup by exact email...",
+    "antiAbuse.searchCooldown": "Lookup",
+    "antiAbuse.noCooldowns": "No active deleted-account cooldowns found.",
+    "antiAbuse.clearCooldown": "Clear Cooldown",
+    "antiAbuse.clearCooldownModalTitle": "Confirm Early Cooldown Removal",
+    "antiAbuse.loadError": "Unable to load anti-abuse data.",
+    "antiAbuse.actionSuccess": "Anti-abuse configuration updated.",
   },
 };

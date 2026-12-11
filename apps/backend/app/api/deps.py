@@ -30,13 +30,16 @@ from app.core.security import (
 )
 from app.integrations.cognito import get_cognito_client
 from app.models.user import User
+from app.repositories.admin_host_repository import AdminHostRepository
 from app.repositories.admin_repository import AdminRepository
 from app.repositories.plan_repository import PlanRepository
 from app.repositories.room_repository import RoomRepository
 from app.repositories.user_repository import UserRepository
 from app.repositories.wallet_repository import WalletRepository
 from app.services import token_blocklist
+from app.services.admin_anti_abuse_service import AdminAntiAbuseService
 from app.services.admin_audit_service import AdminAuditService
+from app.services.admin_host_service import AdminHostService
 from app.services.admin_stats_service import AdminStatsService
 from app.services.ai_summary_service import AiSummaryService
 from app.services.analytics_pdf_service import AnalyticsPdfService
@@ -136,6 +139,13 @@ def get_admin_repository(
 ) -> AdminRepository:
     """Provide AdminRepository instance bound to current AsyncSession."""
     return AdminRepository(session=db)
+
+
+def get_admin_host_repository(
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> AdminHostRepository:
+    """Provide AdminHostRepository instance bound to current AsyncSession."""
+    return AdminHostRepository(session=db)
 
 
 # Service dependencies
@@ -290,6 +300,44 @@ def get_room_service(
         room_repo=room_repo,
         wallet_repo=wallet_repo,
         entitlement_guard=entitlement_guard,
+        redis_client=redis_client,
+    )
+
+
+def get_admin_host_service(
+    host_repo: Annotated[AdminHostRepository, Depends(get_admin_host_repository)],
+    plan_repo: Annotated[PlanRepository, Depends(get_plan_repository)],
+    wallet_repo: Annotated[WalletRepository, Depends(get_wallet_repository)],
+    room_repo: Annotated[RoomRepository, Depends(get_room_repository)],
+    wallet_service: Annotated[WalletService, Depends(get_wallet_service)],
+    entitlement_guard: Annotated[EntitlementGuard, Depends(get_entitlement_guard)],
+    room_service: Annotated[RoomService, Depends(get_room_service)],
+    audit_service: Annotated[AdminAuditService, Depends(get_admin_audit_service)],
+    redis_client: Annotated[aioredis.Redis, Depends(get_redis)],
+) -> AdminHostService:
+    """Provide AdminHostService wired with repositories, domain services, and AuditService."""
+    return AdminHostService(
+        host_repo=host_repo,
+        plan_repo=plan_repo,
+        wallet_repo=wallet_repo,
+        room_repo=room_repo,
+        wallet_service=wallet_service,
+        entitlement_guard=entitlement_guard,
+        room_service=room_service,
+        audit_service=audit_service,
+        redis_client=redis_client,
+    )
+
+
+def get_admin_anti_abuse_service(
+    host_repo: Annotated[AdminHostRepository, Depends(get_admin_host_repository)],
+    audit_service: Annotated[AdminAuditService, Depends(get_admin_audit_service)],
+    redis_client: Annotated[aioredis.Redis, Depends(get_redis)],
+) -> AdminAntiAbuseService:
+    """Provide AdminAntiAbuseService wired with AdminHostRepository, AuditService, and Redis."""
+    return AdminAntiAbuseService(
+        host_repo=host_repo,
+        audit_service=audit_service,
         redis_client=redis_client,
     )
 

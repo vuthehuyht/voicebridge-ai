@@ -14,7 +14,11 @@ from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.core.exceptions import InsufficientWalletBalanceException, WalletNotFoundException
+from app.core.exceptions import (
+    AdminInsufficientBucketBalanceException,
+    InsufficientWalletBalanceException,
+    WalletNotFoundException,
+)
 from app.models.room import Room, UsageLedger
 from app.models.wallet import (
     PaymentTransaction,
@@ -148,6 +152,47 @@ class WalletRepository(BaseRepository[Wallet]):
             wallet.topup_credits = wallet.topup_credits + normalized_amount
         else:
             raise ValueError(f"Unsupported credit bucket: {bucket}")
+
+        await self.session.flush()
+        await self.session.refresh(wallet)
+        return wallet
+
+    async def debit_bucket_atomic(
+        self,
+        host_id: str,
+        bucket: CreditBucket,
+        amount: Decimal,
+    ) -> Wallet:
+        """Atomically debit a specific bucket (PROMO, PLAN, or TOPUP) with row lock."""
+        normalized_amount = amount.quantize(TWO_DP, rounding=ROUND_HALF_UP)
+        if normalized_amount <= ZERO_CREDITS:
+            raise ValueError("Debit amount must be strictly positive")
+
+        wallet = await self.get_by_host_id(host_id, for_update=True)
+        if wallet is None:
+            raise WalletNotFoundException()
+
+        if bucket == "PROMO":
+            if Decimal(wallet.promo_credits) < normalized_amount:
+                raise AdminInsufficientBucketBalanceException(
+                    f"Insufficient PROMO credits: {wallet.promo_credits} < {normalized_amount}"
+                )
+            wallet.promo_credits = Decimal(wallet.promo_credits) - normalized_amount
+            await self._consume_promo_grants_fefo(wallet, normalized_amount)
+            if wallet.promo_credits == ZERO_CREDITS:
+                wallet.promo_expires_at = None
+        elif bucket == "PLAN":
+            if Decimal(wallet.plan_credits) < normalized_amount:
+                raise AdminInsufficientBucketBalanceException(
+                    f"Insufficient PLAN credits: {wallet.plan_credits} Cr < {normalized_amount} Cr"
+                )
+            wallet.plan_credits = Decimal(wallet.plan_credits) - normalized_amount
+        else:
+            if Decimal(wallet.topup_credits) < normalized_amount:
+                raise AdminInsufficientBucketBalanceException(
+                    f"Insufficient TOPUP credits: {wallet.topup_credits} < {normalized_amount}"
+                )
+            wallet.topup_credits = Decimal(wallet.topup_credits) - normalized_amount
 
         await self.session.flush()
         await self.session.refresh(wallet)

@@ -59,4 +59,20 @@ describe("AdminConfirmReasonModal", () => {
     fireEvent.keyDown(document, { key: "Escape" });
     expect(onClose).toHaveBeenCalledTimes(1);
   });
+
+  it("displays serverError inside the modal", () => {
+    setCurrentLocale("en");
+    render(
+      <I18nProvider>
+        <AdminConfirmReasonModal
+          isOpen={true}
+          title="Confirm"
+          serverError="Backend rejected action"
+          onClose={vi.fn()}
+          onConfirm={vi.fn()}
+        />
+      </I18nProvider>
+    );
+    expect(screen.getByRole("alert")).toHaveTextContent("Backend rejected action");
+  });
 });

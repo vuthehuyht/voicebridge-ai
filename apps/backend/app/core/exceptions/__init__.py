@@ -2,6 +2,10 @@
 
 from app.core.exceptions.admin import (
     AdminAccessRequiredException,
+    AdminInsufficientBucketBalanceException,
+    AdminInvalidStatusTransitionException,
+    AdminSelfActionForbiddenException,
+    AdminTranscriptNotFailedException,
     AuditReasonRequiredException,
     InvalidAdminDateRangeException,
 )
@@ -145,6 +149,10 @@ __all__ = [
     "AccountReRegistrationCooldownException",
     "AccountSuspendedException",
     "AdminAccessRequiredException",
+    "AdminInsufficientBucketBalanceException",
+    "AdminInvalidStatusTransitionException",
+    "AdminSelfActionForbiddenException",
+    "AdminTranscriptNotFailedException",
     "AlreadySubscribedToPlanException",
     "AppException",
     "AuditReasonRequiredException",
