@@ -8,6 +8,10 @@ from app.core.exceptions.admin import (
     AdminTranscriptNotFailedException,
     AuditReasonRequiredException,
     InvalidAdminDateRangeException,
+    StripeRefundFailedException,
+    StripeRefundReferenceMissingException,
+    TransactionNotReconcilableException,
+    TransactionNotRefundableException,
 )
 
 
@@ -40,3 +44,19 @@ def test_admin_exception_status_and_error_codes() -> None:
     export_err = AdminTranscriptNotFailedException()
     assert export_err.status_code == 409
     assert export_err.error_code == "ADMIN_TRANSCRIPT_NOT_FAILED"
+
+    reconcile_err = TransactionNotReconcilableException()
+    assert reconcile_err.status_code == 409
+    assert reconcile_err.error_code == "TRANSACTION_NOT_RECONCILABLE"
+
+    refund_err = TransactionNotRefundableException()
+    assert refund_err.status_code == 409
+    assert refund_err.error_code == "TRANSACTION_NOT_REFUNDABLE"
+
+    ref_missing_err = StripeRefundReferenceMissingException()
+    assert ref_missing_err.status_code == 409
+    assert ref_missing_err.error_code == "STRIPE_REFUND_REFERENCE_MISSING"
+
+    refund_failed_err = StripeRefundFailedException()
+    assert refund_failed_err.status_code == 502
+    assert refund_failed_err.error_code == "STRIPE_REFUND_FAILED"

@@ -29,8 +29,10 @@ from app.core.security import (
     extract_bearer_token,
 )
 from app.integrations.cognito import get_cognito_client
+from app.integrations.stripe import get_stripe_client
 from app.models.user import User
 from app.repositories.admin_host_repository import AdminHostRepository
+from app.repositories.admin_payment_repository import AdminPaymentRepository
 from app.repositories.admin_repository import AdminRepository
 from app.repositories.plan_repository import PlanRepository
 from app.repositories.room_repository import RoomRepository
@@ -40,6 +42,7 @@ from app.services import token_blocklist
 from app.services.admin_anti_abuse_service import AdminAntiAbuseService
 from app.services.admin_audit_service import AdminAuditService
 from app.services.admin_host_service import AdminHostService
+from app.services.admin_payment_service import AdminPaymentService
 from app.services.admin_pricing_service import AdminPricingService
 from app.services.admin_stats_service import AdminStatsService
 from app.services.ai_summary_service import AiSummaryService
@@ -147,6 +150,13 @@ def get_admin_host_repository(
 ) -> AdminHostRepository:
     """Provide AdminHostRepository instance bound to current AsyncSession."""
     return AdminHostRepository(session=db)
+
+
+def get_admin_payment_repository(
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> AdminPaymentRepository:
+    """Provide AdminPaymentRepository instance bound to current AsyncSession."""
+    return AdminPaymentRepository(session=db)
 
 
 # Service dependencies
@@ -355,6 +365,26 @@ def get_admin_pricing_service(
         admin_repo=admin_repo,
         audit_service=audit_service,
         redis_client=redis_client,
+    )
+
+
+def get_admin_payment_service(
+    payment_repo: Annotated[AdminPaymentRepository, Depends(get_admin_payment_repository)],
+    wallet_repo: Annotated[WalletRepository, Depends(get_wallet_repository)],
+    plan_repo: Annotated[PlanRepository, Depends(get_plan_repository)],
+    wallet_service: Annotated[WalletService, Depends(get_wallet_service)],
+    entitlement_guard: Annotated[EntitlementGuard, Depends(get_entitlement_guard)],
+    audit_service: Annotated[AdminAuditService, Depends(get_admin_audit_service)],
+) -> AdminPaymentService:
+    """Provide AdminPaymentService wired with repos, wallet/entitlement services, and Stripe."""
+    return AdminPaymentService(
+        payment_repo=payment_repo,
+        wallet_repo=wallet_repo,
+        plan_repo=plan_repo,
+        wallet_service=wallet_service,
+        entitlement_guard=entitlement_guard,
+        audit_service=audit_service,
+        stripe_client=get_stripe_client(),
     )
 
 

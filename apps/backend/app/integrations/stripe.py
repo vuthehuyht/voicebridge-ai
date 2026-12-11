@@ -78,6 +78,18 @@ class StripePaymentIntent:
     currency: str = "usd"
 
 
+@dataclass(frozen=True, slots=True)
+class StripeRefundResult:
+    """Normalized Stripe Refund result for Admin refund actions."""
+
+    id: str
+    status: str
+    amount_cents: int
+    currency: str = "usd"
+    payment_intent_id: str | None = None
+    charge_id: str | None = None
+
+
 class StripeResourceMissingError(BadRequestException):
     """Stripe returned 404 resource_missing (e.g. a stored customer ID that no longer exists)."""
 
@@ -166,6 +178,17 @@ class BaseStripeClient(ABC):
         metadata: dict[str, str],
         idempotency_key: str,
     ) -> StripePaymentIntent: ...
+
+    @abstractmethod
+    async def create_refund(
+        self,
+        *,
+        payment_intent_id: str | None = None,
+        charge_id: str | None = None,
+        amount_cents: int | None = None,
+        reason: str | None = None,
+        idempotency_key: str,
+    ) -> StripeRefundResult: ...
 
 
 def _invoice_cycle_line(invoice: dict[str, Any]) -> dict[str, Any] | None:
@@ -551,6 +574,42 @@ class StripeClient(BaseStripeClient):
             currency=str(data.get("currency") or currency),
         )
 
+    async def create_refund(
+        self,
+        *,
+        payment_intent_id: str | None = None,
+        charge_id: str | None = None,
+        amount_cents: int | None = None,
+        reason: str | None = None,
+        idempotency_key: str,
+    ) -> StripeRefundResult:
+        form: dict[str, str] = {}
+        if payment_intent_id:
+            form["payment_intent"] = payment_intent_id
+        elif charge_id:
+            form["charge"] = charge_id
+        else:
+            raise BadRequestException("Either payment_intent_id or charge_id is required")
+        if amount_cents is not None and amount_cents > 0:
+            form["amount"] = str(amount_cents)
+        if reason:
+            form["metadata[admin_reason]"] = reason[:500]
+
+        data = await self._request(
+            "POST",
+            "/v1/refunds",
+            data=form,
+            idempotency_key=idempotency_key,
+        )
+        return StripeRefundResult(
+            id=str(data["id"]),
+            status=str(data.get("status") or "succeeded"),
+            amount_cents=int(data.get("amount") or amount_cents or 0),
+            currency=str(data.get("currency") or "usd"),
+            payment_intent_id=str(data["payment_intent"]) if data.get("payment_intent") else None,
+            charge_id=str(data["charge"]) if data.get("charge") else None,
+        )
+
 
 class MockStripeClient(BaseStripeClient):
     """In-memory Stripe mock for 100% offline local development and pytest execution."""
@@ -568,6 +627,7 @@ class MockStripeClient(BaseStripeClient):
         self._deleted_customers: set[str] = set()
         # Off-session charges keyed by idempotency key, replayed like Stripe does.
         self.off_session_intents: dict[str, StripePaymentIntent] = {}
+        self.refunds: dict[str, StripeRefundResult] = {}
         self._declined_off_session_keys: dict[str, str] = {}
         self._next_off_session_status: str | None = None
         self._timeout_after_next_off_session_charge: bool = False
@@ -584,6 +644,7 @@ class MockStripeClient(BaseStripeClient):
         self._fail_next_off_session = False
         self._deleted_customers.clear()
         self.off_session_intents.clear()
+        self.refunds.clear()
         self._declined_off_session_keys.clear()
         self._next_off_session_status = None
         self._timeout_after_next_off_session_charge = False
@@ -778,6 +839,31 @@ class MockStripeClient(BaseStripeClient):
             )
         return intent
 
+    async def create_refund(
+        self,
+        *,
+        payment_intent_id: str | None = None,
+        charge_id: str | None = None,
+        amount_cents: int | None = None,
+        reason: str | None = None,
+        idempotency_key: str,
+    ) -> StripeRefundResult:
+        del reason
+        if not payment_intent_id and not charge_id:
+            raise BadRequestException("Either payment_intent_id or charge_id is required")
+        if idempotency_key in self.refunds:
+            return self.refunds[idempotency_key]
+        result = StripeRefundResult(
+            id=f"re_mock_{uuid.uuid4().hex[:16]}",
+            status="succeeded",
+            amount_cents=amount_cents or 0,
+            currency="usd",
+            payment_intent_id=payment_intent_id,
+            charge_id=charge_id,
+        )
+        self.refunds[idempotency_key] = result
+        return result
+
 
 STRIPE_NOT_CONFIGURED_MESSAGE = "Payment provider is not configured"
 
@@ -856,6 +942,17 @@ class UnconfiguredStripeClient(BaseStripeClient):
         metadata: dict[str, str],
         idempotency_key: str,
     ) -> StripePaymentIntent:
+        raise self._unavailable()
+
+    async def create_refund(
+        self,
+        *,
+        payment_intent_id: str | None = None,
+        charge_id: str | None = None,
+        amount_cents: int | None = None,
+        reason: str | None = None,
+        idempotency_key: str,
+    ) -> StripeRefundResult:
         raise self._unavailable()
 
 

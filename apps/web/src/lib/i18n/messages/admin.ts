@@ -211,7 +211,44 @@ export type AdminMessageKey =
   | "plansPricing.pricingForm.sttCogsLabel"
   | "plansPricing.pricingForm.mtCogsLabel"
   | "plansPricing.pricingForm.ttsCogsLabel"
-  | "plansPricing.pricingForm.fanoutCogsLabel";
+  | "plansPricing.pricingForm.fanoutCogsLabel"
+  | "payments.title"
+  | "payments.subtitle"
+  | "payments.loadError"
+  | "payments.exportCsv"
+  | "payments.exportError"
+  | "payments.filters.searchPlaceholder"
+  | "payments.filters.allProviders"
+  | "payments.filters.allStatuses"
+  | "payments.filters.providerAria"
+  | "payments.filters.statusAria"
+  | "payments.filters.searchButton"
+  | "payments.table.transaction"
+  | "payments.table.host"
+  | "payments.table.providerType"
+  | "payments.table.amount"
+  | "payments.table.credits"
+  | "payments.table.status"
+  | "payments.table.reference"
+  | "payments.table.actions"
+  | "payments.table.empty"
+  | "payments.actions.reconcile"
+  | "payments.actions.refund"
+  | "payments.reconcileSuccess"
+  | "payments.reconcileError"
+  | "payments.refundSuccess"
+  | "payments.refundError"
+  | "payments.reconcileModal.title"
+  | "payments.reconcileModal.bankRefLabel"
+  | "payments.reconcileModal.bankRefPlaceholder"
+  | "payments.reconcileModal.invalidBankRef"
+  | "payments.reconcileModal.submit"
+  | "payments.refundModal.title"
+  | "payments.refundModal.summary"
+  | "payments.refundModal.subscriptionWarning"
+  | "payments.refundModal.deductCreditsLabel"
+  | "payments.refundModal.submit"
+  | "payments.pagination";
 
 export const adminMessages: LocaleMessages<AdminMessageKey> = {
   vi: {
@@ -431,6 +468,45 @@ export const adminMessages: LocaleMessages<AdminMessageKey> = {
     "plansPricing.pricingForm.mtCogsLabel": "MT COGS ($/1k ký tự)",
     "plansPricing.pricingForm.ttsCogsLabel": "TTS COGS ($/1k ký tự)",
     "plansPricing.pricingForm.fanoutCogsLabel": "Fan-out COGS ($/100 phút)",
+    "payments.title": "Đối soát Thanh toán, Khớp tay VietQR & Hoàn tiền",
+    "payments.subtitle":
+      "Tra cứu giao dịch toàn sàn, khớp lệnh chuyển khoản VietQR thủ công, hoàn tiền Stripe/VietQR và xuất CSV kế toán kèm thông tin VAT.",
+    "payments.loadError": "Không thể tải danh sách giao dịch thanh toán.",
+    "payments.exportCsv": "Xuất CSV (VAT)",
+    "payments.exportError": "Không thể xuất file CSV giao dịch.",
+    "payments.filters.searchPlaceholder": "Tìm mã giao dịch, email hoặc tên Host...",
+    "payments.filters.allProviders": "Tất cả cổng",
+    "payments.filters.allStatuses": "Tất cả trạng thái",
+    "payments.filters.providerAria": "Lọc theo cổng thanh toán",
+    "payments.filters.statusAria": "Lọc theo trạng thái",
+    "payments.filters.searchButton": "Lọc",
+    "payments.table.transaction": "Giao dịch",
+    "payments.table.host": "Host & VAT",
+    "payments.table.providerType": "Cổng / Loại",
+    "payments.table.amount": "Số tiền (USD)",
+    "payments.table.credits": "Credits",
+    "payments.table.status": "Trạng thái",
+    "payments.table.reference": "Mã sao kê / Refund",
+    "payments.table.actions": "Thao tác",
+    "payments.table.empty": "Không có giao dịch nào phù hợp bộ lọc.",
+    "payments.actions.reconcile": "Khớp tay VietQR",
+    "payments.actions.refund": "Hoàn tiền",
+    "payments.reconcileSuccess": "Đã khớp lệnh VietQR và cộng quyền lợi thành công.",
+    "payments.reconcileError": "Không thể khớp lệnh VietQR.",
+    "payments.refundSuccess": "Đã hoàn tiền giao dịch thành công.",
+    "payments.refundError": "Không thể hoàn tiền giao dịch.",
+    "payments.reconcileModal.title": "Khớp lệnh VietQR thủ công",
+    "payments.reconcileModal.bankRefLabel": "Mã giao dịch sao kê ngân hàng (Bank Ref Code)",
+    "payments.reconcileModal.bankRefPlaceholder": "vd: FT2634500192...",
+    "payments.reconcileModal.invalidBankRef": "Mã sao kê ngân hàng phải có ít nhất 2 ký tự.",
+    "payments.reconcileModal.submit": "Xác nhận khớp lệnh",
+    "payments.refundModal.title": "Xác nhận Hoàn tiền Giao dịch",
+    "payments.refundModal.summary": "{txId} · {provider} · ${amount} ({credits} Cr)",
+    "payments.refundModal.subscriptionWarning":
+      "Lưu ý: Hoàn tiền không tự động hạ gói dịch vụ của Host. Vui lòng kiểm tra và cập nhật gói tại Hồ sơ 360° nếu cần.",
+    "payments.refundModal.deductCreditsLabel": "Thu hồi lại Credit đã cấp từ ví Host (tối đa theo số dư hiện có)",
+    "payments.refundModal.submit": "Thực hiện hoàn tiền",
+    "payments.pagination": "Trang {page} / {totalPages} ({total} giao dịch)",
   },
   en: {
     "shell.brandTitle": "VoiceBridgeAI Admin",
@@ -649,5 +725,44 @@ export const adminMessages: LocaleMessages<AdminMessageKey> = {
     "plansPricing.pricingForm.mtCogsLabel": "MT COGS ($/1k)",
     "plansPricing.pricingForm.ttsCogsLabel": "TTS COGS ($/1k)",
     "plansPricing.pricingForm.fanoutCogsLabel": "Fan-out COGS ($/100m)",
+    "payments.title": "Payments Reconciliation, VietQR & Refunds",
+    "payments.subtitle":
+      "Search platform transactions, manually reconcile VietQR transfers, issue Stripe/VietQR refunds, and export accounting/VAT CSV.",
+    "payments.loadError": "Unable to load payment transactions.",
+    "payments.exportCsv": "Export CSV (VAT)",
+    "payments.exportError": "Unable to export transactions CSV.",
+    "payments.filters.searchPlaceholder": "Search tx ID, host email, or name...",
+    "payments.filters.allProviders": "All providers",
+    "payments.filters.allStatuses": "All statuses",
+    "payments.filters.providerAria": "Filter by provider",
+    "payments.filters.statusAria": "Filter by status",
+    "payments.filters.searchButton": "Filter",
+    "payments.table.transaction": "Transaction",
+    "payments.table.host": "Host & VAT",
+    "payments.table.providerType": "Provider / Type",
+    "payments.table.amount": "Amount (USD)",
+    "payments.table.credits": "Credits",
+    "payments.table.status": "Status",
+    "payments.table.reference": "Bank Ref / Refund",
+    "payments.table.actions": "Actions",
+    "payments.table.empty": "No transactions match the current filters.",
+    "payments.actions.reconcile": "Reconcile VietQR",
+    "payments.actions.refund": "Refund",
+    "payments.reconcileSuccess": "VietQR transaction reconciled and fulfilled.",
+    "payments.reconcileError": "Unable to reconcile VietQR transaction.",
+    "payments.refundSuccess": "Transaction refunded successfully.",
+    "payments.refundError": "Unable to refund transaction.",
+    "payments.reconcileModal.title": "Manual VietQR Reconciliation",
+    "payments.reconcileModal.bankRefLabel": "Bank Statement Reference Code",
+    "payments.reconcileModal.bankRefPlaceholder": "e.g. FT2634500192...",
+    "payments.reconcileModal.invalidBankRef": "Bank reference code must be at least 2 characters.",
+    "payments.reconcileModal.submit": "Confirm Reconcile",
+    "payments.refundModal.title": "Confirm Transaction Refund",
+    "payments.refundModal.summary": "{txId} · {provider} · ${amount} ({credits} Cr)",
+    "payments.refundModal.subscriptionWarning":
+      "Note: Refunding does not automatically downgrade the host's active subscription. Update their plan in Host 360° if needed.",
+    "payments.refundModal.deductCreditsLabel": "Claw back granted credits from host wallet (capped to current balance)",
+    "payments.refundModal.submit": "Issue Refund",
+    "payments.pagination": "Page {page} of {totalPages} ({total} transactions)",
   },
 };

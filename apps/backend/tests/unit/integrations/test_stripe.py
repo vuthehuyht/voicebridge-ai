@@ -677,3 +677,69 @@ async def test_mock_and_unconfigured_stripe_price_change() -> None:
 
     with pytest.raises(ServiceUnavailableException):
         await UnconfiguredStripeClient().schedule_subscription_price_change("sub_x", "price_y")
+
+
+async def test_stripe_create_refund_live_mock_and_unconfigured() -> None:
+    posted: list[tuple[str, dict[str, str]]] = []
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/v1/refunds"
+        posted.append(
+            (
+                request.headers.get("Idempotency-Key", ""),
+                dict(httpx.QueryParams(request.content.decode("utf-8"))),
+            )
+        )
+        return httpx.Response(
+            200,
+            json={
+                "id": "re_live_123",
+                "status": "succeeded",
+                "amount": 1900,
+                "currency": "usd",
+                "payment_intent": "pi_live_123",
+            },
+        )
+
+    client = StripeClient(secret_key="sk_test_dummy", transport=httpx.MockTransport(_handler))
+    try:
+        res = await client.create_refund(
+            payment_intent_id="pi_live_123",
+            amount_cents=1900,
+            reason="Customer requested refund",
+            idempotency_key="adm_refund_1",
+        )
+    finally:
+        await client.aclose()
+
+    assert res.id == "re_live_123"
+    assert res.status == "succeeded"
+    assert res.amount_cents == 1900
+    assert posted[0][0] == "adm_refund_1"
+    assert posted[0][1]["payment_intent"] == "pi_live_123"
+    assert posted[0][1]["amount"] == "1900"
+
+    mock = MockStripeClient()
+    r1 = await mock.create_refund(
+        payment_intent_id="pi_mock_1",
+        amount_cents=1000,
+        reason="Duplicate check",
+        idempotency_key="idem_1",
+    )
+    r2 = await mock.create_refund(
+        payment_intent_id="pi_mock_1",
+        amount_cents=1000,
+        reason="Duplicate check",
+        idempotency_key="idem_1",
+    )
+    assert r1 == r2
+    assert r1.id.startswith("re_mock_")
+
+    with pytest.raises(BadRequestException):
+        await mock.create_refund(idempotency_key="missing_ref")
+
+    with pytest.raises(ServiceUnavailableException):
+        await UnconfiguredStripeClient().create_refund(
+            payment_intent_id="pi_x",
+            idempotency_key="unconf_1",
+        )

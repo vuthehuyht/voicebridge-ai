@@ -72,7 +72,7 @@ Triển khai tuần tự theo từng phân hệ (`ADM-02` → `ADM-03` → `ADM-
 
 ---
 
-### Phase 3 — `ADM-04`: Đối soát Thanh toán, Khớp tay VietQR & Hoàn tiền (`FR-607`)
+### Phase 3 — `ADM-04`: Đối soát Thanh toán, Khớp tay VietQR & Hoàn tiền (`FR-607`) `[DONE]`
 
 #### PR 3A — Backend (`ADM-04`)
 - `GET /api/v1/admin/transactions`: tra cứu `payment_transactions` toàn sàn (lọc theo cổng `STRIPE`/`VIETQR`, trạng thái, `txCode`/email, khoảng ngày).

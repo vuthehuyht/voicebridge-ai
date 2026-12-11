@@ -426,3 +426,31 @@ async def test_wallet_repository_debit_bucket_atomic(db_session: AsyncSession) -
 
     with pytest.raises(ValueError, match="Unsupported credit bucket"):
         await repo.debit_bucket_atomic(host_id, cast(Any, "INVALID"), Decimal("5.00"))
+
+
+async def test_wallet_repository_preferred_bucket_deduction(db_session: AsyncSession) -> None:
+    repo = WalletRepository(session=db_session)
+    host_id = "wallet-host-pref-1"
+    user = User(id=host_id, email="pref1@example.com")
+    wallet = Wallet(
+        host_id=host_id,
+        promo_credits=Decimal("200.00"),
+        plan_credits=Decimal("300.00"),
+        topup_credits=Decimal("150.00"),
+    )
+    db_session.add_all([user, wallet])
+    await db_session.flush()
+
+    updated, breakdown = await repo.deduct_credits_atomic(
+        host_id=host_id,
+        amount=Decimal("200.00"),
+        preferred_bucket="TOPUP",
+    )
+    assert breakdown == {
+        "promo": Decimal("50.00"),
+        "plan": Decimal("0.00"),
+        "topup": Decimal("150.00"),
+    }
+    assert updated.topup_credits == Decimal("0.00")
+    assert updated.promo_credits == Decimal("150.00")
+    assert updated.plan_credits == Decimal("300.00")

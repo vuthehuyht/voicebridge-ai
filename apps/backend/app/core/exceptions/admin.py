@@ -1,6 +1,7 @@
 """Domain-specific exceptions for System Admin Portal (FR-604..FR-609)."""
 
 from app.core.exceptions.base import (
+    BadGatewayException,
     BadRequestException,
     ConflictException,
     ForbiddenException,
@@ -84,4 +85,56 @@ class AdminTranscriptNotFailedException(ConflictException):
         super().__init__(
             message=message,
             error_code="ADMIN_TRANSCRIPT_NOT_FAILED",
+        )
+
+
+class TransactionNotReconcilableException(ConflictException):
+    """Manual VietQR reconcile is only permitted for PENDING/EXPIRED VIETQR txs (HTTP 409)."""
+
+    def __init__(
+        self,
+        message: str = "Transaction cannot be manually reconciled in its current state.",
+    ) -> None:
+        super().__init__(
+            message=message,
+            error_code="TRANSACTION_NOT_RECONCILABLE",
+        )
+
+
+class TransactionNotRefundableException(ConflictException):
+    """Refund is only permitted for SUCCEEDED STRIPE/VIETQR transactions (HTTP 409)."""
+
+    def __init__(
+        self,
+        message: str = "Transaction cannot be refunded in its current state.",
+    ) -> None:
+        super().__init__(
+            message=message,
+            error_code="TRANSACTION_NOT_REFUNDABLE",
+        )
+
+
+class StripeRefundReferenceMissingException(ConflictException):
+    """Stripe transaction lacks payment_intent or charge reference for refund (HTTP 409)."""
+
+    def __init__(
+        self,
+        message: str = "Stripe payment reference is missing on this transaction.",
+    ) -> None:
+        super().__init__(
+            message=message,
+            error_code="STRIPE_REFUND_REFERENCE_MISSING",
+        )
+
+
+class StripeRefundFailedException(BadGatewayException):
+    """Stripe returned a failed or canceled refund status (HTTP 502)."""
+
+    def __init__(
+        self,
+        message: str = "Stripe refund could not be completed.",
+    ) -> None:
+        super().__init__(
+            message=message,
+            error_code="STRIPE_REFUND_FAILED",
         )

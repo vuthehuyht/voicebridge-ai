@@ -61,8 +61,12 @@ describe("AdminShell", () => {
       "href",
       "/admin/plans-pricing"
     );
+    expect(screen.getByRole("link", { name: "Payments & Refunds" })).toHaveAttribute(
+      "href",
+      "/admin/payments"
+    );
     expect(
-      screen.getByText("Payments & Refunds").closest("span[aria-disabled='true']")
+      screen.getByText("Promo Codes").closest("span[aria-disabled='true']")
     ).toBeTruthy();
     expect(screen.getByText("Overview Body")).toBeInTheDocument();
   });
