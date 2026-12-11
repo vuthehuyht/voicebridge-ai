@@ -10,7 +10,12 @@ from redis.exceptions import RedisError
 
 from app.integrations.s3 import MockS3Client
 from app.integrations.tts import MockTTSClient
-from app.services.tts_pipeline import RealtimeTtsPipeline, langs_with_tts_listeners
+from app.services.tts_pipeline import (
+    AI_KILLSWITCH_REDIS_KEY,
+    RealtimeTtsPipeline,
+    filter_killswitched_langs,
+    langs_with_tts_listeners,
+)
 
 
 @pytest.mark.asyncio
@@ -208,4 +213,48 @@ async def test_synthesize_and_upload_run_in_parallel_across_languages() -> None:
 
     assert set(result.keys()) == {"en-US", "ja-JP"}
     assert elapsed < 0.11
+    await redis_client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_tts_pipeline_respects_killswitch_and_tolerates_redis_get_error() -> None:
+    import json
+
+    pending = {"vi-VN": "Xin chao", "en-US": "Hello"}
+    assert filter_killswitched_langs(pending, json.dumps({"textOnlyGlobal": True})) == {}
+    assert filter_killswitched_langs(
+        pending, json.dumps({"disabledProviders": ["azure_speech"]})
+    ) == {"en-US": "Hello"}
+
+    redis_client = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    await redis_client.hset("room:{rm_ks}:tts_count", mapping={"vi-VN": 1, "en-US": 1})
+    await redis_client.set(
+        AI_KILLSWITCH_REDIS_KEY,
+        json.dumps({"disabledProviders": ["azure_speech"]}),
+    )
+    tts = MockTTSClient()
+    pipeline = RealtimeTtsPipeline(
+        tts_client=tts, s3_client=MockS3Client(), redis_client=redis_client
+    )
+
+    result = await pipeline.synthesize_segment(
+        room_id="rm_ks",
+        segment_id="seg-ks-1",
+        translations={"vi-VN": "Xin chao", "en-US": "Hello"},
+        is_final=True,
+    )
+    assert set(result.keys()) == {"en-US"}
+
+    # Transient Redis error on global killswitch key must not suppress TTS
+    async def _broken_get(_key: str) -> Any:
+        raise RedisError("Transient cluster error")
+
+    redis_client.get = _broken_get  # type: ignore[method-assign]
+    fallback_result = await pipeline.synthesize_segment(
+        room_id="rm_ks",
+        segment_id="seg-ks-2",
+        translations={"vi-VN": "Xin chao", "en-US": "Hello"},
+        is_final=True,
+    )
+    assert set(fallback_result.keys()) == {"vi-VN", "en-US"}
     await redis_client.aclose()

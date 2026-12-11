@@ -73,3 +73,63 @@ async def test_health_endpoint_returns_503_when_draining(async_client: AsyncClie
         assert payload["latenciesMs"] == {}
     finally:
         reset_drain_coordinator()
+
+
+async def test_health_banner_active_expired_and_redis_error(async_client: AsyncClient) -> None:
+    import json
+    from datetime import UTC, datetime, timedelta
+
+    import fakeredis.aioredis
+    from redis.exceptions import RedisError
+
+    original_redis = app.dependency_overrides.get(get_redis)
+    fake_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    app.dependency_overrides[get_redis] = lambda: fake_redis
+    try:
+        # Active banner
+        await fake_redis.set(
+            "system:banner",
+            json.dumps(
+                {
+                    "enabled": True,
+                    "severity": "warning",
+                    "messageVi": "Bao tri",
+                    "messageEn": "Maintenance",
+                    "expiresAt": (datetime.now(UTC) + timedelta(hours=1)).isoformat(),
+                }
+            ),
+        )
+        res_active = await async_client.get("/api/v1/health/banner")
+        assert res_active.status_code == 200
+        assert res_active.json()["enabled"] is True
+        assert res_active.json()["messageEn"] == "Maintenance"
+
+        # Expired banner returns enabled=False
+        await fake_redis.set(
+            "system:banner",
+            json.dumps(
+                {
+                    "enabled": True,
+                    "severity": "warning",
+                    "messageVi": "Bao tri",
+                    "messageEn": "Maintenance",
+                    "expiresAt": (datetime.now(UTC) - timedelta(minutes=5)).isoformat(),
+                }
+            ),
+        )
+        res_expired = await async_client.get("/api/v1/health/banner")
+        assert res_expired.status_code == 200
+        assert res_expired.json()["enabled"] is False
+
+        # Redis down fails closed to enabled=False
+        broken = AsyncMock()
+        broken.get.side_effect = RedisError("Redis unavailable")
+        app.dependency_overrides[get_redis] = lambda: broken
+        res_err = await async_client.get("/api/v1/health/banner")
+        assert res_err.status_code == 200
+        assert res_err.json()["enabled"] is False
+    finally:
+        if original_redis is not None:
+            app.dependency_overrides[get_redis] = original_redis
+        else:
+            app.dependency_overrides.pop(get_redis, None)

@@ -191,13 +191,13 @@ Tất cả các endpoint ghi/sửa/xóa dưới đây bắt buộc gửi trườ
 | `POST` | `/api/v1/admin/transactions/{txId}/reconcile` | `FR-607` | `DONE` — **Khớp lệnh VietQR thủ công** (`bankRefCode`, `reason`) khi khách chuyển khoản sai nội dung (idempotent `FOR UPDATE`). |
 | `POST` | `/api/v1/admin/transactions/{txId}/refund` | `FR-607` | `DONE` — Hoàn tiền Stripe (gọi Stripe Refund API) hoặc đánh dấu hoàn tiền VietQR + trừ ngược Credit tương ứng (`reason`). |
 | `GET`/`POST`/`PATCH` | `/api/v1/admin/promos`, `/api/v1/admin/promos/{promoId}` | `FR-608` | `DONE` — Tạo, sửa, bật/tắt tức thì mã Promo & thống kê lượt đổi / Credit đã dùng vs còn lại vs hết hạn (`utilizationRatePct`). |
-| `GET` | `/api/v1/admin/rooms/live` | `FR-609` | Danh sách phòng đang `ACTIVE` toàn sàn (Host, sĩ số, ngôn ngữ TTS, Burn Rate, thời lượng). |
-| `POST` | `/api/v1/admin/rooms/{roomId}/force-end` | `FR-609` | Đóng khẩn cấp phòng đang chạy (`reason`), flush giây lẻ cuối cùng & giải phóng tài nguyên. |
-| `GET`/`PUT` | `/api/v1/admin/ai-providers/killswitch` | `FR-609` | Xem tỷ lệ lỗi `5xx` của AWS AI & Azure Speech (`vi-VN`); bật/tắt **Kill-switch Fallback `Text-only`** theo provider/ngôn ngữ. |
-| `GET`/`PUT` | `/api/v1/admin/system/banner` | `FR-609` | Bật/tắt banner thông báo bảo trì/sự cố toàn sàn lưu trên Redis (đọc qua endpoint public nhẹ). |
-| `GET` | `/api/v1/admin/system/workers` | `FR-609` | Xem sức khỏe background workers (số biên bản `export_status = FAILED` & Redis billing journals tồn đọng). |
-| `GET` | `/api/v1/admin/audit-logs` | `FR-609` | Tra cứu nhật ký kiểm toán bất biến `admin_audit_logs` (lọc theo `adminId`, `action`, `targetType`, thời gian). |
-| `GET` | `/api/v1/admin/audit-logs/export` | `FR-609` | Xuất CSV nhật ký kiểm toán `admin_audit_logs` theo bộ lọc thời gian/hành động. |
+| `GET` | `/api/v1/admin/rooms/live` | `FR-609` | `DONE` — Danh sách phòng đang `ACTIVE` toàn sàn (Host, sĩ số Redis, ngôn ngữ TTS, thời lượng). |
+| `POST` | `/api/v1/admin/rooms/{roomId}/force-end` | `FR-609` | `DONE` — Đóng khẩn cấp phòng đang chạy (`reason`), flush giây lẻ cuối cùng & ghi Audit Log. |
+| `GET`/`PUT` | `/api/v1/admin/ai-providers/killswitch` | `FR-609` | `DONE` — Xem lỗi `5xx` & bật/tắt **Kill-switch Fallback `Text-only`** (`ai:provider:killswitch`) áp dụng tức thì trong `RealtimeTtsPipeline`. |
+| `GET`/`PUT` | `/api/v1/admin/system/banner` | `FR-609` | `DONE` — Bật/tắt banner thông báo bảo trì/sự cố toàn sàn lưu trên Redis (đọc qua public `GET /api/v1/health/banner`). |
+| `GET` | `/api/v1/admin/system/workers` | `FR-609` | `DONE` — Xem sức khỏe background workers (`failedTranscriptExports`, `pendingBillingJournals`, `inflightBillingJournals`, `redisOk`). |
+| `GET` | `/api/v1/admin/audit-logs` | `FR-609` | `DONE` — Tra cứu nhật ký kiểm toán bất biến `admin_audit_logs` (lọc theo `adminId`, `action`, `targetType`, thời gian). |
+| `GET` | `/api/v1/admin/audit-logs/export` | `FR-609` | `DONE` — Xuất CSV UTF-8 BOM nhật ký kiểm toán `admin_audit_logs` theo bộ lọc thời gian/hành động. |
 
 ---
 
@@ -452,4 +452,4 @@ Hệ thống Web App (`apps/web`) bao gồm **7 màn hình chính** được thi
 | **SCR-ADM-03** | `/admin/plans-pricing` | System Admin | `DONE` | **Quản trị Gói, Entitlements & Bảng giá Động (`ADM-03`)**: Chỉnh 4 gói cố định + JSON `entitlements`, chỉnh 3 Top-up Packs, bảng đơn giá Credit động & tỷ giá `USD -> VND` kèm lịch sử phiên bản giá. |
 | **SCR-ADM-04** | `/admin/payments` | System Admin | `DONE` | **Đối soát Giao dịch & Hoàn tiền (`ADM-04`)**: Tra cứu `payment_transactions` toàn sàn, nút **Export CSV** kế toán/VAT, Modal **Khớp tay VietQR** (nhập mã sao kê ngân hàng) và Modal **Hoàn tiền Stripe/VietQR**. |
 | **SCR-ADM-05** | `/admin/promos` | System Admin | `DONE` | **Quản lý Mã Khuyến mãi (`ADM-05`)**: Tạo/sửa/bật-tắt mã Promo & bảng thống kê lượt đổi, tổng Credit đã tặng vs tỷ lệ thực dùng. |
-| **SCR-ADM-06** | `/admin/operations` | System Admin | `TODO` | **Vận hành Live, AI Kill-switch & Audit Logs (`ADM-06`)**: Danh sách phòng `ACTIVE` + nút **Force End Room**, trạng thái `5xx` & công tắc Kill-switch `Text-only` cho AWS/Azure Speech (`vi-VN`), cấu hình **System Banner**, thẻ **Worker Health**, và bảng tra cứu/Export CSV `admin_audit_logs` bất biến. |
+| **SCR-ADM-06** | `/admin/operations` | System Admin | `DONE` | **Vận hành Live, AI Kill-switch & Audit Logs (`ADM-06`)**: Danh sách phòng `ACTIVE` + nút **Force End Room**, trạng thái `5xx` & công tắc Kill-switch `Text-only` cho AWS/Azure Speech (`vi-VN`), cấu hình **System Banner**, thẻ **Worker Health**, và bảng tra cứu/Export CSV `admin_audit_logs` bất biến. |

@@ -96,7 +96,7 @@ Triển khai tuần tự theo từng phân hệ (`ADM-02` → `ADM-03` → `ADM-
 
 ---
 
-### Phase 5 — `ADM-06`: Vận hành Live, AI Kill-switch & Audit Logs (`FR-609`)
+### Phase 5 — `ADM-06`: Vận hành Live, AI Kill-switch & Audit Logs (`FR-609`) `[DONE]`
 
 #### PR 5A — Backend (`ADM-06`)
 - `GET /api/v1/admin/rooms/live`: danh sách phòng đang `ACTIVE` toàn sàn (Host, sĩ số listener, ngôn ngữ TTS, burn rate, thời lượng).
