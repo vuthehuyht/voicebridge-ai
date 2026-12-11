@@ -154,3 +154,27 @@ async def test_lock_subscription_changes_is_a_no_op_without_postgresql(
         db_session.execute = real_execute  # type: ignore[method-assign]
 
     assert statements == []
+
+
+async def test_plan_repo_list_all_includes_inactive_plans_and_packs(
+    db_session: AsyncSession,
+) -> None:
+    repo = PlanRepository(session=db_session)
+    await repo.seed_default_catalog()
+
+    pro = await repo.get_plan_by_code("PRO")
+    pack_s = await repo.get_credit_pack_by_code("PACK_S")
+    assert pro is not None and pack_s is not None
+    pro.is_active = False
+    pack_s.is_active = False
+    await db_session.flush()
+
+    active_plans = await repo.list_active_plans()
+    all_plans = await repo.list_all_plans()
+    assert len(all_plans) == len(active_plans) + 1
+    assert any(p.code == "PRO" and not p.is_active for p in all_plans)
+
+    active_packs = await repo.list_active_credit_packs()
+    all_packs = await repo.list_all_credit_packs()
+    assert len(all_packs) == len(active_packs) + 1
+    assert any(pk.code == "PACK_S" and not pk.is_active for pk in all_packs)

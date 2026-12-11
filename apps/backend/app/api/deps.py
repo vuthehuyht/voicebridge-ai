@@ -40,6 +40,7 @@ from app.services import token_blocklist
 from app.services.admin_anti_abuse_service import AdminAntiAbuseService
 from app.services.admin_audit_service import AdminAuditService
 from app.services.admin_host_service import AdminHostService
+from app.services.admin_pricing_service import AdminPricingService
 from app.services.admin_stats_service import AdminStatsService
 from app.services.ai_summary_service import AiSummaryService
 from app.services.analytics_pdf_service import AnalyticsPdfService
@@ -337,6 +338,21 @@ def get_admin_anti_abuse_service(
     """Provide AdminAntiAbuseService wired with AdminHostRepository, AuditService, and Redis."""
     return AdminAntiAbuseService(
         host_repo=host_repo,
+        audit_service=audit_service,
+        redis_client=redis_client,
+    )
+
+
+def get_admin_pricing_service(
+    plan_repo: Annotated[PlanRepository, Depends(get_plan_repository)],
+    admin_repo: Annotated[AdminRepository, Depends(get_admin_repository)],
+    audit_service: Annotated[AdminAuditService, Depends(get_admin_audit_service)],
+    redis_client: Annotated[aioredis.Redis, Depends(get_redis)],
+) -> AdminPricingService:
+    """Provide AdminPricingService wired with PlanRepository, AdminRepository, Audit, and Redis."""
+    return AdminPricingService(
+        plan_repo=plan_repo,
+        admin_repo=admin_repo,
         audit_service=audit_service,
         redis_client=redis_client,
     )

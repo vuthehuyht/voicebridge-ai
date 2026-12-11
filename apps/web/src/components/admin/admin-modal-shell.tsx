@@ -13,6 +13,10 @@ export function isValidAuditReason(value: string): boolean {
   return len >= MIN_AUDIT_REASON_LEN && len <= MAX_AUDIT_REASON_LEN;
 }
 
+export function parseRequiredNumber(raw: string): number {
+  return raw.trim() === "" ? Number.NaN : Number(raw);
+}
+
 interface AdminModalShellProps {
   isOpen: boolean;
   titleId: string;

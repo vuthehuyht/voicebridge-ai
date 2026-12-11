@@ -158,7 +158,60 @@ export type AdminMessageKey =
   | "antiAbuse.clearCooldown"
   | "antiAbuse.clearCooldownModalTitle"
   | "antiAbuse.loadError"
-  | "antiAbuse.actionSuccess";
+  | "antiAbuse.actionSuccess"
+  | "plansPricing.title"
+  | "plansPricing.subtitle"
+  | "plansPricing.loadError"
+  | "plansPricing.saveSuccess"
+  | "plansPricing.tabs.plans"
+  | "plansPricing.tabs.packs"
+  | "plansPricing.tabs.pricing"
+  | "plansPricing.editAction"
+  | "plansPricing.active"
+  | "plansPricing.inactive"
+  | "plansPricing.planModal.title"
+  | "plansPricing.planModal.nameLabel"
+  | "plansPricing.planModal.priceLabel"
+  | "plansPricing.planModal.monthlyCreditsLabel"
+  | "plansPricing.planModal.bonusLabel"
+  | "plansPricing.planModal.isActiveLabel"
+  | "plansPricing.planModal.entitlementsLabel"
+  | "plansPricing.planModal.invalidJson"
+  | "plansPricing.planModal.invalidNumber"
+  | "plansPricing.planModal.submit"
+  | "plansPricing.packModal.title"
+  | "plansPricing.packModal.nameLabel"
+  | "plansPricing.packModal.priceLabel"
+  | "plansPricing.packModal.creditsLabel"
+  | "plansPricing.packModal.isActiveLabel"
+  | "plansPricing.packModal.invalidNumber"
+  | "plansPricing.packModal.submit"
+  | "plansPricing.pricingForm.title"
+  | "plansPricing.pricingForm.vndRateLabel"
+  | "plansPricing.pricingForm.invalidNumbers"
+  | "plansPricing.pricingForm.publishButton"
+  | "plansPricing.pricingForm.historyTitle"
+  | "plansPricing.table.code"
+  | "plansPricing.table.name"
+  | "plansPricing.table.priceUsd"
+  | "plansPricing.table.monthlyCredits"
+  | "plansPricing.table.bonusPct"
+  | "plansPricing.table.baseCredits"
+  | "plansPricing.table.status"
+  | "plansPricing.history.version"
+  | "plansPricing.history.rates"
+  | "plansPricing.history.fxRate"
+  | "plansPricing.history.reason"
+  | "plansPricing.pricingForm.sttCreditsLabel"
+  | "plansPricing.pricingForm.mtCreditsLabel"
+  | "plansPricing.pricingForm.ttsCreditsLabel"
+  | "plansPricing.pricingForm.listenerCreditsLabel"
+  | "plansPricing.pricingForm.aiSummaryProLabel"
+  | "plansPricing.pricingForm.aiSummaryBusinessLabel"
+  | "plansPricing.pricingForm.sttCogsLabel"
+  | "plansPricing.pricingForm.mtCogsLabel"
+  | "plansPricing.pricingForm.ttsCogsLabel"
+  | "plansPricing.pricingForm.fanoutCogsLabel";
 
 export const adminMessages: LocaleMessages<AdminMessageKey> = {
   vi: {
@@ -324,6 +377,60 @@ export const adminMessages: LocaleMessages<AdminMessageKey> = {
     "antiAbuse.clearCooldownModalTitle": "Xác nhận gỡ sớm cooldown đăng ký lại",
     "antiAbuse.loadError": "Không thể tải dữ liệu Anti-Abuse.",
     "antiAbuse.actionSuccess": "Đã cập nhật cấu hình Anti-Abuse.",
+    "plansPricing.title": "Quản trị Gói, Credit Packs & Bảng Giá Động",
+    "plansPricing.subtitle": "Cấu hình 4 gói dịch vụ + entitlements (tự xóa cache Redis), 3 Credit Packs và đơn giá Credit/tỷ giá VND.",
+    "plansPricing.loadError": "Không thể tải cấu hình gói và bảng giá.",
+    "plansPricing.saveSuccess": "Đã lưu cấu hình thành công.",
+    "plansPricing.tabs.plans": "4 Gói & Entitlements",
+    "plansPricing.tabs.packs": "Credit Packs",
+    "plansPricing.tabs.pricing": "Bảng giá Động & Tỷ giá",
+    "plansPricing.editAction": "Chỉnh sửa",
+    "plansPricing.active": "Đang bật",
+    "plansPricing.inactive": "Đang tắt",
+    "plansPricing.planModal.title": "Chỉnh sửa Gói dịch vụ",
+    "plansPricing.planModal.nameLabel": "Tên gói",
+    "plansPricing.planModal.priceLabel": "Giá cố định (USD)",
+    "plansPricing.planModal.monthlyCreditsLabel": "Credit hàng tháng",
+    "plansPricing.planModal.bonusLabel": "Top-up Bonus (%)",
+    "plansPricing.planModal.isActiveLabel": "Kích hoạt gói",
+    "plansPricing.planModal.entitlementsLabel": "Entitlements (JSON)",
+    "plansPricing.planModal.invalidJson": "JSON entitlements không hợp lệ.",
+    "plansPricing.planModal.invalidNumber": "Vui lòng nhập giá, Credit và % bonus hợp lệ.",
+    "plansPricing.planModal.submit": "Lưu gói",
+    "plansPricing.packModal.title": "Chỉnh sửa Credit Pack",
+    "plansPricing.packModal.nameLabel": "Tên gói Credit",
+    "plansPricing.packModal.priceLabel": "Giá bán (USD)",
+    "plansPricing.packModal.creditsLabel": "Base Credits",
+    "plansPricing.packModal.isActiveLabel": "Kích hoạt Pack",
+    "plansPricing.packModal.invalidNumber": "Giá bán và Base Credits phải lớn hơn 0.",
+    "plansPricing.packModal.submit": "Lưu Pack",
+    "plansPricing.pricingForm.title": "Phát hành Phiên bản Bảng giá Mới",
+    "plansPricing.pricingForm.vndRateLabel": "Tỷ giá USD -> VND",
+    "plansPricing.pricingForm.invalidNumbers":
+      "Vui lòng nhập đơn giá Credit/COGS hợp lệ (STT/MT/TTS > 0, các mục khác >= 0) và tỷ giá VND nguyên từ 1.000 đến 1.000.000.",
+    "plansPricing.pricingForm.publishButton": "Phát hành phiên bản mới",
+    "plansPricing.pricingForm.historyTitle": "Lịch sử Phiên bản Bảng giá",
+    "plansPricing.table.code": "Mã",
+    "plansPricing.table.name": "Tên",
+    "plansPricing.table.priceUsd": "Giá (USD)",
+    "plansPricing.table.monthlyCredits": "Credit hàng tháng",
+    "plansPricing.table.bonusPct": "Thưởng nạp %",
+    "plansPricing.table.baseCredits": "Credit gốc",
+    "plansPricing.table.status": "Trạng thái",
+    "plansPricing.history.version": "Phiên bản",
+    "plansPricing.history.rates": "STT / MT / TTS (Cr)",
+    "plansPricing.history.fxRate": "USD -> VND",
+    "plansPricing.history.reason": "Lý do",
+    "plansPricing.pricingForm.sttCreditsLabel": "STT (Cr / phút)",
+    "plansPricing.pricingForm.mtCreditsLabel": "MT (Cr / 1k ký tự)",
+    "plansPricing.pricingForm.ttsCreditsLabel": "TTS (Cr / 1k ký tự)",
+    "plansPricing.pricingForm.listenerCreditsLabel": "Người nghe (Cr / 100 phút)",
+    "plansPricing.pricingForm.aiSummaryProLabel": "AI Summary Pro (Cr)",
+    "plansPricing.pricingForm.aiSummaryBusinessLabel": "AI Summary Business+ (Cr)",
+    "plansPricing.pricingForm.sttCogsLabel": "STT COGS ($/phút)",
+    "plansPricing.pricingForm.mtCogsLabel": "MT COGS ($/1k ký tự)",
+    "plansPricing.pricingForm.ttsCogsLabel": "TTS COGS ($/1k ký tự)",
+    "plansPricing.pricingForm.fanoutCogsLabel": "Fan-out COGS ($/100 phút)",
   },
   en: {
     "shell.brandTitle": "VoiceBridgeAI Admin",
@@ -488,5 +595,59 @@ export const adminMessages: LocaleMessages<AdminMessageKey> = {
     "antiAbuse.clearCooldownModalTitle": "Confirm Early Cooldown Removal",
     "antiAbuse.loadError": "Unable to load anti-abuse data.",
     "antiAbuse.actionSuccess": "Anti-abuse configuration updated.",
+    "plansPricing.title": "Plans, Credit Packs & Dynamic Pricing",
+    "plansPricing.subtitle": "Manage 4 fixed plans + entitlements (auto-invalidates Redis), 3 credit packs, and versioned Credit/VND pricing.",
+    "plansPricing.loadError": "Unable to load plans and pricing configuration.",
+    "plansPricing.saveSuccess": "Configuration updated successfully.",
+    "plansPricing.tabs.plans": "Plans & Entitlements",
+    "plansPricing.tabs.packs": "Credit Packs",
+    "plansPricing.tabs.pricing": "Dynamic Pricing & FX",
+    "plansPricing.editAction": "Edit",
+    "plansPricing.active": "Active",
+    "plansPricing.inactive": "Inactive",
+    "plansPricing.planModal.title": "Edit Subscription Plan",
+    "plansPricing.planModal.nameLabel": "Plan Name",
+    "plansPricing.planModal.priceLabel": "Fixed Price (USD)",
+    "plansPricing.planModal.monthlyCreditsLabel": "Monthly Credits",
+    "plansPricing.planModal.bonusLabel": "Top-up Bonus (%)",
+    "plansPricing.planModal.isActiveLabel": "Plan Active",
+    "plansPricing.planModal.entitlementsLabel": "Entitlements (JSON)",
+    "plansPricing.planModal.invalidJson": "Entitlements must be a valid JSON object.",
+    "plansPricing.planModal.invalidNumber": "Please enter valid price, credits, and bonus %.",
+    "plansPricing.planModal.submit": "Save Plan",
+    "plansPricing.packModal.title": "Edit Credit Pack",
+    "plansPricing.packModal.nameLabel": "Pack Name",
+    "plansPricing.packModal.priceLabel": "Price (USD)",
+    "plansPricing.packModal.creditsLabel": "Base Credits",
+    "plansPricing.packModal.isActiveLabel": "Pack Active",
+    "plansPricing.packModal.invalidNumber": "Price and Base Credits must be greater than 0.",
+    "plansPricing.packModal.submit": "Save Pack",
+    "plansPricing.pricingForm.title": "Publish New Pricing Version",
+    "plansPricing.pricingForm.vndRateLabel": "USD -> VND Rate",
+    "plansPricing.pricingForm.invalidNumbers":
+      "Please enter valid Credit/COGS rates (STT/MT/TTS > 0, others >= 0) and an integer VND rate between 1,000 and 1,000,000.",
+    "plansPricing.pricingForm.publishButton": "Publish New Version",
+    "plansPricing.pricingForm.historyTitle": "Pricing Version History",
+    "plansPricing.table.code": "Code",
+    "plansPricing.table.name": "Name",
+    "plansPricing.table.priceUsd": "Price (USD)",
+    "plansPricing.table.monthlyCredits": "Monthly Credits",
+    "plansPricing.table.bonusPct": "Bonus %",
+    "plansPricing.table.baseCredits": "Base Credits",
+    "plansPricing.table.status": "Status",
+    "plansPricing.history.version": "Version",
+    "plansPricing.history.rates": "STT / MT / TTS (Cr)",
+    "plansPricing.history.fxRate": "USD -> VND",
+    "plansPricing.history.reason": "Reason",
+    "plansPricing.pricingForm.sttCreditsLabel": "STT Cr / min",
+    "plansPricing.pricingForm.mtCreditsLabel": "MT Cr / 1k chars",
+    "plansPricing.pricingForm.ttsCreditsLabel": "TTS Cr / 1k chars",
+    "plansPricing.pricingForm.listenerCreditsLabel": "Listeners Cr / 100 min",
+    "plansPricing.pricingForm.aiSummaryProLabel": "AI Summary Pro (Cr)",
+    "plansPricing.pricingForm.aiSummaryBusinessLabel": "AI Summary Business+ (Cr)",
+    "plansPricing.pricingForm.sttCogsLabel": "STT COGS ($/min)",
+    "plansPricing.pricingForm.mtCogsLabel": "MT COGS ($/1k)",
+    "plansPricing.pricingForm.ttsCogsLabel": "TTS COGS ($/1k)",
+    "plansPricing.pricingForm.fanoutCogsLabel": "Fan-out COGS ($/100m)",
   },
 };

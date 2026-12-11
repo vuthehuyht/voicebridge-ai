@@ -421,3 +421,159 @@ export function clearAdminDeletedCooldown(recordId: string, reason: string): Pro
     { method: "DELETE", auth: true }
   );
 }
+
+// ---------------------------------------------------------------------------
+// ADM-03: Plans, Credit Packs & Dynamic Pricing Config
+// ---------------------------------------------------------------------------
+
+export interface AdminPlanItem {
+  id: string;
+  code: string;
+  name: string;
+  priceUsd: number;
+  monthlyCredits: number;
+  topupBonusPct: number;
+  entitlements: Record<string, unknown>;
+  stripePriceId: string | null;
+  isActive: boolean;
+  sortOrder: number;
+  updatedAt: string;
+}
+
+export interface AdminPlanListResponse {
+  items: AdminPlanItem[];
+}
+
+export interface AdminUpdatePlanPayload {
+  name: string;
+  priceUsd: number;
+  monthlyCredits: number;
+  topupBonusPct: number;
+  stripePriceId: string | null;
+  isActive: boolean;
+  entitlements: Record<string, unknown>;
+  reason: string;
+}
+
+export interface AdminCreditPackItem {
+  id: string;
+  code: string;
+  name: string;
+  priceUsd: number;
+  baseCredits: number;
+  stripePriceId: string | null;
+  isActive: boolean;
+  sortOrder: number;
+  updatedAt: string;
+}
+
+export interface AdminCreditPackListResponse {
+  items: AdminCreditPackItem[];
+}
+
+export interface AdminUpdateCreditPackPayload {
+  name: string;
+  priceUsd: number;
+  baseCredits: number;
+  stripePriceId: string | null;
+  isActive: boolean;
+  reason: string;
+}
+
+export interface AdminPricingConfigItem {
+  id: string;
+  version: number;
+  isActive: boolean;
+  sttCreditsPerMin: number;
+  mtCreditsPer1kChars: number;
+  ttsCreditsPer1kChars: number;
+  listenerCreditsPer100Min: number;
+  aiSummaryProCredits: number;
+  aiSummaryBusinessCredits: number;
+  sttCogsUsdPerMin: number;
+  mtCogsUsdPer1kChars: number;
+  ttsCogsUsdPer1kChars: number;
+  fanoutCogsUsdPer100Min: number;
+  usdToVndRate: number;
+  effectiveFrom: string;
+  createdBy: string | null;
+  reason: string;
+  createdAt: string;
+}
+
+export interface AdminPricingResponse {
+  active: AdminPricingConfigItem | null;
+  history: AdminPricingConfigItem[];
+}
+
+export interface AdminUpdatePricingPayload {
+  sttCreditsPerMin: number;
+  mtCreditsPer1kChars: number;
+  ttsCreditsPer1kChars: number;
+  listenerCreditsPer100Min: number;
+  aiSummaryProCredits: number;
+  aiSummaryBusinessCredits: number;
+  sttCogsUsdPerMin: number;
+  mtCogsUsdPer1kChars: number;
+  ttsCogsUsdPer1kChars: number;
+  fanoutCogsUsdPer100Min: number;
+  usdToVndRate: number;
+  reason: string;
+}
+
+export function listAdminPlans(): Promise<AdminPlanListResponse> {
+  return apiRequest<AdminPlanListResponse>("/api/v1/admin/plans", {
+    method: "GET",
+    auth: true,
+  });
+}
+
+export function updateAdminPlan(
+  code: string,
+  payload: AdminUpdatePlanPayload
+): Promise<AdminPlanItem> {
+  return apiRequest<AdminPlanItem>(`/api/v1/admin/plans/${encodeURIComponent(code)}`, {
+    method: "PUT",
+    auth: true,
+    body: JSON.stringify(payload),
+  });
+}
+
+export function listAdminCreditPacks(): Promise<AdminCreditPackListResponse> {
+  return apiRequest<AdminCreditPackListResponse>("/api/v1/admin/credit-packs", {
+    method: "GET",
+    auth: true,
+  });
+}
+
+export function updateAdminCreditPack(
+  code: string,
+  payload: AdminUpdateCreditPackPayload
+): Promise<AdminCreditPackItem> {
+  return apiRequest<AdminCreditPackItem>(
+    `/api/v1/admin/credit-packs/${encodeURIComponent(code)}`,
+    {
+      method: "PUT",
+      auth: true,
+      body: JSON.stringify(payload),
+    }
+  );
+}
+
+export function getAdminPricing(historyLimit = 20): Promise<AdminPricingResponse> {
+  const query = new URLSearchParams({ historyLimit: String(historyLimit) }).toString();
+  return apiRequest<AdminPricingResponse>(`/api/v1/admin/pricing?${query}`, {
+    method: "GET",
+    auth: true,
+  });
+}
+
+export function updateAdminPricing(
+  payload: AdminUpdatePricingPayload
+): Promise<AdminPricingResponse> {
+  return apiRequest<AdminPricingResponse>("/api/v1/admin/pricing", {
+    method: "PUT",
+    auth: true,
+    body: JSON.stringify(payload),
+  });
+}

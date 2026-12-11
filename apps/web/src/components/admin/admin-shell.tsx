@@ -35,7 +35,7 @@ interface AdminNavItem {
 const ADMIN_NAV_ITEMS: AdminNavItem[] = [
   { href: "/admin", labelKey: "nav.overview", icon: BarChart3, enabled: true },
   { href: "/admin/hosts", labelKey: "nav.hosts", icon: Users, enabled: true },
-  { href: "/admin/plans-pricing", labelKey: "nav.plansPricing", icon: Layers, enabled: false },
+  { href: "/admin/plans-pricing", labelKey: "nav.plansPricing", icon: Layers, enabled: true },
   { href: "/admin/payments", labelKey: "nav.payments", icon: CreditCard, enabled: false },
   { href: "/admin/promos", labelKey: "nav.promos", icon: Tag, enabled: false },
   { href: "/admin/operations", labelKey: "nav.operations", icon: Activity, enabled: false },

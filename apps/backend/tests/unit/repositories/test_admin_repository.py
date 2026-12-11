@@ -190,3 +190,29 @@ async def test_admin_repository_financial_and_activity_aggregations(
     assert await repo.sum_summary_cogs(start, end) == Decimal("0.0125")
     grouped = await repo.aggregate_credit_ledger(start, end)
     assert grouped == [("AI_SUMMARY", False, Decimal("-15.00"))]
+
+
+async def test_admin_repo_pricing_version_rollover_and_lock(db_session: AsyncSession) -> None:
+    from app.models.admin import PricingConfig
+
+    repo = AdminRepository(session=db_session)
+    assert await repo.get_max_pricing_version() == 0
+
+    await repo.lock_pricing_config_updates()
+    v1 = await repo.create_pricing_config(
+        PricingConfig(version=1, is_active=True, usd_to_vnd_rate=25500, reason="Seed")
+    )
+    assert v1.version == 1
+    assert await repo.get_max_pricing_version() == 1
+
+    await repo.deactivate_active_pricing_configs()
+    v2 = await repo.create_pricing_config(
+        PricingConfig(version=2, is_active=True, usd_to_vnd_rate=26000, reason="Rollover")
+    )
+    await db_session.commit()
+
+    assert v2.version == 2
+    active = await repo.get_active_pricing_config()
+    assert active is not None and active.version == 2
+    history = await repo.list_pricing_configs()
+    assert [(h.version, h.is_active) for h in history] == [(2, True), (1, False)]

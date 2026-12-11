@@ -57,7 +57,7 @@ Triển khai tuần tự theo từng phân hệ (`ADM-02` → `ADM-03` → `ADM-
 
 ---
 
-### Phase 2 — `ADM-03`: Quản trị 4 Gói, Entitlements, Credit Packs & Bảng Giá Động (`FR-606`)
+### Phase 2 — `ADM-03`: Quản trị 4 Gói, Entitlements, Credit Packs & Bảng Giá Động (`FR-606`) `[DONE]`
 
 #### PR 2A — Backend (`ADM-03`)
 - `GET/PUT /api/v1/admin/plans/{code}`: chỉnh giá cố định, `monthlyCredits`, `topupBonusPct`, `isActive` và JSON `entitlements`; tự động invalidate Redis cache `host:*:entitlements` để có hiệu lực `< 1s`.
