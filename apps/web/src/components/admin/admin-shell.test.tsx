@@ -57,7 +57,13 @@ describe("AdminShell", () => {
       "href",
       "/admin/hosts"
     );
-    expect(screen.getByText("Plans & Pricing").closest("span[aria-disabled='true']")).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Plans & Pricing" })).toHaveAttribute(
+      "href",
+      "/admin/plans-pricing"
+    );
+    expect(
+      screen.getByText("Payments & Refunds").closest("span[aria-disabled='true']")
+    ).toBeTruthy();
     expect(screen.getByText("Overview Body")).toBeInTheDocument();
   });
 });

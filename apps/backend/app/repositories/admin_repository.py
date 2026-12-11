@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from decimal import Decimal
 
-from sqlalchemy import case, desc, func, or_, select, union
+from sqlalchemy import case, desc, func, or_, select, text, union, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.admin import AdminAuditLog, PricingConfig
@@ -32,6 +32,35 @@ class AdminRepository:
         stmt = select(PricingConfig).order_by(desc(PricingConfig.version)).limit(limit)
         result = await self.session.execute(stmt)
         return list(result.scalars().all())
+
+    async def lock_pricing_config_updates(self) -> None:
+        """Serialize concurrent PricingConfig version rollovers via PG advisory lock."""
+        if self.session.get_bind().dialect.name != "postgresql":
+            return
+        await self.session.execute(
+            text("SELECT pg_advisory_xact_lock(:key)").bindparams(key=72617465001)
+        )
+
+    async def get_max_pricing_version(self) -> int:
+        """Return highest pricing_configs.version or 0 if empty."""
+        stmt = select(func.coalesce(func.max(PricingConfig.version), 0))
+        return int((await self.session.execute(stmt)).scalar_one() or 0)
+
+    async def deactivate_active_pricing_configs(self) -> None:
+        """Mark any active PricingConfig row inactive before inserting the next version."""
+        stmt = (
+            update(PricingConfig)
+            .where(PricingConfig.is_active.is_(True))
+            .values(is_active=False)
+        )
+        await self.session.execute(stmt)
+        await self.session.flush()
+
+    async def create_pricing_config(self, config: PricingConfig) -> PricingConfig:
+        """Persist a new PricingConfig version in the active transaction."""
+        self.session.add(config)
+        await self.session.flush()
+        return config
 
     async def append_audit_log(self, entry: AdminAuditLog) -> AdminAuditLog:
         """Persist a new immutable AdminAuditLog entry in the active transaction."""

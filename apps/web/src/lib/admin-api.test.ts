@@ -7,13 +7,19 @@ import {
   getAdminAntiAbuseDomains,
   getAdminHostDetail,
   getAdminOverview,
+  getAdminPricing,
+  listAdminCreditPacks,
   listAdminDeletedCooldowns,
   listAdminHosts,
+  listAdminPlans,
   listAdminRateLimits,
   retryAdminRoomExport,
   revokeAdminShareLink,
   updateAdminAntiAbuseDomains,
+  updateAdminCreditPack,
   updateAdminHostStatus,
+  updateAdminPlan,
+  updateAdminPricing,
 } from "./admin-api";
 import { apiRequest } from "./api-client";
 
@@ -135,5 +141,72 @@ describe("admin-api", () => {
       "/api/v1/admin/anti-abuse/deleted-cooldowns/rec-1?reason=Support",
       { method: "DELETE", auth: true }
     );
+  });
+
+  it("calls ADM-03 plans, credit-packs, and pricing endpoints", async () => {
+    mockedApiRequest.mockResolvedValue({} as never);
+
+    await listAdminPlans();
+    expect(mockedApiRequest).toHaveBeenCalledWith("/api/v1/admin/plans", {
+      method: "GET",
+      auth: true,
+    });
+
+    await updateAdminPlan("PRO", {
+      name: "Pro",
+      priceUsd: 19,
+      monthlyCredits: 1800,
+      topupBonusPct: 5,
+      stripePriceId: null,
+      isActive: true,
+      entitlements: { maxListeners: 100 },
+      reason: "Test",
+    });
+    expect(mockedApiRequest).toHaveBeenCalledWith("/api/v1/admin/plans/PRO", {
+      method: "PUT",
+      auth: true,
+      body: expect.any(String),
+    });
+
+    await listAdminCreditPacks();
+    await updateAdminCreditPack("PACK_S", {
+      name: "Pack S",
+      priceUsd: 10,
+      baseCredits: 1000,
+      stripePriceId: null,
+      isActive: true,
+      reason: "Test",
+    });
+    expect(mockedApiRequest).toHaveBeenCalledWith("/api/v1/admin/credit-packs/PACK_S", {
+      method: "PUT",
+      auth: true,
+      body: expect.any(String),
+    });
+
+    await getAdminPricing(10);
+    expect(mockedApiRequest).toHaveBeenCalledWith("/api/v1/admin/pricing?historyLimit=10", {
+      method: "GET",
+      auth: true,
+    });
+
+    await updateAdminPricing({
+      sttCreditsPerMin: 5.5,
+      mtCreditsPer1kChars: 3.5,
+      ttsCreditsPer1kChars: 4.0,
+      listenerCreditsPer100Min: 0.5,
+      aiSummaryProCredits: 15,
+      aiSummaryBusinessCredits: 25,
+      sttCogsUsdPerMin: 0.024,
+      mtCogsUsdPer1kChars: 0.015,
+      ttsCogsUsdPer1kChars: 0.016,
+      fanoutCogsUsdPer100Min: 0.002,
+      usdToVndRate: 25500,
+      reason: "Update",
+    });
+    expect(mockedApiRequest).toHaveBeenCalledWith("/api/v1/admin/pricing", {
+      method: "PUT",
+      auth: true,
+      body: expect.any(String),
+    });
   });
 });

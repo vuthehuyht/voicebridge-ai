@@ -75,6 +75,12 @@ class PlanRepository(BaseRepository[Plan]):
         result = await self.session.execute(stmt)
         return result.scalars().all()
 
+    async def list_all_plans(self) -> Sequence[Plan]:
+        """Return all subscription plans (active and inactive) ordered by sort_order."""
+        stmt = select(Plan).order_by(Plan.sort_order.asc())
+        result = await self.session.execute(stmt)
+        return result.scalars().all()
+
     async def get_plan_by_code(self, code: str) -> Plan | None:
         """Look up a plan by its normalized uppercase code (FREE, PRO, BUSINESS, ENTERPRISE)."""
         stmt = select(Plan).where(Plan.code == code.strip().upper())
@@ -94,6 +100,12 @@ class PlanRepository(BaseRepository[Plan]):
             .where(CreditPack.is_active.is_(True))
             .order_by(CreditPack.sort_order.asc())
         )
+        result = await self.session.execute(stmt)
+        return result.scalars().all()
+
+    async def list_all_credit_packs(self) -> Sequence[CreditPack]:
+        """Return all top-up credit packs (active and inactive) ordered by sort_order."""
+        stmt = select(CreditPack).order_by(CreditPack.sort_order.asc())
         result = await self.session.execute(stmt)
         return result.scalars().all()
 
