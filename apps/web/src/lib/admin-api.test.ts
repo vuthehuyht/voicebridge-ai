@@ -4,6 +4,7 @@ import {
   assignAdminHostSubscription,
   clearAdminDeletedCooldown,
   clearAdminRateLimit,
+  createAdminPromo,
   exportAdminTransactionsCsv,
   getAdminAntiAbuseDomains,
   getAdminHostDetail,
@@ -13,6 +14,7 @@ import {
   listAdminDeletedCooldowns,
   listAdminHosts,
   listAdminPlans,
+  listAdminPromos,
   listAdminRateLimits,
   listAdminTransactions,
   reconcileAdminTransaction,
@@ -24,6 +26,7 @@ import {
   updateAdminHostStatus,
   updateAdminPlan,
   updateAdminPricing,
+  updateAdminPromo,
 } from "./admin-api";
 import { apiRequest, apiRequestBlob } from "./api-client";
 
@@ -247,6 +250,37 @@ describe("admin-api", () => {
       method: "POST",
       auth: true,
       body: JSON.stringify({ deductCredits: true, reason: "Refund" }),
+    });
+  });
+
+  it("calls ADM-05 promo list, create, and update endpoints", async () => {
+    mockedApiRequest.mockResolvedValue({ items: [] } as never);
+
+    await listAdminPromos({ q: "VIP", isActive: true, page: 1 });
+    expect(mockedApiRequest).toHaveBeenCalledWith(
+      "/api/v1/admin/promos?q=VIP&isActive=true&page=1",
+      { method: "GET", auth: true }
+    );
+
+    await createAdminPromo({
+      code: "VIP50",
+      creditAmount: 50,
+      maxRedemptions: 100,
+      expiresAt: null,
+      isActive: true,
+      reason: "Launch",
+    });
+    expect(mockedApiRequest).toHaveBeenCalledWith("/api/v1/admin/promos", {
+      method: "POST",
+      auth: true,
+      body: expect.any(String),
+    });
+
+    await updateAdminPromo("promo-1", { isActive: false, reason: "Pause" });
+    expect(mockedApiRequest).toHaveBeenCalledWith("/api/v1/admin/promos/promo-1", {
+      method: "PATCH",
+      auth: true,
+      body: JSON.stringify({ isActive: false, reason: "Pause" }),
     });
   });
 });

@@ -248,7 +248,50 @@ export type AdminMessageKey =
   | "payments.refundModal.subscriptionWarning"
   | "payments.refundModal.deductCreditsLabel"
   | "payments.refundModal.submit"
-  | "payments.pagination";
+  | "payments.pagination"
+  | "promos.title"
+  | "promos.subtitle"
+  | "promos.createButton"
+  | "promos.loadError"
+  | "promos.saveError"
+  | "promos.saveSuccess"
+  | "promos.filters.searchPlaceholder"
+  | "promos.filters.allStatuses"
+  | "promos.filters.statusAria"
+  | "promos.filters.searchButton"
+  | "promos.table.code"
+  | "promos.table.creditAmount"
+  | "promos.table.redemptions"
+  | "promos.table.granted"
+  | "promos.table.breakdown"
+  | "promos.table.utilization"
+  | "promos.table.expiresAt"
+  | "promos.table.status"
+  | "promos.table.actions"
+  | "promos.table.empty"
+  | "promos.table.noExpiry"
+  | "promos.stats.breakdownDetail"
+  | "promos.actions.edit"
+  | "promos.actions.activate"
+  | "promos.actions.deactivate"
+  | "promos.toggleModal.activateTitle"
+  | "promos.toggleModal.deactivateTitle"
+  | "promos.formModal.createTitle"
+  | "promos.formModal.editTitle"
+  | "promos.formModal.codeLabel"
+  | "promos.formModal.codePlaceholder"
+  | "promos.formModal.creditAmountLabel"
+  | "promos.formModal.maxRedemptionsLabel"
+  | "promos.formModal.expiresAtLabel"
+  | "promos.formModal.clearExpiryLabel"
+  | "promos.formModal.isActiveLabel"
+  | "promos.formModal.invalidCode"
+  | "promos.formModal.invalidNumbers"
+  | "promos.formModal.invalidExpiry"
+  | "promos.formModal.minRedemptionsError"
+  | "promos.formModal.createSubmit"
+  | "promos.formModal.editSubmit"
+  | "promos.pagination";
 
 export const adminMessages: LocaleMessages<AdminMessageKey> = {
   vi: {
@@ -507,6 +550,49 @@ export const adminMessages: LocaleMessages<AdminMessageKey> = {
     "payments.refundModal.deductCreditsLabel": "Thu hồi lại Credit đã cấp từ ví Host (tối đa theo số dư hiện có)",
     "payments.refundModal.submit": "Thực hiện hoàn tiền",
     "payments.pagination": "Trang {page} / {totalPages} ({total} giao dịch)",
+    "promos.title": "Quản lý Mã Khuyến mãi & Hiệu quả Chiến dịch",
+    "promos.subtitle": "Tạo, chỉnh sửa, bật/tắt tức thì mã Promo và theo dõi tỷ lệ Credit thực dùng so với hết hạn.",
+    "promos.createButton": "Tạo mã Promo",
+    "promos.loadError": "Không thể tải danh sách mã khuyến mãi.",
+    "promos.saveError": "Không thể lưu cấu hình mã khuyến mãi.",
+    "promos.saveSuccess": "Đã cập nhật mã khuyến mãi thành công.",
+    "promos.filters.searchPlaceholder": "Tìm theo mã Promo...",
+    "promos.filters.allStatuses": "Tất cả trạng thái",
+    "promos.filters.statusAria": "Lọc theo trạng thái kích hoạt",
+    "promos.filters.searchButton": "Lọc",
+    "promos.table.code": "Mã Promo",
+    "promos.table.creditAmount": "Giá trị (Cr)",
+    "promos.table.redemptions": "Lượt đổi",
+    "promos.table.granted": "Tổng đã tặng",
+    "promos.table.breakdown": "Đã dùng / Còn lại / Hết hạn",
+    "promos.table.utilization": "Tỷ lệ dùng",
+    "promos.table.expiresAt": "Hạn dùng",
+    "promos.table.status": "Trạng thái",
+    "promos.table.actions": "Thao tác",
+    "promos.table.empty": "Chưa có mã khuyến mãi nào phù hợp bộ lọc.",
+    "promos.table.noExpiry": "Không giới hạn",
+    "promos.stats.breakdownDetail": "{consumed} dùng · {active} còn · {expired} hết hạn",
+    "promos.actions.edit": "Sửa",
+    "promos.actions.activate": "Bật mã",
+    "promos.actions.deactivate": "Tắt mã",
+    "promos.toggleModal.activateTitle": "Xác nhận bật mã khuyến mãi",
+    "promos.toggleModal.deactivateTitle": "Xác nhận tắt mã khuyến mãi",
+    "promos.formModal.createTitle": "Tạo mã khuyến mãi mới",
+    "promos.formModal.editTitle": "Chỉnh sửa mã khuyến mãi",
+    "promos.formModal.codeLabel": "Mã Promo (3-32 ký tự A-Z, 0-9, -, _)",
+    "promos.formModal.codePlaceholder": "vd: WELCOME_2026",
+    "promos.formModal.creditAmountLabel": "Số Credit tặng mỗi lượt",
+    "promos.formModal.maxRedemptionsLabel": "Giới hạn lượt đổi tối đa",
+    "promos.formModal.expiresAtLabel": "Thời điểm hết hạn (tùy chọn)",
+    "promos.formModal.clearExpiryLabel": "Xóa ngày hết hạn (chạy không giới hạn thời gian)",
+    "promos.formModal.isActiveLabel": "Kích hoạt mã ngay",
+    "promos.formModal.invalidCode": "Mã Promo phải dài 3-32 ký tự, chỉ gồm chữ, số, dấu gạch ngang hoặc gạch dưới.",
+    "promos.formModal.invalidNumbers": "Số Credit (> 0) và giới hạn lượt đổi (số nguyên 1..1.000.000) phải hợp lệ.",
+    "promos.formModal.invalidExpiry": "Ngày hết hạn không hợp lệ.",
+    "promos.formModal.minRedemptionsError": "Giới hạn lượt đổi không được nhỏ hơn số lượt đã dùng ({used}).",
+    "promos.formModal.createSubmit": "Tạo mã",
+    "promos.formModal.editSubmit": "Lưu thay đổi",
+    "promos.pagination": "Trang {page} / {totalPages} ({total} mã)",
   },
   en: {
     "shell.brandTitle": "VoiceBridgeAI Admin",
@@ -764,5 +850,48 @@ export const adminMessages: LocaleMessages<AdminMessageKey> = {
     "payments.refundModal.deductCreditsLabel": "Claw back granted credits from host wallet (capped to current balance)",
     "payments.refundModal.submit": "Issue Refund",
     "payments.pagination": "Page {page} of {totalPages} ({total} transactions)",
+    "promos.title": "Promo Codes & Campaign Analytics",
+    "promos.subtitle": "Create, edit, toggle promo codes in real time, and track granted vs. consumed/expired credits.",
+    "promos.createButton": "Create Promo",
+    "promos.loadError": "Unable to load promo codes.",
+    "promos.saveError": "Unable to save promo code.",
+    "promos.saveSuccess": "Promo code updated successfully.",
+    "promos.filters.searchPlaceholder": "Search promo code...",
+    "promos.filters.allStatuses": "All statuses",
+    "promos.filters.statusAria": "Filter by active status",
+    "promos.filters.searchButton": "Filter",
+    "promos.table.code": "Code",
+    "promos.table.creditAmount": "Grant (Cr)",
+    "promos.table.redemptions": "Redemptions",
+    "promos.table.granted": "Total Granted",
+    "promos.table.breakdown": "Consumed / Active / Expired",
+    "promos.table.utilization": "Utilization",
+    "promos.table.expiresAt": "Expires",
+    "promos.table.status": "Status",
+    "promos.table.actions": "Actions",
+    "promos.table.empty": "No promo codes match the current filters.",
+    "promos.table.noExpiry": "No expiry",
+    "promos.stats.breakdownDetail": "{consumed} used · {active} active · {expired} expired",
+    "promos.actions.edit": "Edit",
+    "promos.actions.activate": "Activate",
+    "promos.actions.deactivate": "Deactivate",
+    "promos.toggleModal.activateTitle": "Confirm Promo Activation",
+    "promos.toggleModal.deactivateTitle": "Confirm Promo Deactivation",
+    "promos.formModal.createTitle": "Create Promo Code",
+    "promos.formModal.editTitle": "Edit Promo Code",
+    "promos.formModal.codeLabel": "Promo Code (3-32 chars A-Z, 0-9, -, _)",
+    "promos.formModal.codePlaceholder": "e.g. WELCOME_2026",
+    "promos.formModal.creditAmountLabel": "Credits per Redemption",
+    "promos.formModal.maxRedemptionsLabel": "Max Redemptions",
+    "promos.formModal.expiresAtLabel": "Expires At (optional)",
+    "promos.formModal.clearExpiryLabel": "Clear expiry date (never expires)",
+    "promos.formModal.isActiveLabel": "Active immediately",
+    "promos.formModal.invalidCode": "Promo code must be 3-32 characters (letters, digits, - or _).",
+    "promos.formModal.invalidNumbers": "Credits (> 0) and max redemptions (integer 1..1,000,000) must be valid.",
+    "promos.formModal.invalidExpiry": "Invalid expiry date.",
+    "promos.formModal.minRedemptionsError": "Max redemptions cannot be lower than already redeemed count ({used}).",
+    "promos.formModal.createSubmit": "Create Promo",
+    "promos.formModal.editSubmit": "Save Changes",
+    "promos.pagination": "Page {page} of {totalPages} ({total} promos)",
   },
 };

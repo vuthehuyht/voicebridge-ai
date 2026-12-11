@@ -267,6 +267,10 @@ class WalletPromoGrant(Base):
     __tablename__ = "wallet_promo_grants"
     __table_args__ = (
         CheckConstraint("remaining_credits >= 0", name="ck_wallet_promo_grants_non_negative"),
+        CheckConstraint(
+            "expired_credits >= 0",
+            name="ck_wallet_promo_grants_non_negative_expired",
+        ),
         Index("ix_wallet_promo_grants_host_expires", "host_id", "expires_at"),
     )
 
@@ -283,6 +287,12 @@ class WalletPromoGrant(Base):
     )
     initial_credits: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
     remaining_credits: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
+    expired_credits: Mapped[Decimal] = mapped_column(
+        Numeric(12, 2),
+        default=Decimal("0.00"),
+        server_default="0.00",
+        nullable=False,
+    )
     expires_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), index=True, nullable=False
     )
