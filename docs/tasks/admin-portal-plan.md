@@ -86,7 +86,7 @@ Triển khai tuần tự theo từng phân hệ (`ADM-02` → `ADM-03` → `ADM-
 
 ---
 
-### Phase 4 — `ADM-05`: Quản lý Mã Khuyến mãi & Hiệu quả Chiến dịch (`FR-608`)
+### Phase 4 — `ADM-05`: Quản lý Mã Khuyến mãi & Hiệu quả Chiến dịch (`FR-608`) `[DONE]`
 
 #### PR 4A — Backend (`ADM-05`)
 - `GET/POST/PATCH /api/v1/admin/promos`: tạo, sửa, bật/tắt mã Promo tức thì và tổng hợp thống kê chiến dịch từ `promo_redemptions` & `wallet_promo_grants` (số lượt đổi, tổng Credit đã tặng, tỷ lệ Credit thực dùng vs hết hạn).

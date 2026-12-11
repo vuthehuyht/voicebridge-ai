@@ -33,6 +33,7 @@ from app.integrations.stripe import get_stripe_client
 from app.models.user import User
 from app.repositories.admin_host_repository import AdminHostRepository
 from app.repositories.admin_payment_repository import AdminPaymentRepository
+from app.repositories.admin_promo_repository import AdminPromoRepository
 from app.repositories.admin_repository import AdminRepository
 from app.repositories.plan_repository import PlanRepository
 from app.repositories.room_repository import RoomRepository
@@ -44,6 +45,7 @@ from app.services.admin_audit_service import AdminAuditService
 from app.services.admin_host_service import AdminHostService
 from app.services.admin_payment_service import AdminPaymentService
 from app.services.admin_pricing_service import AdminPricingService
+from app.services.admin_promo_service import AdminPromoService
 from app.services.admin_stats_service import AdminStatsService
 from app.services.ai_summary_service import AiSummaryService
 from app.services.analytics_pdf_service import AnalyticsPdfService
@@ -157,6 +159,13 @@ def get_admin_payment_repository(
 ) -> AdminPaymentRepository:
     """Provide AdminPaymentRepository instance bound to current AsyncSession."""
     return AdminPaymentRepository(session=db)
+
+
+def get_admin_promo_repository(
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> AdminPromoRepository:
+    """Provide AdminPromoRepository instance bound to current AsyncSession."""
+    return AdminPromoRepository(session=db)
 
 
 # Service dependencies
@@ -385,6 +394,17 @@ def get_admin_payment_service(
         entitlement_guard=entitlement_guard,
         audit_service=audit_service,
         stripe_client=get_stripe_client(),
+    )
+
+
+def get_admin_promo_service(
+    promo_repo: Annotated[AdminPromoRepository, Depends(get_admin_promo_repository)],
+    audit_service: Annotated[AdminAuditService, Depends(get_admin_audit_service)],
+) -> AdminPromoService:
+    """Provide AdminPromoService wired with AdminPromoRepository and AdminAuditService."""
+    return AdminPromoService(
+        promo_repo=promo_repo,
+        audit_service=audit_service,
     )
 
 

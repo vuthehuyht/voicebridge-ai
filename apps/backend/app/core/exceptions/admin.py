@@ -5,6 +5,7 @@ from app.core.exceptions.base import (
     BadRequestException,
     ConflictException,
     ForbiddenException,
+    NotFoundException,
     ValidationException,
 )
 
@@ -137,4 +138,37 @@ class StripeRefundFailedException(BadGatewayException):
         super().__init__(
             message=message,
             error_code="STRIPE_REFUND_FAILED",
+        )
+
+
+class PromoCodeNotFoundException(NotFoundException):
+    """Promo code record does not exist (HTTP 404)."""
+
+    def __init__(self, message: str = "Promo code not found.") -> None:
+        super().__init__(
+            message=message,
+            error_code="PROMO_CODE_NOT_FOUND",
+        )
+
+
+class PromoCodeAlreadyExistsException(ConflictException):
+    """Promo code string already exists (HTTP 409)."""
+
+    def __init__(self, message: str = "Promo code already exists.") -> None:
+        super().__init__(
+            message=message,
+            error_code="PROMO_CODE_ALREADY_EXISTS",
+        )
+
+
+class PromoMaxRedemptionsBelowUsedException(ValidationException):
+    """Cannot reduce max_redemptions below current redemptions_count (HTTP 422)."""
+
+    def __init__(
+        self,
+        message: str = "Max redemptions cannot be less than existing redemptions count.",
+    ) -> None:
+        super().__init__(
+            message=message,
+            error_code="PROMO_MAX_REDEMPTIONS_BELOW_USED",
         )

@@ -301,7 +301,9 @@ class WalletRepository(BaseRepository[Wallet]):
         for grant in active_grants:
             grant_exp = ensure_utc(grant.expires_at)
             if grant_exp <= now:
-                expired_sum += Decimal(grant.remaining_credits)
+                due_amount = Decimal(grant.remaining_credits)
+                expired_sum += due_amount
+                grant.expired_credits = Decimal(grant.expired_credits or 0) + due_amount
                 grant.remaining_credits = ZERO_CREDITS
             else:
                 surviving_expiries.append(grant_exp)

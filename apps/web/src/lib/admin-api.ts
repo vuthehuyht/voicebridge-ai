@@ -680,3 +680,88 @@ export function refundAdminTransaction(
     { method: "POST", auth: true, body: JSON.stringify(payload) }
   );
 }
+
+export interface AdminPromoCampaignStats {
+  totalCreditsGranted: number;
+  consumedCredits: number;
+  activeRemainingCredits: number;
+  expiredCredits: number;
+  utilizationRatePct: number;
+}
+
+export interface AdminPromoItem {
+  id: string;
+  code: string;
+  creditAmount: number;
+  maxRedemptions: number;
+  redemptionsCount: number;
+  expiresAt: string | null;
+  isActive: boolean;
+  createdAt: string;
+  stats: AdminPromoCampaignStats;
+}
+
+export interface AdminPromoListResponse {
+  items: AdminPromoItem[];
+  total: number;
+  page: number;
+  pageSize: number;
+  totalPages: number;
+}
+
+export interface AdminPromosQuery {
+  q?: string;
+  isActive?: boolean;
+  page?: number;
+  pageSize?: number;
+}
+
+export interface AdminCreatePromoPayload {
+  code: string;
+  creditAmount: number;
+  maxRedemptions: number;
+  expiresAt: string | null;
+  isActive: boolean;
+  reason: string;
+}
+
+export interface AdminUpdatePromoPayload {
+  creditAmount?: number;
+  maxRedemptions?: number;
+  expiresAt?: string | null;
+  clearExpiresAt?: boolean;
+  isActive?: boolean;
+  reason: string;
+}
+
+export function listAdminPromos(params: AdminPromosQuery = {}): Promise<AdminPromoListResponse> {
+  const search = new URLSearchParams();
+  if (params.q?.trim()) search.set("q", params.q.trim());
+  if (typeof params.isActive === "boolean") search.set("isActive", String(params.isActive));
+  if (params.page) search.set("page", String(params.page));
+  if (params.pageSize) search.set("pageSize", String(params.pageSize));
+  const query = search.toString();
+  return apiRequest<AdminPromoListResponse>(
+    query ? `/api/v1/admin/promos?${query}` : "/api/v1/admin/promos",
+    { method: "GET", auth: true }
+  );
+}
+
+export function createAdminPromo(payload: AdminCreatePromoPayload): Promise<AdminPromoItem> {
+  return apiRequest<AdminPromoItem>("/api/v1/admin/promos", {
+    method: "POST",
+    auth: true,
+    body: JSON.stringify(payload),
+  });
+}
+
+export function updateAdminPromo(
+  promoId: string,
+  payload: AdminUpdatePromoPayload
+): Promise<AdminPromoItem> {
+  return apiRequest<AdminPromoItem>(`/api/v1/admin/promos/${encodeURIComponent(promoId)}`, {
+    method: "PATCH",
+    auth: true,
+    body: JSON.stringify(payload),
+  });
+}

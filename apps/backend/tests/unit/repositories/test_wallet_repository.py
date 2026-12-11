@@ -454,3 +454,34 @@ async def test_wallet_repository_preferred_bucket_deduction(db_session: AsyncSes
     assert updated.topup_credits == Decimal("0.00")
     assert updated.promo_credits == Decimal("150.00")
     assert updated.plan_credits == Decimal("300.00")
+
+
+async def test_wallet_repository_expire_due_promo_grants_records_expired_credits(
+    db_session: AsyncSession,
+) -> None:
+    from app.models.wallet import WalletPromoGrant
+
+    repo = WalletRepository(session=db_session)
+    host_id = "wallet-host-exp-grant"
+    now = datetime.now(UTC)
+
+    user = User(id=host_id, email="expgrant@example.com")
+    wallet = Wallet(
+        host_id=host_id,
+        promo_credits=Decimal("60.00"),
+        promo_expires_at=now - timedelta(hours=1),
+    )
+    grant = WalletPromoGrant(
+        host_id=host_id,
+        initial_credits=Decimal("100.00"),
+        remaining_credits=Decimal("60.00"),
+        expires_at=now - timedelta(hours=1),
+        source_reference="promo_VIP_wallet-host-exp-grant",
+    )
+    db_session.add_all([user, wallet, grant])
+    await db_session.flush()
+
+    expired = await repo.expire_due_promo_grants(wallet, now=now)
+    assert expired == Decimal("60.00")
+    assert grant.remaining_credits == Decimal("0.00")
+    assert grant.expired_credits == Decimal("60.00")

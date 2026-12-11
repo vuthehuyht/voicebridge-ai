@@ -334,6 +334,10 @@ export const ERROR_MESSAGES_VI: Record<ErrorCode, ErrorMessageFormatter> = {
     "Giao dịch Stripe thiếu mã tham chiếu thanh toán để hoàn tiền.",
   [ERROR_CODES.STRIPE_REFUND_FAILED]:
     "Yêu cầu hoàn tiền trên Stripe thất bại. Vui lòng thử lại hoặc kiểm tra Stripe Dashboard.",
+  [ERROR_CODES.PROMO_CODE_NOT_FOUND]: "Không tìm thấy mã khuyến mãi.",
+  [ERROR_CODES.PROMO_CODE_ALREADY_EXISTS]: "Mã khuyến mãi này đã tồn tại.",
+  [ERROR_CODES.PROMO_MAX_REDEMPTIONS_BELOW_USED]:
+    "Giới hạn lượt đổi không được nhỏ hơn số lượt đã sử dụng.",
 };
 
 export const ERROR_MESSAGES_EN: Record<ErrorCode, ErrorMessageFormatter> = {
@@ -604,6 +608,10 @@ export const ERROR_MESSAGES_EN: Record<ErrorCode, ErrorMessageFormatter> = {
     "Stripe payment reference is missing on this transaction.",
   [ERROR_CODES.STRIPE_REFUND_FAILED]:
     "Stripe refund could not be completed. Please retry or check Stripe Dashboard.",
+  [ERROR_CODES.PROMO_CODE_NOT_FOUND]: "Promo code not found.",
+  [ERROR_CODES.PROMO_CODE_ALREADY_EXISTS]: "A promo code with this code already exists.",
+  [ERROR_CODES.PROMO_MAX_REDEMPTIONS_BELOW_USED]:
+    "Max redemptions cannot be less than the current redemptions count.",
 };
 
 /**

@@ -8,6 +8,9 @@ from app.core.exceptions.admin import (
     AdminTranscriptNotFailedException,
     AuditReasonRequiredException,
     InvalidAdminDateRangeException,
+    PromoCodeAlreadyExistsException,
+    PromoCodeNotFoundException,
+    PromoMaxRedemptionsBelowUsedException,
     StripeRefundFailedException,
     StripeRefundReferenceMissingException,
     TransactionNotReconcilableException,
@@ -60,3 +63,15 @@ def test_admin_exception_status_and_error_codes() -> None:
     refund_failed_err = StripeRefundFailedException()
     assert refund_failed_err.status_code == 502
     assert refund_failed_err.error_code == "STRIPE_REFUND_FAILED"
+
+    promo_not_found = PromoCodeNotFoundException()
+    assert promo_not_found.status_code == 404
+    assert promo_not_found.error_code == "PROMO_CODE_NOT_FOUND"
+
+    promo_exists = PromoCodeAlreadyExistsException()
+    assert promo_exists.status_code == 409
+    assert promo_exists.error_code == "PROMO_CODE_ALREADY_EXISTS"
+
+    promo_below_used = PromoMaxRedemptionsBelowUsedException()
+    assert promo_below_used.status_code == 422
+    assert promo_below_used.error_code == "PROMO_MAX_REDEMPTIONS_BELOW_USED"
