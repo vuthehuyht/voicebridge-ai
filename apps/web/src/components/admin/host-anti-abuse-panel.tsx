@@ -31,6 +31,7 @@ export function HostAntiAbusePanel() {
   const tRef = useRef(t);
   tRef.current = t;
   const requestIdRef = useRef(0);
+  const cooldownRequestIdRef = useRef(0);
 
   const [domains, setDomains] = useState<AdminAntiAbuseDomainsResponse | null>(null);
   const [rateLimits, setRateLimits] = useState<AdminRateLimitIpItem[]>([]);
@@ -38,6 +39,7 @@ export function HostAntiAbusePanel() {
   const [domainInput, setDomainInput] = useState("");
   const [cooldownEmail, setCooldownEmail] = useState("");
   const [isLoading, setIsLoading] = useState(true);
+  const [isCooldownLoading, setIsCooldownLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [modalError, setModalError] = useState<string | null>(null);
   const [feedbackMsg, setFeedbackMsg] = useState<string | null>(null);
@@ -68,6 +70,33 @@ export function HostAntiAbusePanel() {
     }
   }, []);
 
+  const loadRateLimits = useCallback(async () => {
+    try {
+      const rlRes = await listAdminRateLimits();
+      setRateLimits(rlRes.items);
+    } catch (error) {
+      setErrorMsg(apiErrorMessage(error, tRef.current("antiAbuse.loadError")));
+    }
+  }, []);
+
+  const loadCooldowns = useCallback(async (emailFilter?: string) => {
+    const requestId = ++cooldownRequestIdRef.current;
+    setIsCooldownLoading(true);
+    setErrorMsg(null);
+    try {
+      const cdRes = await listAdminDeletedCooldowns({ email: emailFilter, activeOnly: true });
+      if (requestId !== cooldownRequestIdRef.current) return;
+      setCooldowns(cdRes.items);
+    } catch (error) {
+      if (requestId !== cooldownRequestIdRef.current) return;
+      setErrorMsg(apiErrorMessage(error, tRef.current("antiAbuse.loadError")));
+    } finally {
+      if (requestId === cooldownRequestIdRef.current) {
+        setIsCooldownLoading(false);
+      }
+    }
+  }, []);
+
   useEffect(() => {
     void loadAll();
   }, [loadAll]);
@@ -78,19 +107,32 @@ export function HostAntiAbusePanel() {
     setModalError(null);
     setFeedbackMsg(null);
     try {
-      if (pendingAction.kind === "addDomain") {
-        await updateAdminAntiAbuseDomains({ addDomains: [pendingAction.domain], reason });
+      const action = pendingAction;
+      if (action.kind === "addDomain") {
+        const updated = await updateAdminAntiAbuseDomains({
+          addDomains: [action.domain],
+          reason,
+        });
+        setDomains(updated);
         setDomainInput("");
-      } else if (pendingAction.kind === "removeDomain") {
-        await updateAdminAntiAbuseDomains({ removeDomains: [pendingAction.domain], reason });
-      } else if (pendingAction.kind === "unblockIp") {
-        await clearAdminRateLimit(pendingAction.ip, reason);
+      } else if (action.kind === "removeDomain") {
+        const updated = await updateAdminAntiAbuseDomains({
+          removeDomains: [action.domain],
+          reason,
+        });
+        setDomains(updated);
+      } else if (action.kind === "unblockIp") {
+        await clearAdminRateLimit(action.ip, reason);
       } else {
-        await clearAdminDeletedCooldown(pendingAction.recordId, reason);
+        await clearAdminDeletedCooldown(action.recordId, reason);
       }
       setPendingAction(null);
       setFeedbackMsg(t("antiAbuse.actionSuccess"));
-      await loadAll(cooldownEmail);
+      if (action.kind === "unblockIp") {
+        await loadRateLimits();
+      } else if (action.kind === "clearCooldown") {
+        await loadCooldowns(cooldownEmail);
+      }
     } catch (error) {
       setModalError(apiErrorMessage(error, t("antiAbuse.loadError")));
     } finally {
@@ -282,7 +324,7 @@ export function HostAntiAbusePanel() {
               <form
                 onSubmit={(e) => {
                   e.preventDefault();
-                  void loadAll(cooldownEmail);
+                  void loadCooldowns(cooldownEmail);
                 }}
                 className="flex items-center gap-2"
               >
@@ -295,14 +337,17 @@ export function HostAntiAbusePanel() {
                 />
                 <button
                   type="submit"
-                  className="rounded-xl border border-border bg-white px-3 py-1.5 text-xs font-semibold text-foreground hover:bg-muted"
+                  disabled={isCooldownLoading}
+                  className="rounded-xl border border-border bg-white px-3 py-1.5 text-xs font-semibold text-foreground hover:bg-muted disabled:opacity-60"
                 >
                   {t("antiAbuse.searchCooldown")}
                 </button>
               </form>
             </div>
 
-            {cooldowns.length === 0 ? (
+            {isCooldownLoading ? (
+              <div className="mt-3 h-12 animate-pulse rounded-xl bg-slate-100" />
+            ) : cooldowns.length === 0 ? (
               <p className="mt-3 text-xs text-muted-foreground">{t("antiAbuse.noCooldowns")}</p>
             ) : (
               <div className="mt-3 overflow-x-auto">

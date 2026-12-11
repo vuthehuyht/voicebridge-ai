@@ -228,6 +228,12 @@ async def test_assign_subscription_and_adjust_wallet_buckets(
     assert len(credit_resp.ledger_id) == 36
     assert len(debit_resp.ledger_id) == 36
 
+    by_id = {str(row.id): row for row in ledgers}
+    assert "+300.00 PROMO" in by_id[credit_resp.ledger_id].description
+    assert by_id[credit_resp.ledger_id].bucket_breakdown["promo"] == "300.00"
+    assert "-500.00 PLAN" in by_id[debit_resp.ledger_id].description
+    assert by_id[debit_resp.ledger_id].bucket_breakdown["plan"] == "-500.00"
+
     sub_row = (
         await db_session.execute(select(Subscription).where(Subscription.host_id == host.id))
     ).scalar_one()
