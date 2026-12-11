@@ -14,7 +14,9 @@ from app.api.deps import get_redis
 from app.core.config import get_settings
 from app.core.db import get_db
 from app.core.lifecycle import get_drain_coordinator
+from app.schemas.responses.admin_operations import SystemBannerResponse
 from app.schemas.responses.health import HealthResponse
+from app.services.admin_operations_service import read_public_system_banner
 
 router = APIRouter(tags=["health"])
 logger = logging.getLogger(__name__)
@@ -100,3 +102,17 @@ async def health_check(request: Request, response: Response) -> HealthResponse:
         checks=checks,
         latencies_ms=latencies_ms,
     )
+
+
+@router.get(
+    "/health/banner",
+    response_model=SystemBannerResponse,
+    summary="Public Active Maintenance/Incident System Banner",
+)
+async def get_public_system_banner(request: Request) -> SystemBannerResponse:
+    """Return active platform-wide system banner from Redis without requiring auth."""
+    provider: Any = request.app.dependency_overrides.get(get_redis, get_redis)
+    client = provider() if callable(provider) else provider
+    if inspect.isawaitable(client):
+        client = await client
+    return await read_public_system_banner(client)

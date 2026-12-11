@@ -32,6 +32,7 @@ from app.integrations.cognito import get_cognito_client
 from app.integrations.stripe import get_stripe_client
 from app.models.user import User
 from app.repositories.admin_host_repository import AdminHostRepository
+from app.repositories.admin_operations_repository import AdminOperationsRepository
 from app.repositories.admin_payment_repository import AdminPaymentRepository
 from app.repositories.admin_promo_repository import AdminPromoRepository
 from app.repositories.admin_repository import AdminRepository
@@ -43,6 +44,7 @@ from app.services import token_blocklist
 from app.services.admin_anti_abuse_service import AdminAntiAbuseService
 from app.services.admin_audit_service import AdminAuditService
 from app.services.admin_host_service import AdminHostService
+from app.services.admin_operations_service import AdminOperationsService
 from app.services.admin_payment_service import AdminPaymentService
 from app.services.admin_pricing_service import AdminPricingService
 from app.services.admin_promo_service import AdminPromoService
@@ -166,6 +168,13 @@ def get_admin_promo_repository(
 ) -> AdminPromoRepository:
     """Provide AdminPromoRepository instance bound to current AsyncSession."""
     return AdminPromoRepository(session=db)
+
+
+def get_admin_operations_repository(
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> AdminOperationsRepository:
+    """Provide AdminOperationsRepository instance bound to current AsyncSession."""
+    return AdminOperationsRepository(session=db)
 
 
 # Service dependencies
@@ -405,6 +414,21 @@ def get_admin_promo_service(
     return AdminPromoService(
         promo_repo=promo_repo,
         audit_service=audit_service,
+    )
+
+
+def get_admin_operations_service(
+    ops_repo: Annotated[AdminOperationsRepository, Depends(get_admin_operations_repository)],
+    room_service: Annotated[RoomService, Depends(get_room_service)],
+    audit_service: Annotated[AdminAuditService, Depends(get_admin_audit_service)],
+    redis_client: Annotated[aioredis.Redis, Depends(get_redis)],
+) -> AdminOperationsService:
+    """Provide AdminOperationsService wired with repository, RoomService, Audit, and Redis."""
+    return AdminOperationsService(
+        ops_repo=ops_repo,
+        room_service=room_service,
+        audit_service=audit_service,
+        redis_client=redis_client,
     )
 
 

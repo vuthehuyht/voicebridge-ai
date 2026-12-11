@@ -5,14 +5,21 @@ import {
   clearAdminDeletedCooldown,
   clearAdminRateLimit,
   createAdminPromo,
+  exportAdminAuditLogsCsv,
   exportAdminTransactionsCsv,
+  forceEndAdminRoom,
   getAdminAntiAbuseDomains,
   getAdminHostDetail,
+  getAdminKillswitch,
   getAdminOverview,
   getAdminPricing,
+  getAdminSystemBanner,
+  getAdminWorkerHealth,
+  listAdminAuditLogs,
   listAdminCreditPacks,
   listAdminDeletedCooldowns,
   listAdminHosts,
+  listAdminLiveRooms,
   listAdminPlans,
   listAdminPromos,
   listAdminRateLimits,
@@ -24,9 +31,11 @@ import {
   updateAdminAntiAbuseDomains,
   updateAdminCreditPack,
   updateAdminHostStatus,
+  updateAdminKillswitch,
   updateAdminPlan,
   updateAdminPricing,
   updateAdminPromo,
+  updateAdminSystemBanner,
 } from "./admin-api";
 import { apiRequest, apiRequestBlob } from "./api-client";
 
@@ -282,5 +291,53 @@ describe("admin-api", () => {
       auth: true,
       body: JSON.stringify({ isActive: false, reason: "Pause" }),
     });
+  });
+
+  it("calls ADM-06 live ops, kill-switch, banner, workers, and audit endpoints", async () => {
+    mockedApiRequest.mockResolvedValue({ items: [] } as never);
+    mockedApiRequestBlob.mockResolvedValueOnce(new Blob(["ID\n"]));
+
+    await listAdminLiveRooms({ q: "OPS", page: 1 });
+    expect(mockedApiRequest).toHaveBeenCalledWith("/api/v1/admin/rooms/live?q=OPS&page=1", {
+      method: "GET",
+      auth: true,
+    });
+
+    await forceEndAdminRoom("room-1", "Abuse");
+    expect(mockedApiRequest).toHaveBeenCalledWith("/api/v1/admin/rooms/room-1/force-end", {
+      method: "POST",
+      auth: true,
+      body: JSON.stringify({ reason: "Abuse" }),
+    });
+
+    await getAdminKillswitch();
+    await updateAdminKillswitch({
+      textOnlyGlobal: true,
+      disabledProviders: [],
+      disabledLanguages: [],
+      reason: "Fallback",
+    });
+    await getAdminSystemBanner();
+    await updateAdminSystemBanner({
+      enabled: true,
+      severity: "warning",
+      messageVi: "Vi",
+      messageEn: "En",
+      expiresAt: null,
+      clearExpiresAt: false,
+      reason: "Maint",
+    });
+    await getAdminWorkerHealth();
+    await listAdminAuditLogs({ action: "ROOM_FORCE_END", page: 2 });
+    expect(mockedApiRequest).toHaveBeenCalledWith(
+      "/api/v1/admin/audit-logs?action=ROOM_FORCE_END&page=2",
+      { method: "GET", auth: true }
+    );
+
+    await exportAdminAuditLogsCsv({ action: "ROOM_FORCE_END" });
+    expect(mockedApiRequestBlob).toHaveBeenCalledWith(
+      "/api/v1/admin/audit-logs/export?action=ROOM_FORCE_END",
+      { method: "GET", auth: true }
+    );
   });
 });

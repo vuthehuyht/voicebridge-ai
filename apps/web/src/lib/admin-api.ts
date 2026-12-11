@@ -765,3 +765,201 @@ export function updateAdminPromo(
     body: JSON.stringify(payload),
   });
 }
+
+export interface AdminLiveRoomItem {
+  id: string;
+  roomCode: string;
+  title: string;
+  hostId: string;
+  hostEmail: string;
+  status: string;
+  sourceLang: string;
+  targetLangs: string[];
+  listenerCount: number;
+  ttsLanguages: string[];
+  startedAt: string | null;
+  durationSeconds: number;
+}
+
+export interface AdminLiveRoomListResponse {
+  items: AdminLiveRoomItem[];
+  total: number;
+  page: number;
+  pageSize: number;
+  totalPages: number;
+}
+
+export interface AdminForceEndRoomResponse {
+  roomId: string;
+  roomCode: string;
+  status: string;
+  endedAt: string | null;
+}
+
+export interface AdminKillswitchStateResponse {
+  textOnlyGlobal: boolean;
+  disabledProviders: string[];
+  disabledLanguages: string[];
+  providerErrorCounts5xx: Record<string, number>;
+  updatedAt: string | null;
+  updatedBy: string | null;
+  reason: string | null;
+}
+
+export interface SystemBannerResponse {
+  enabled: boolean;
+  severity: "info" | "warning" | "critical" | string;
+  messageVi: string;
+  messageEn: string;
+  expiresAt: string | null;
+  updatedAt: string | null;
+}
+
+export interface AdminWorkerHealthResponse {
+  failedTranscriptExports: number;
+  pendingBillingJournals: number;
+  inflightBillingJournals: number;
+  activeRoomsCount: number;
+  redisOk: boolean;
+  checkedAt: string;
+}
+
+export interface AdminAuditLogItem {
+  id: string;
+  adminId: string | null;
+  adminEmail: string | null;
+  action: string;
+  targetType: string;
+  targetId: string;
+  reason: string;
+  beforeJson: Record<string, unknown> | null;
+  afterJson: Record<string, unknown> | null;
+  ipAddress: string | null;
+  createdAt: string;
+}
+
+export interface AdminAuditLogListResponse {
+  items: AdminAuditLogItem[];
+  total: number;
+  page: number;
+  pageSize: number;
+  totalPages: number;
+}
+
+export interface AdminAuditLogsQuery {
+  adminId?: string;
+  action?: string;
+  targetType?: string;
+  q?: string;
+  dateFrom?: string;
+  dateTo?: string;
+  page?: number;
+  pageSize?: number;
+}
+
+function buildAuditLogsQuery(params: AdminAuditLogsQuery = {}): string {
+  const search = new URLSearchParams();
+  if (params.adminId?.trim()) search.set("adminId", params.adminId.trim());
+  if (params.action?.trim()) search.set("action", params.action.trim());
+  if (params.targetType?.trim()) search.set("targetType", params.targetType.trim());
+  if (params.q?.trim()) search.set("q", params.q.trim());
+  if (params.dateFrom?.trim()) search.set("dateFrom", params.dateFrom.trim());
+  if (params.dateTo?.trim()) search.set("dateTo", params.dateTo.trim());
+  if (params.page) search.set("page", String(params.page));
+  if (params.pageSize) search.set("pageSize", String(params.pageSize));
+  return search.toString();
+}
+
+export function listAdminLiveRooms(
+  params: { q?: string; page?: number; pageSize?: number } = {}
+): Promise<AdminLiveRoomListResponse> {
+  const search = new URLSearchParams();
+  if (params.q?.trim()) search.set("q", params.q.trim());
+  if (params.page) search.set("page", String(params.page));
+  if (params.pageSize) search.set("pageSize", String(params.pageSize));
+  const query = search.toString();
+  return apiRequest<AdminLiveRoomListResponse>(
+    query ? `/api/v1/admin/rooms/live?${query}` : "/api/v1/admin/rooms/live",
+    { method: "GET", auth: true }
+  );
+}
+
+export function forceEndAdminRoom(
+  roomId: string,
+  reason: string
+): Promise<AdminForceEndRoomResponse> {
+  return apiRequest<AdminForceEndRoomResponse>(
+    `/api/v1/admin/rooms/${encodeURIComponent(roomId)}/force-end`,
+    { method: "POST", auth: true, body: JSON.stringify({ reason }) }
+  );
+}
+
+export function getAdminKillswitch(): Promise<AdminKillswitchStateResponse> {
+  return apiRequest<AdminKillswitchStateResponse>("/api/v1/admin/ai-providers/killswitch", {
+    method: "GET",
+    auth: true,
+  });
+}
+
+export function updateAdminKillswitch(payload: {
+  textOnlyGlobal: boolean;
+  disabledProviders: string[];
+  disabledLanguages: string[];
+  reason: string;
+}): Promise<AdminKillswitchStateResponse> {
+  return apiRequest<AdminKillswitchStateResponse>("/api/v1/admin/ai-providers/killswitch", {
+    method: "PUT",
+    auth: true,
+    body: JSON.stringify(payload),
+  });
+}
+
+export function getAdminSystemBanner(): Promise<SystemBannerResponse> {
+  return apiRequest<SystemBannerResponse>("/api/v1/admin/system/banner", {
+    method: "GET",
+    auth: true,
+  });
+}
+
+export function updateAdminSystemBanner(payload: {
+  enabled: boolean;
+  severity: "info" | "warning" | "critical";
+  messageVi: string;
+  messageEn: string;
+  expiresAt: string | null;
+  clearExpiresAt: boolean;
+  reason: string;
+}): Promise<SystemBannerResponse> {
+  return apiRequest<SystemBannerResponse>("/api/v1/admin/system/banner", {
+    method: "PUT",
+    auth: true,
+    body: JSON.stringify(payload),
+  });
+}
+
+export function getAdminWorkerHealth(): Promise<AdminWorkerHealthResponse> {
+  return apiRequest<AdminWorkerHealthResponse>("/api/v1/admin/system/workers", {
+    method: "GET",
+    auth: true,
+  });
+}
+
+export function listAdminAuditLogs(
+  params: AdminAuditLogsQuery = {}
+): Promise<AdminAuditLogListResponse> {
+  const query = buildAuditLogsQuery(params);
+  return apiRequest<AdminAuditLogListResponse>(
+    query ? `/api/v1/admin/audit-logs?${query}` : "/api/v1/admin/audit-logs",
+    { method: "GET", auth: true }
+  );
+}
+
+export function exportAdminAuditLogsCsv(
+  params: Omit<AdminAuditLogsQuery, "page" | "pageSize"> = {}
+): Promise<Blob> {
+  const query = buildAuditLogsQuery(params);
+  return apiRequestBlob(
+    query ? `/api/v1/admin/audit-logs/export?${query}` : "/api/v1/admin/audit-logs/export",
+    { method: "GET", auth: true }
+  );
+}

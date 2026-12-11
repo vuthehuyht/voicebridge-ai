@@ -8,6 +8,7 @@ uploading each result to S3 under the `tts/` prefix (24h lifecycle).
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from typing import Any
 
@@ -17,6 +18,41 @@ from app.integrations.s3 import S3Client
 from app.integrations.tts import TTSClient
 
 logger = logging.getLogger(__name__)
+
+AI_KILLSWITCH_REDIS_KEY = "ai:provider:killswitch"
+AZURE_TTS_LANGS = frozenset({"vi-VN", "th-TH", "id-ID"})
+
+
+def filter_killswitched_langs(
+    pending: dict[str, str],
+    raw_state: str | bytes | None,
+) -> dict[str, str]:
+    """Drop languages suppressed by the Redis AI provider kill-switch (Text-only fallback)."""
+    if not raw_state or not pending:
+        return pending
+    try:
+        text_raw = raw_state.decode("utf-8") if isinstance(raw_state, bytes) else str(raw_state)
+        data = json.loads(text_raw)
+    except (ValueError, TypeError):
+        return pending
+    if not isinstance(data, dict):
+        return pending
+    if data.get("textOnlyGlobal"):
+        return {}
+
+    disabled_langs = {str(x) for x in (data.get("disabledLanguages") or [])}
+    disabled_providers = {str(x).lower() for x in (data.get("disabledProviders") or [])}
+    filtered: dict[str, str] = {}
+    for lang, text in pending.items():
+        if lang in disabled_langs:
+            continue
+        is_azure = lang in AZURE_TTS_LANGS
+        if is_azure and "azure_speech" in disabled_providers:
+            continue
+        if not is_azure and "aws_polly" in disabled_providers:
+            continue
+        filtered[lang] = text
+    return filtered
 
 
 class RealtimeTtsPipeline:
@@ -63,7 +99,19 @@ class RealtimeTtsPipeline:
             )
             return {}
 
-        pending = langs_with_tts_listeners(translations, counts)
+        killswitch_raw: str | bytes | None = None
+        try:
+            killswitch_raw = await self._redis.get(AI_KILLSWITCH_REDIS_KEY)
+        except Exception:
+            logger.warning(
+                "Failed to read AI kill-switch state; proceeding without kill-switch",
+                exc_info=True,
+            )
+
+        pending = filter_killswitched_langs(
+            langs_with_tts_listeners(translations, counts),
+            killswitch_raw,
+        )
         if not pending:
             return {}
 

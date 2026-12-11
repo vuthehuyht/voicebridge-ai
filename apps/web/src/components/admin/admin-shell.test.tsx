@@ -69,9 +69,10 @@ describe("AdminShell", () => {
       "href",
       "/admin/promos"
     );
-    expect(
-      screen.getByText("Live Ops & Audit").closest("span[aria-disabled='true']")
-    ).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Live Ops & Audit" })).toHaveAttribute(
+      "href",
+      "/admin/operations"
+    );
     expect(screen.getByText("Overview Body")).toBeInTheDocument();
   });
 });

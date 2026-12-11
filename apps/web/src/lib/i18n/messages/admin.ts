@@ -291,7 +291,61 @@ export type AdminMessageKey =
   | "promos.formModal.minRedemptionsError"
   | "promos.formModal.createSubmit"
   | "promos.formModal.editSubmit"
-  | "promos.pagination";
+  | "promos.pagination"
+  | "operations.title"
+  | "operations.subtitle"
+  | "operations.loadError"
+  | "operations.saveSuccess"
+  | "operations.tabs.liveRooms"
+  | "operations.tabs.systemOps"
+  | "operations.tabs.auditLogs"
+  | "operations.live.searchPlaceholder"
+  | "operations.live.searchButton"
+  | "operations.live.empty"
+  | "operations.live.forceEnd"
+  | "operations.live.forceEndTitle"
+  | "operations.live.forceEndSuccess"
+  | "operations.live.table.room"
+  | "operations.live.table.host"
+  | "operations.live.table.languages"
+  | "operations.live.table.listeners"
+  | "operations.live.table.duration"
+  | "operations.live.table.actions"
+  | "operations.workers.title"
+  | "operations.workers.failedExports"
+  | "operations.workers.pendingJournals"
+  | "operations.workers.inflightJournals"
+  | "operations.workers.activeRooms"
+  | "operations.workers.redisDegraded"
+  | "operations.killswitch.title"
+  | "operations.killswitch.textOnlyGlobal"
+  | "operations.killswitch.providersLabel"
+  | "operations.killswitch.languagesLabel"
+  | "operations.killswitch.saveButton"
+  | "operations.banner.title"
+  | "operations.banner.enabledLabel"
+  | "operations.banner.severityLabel"
+  | "operations.banner.messageViLabel"
+  | "operations.banner.messageEnLabel"
+  | "operations.banner.expiresAtLabel"
+  | "operations.banner.saveButton"
+  | "operations.audit.searchPlaceholder"
+  | "operations.audit.actionPlaceholder"
+  | "operations.audit.exportCsv"
+  | "operations.audit.exportError"
+  | "operations.audit.empty"
+  | "operations.audit.inspectDiff"
+  | "operations.audit.pagination"
+  | "operations.audit.table.time"
+  | "operations.audit.table.admin"
+  | "operations.audit.table.action"
+  | "operations.audit.table.target"
+  | "operations.audit.table.reason"
+  | "operations.audit.table.actions"
+  | "operations.diffModal.title"
+  | "operations.diffModal.beforeLabel"
+  | "operations.diffModal.afterLabel"
+  | "operations.diffModal.emptyJson";
 
 export const adminMessages: LocaleMessages<AdminMessageKey> = {
   vi: {
@@ -593,6 +647,60 @@ export const adminMessages: LocaleMessages<AdminMessageKey> = {
     "promos.formModal.createSubmit": "Tạo mã",
     "promos.formModal.editSubmit": "Lưu thay đổi",
     "promos.pagination": "Trang {page} / {totalPages} ({total} mã)",
+    "operations.title": "Vận hành Live, AI Kill-switch & Audit Logs",
+    "operations.subtitle": "Giám sát phòng đang chạy, đóng khẩn cấp, bật Text-only fallback, cấu hình banner hệ thống và tra cứu Audit Log bất biến.",
+    "operations.loadError": "Không thể tải dữ liệu vận hành hệ thống.",
+    "operations.saveSuccess": "Đã cập nhật cấu hình vận hành thành công.",
+    "operations.tabs.liveRooms": "Phòng Live",
+    "operations.tabs.systemOps": "AI Kill-switch, Banner & Workers",
+    "operations.tabs.auditLogs": "Nhật ký Audit",
+    "operations.live.searchPlaceholder": "Tìm mã phòng, tiêu đề hoặc email Host...",
+    "operations.live.searchButton": "Tìm",
+    "operations.live.empty": "Hiện không có phòng nào đang chạy.",
+    "operations.live.forceEnd": "Đóng khẩn cấp",
+    "operations.live.forceEndTitle": "Xác nhận đóng khẩn cấp phòng đang chạy",
+    "operations.live.forceEndSuccess": "Đã đóng khẩn cấp phòng và ghi Audit Log.",
+    "operations.live.table.room": "Phòng",
+    "operations.live.table.host": "Host",
+    "operations.live.table.languages": "Ngôn ngữ & TTS",
+    "operations.live.table.listeners": "Người nghe",
+    "operations.live.table.duration": "Thời lượng",
+    "operations.live.table.actions": "Thao tác",
+    "operations.workers.title": "Sức khỏe Background Workers & Redis",
+    "operations.workers.failedExports": "Biên bản S3 lỗi",
+    "operations.workers.pendingJournals": "Billing Journals chờ flush",
+    "operations.workers.inflightJournals": "Journals đang xử lý",
+    "operations.workers.activeRooms": "Phòng ACTIVE",
+    "operations.workers.redisDegraded": "Redis không phản hồi — số liệu journal có thể không đầy đủ",
+    "operations.killswitch.title": "AI Provider Kill-switch (Hạ nhanh về Text-only)",
+    "operations.killswitch.textOnlyGlobal": "Bật chế độ Text-only toàn sàn (tắt toàn bộ TTS)",
+    "operations.killswitch.providersLabel": "Ngắt TTS theo Provider",
+    "operations.killswitch.languagesLabel": "Ngắt TTS theo ngôn ngữ cụ thể",
+    "operations.killswitch.saveButton": "Lưu cấu hình Kill-switch",
+    "operations.banner.title": "Banner Thông báo Bảo trì / Sự cố Toàn sàn",
+    "operations.banner.enabledLabel": "Hiển thị Banner công khai",
+    "operations.banner.severityLabel": "Mức độ",
+    "operations.banner.messageViLabel": "Nội dung Tiếng Việt",
+    "operations.banner.messageEnLabel": "Nội dung Tiếng Anh",
+    "operations.banner.expiresAtLabel": "Tự ẩn sau (tùy chọn)",
+    "operations.banner.saveButton": "Lưu System Banner",
+    "operations.audit.searchPlaceholder": "Tìm action, target, email hoặc lý do...",
+    "operations.audit.actionPlaceholder": "Lọc action (vd: ROOM_FORCE_END)",
+    "operations.audit.exportCsv": "Xuất CSV Audit",
+    "operations.audit.exportError": "Không thể xuất file CSV Audit Log.",
+    "operations.audit.empty": "Không có bản ghi Audit Log nào phù hợp.",
+    "operations.audit.inspectDiff": "Xem Diff",
+    "operations.audit.pagination": "Trang {page} / {totalPages} ({total} bản ghi)",
+    "operations.audit.table.time": "Thời gian",
+    "operations.audit.table.admin": "Admin",
+    "operations.audit.table.action": "Hành động",
+    "operations.audit.table.target": "Đối tượng",
+    "operations.audit.table.reason": "Lý do",
+    "operations.audit.table.actions": "Chi tiết",
+    "operations.diffModal.title": "Chi tiết Thay đổi Audit Log",
+    "operations.diffModal.beforeLabel": "Trạng thái trước (Before)",
+    "operations.diffModal.afterLabel": "Trạng thái sau (After)",
+    "operations.diffModal.emptyJson": "Không có dữ liệu",
   },
   en: {
     "shell.brandTitle": "VoiceBridgeAI Admin",
@@ -893,5 +1001,59 @@ export const adminMessages: LocaleMessages<AdminMessageKey> = {
     "promos.formModal.createSubmit": "Create Promo",
     "promos.formModal.editSubmit": "Save Changes",
     "promos.pagination": "Page {page} of {totalPages} ({total} promos)",
+    "operations.title": "Live Operations, AI Kill-switch & Audit Logs",
+    "operations.subtitle": "Monitor active rooms, force-end incidents, toggle Text-only TTS kill-switch, manage system banner, and inspect immutable audit logs.",
+    "operations.loadError": "Unable to load live operations data.",
+    "operations.saveSuccess": "Operations configuration updated successfully.",
+    "operations.tabs.liveRooms": "Live Rooms",
+    "operations.tabs.systemOps": "AI Kill-switch, Banner & Workers",
+    "operations.tabs.auditLogs": "Audit Logs",
+    "operations.live.searchPlaceholder": "Search room code, title, or host email...",
+    "operations.live.searchButton": "Search",
+    "operations.live.empty": "No rooms are currently active.",
+    "operations.live.forceEnd": "Force End",
+    "operations.live.forceEndTitle": "Confirm Emergency Room Force End",
+    "operations.live.forceEndSuccess": "Room force-ended and recorded in audit log.",
+    "operations.live.table.room": "Room",
+    "operations.live.table.host": "Host",
+    "operations.live.table.languages": "Languages & TTS",
+    "operations.live.table.listeners": "Listeners",
+    "operations.live.table.duration": "Duration",
+    "operations.live.table.actions": "Actions",
+    "operations.workers.title": "Background Workers & Redis Health",
+    "operations.workers.failedExports": "Failed S3 Exports",
+    "operations.workers.pendingJournals": "Pending Billing Journals",
+    "operations.workers.inflightJournals": "In-flight Journals",
+    "operations.workers.activeRooms": "Active Rooms",
+    "operations.workers.redisDegraded": "Redis degraded — journal counts may be unavailable",
+    "operations.killswitch.title": "AI Provider Kill-switch (Text-only Fallback)",
+    "operations.killswitch.textOnlyGlobal": "Enable global Text-only mode (disable all TTS)",
+    "operations.killswitch.providersLabel": "Disable TTS by Provider",
+    "operations.killswitch.languagesLabel": "Disable TTS by Language",
+    "operations.killswitch.saveButton": "Save Kill-switch",
+    "operations.banner.title": "Platform Maintenance / Incident Banner",
+    "operations.banner.enabledLabel": "Enable Public Banner",
+    "operations.banner.severityLabel": "Severity",
+    "operations.banner.messageViLabel": "Vietnamese Message",
+    "operations.banner.messageEnLabel": "English Message",
+    "operations.banner.expiresAtLabel": "Auto-hide at (optional)",
+    "operations.banner.saveButton": "Save System Banner",
+    "operations.audit.searchPlaceholder": "Search action, target, email, or reason...",
+    "operations.audit.actionPlaceholder": "Filter action (e.g. ROOM_FORCE_END)",
+    "operations.audit.exportCsv": "Export Audit CSV",
+    "operations.audit.exportError": "Unable to export audit logs CSV.",
+    "operations.audit.empty": "No audit logs match the current filters.",
+    "operations.audit.inspectDiff": "View Diff",
+    "operations.audit.pagination": "Page {page} of {totalPages} ({total} logs)",
+    "operations.audit.table.time": "Time",
+    "operations.audit.table.admin": "Admin",
+    "operations.audit.table.action": "Action",
+    "operations.audit.table.target": "Target",
+    "operations.audit.table.reason": "Reason",
+    "operations.audit.table.actions": "Details",
+    "operations.diffModal.title": "Audit Log Diff Details",
+    "operations.diffModal.beforeLabel": "Before State",
+    "operations.diffModal.afterLabel": "After State",
+    "operations.diffModal.emptyJson": "None",
   },
 };
