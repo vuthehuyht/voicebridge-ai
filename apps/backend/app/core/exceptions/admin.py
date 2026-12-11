@@ -1,6 +1,11 @@
 """Domain-specific exceptions for System Admin Portal (FR-604..FR-609)."""
 
-from app.core.exceptions.base import ForbiddenException, ValidationException
+from app.core.exceptions.base import (
+    BadRequestException,
+    ConflictException,
+    ForbiddenException,
+    ValidationException,
+)
 
 
 class AdminAccessRequiredException(ForbiddenException):
@@ -33,4 +38,50 @@ class InvalidAdminDateRangeException(ValidationException):
         super().__init__(
             message=message,
             error_code="INVALID_ADMIN_DATE_RANGE",
+        )
+
+
+class AdminSelfActionForbiddenException(BadRequestException):
+    """Admin cannot suspend or perform destructive self-actions (HTTP 400)."""
+
+    def __init__(
+        self,
+        message: str = "Administrators cannot perform this status action on their own account.",
+    ) -> None:
+        super().__init__(
+            message=message,
+            error_code="ADMIN_SELF_ACTION_FORBIDDEN",
+        )
+
+
+class AdminInvalidStatusTransitionException(BadRequestException):
+    """Target host account cannot transition to the requested status (HTTP 400)."""
+
+    def __init__(self, message: str = "Invalid host account status transition.") -> None:
+        super().__init__(
+            message=message,
+            error_code="ADMIN_INVALID_STATUS_TRANSITION",
+        )
+
+
+class AdminInsufficientBucketBalanceException(BadRequestException):
+    """Target wallet bucket has insufficient balance for manual debit (HTTP 400)."""
+
+    def __init__(self, message: str = "Insufficient balance in target wallet bucket.") -> None:
+        super().__init__(
+            message=message,
+            error_code="ADMIN_INSUFFICIENT_BUCKET_BALANCE",
+        )
+
+
+class AdminTranscriptNotFailedException(ConflictException):
+    """Transcript export retry is only permitted when export_status is FAILED (HTTP 409)."""
+
+    def __init__(
+        self,
+        message: str = "Transcript export can only be retried when export status is FAILED.",
+    ) -> None:
+        super().__init__(
+            message=message,
+            error_code="ADMIN_TRANSCRIPT_NOT_FAILED",
         )

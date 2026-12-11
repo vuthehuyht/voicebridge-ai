@@ -12,6 +12,7 @@ interface AdminConfirmReasonModalProps {
   isOpen: boolean;
   title: string;
   description?: string;
+  serverError?: string | null;
   isSubmitting?: boolean;
   onClose: () => void;
   onConfirm: (reason: string) => void | Promise<void>;
@@ -21,6 +22,7 @@ export function AdminConfirmReasonModal({
   isOpen,
   title,
   description,
+  serverError = null,
   isSubmitting = false,
   onClose,
   onConfirm,
@@ -115,9 +117,9 @@ export function AdminConfirmReasonModal({
               disabled={isSubmitting}
               className="mt-1.5 w-full rounded-xl border border-border bg-white px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:border-indigo-500 focus:outline-none"
             />
-            {error && (
+            {(error || serverError) && (
               <p role="alert" className="mt-1 text-xs font-medium text-destructive">
-                {error}
+                {error ?? serverError}
               </p>
             )}
           </div>

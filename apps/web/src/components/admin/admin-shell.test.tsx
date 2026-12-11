@@ -53,7 +53,11 @@ describe("AdminShell", () => {
       "href",
       "/dashboard"
     );
-    expect(screen.getByText("Hosts 360°").closest("span[aria-disabled='true']")).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Hosts 360°" })).toHaveAttribute(
+      "href",
+      "/admin/hosts"
+    );
+    expect(screen.getByText("Plans & Pricing").closest("span[aria-disabled='true']")).toBeTruthy();
     expect(screen.getByText("Overview Body")).toBeInTheDocument();
   });
 });

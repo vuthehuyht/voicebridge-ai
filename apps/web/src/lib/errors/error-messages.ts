@@ -318,6 +318,14 @@ export const ERROR_MESSAGES_VI: Record<ErrorCode, ErrorMessageFormatter> = {
     "Vui lòng nhập lý do thao tác hợp lệ (3–1000 ký tự) để lưu nhật ký kiểm toán.",
   [ERROR_CODES.INVALID_ADMIN_DATE_RANGE]:
     "Khoảng thời gian báo cáo không hợp lệ. Vui lòng chọn ngày bắt đầu nhỏ hơn ngày kết thúc (tối đa 366 ngày).",
+  [ERROR_CODES.ADMIN_SELF_ACTION_FORBIDDEN]:
+    "Quản trị viên không thể thực hiện thao tác khóa trên chính tài khoản của mình.",
+  [ERROR_CODES.ADMIN_INVALID_STATUS_TRANSITION]:
+    "Không thể chuyển đổi trạng thái cho tài khoản này (ví dụ tài khoản đã xóa).",
+  [ERROR_CODES.ADMIN_INSUFFICIENT_BUCKET_BALANCE]:
+    "Số dư trong ngăn Credit đã chọn không đủ để trừ.",
+  [ERROR_CODES.ADMIN_TRANSCRIPT_NOT_FAILED]:
+    "Chỉ có thể thử xuất lại biên bản khi trạng thái xuất đang là FAILED.",
 };
 
 export const ERROR_MESSAGES_EN: Record<ErrorCode, ErrorMessageFormatter> = {
@@ -572,6 +580,14 @@ export const ERROR_MESSAGES_EN: Record<ErrorCode, ErrorMessageFormatter> = {
     "Please enter a valid audit reason (3–1000 characters) for this administrative action.",
   [ERROR_CODES.INVALID_ADMIN_DATE_RANGE]:
     "Invalid reporting date range. Start date must be earlier than end date (max 366 days).",
+  [ERROR_CODES.ADMIN_SELF_ACTION_FORBIDDEN]:
+    "Administrators cannot perform this status action on their own account.",
+  [ERROR_CODES.ADMIN_INVALID_STATUS_TRANSITION]:
+    "Cannot transition account status for this user (for example, deleted accounts).",
+  [ERROR_CODES.ADMIN_INSUFFICIENT_BUCKET_BALANCE]:
+    "Insufficient balance in the selected credit bucket for this deduction.",
+  [ERROR_CODES.ADMIN_TRANSCRIPT_NOT_FAILED]:
+    "Transcript export can only be retried when export status is FAILED.",
 };
 
 /**

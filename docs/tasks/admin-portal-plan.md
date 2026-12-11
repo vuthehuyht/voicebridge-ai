@@ -36,7 +36,7 @@ Triển khai tuần tự theo từng phân hệ (`ADM-02` → `ADM-03` → `ADM-
 
 ## 3. Chi tiết 5 Phase (`Phase 1` → `Phase 5`)
 
-### Phase 1 — `ADM-02`: Quản lý Host 360°, Ví Thủ công & Anti-Abuse (`FR-605`)
+### Phase 1 — `ADM-02`: Quản lý Host 360°, Ví Thủ công & Anti-Abuse (`FR-605`) `[DONE]`
 
 #### PR 1A — Backend (`ADM-02`)
 - `GET /api/v1/admin/hosts`: tìm kiếm theo `email`/`fullName`/`hostId`, lọc `planCode` & `status`, phân trang.

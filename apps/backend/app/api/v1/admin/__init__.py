@@ -1,0 +1,18 @@
+"""System Admin Portal REST API Router Package (`/api/v1/admin/*`)."""
+
+from fastapi import APIRouter, Depends
+
+from app.api.deps import require_admin
+from app.api.v1.admin.anti_abuse import router as anti_abuse_router
+from app.api.v1.admin.hosts import router as hosts_router
+from app.api.v1.admin.stats import router as stats_router
+
+router = APIRouter(
+    prefix="/admin",
+    tags=["admin"],
+    dependencies=[Depends(require_admin)],
+)
+
+router.include_router(stats_router)
+router.include_router(hosts_router)
+router.include_router(anti_abuse_router)
