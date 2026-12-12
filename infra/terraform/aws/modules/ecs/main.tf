@@ -45,6 +45,13 @@ locals {
     var.azure_speech_region != "" ? [{ name = "AZURE_SPEECH_REGION", value = var.azure_speech_region }] : [],
     var.azure_speech_endpoint != "" ? [{ name = "AZURE_SPEECH_ENDPOINT", value = var.azure_speech_endpoint }] : []
   )
+
+  vietqr_env = concat(
+    var.vietqr_bank_bin != "" ? [{ name = "VIETQR_BANK_BIN", value = var.vietqr_bank_bin }] : [],
+    var.vietqr_bank_name != "" ? [{ name = "VIETQR_BANK_NAME", value = var.vietqr_bank_name }] : [],
+    var.vietqr_account_number != "" ? [{ name = "VIETQR_ACCOUNT_NUMBER", value = var.vietqr_account_number }] : [],
+    var.vietqr_account_name != "" ? [{ name = "VIETQR_ACCOUNT_NAME", value = var.vietqr_account_name }] : []
+  )
 }
 
 # Backend Task Definition (FastAPI + uvloop, stopTimeout=120)
@@ -75,7 +82,7 @@ resource "aws_ecs_task_definition" "backend" {
           protocol      = "tcp"
         }
       ]
-      environment = concat(local.azure_env, [
+      environment = concat(local.azure_env, local.vietqr_env, [
         { name = "ENV", value = local.app_env },
         { name = "AWS_REGION", value = var.aws_region },
         { name = "AWS_DEFAULT_REGION", value = var.aws_region },

@@ -133,4 +133,66 @@ describe("QuickTopupModal", () => {
     expect(await screen.findByText("Starter Pack")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Top up now/i })).toBeInTheDocument();
   });
+
+  it("renders inline VietQR modal when VietQR is selected inside QuickTopupModal", async () => {
+    loginHost();
+    setCurrentLocale("en");
+    vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            planCode: "PRO",
+            topupBonusPct: 5,
+            packs: [
+              {
+                code: "PACK_S",
+                name: "Starter Pack",
+                priceUsd: "10.00",
+                baseCredits: "1000.00",
+                bonusPct: 5,
+                bonusCredits: "50.00",
+                totalCredits: "1050.00",
+                sortOrder: 1,
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        )
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            sessionId: null,
+            checkoutUrl: null,
+            transactionId: "TR334455",
+            provider: "VIETQR",
+            amountUsd: "10.00",
+            creditsGranted: "1050.00",
+            bonusCredits: "50.00",
+            txCode: "TR334455",
+            qrCodeDataUrl: "data:image/png;base64,abc",
+            amountVnd: 255000,
+            exchangeRate: 25500,
+            bankName: "TPBank",
+            bankBin: "970423",
+            accountNumber: "0000000001",
+            accountName: "Tai khoan test",
+            expiresAt: new Date(Date.now() + 600_000).toISOString(),
+          }),
+          { status: 201, headers: { "Content-Type": "application/json" } }
+        )
+      );
+
+    render(
+      <I18nProvider>
+        <QuickTopupModal isOpen onClose={vi.fn()} />
+      </I18nProvider>
+    );
+
+    expect(await screen.findByText("Starter Pack")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "VietQR Bank Transfer" }));
+    fireEvent.click(screen.getByRole("button", { name: /Top up now/i }));
+
+    expect(await screen.findByText("TR334455")).toBeInTheDocument();
+  });
 });

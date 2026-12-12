@@ -114,4 +114,50 @@ describe("wallet-api", () => {
       true
     );
   });
+
+  it("supports VietQR topup checkout and getWalletTransactionStatus polling", async () => {
+    const { getWalletTransactionStatus } = await import("./wallet-api");
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            sessionId: null,
+            checkoutUrl: null,
+            transactionId: "TR445566",
+            provider: "VIETQR",
+            amountUsd: "10.00",
+            creditsGranted: "1000.00",
+            bonusCredits: "0.00",
+            txCode: "TR445566",
+            amountVnd: 255000,
+          }),
+          { status: 201, headers: { "Content-Type": "application/json" } }
+        )
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            transactionId: "TR445566",
+            provider: "VIETQR",
+            type: "TOP_UP",
+            status: "SUCCEEDED",
+            amountUsd: "10.00",
+            amountVnd: 255000,
+            creditsGranted: "1000.00",
+            bonusCredits: "0.00",
+            expiresAt: null,
+            completedAt: "2026-12-12T00:00:00Z",
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        )
+      );
+
+    const checkout = await createWalletTopupCheckout("PACK_S", { provider: "VIETQR" });
+    expect(checkout.txCode).toBe("TR445566");
+
+    const status = await getWalletTransactionStatus("TR445566");
+    expect(status.status).toBe("SUCCEEDED");
+    expect(String(fetchSpy.mock.calls[1][0])).toContain("/api/v1/wallets/transactions/TR445566");
+  });
 });

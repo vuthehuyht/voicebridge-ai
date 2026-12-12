@@ -211,6 +211,7 @@ export default function BillingPage() {
           plans={plans}
           subscription={subscription}
           onSubscriptionChange={setSubscription}
+          onBillingRefresh={handleRetryLoad}
           feedback={feedback}
         />
       )}
@@ -222,6 +223,7 @@ export default function BillingPage() {
           creditPacks={creditPacks}
           entitlements={subscription?.entitlements ?? null}
           onWalletChange={setWalletDetail}
+          onBillingRefresh={handleRetryLoad}
           feedback={feedback}
         />
       )}

@@ -29,10 +29,10 @@ class PromoRedeemRequest(BaseModel):
 
 
 class SubscriptionCheckoutRequest(BaseModel):
-    """Create a Stripe Checkout Session for a fixed monthly subscription plan."""
+    """Create a Stripe or VietQR Checkout Session for a fixed monthly subscription plan."""
 
     plan_code: str = Field(..., alias="planCode", min_length=2, max_length=32)
-    provider: Literal["STRIPE"] = "STRIPE"
+    provider: Literal["STRIPE", "VIETQR"] = "STRIPE"
     success_url: str | None = Field(default=None, alias="successUrl", max_length=1024)
     cancel_url: str | None = Field(default=None, alias="cancelUrl", max_length=1024)
 
@@ -58,10 +58,10 @@ class SubscriptionDowngradeRequest(BaseModel):
 
 
 class WalletTopupRequest(BaseModel):
-    """Create a Stripe Checkout Session for a fixed one-time Credit Pack."""
+    """Create a Stripe or VietQR Checkout Session for a fixed one-time Credit Pack."""
 
     pack_code: str = Field(..., alias="packCode", min_length=2, max_length=32)
-    provider: Literal["STRIPE"] = "STRIPE"
+    provider: Literal["STRIPE", "VIETQR"] = "STRIPE"
     success_url: str | None = Field(default=None, alias="successUrl", max_length=1024)
     cancel_url: str | None = Field(default=None, alias="cancelUrl", max_length=1024)
 

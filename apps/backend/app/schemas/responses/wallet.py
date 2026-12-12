@@ -130,15 +130,42 @@ class SessionBreakdownResponse(BaseModel):
 
 
 class CheckoutSessionResponse(BaseModel):
-    """Stripe Checkout Session redirect payload for subscriptions and credit packs."""
+    """Stripe or VietQR Checkout Session payload for subscriptions and credit packs."""
 
-    session_id: str = Field(..., alias="sessionId")
-    checkout_url: str = Field(..., alias="checkoutUrl")
+    session_id: str | None = Field(default=None, alias="sessionId")
+    checkout_url: str | None = Field(default=None, alias="checkoutUrl")
     transaction_id: str = Field(..., alias="transactionId")
     provider: str
     amount_usd: Decimal = Field(..., alias="amountUsd")
     credits_granted: Decimal = Field(..., alias="creditsGranted")
     bonus_credits: Decimal = Field(..., alias="bonusCredits")
+    tx_code: str | None = Field(default=None, alias="txCode")
+    qr_code_data_url: str | None = Field(default=None, alias="qrCodeDataUrl")
+    qr_payload: str | None = Field(default=None, alias="qrPayload")
+    amount_vnd: int | None = Field(default=None, alias="amountVnd")
+    exchange_rate: int | None = Field(default=None, alias="exchangeRate")
+    bank_name: str | None = Field(default=None, alias="bankName")
+    bank_bin: str | None = Field(default=None, alias="bankBin")
+    account_number: str | None = Field(default=None, alias="accountNumber")
+    account_name: str | None = Field(default=None, alias="accountName")
+    expires_at: datetime | None = Field(default=None, alias="expiresAt")
+
+    model_config = ConfigDict(populate_by_name=True)
+
+
+class WalletTransactionStatusResponse(BaseModel):
+    """Polling status payload for a host's payment transaction (VietQR modal)."""
+
+    transaction_id: str = Field(..., alias="transactionId")
+    provider: str
+    type: str
+    status: str
+    amount_usd: Decimal = Field(..., alias="amountUsd")
+    amount_vnd: int | None = Field(default=None, alias="amountVnd")
+    credits_granted: Decimal = Field(..., alias="creditsGranted")
+    bonus_credits: Decimal = Field(..., alias="bonusCredits")
+    expires_at: datetime | None = Field(default=None, alias="expiresAt")
+    completed_at: datetime | None = Field(default=None, alias="completedAt")
 
     model_config = ConfigDict(populate_by_name=True)
 
@@ -181,5 +208,15 @@ class StripeWebhookResponse(BaseModel):
     received: bool = True
     event_type: str = Field(..., alias="eventType")
     processed: bool
+
+    model_config = ConfigDict(populate_by_name=True)
+
+
+class VietQRWebhookResponse(BaseModel):
+    """Acknowledgement returned to SePay / VietQR webhook delivery."""
+
+    received: bool = True
+    status: str
+    tx_code: str | None = Field(default=None, alias="txCode")
 
     model_config = ConfigDict(populate_by_name=True)

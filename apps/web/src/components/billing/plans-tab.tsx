@@ -4,7 +4,9 @@ import React, { useCallback, useRef, useState } from "react";
 import {
   PLAN_CODE,
   SUBSCRIPTION_STATUS,
+  type PaymentProvider,
   type PlanItem,
+  type SubscriptionCheckoutResponse,
   type SubscriptionDetail,
   cancelScheduledDowngrade,
   createSubscriptionCheckout,
@@ -17,12 +19,15 @@ import { redirectToStripeCheckout } from "@/lib/stripe-checkout";
 import { cn, formatDate, parseDecimalNumber } from "@/lib/utils";
 import type { BillingFeedback } from "./billing-feedback";
 import { CancelSubscriptionModal } from "./cancel-subscription-modal";
+import { PaymentMethodSelector } from "./payment-method-selector";
 import { PlanCard, type PlanCardRelation, getPlanCardRelation } from "./plan-card";
+import { VietQrPaymentModal } from "./vietqr-payment-modal";
 
 interface PlansTabProps {
   plans: PlanItem[];
   subscription: SubscriptionDetail | null;
   onSubscriptionChange: (subscription: SubscriptionDetail) => void;
+  onBillingRefresh?: () => void;
   feedback: BillingFeedback;
 }
 
@@ -78,11 +83,15 @@ export function PlansTab({
   plans,
   subscription,
   onSubscriptionChange,
+  onBillingRefresh,
   feedback,
 }: PlansTabProps) {
   const { locale } = useI18n();
   const t = useDomainTranslator(billingMessages);
+  const [provider, setProvider] = useState<PaymentProvider>("STRIPE");
   const [checkoutTarget, setCheckoutTarget] = useState<string | null>(null);
+  const [vietqrSession, setVietqrSession] = useState<SubscriptionCheckoutResponse | null>(null);
+  const [vietqrPlan, setVietqrPlan] = useState<PlanItem | null>(null);
   const [isCancelModalOpen, setIsCancelModalOpen] = useState(false);
   const cancelTriggerRef = useRef<HTMLButtonElement | null>(null);
 
@@ -123,18 +132,28 @@ export function PlansTab({
     }
   };
 
-  const handlePlanCheckout = async (plan: PlanItem) => {
+  const handlePlanCheckout = async (plan: PlanItem, selectedProvider: PaymentProvider = provider) => {
     setCheckoutTarget(plan.code);
     feedback.clear();
     try {
-      const session = await createSubscriptionCheckout(plan.code);
+      const session =
+        selectedProvider === "VIETQR"
+          ? await createSubscriptionCheckout(plan.code, { provider: "VIETQR" })
+          : await createSubscriptionCheckout(plan.code);
+      if (selectedProvider === "VIETQR" || session.provider === "VIETQR") {
+        setVietqrPlan(plan);
+        setVietqrSession(session);
+        return;
+      }
       feedback.showStatus(
         t("plansTab.checkoutSuccess", {
           planName: plan.name,
           price: parseDecimalNumber(plan.priceUsd),
         })
       );
-      redirectToStripeCheckout(session.checkoutUrl);
+      if (session.checkoutUrl) {
+        redirectToStripeCheckout(session.checkoutUrl);
+      }
     } catch (error) {
       feedback.showError(planChangeErrorMessage(error, t("plansTab.checkoutError")));
     } finally {
@@ -220,48 +239,92 @@ export function PlansTab({
               )}
             </div>
 
-            {canCancel(subscription) && (
-              <button
-                ref={cancelTriggerRef}
-                type="button"
-                onClick={() => setIsCancelModalOpen(true)}
-                className="inline-flex h-10 items-center justify-center rounded-lg border border-destructive/30 bg-destructive/5 px-4 text-xs font-semibold text-destructive transition-colors hover:bg-destructive/10"
-              >
-                {t("plansTab.cancelRenewalBtn")}
-              </button>
-            )}
+            <div className="flex flex-wrap items-center gap-2">
+              {subscription.paymentProvider === "VIETQR" &&
+                subscription.planCode !== PLAN_CODE.FREE &&
+                (subscription.status === SUBSCRIPTION_STATUS.ACTIVE ||
+                  subscription.status === SUBSCRIPTION_STATUS.PAST_DUE) && (() => {
+                  const currentPlan = plans.find((p) => p.code === subscription.planCode);
+                  if (!currentPlan) return null;
+                  return (
+                    <button
+                      type="button"
+                      disabled={checkoutTarget !== null}
+                      onClick={() => void handlePlanCheckout(currentPlan, "VIETQR")}
+                      className="inline-flex h-10 items-center justify-center rounded-lg bg-indigo-600 px-4 text-xs font-semibold text-white transition-colors hover:bg-indigo-700 disabled:opacity-60"
+                    >
+                      {t("plansTab.renewVietqrBtn")}
+                    </button>
+                  );
+                })()}
+
+              {canCancel(subscription) && (
+                <button
+                  ref={cancelTriggerRef}
+                  type="button"
+                  onClick={() => setIsCancelModalOpen(true)}
+                  className="inline-flex h-10 items-center justify-center rounded-lg border border-destructive/30 bg-destructive/5 px-4 text-xs font-semibold text-destructive transition-colors hover:bg-destructive/10"
+                >
+                  {t("plansTab.cancelRenewalBtn")}
+                </button>
+              )}
+            </div>
           </div>
         </section>
       )}
 
       {plans.length > 0 && (
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-4">
-          {plans.map((plan) => {
-            const relation = getPlanCardRelation(plan, currentPlanCode, currentPlanSortOrder);
-            return (
-              <PlanCard
-                key={plan.code}
-                plan={plan}
-                relation={relation}
-                isBusy={checkoutTarget === plan.code}
-                isCheckoutLocked={checkoutTarget !== null}
-                lockedLabel={lockedDowngradeLabel(
-                  relation,
-                  plan.code,
-                  scheduledDowngradeCode,
-                  route,
-                  t
-                )}
-                onCheckout={(target) =>
-                  void (relation === "downgrade" && route === "schedule"
-                    ? handlePlanDowngrade(target)
-                    : handlePlanCheckout(target))
-                }
-              />
-            );
-          })}
+        <div className="space-y-4">
+          <div className="flex justify-end">
+            <PaymentMethodSelector
+              value={provider}
+              onChange={setProvider}
+              disabled={checkoutTarget !== null}
+            />
+          </div>
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-4">
+            {plans.map((plan) => {
+              const relation = getPlanCardRelation(plan, currentPlanCode, currentPlanSortOrder);
+              return (
+                <PlanCard
+                  key={plan.code}
+                  plan={plan}
+                  relation={relation}
+                  isBusy={checkoutTarget === plan.code}
+                  isCheckoutLocked={checkoutTarget !== null}
+                  lockedLabel={lockedDowngradeLabel(
+                    relation,
+                    plan.code,
+                    scheduledDowngradeCode,
+                    route,
+                    t
+                  )}
+                  onCheckout={(target) =>
+                    void (relation === "downgrade" && route === "schedule"
+                      ? handlePlanDowngrade(target)
+                      : handlePlanCheckout(target))
+                  }
+                />
+              );
+            })}
+          </div>
         </div>
       )}
+
+      <VietQrPaymentModal
+        session={vietqrSession}
+        onClose={() => {
+          setVietqrSession(null);
+          setVietqrPlan(null);
+        }}
+        onPaid={() => {
+          onBillingRefresh?.();
+        }}
+        onRegenerate={
+          vietqrPlan ? () => void handlePlanCheckout(vietqrPlan, "VIETQR") : undefined
+        }
+        isRegenerating={vietqrPlan !== null && checkoutTarget === vietqrPlan.code}
+      />
 
       {isCancelModalOpen && (
         <CancelSubscriptionModal

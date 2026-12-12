@@ -236,4 +236,79 @@ describe("PlansTab", () => {
     );
     expect(screen.getByRole("button", { name: "Chưa hỗ trợ hạ gói" })).toBeDisabled();
   });
+
+  it("opens VietQrPaymentModal when VietQR payment method is selected", async () => {
+    vi.mocked(createSubscriptionCheckout).mockResolvedValueOnce({
+      sessionId: null,
+      checkoutUrl: null,
+      transactionId: "TR888999",
+      provider: "VIETQR",
+      amountUsd: "19.00",
+      creditsGranted: "2000.00",
+      bonusCredits: "0.00",
+      txCode: "TR888999",
+      qrCodeDataUrl: "data:image/png;base64,abc",
+      amountVnd: 484500,
+      exchangeRate: 25500,
+      bankName: "TPBank",
+      bankBin: "970423",
+      accountNumber: "0000000001",
+      accountName: "Tai khoan test",
+      expiresAt: new Date(Date.now() + 600_000).toISOString(),
+    });
+
+    render(
+      <PlansTab
+        plans={PLANS}
+        subscription={{ ...PRO_SUBSCRIPTION, planCode: "FREE", planName: "Free" }}
+        onSubscriptionChange={vi.fn()}
+        feedback={makeFeedback()}
+      />
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Chuyển khoản VietQR" }));
+    fireEvent.click(screen.getByRole("button", { name: "Nâng lên Pro" }));
+
+    await waitFor(() =>
+      expect(createSubscriptionCheckout).toHaveBeenCalledWith("PRO", { provider: "VIETQR" })
+    );
+    expect(await screen.findByText("TR888999")).toBeInTheDocument();
+  });
+
+  it("renders Renew with VietQR button on active VIETQR subscription and triggers checkout", async () => {
+    vi.mocked(createSubscriptionCheckout).mockResolvedValueOnce({
+      sessionId: null,
+      checkoutUrl: null,
+      transactionId: "TR999000",
+      provider: "VIETQR",
+      amountUsd: "19.00",
+      creditsGranted: "2000.00",
+      bonusCredits: "0.00",
+      txCode: "TR999000",
+      qrCodeDataUrl: "data:image/png;base64,abc",
+      amountVnd: 484500,
+      exchangeRate: 25500,
+      bankName: "TPBank",
+      bankBin: "970423",
+      accountNumber: "0000000001",
+      accountName: "Tai khoan test",
+      expiresAt: new Date(Date.now() + 600_000).toISOString(),
+    });
+
+    render(
+      <PlansTab
+        plans={PLANS}
+        subscription={{ ...PRO_SUBSCRIPTION, paymentProvider: "VIETQR" }}
+        onSubscriptionChange={vi.fn()}
+        feedback={makeFeedback()}
+      />
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Gia hạn bằng VietQR" }));
+
+    await waitFor(() =>
+      expect(createSubscriptionCheckout).toHaveBeenCalledWith("PRO", { provider: "VIETQR" })
+    );
+    expect(await screen.findByText("TR999000")).toBeInTheDocument();
+  });
 });

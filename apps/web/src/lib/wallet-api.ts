@@ -1,4 +1,5 @@
 import { apiRequest, apiRequestBlob } from "./api-client";
+import type { PaymentProvider } from "./plan-api";
 
 export interface WalletDetail {
   promoCredits: string;
@@ -93,13 +94,36 @@ export interface SessionBreakdownResponse {
 }
 
 export interface WalletCheckoutResponse {
-  sessionId: string;
-  checkoutUrl: string;
+  sessionId: string | null;
+  checkoutUrl: string | null;
   transactionId: string;
   provider: string;
   amountUsd: string;
   creditsGranted: string;
   bonusCredits: string;
+  txCode?: string | null;
+  qrCodeDataUrl?: string | null;
+  qrPayload?: string | null;
+  amountVnd?: number | null;
+  exchangeRate?: number | null;
+  bankName?: string | null;
+  bankBin?: string | null;
+  accountNumber?: string | null;
+  accountName?: string | null;
+  expiresAt?: string | null;
+}
+
+export interface WalletTransactionStatus {
+  transactionId: string;
+  provider: string;
+  type: string;
+  status: string;
+  amountUsd: string;
+  amountVnd: number | null;
+  creditsGranted: string;
+  bonusCredits: string;
+  expiresAt: string | null;
+  completedAt: string | null;
 }
 
 export interface SetupIntentResponse {
@@ -208,17 +232,30 @@ export function getSessionBreakdown(roomId: string): Promise<SessionBreakdownRes
   );
 }
 
-/** Create a Stripe Checkout Session for a fixed top-up Credit Pack (PACK_S/M/L). */
+/** Poll current status of a host-owned payment transaction (used by VietQR modal). */
+export function getWalletTransactionStatus(
+  transactionId: string
+): Promise<WalletTransactionStatus> {
+  return apiRequest<WalletTransactionStatus>(
+    `/api/v1/wallets/transactions/${encodeURIComponent(transactionId)}`,
+    {
+      method: "GET",
+      auth: true,
+    }
+  );
+}
+
+/** Create a Stripe or VietQR Checkout Session for a fixed top-up Credit Pack (PACK_S/M/L). */
 export function createWalletTopupCheckout(
   packCode: string,
-  options?: { successUrl?: string; cancelUrl?: string }
+  options?: { provider?: PaymentProvider; successUrl?: string; cancelUrl?: string }
 ): Promise<WalletCheckoutResponse> {
   return apiRequest<WalletCheckoutResponse>("/api/v1/wallets/topup", {
     method: "POST",
     auth: true,
     body: JSON.stringify({
       packCode,
-      provider: "STRIPE",
+      provider: options?.provider ?? "STRIPE",
       ...(options?.successUrl ? { successUrl: options.successUrl } : {}),
       ...(options?.cancelUrl ? { cancelUrl: options.cancelUrl } : {}),
     }),

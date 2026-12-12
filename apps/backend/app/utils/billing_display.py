@@ -44,6 +44,7 @@ BUCKET_LABELS: dict[str, str] = {
 STATUS_LABELS: dict[str, str] = {
     "SUCCEEDED": "Đã thanh toán",
     "PENDING": "Đang xử lý",
+    "EXPIRED": "Hết hạn",
     "FAILED": "Thất bại",
     "REFUNDED": "Đã hoàn tiền",
     "CANCELLED": "Đã hủy",

@@ -62,6 +62,7 @@ from app.services.room_analytics_service import RoomAnalyticsService
 from app.services.room_service import RoomService
 from app.services.share_link_service import ShareLinkService
 from app.services.user_service import UserService
+from app.services.vietqr_payment_service import VietQRPaymentService
 from app.services.wallet_service import WalletService
 
 _redis_client: aioredis.Redis | None = None
@@ -294,6 +295,29 @@ def get_payment_service(
         wallet_repo=wallet_repo,
         plan_repo=plan_repo,
         user_repo=user_repo,
+        entitlement_guard=entitlement_guard,
+        wallet_service=wallet_service,
+        notification_service=notification_service,
+        redis_client=redis_client,
+    )
+
+
+def get_vietqr_payment_service(
+    wallet_repo: Annotated[WalletRepository, Depends(get_wallet_repository)],
+    plan_repo: Annotated[PlanRepository, Depends(get_plan_repository)],
+    user_repo: Annotated[UserRepository, Depends(get_user_repository)],
+    admin_repo: Annotated[AdminRepository, Depends(get_admin_repository)],
+    entitlement_guard: Annotated[EntitlementGuard, Depends(get_entitlement_guard)],
+    wallet_service: Annotated[WalletService, Depends(get_wallet_service)],
+    notification_service: Annotated[NotificationService, Depends(get_notification_service)],
+    redis_client: Annotated[aioredis.Redis, Depends(get_redis)],
+) -> VietQRPaymentService:
+    """Provide VietQRPaymentService wired for dynamic VietQR & SePay IPN."""
+    return VietQRPaymentService(
+        wallet_repo=wallet_repo,
+        plan_repo=plan_repo,
+        user_repo=user_repo,
+        admin_repo=admin_repo,
         entitlement_guard=entitlement_guard,
         wallet_service=wallet_service,
         notification_service=notification_service,

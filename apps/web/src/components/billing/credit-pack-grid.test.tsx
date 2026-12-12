@@ -73,4 +73,36 @@ describe("CreditPackGrid", () => {
     expect(redirectToStripeCheckout).not.toHaveBeenCalled();
     expect(screen.getByRole("button", { name: "Mua Starter Pack" })).toBeEnabled();
   });
+
+  it("opens VietQrPaymentModal when VietQR payment method is selected", async () => {
+    vi.mocked(createWalletTopupCheckout).mockResolvedValueOnce({
+      sessionId: null,
+      checkoutUrl: null,
+      transactionId: "TR777888",
+      provider: "VIETQR",
+      amountUsd: "10.00",
+      creditsGranted: "1000.00",
+      bonusCredits: "0.00",
+      txCode: "TR777888",
+      qrCodeDataUrl: "data:image/png;base64,abc",
+      amountVnd: 255000,
+      exchangeRate: 25500,
+      bankName: "TPBank",
+      bankBin: "970423",
+      accountNumber: "0000000001",
+      accountName: "Tai khoan test",
+      expiresAt: new Date(Date.now() + 600_000).toISOString(),
+    });
+    const feedback = makeFeedback();
+    render(<CreditPackGrid creditPacks={PACKS} feedback={feedback} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Chuyển khoản VietQR" }));
+    fireEvent.click(screen.getByRole("button", { name: "Mua Starter Pack" }));
+
+    await waitFor(() =>
+      expect(createWalletTopupCheckout).toHaveBeenCalledWith("PACK_S", { provider: "VIETQR" })
+    );
+    expect(redirectToStripeCheckout).not.toHaveBeenCalled();
+    expect(await screen.findByText("TR777888")).toBeInTheDocument();
+  });
 });

@@ -178,7 +178,26 @@ class StripeConfig(BaseModel):
     @property
     def is_live_configured(self) -> bool:
         """True when a real Stripe secret key is present."""
-        return bool(self.secret_key and self.secret_key.strip())
+        return bool((self.secret_key or "").strip())
+
+
+class VietQRConfig(BaseModel):
+    """VietQR EMVCo / NAPAS 247 generation and SePay webhook settings."""
+
+    bank_bin: str = "970423"
+    bank_name: str = "TPBank"
+    account_number: str = ""
+    account_name: str = ""
+    webhook_api_key: str | None = None
+    webhook_secret: str | None = None
+    expiry_minutes: int = 15
+    amount_tolerance_vnd: int = 1000
+    default_usd_to_vnd_rate: int = 25500
+
+    @property
+    def is_configured(self) -> bool:
+        """True when bank BIN and receiving account number are configured."""
+        return bool(self.bank_bin.strip() and self.account_number.strip())
 
 
 class BillingConfig(BaseModel):
@@ -310,6 +329,17 @@ class Settings(BaseSettings):
     stripe_api_base_url: str = "https://api.stripe.com"
     frontend_base_url: str = "http://localhost:3000"
     stripe_webhook_tolerance_seconds: int = 300
+
+    # VietQR & SePay IPN Gateway (EP03-S3)
+    vietqr_bank_bin: str = "970423"
+    vietqr_bank_name: str = "TPBank"
+    vietqr_account_number: str = ""
+    vietqr_account_name: str = ""
+    vietqr_webhook_api_key: str | None = None
+    vietqr_webhook_secret: str | None = None
+    vietqr_expiry_minutes: int = 15
+    vietqr_amount_tolerance_vnd: int = 1000
+    vietqr_default_usd_to_vnd_rate: int = 25500
 
     # WebSocket Binary Audio Ingest (FR-302)
     audio_ingest_stream_maxlen: int = 100
@@ -483,6 +513,20 @@ class Settings(BaseSettings):
             api_base_url=self.stripe_api_base_url,
             frontend_base_url=self.frontend_base_url,
             webhook_tolerance_seconds=self.stripe_webhook_tolerance_seconds,
+        )
+
+    @property
+    def vietqr(self) -> VietQRConfig:
+        return VietQRConfig(
+            bank_bin=self.vietqr_bank_bin,
+            bank_name=self.vietqr_bank_name,
+            account_number=self.vietqr_account_number,
+            account_name=self.vietqr_account_name,
+            webhook_api_key=self.vietqr_webhook_api_key,
+            webhook_secret=self.vietqr_webhook_secret,
+            expiry_minutes=self.vietqr_expiry_minutes,
+            amount_tolerance_vnd=self.vietqr_amount_tolerance_vnd,
+            default_usd_to_vnd_rate=self.vietqr_default_usd_to_vnd_rate,
         )
 
     @property

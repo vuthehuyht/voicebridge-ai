@@ -333,3 +333,10 @@ def test_metrics_settings_defaults_and_overrides() -> None:
     assert custom.metrics.enabled is True
     assert custom.metrics.namespace == "CustomNS"
     assert custom.metrics.gauge_interval_seconds == 30
+
+
+def test_vietqr_config_is_configured_property() -> None:
+    from app.core.config import VietQRConfig
+
+    assert VietQRConfig(bank_bin="970423", account_number="").is_configured is False
+    assert VietQRConfig(bank_bin="970423", account_number="0000000001").is_configured is True
