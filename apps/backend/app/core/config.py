@@ -184,20 +184,33 @@ class StripeConfig(BaseModel):
 class VietQRConfig(BaseModel):
     """VietQR EMVCo / NAPAS 247 generation and SePay webhook settings."""
 
-    bank_bin: str = "970423"
-    bank_name: str = "TPBank"
+    # No bank defaults: a QR with a real account number but a defaulted BIN would send customer
+    # money to the wrong bank. Local/test fall back to a sandbox account in the service.
+    bank_bin: str = ""
+    bank_name: str = ""
     account_number: str = ""
     account_name: str = ""
     webhook_api_key: str | None = None
     webhook_secret: str | None = None
     expiry_minutes: int = 15
+    # A transfer with the exact reference and enough money that lands this long after the QR
+    # expired is still fulfilled automatically (a Host who scanned at minute 14).
+    late_payment_grace_minutes: int = 30
     amount_tolerance_vnd: int = 1000
     default_usd_to_vnd_rate: int = 25500
 
     @property
     def is_configured(self) -> bool:
-        """True when bank BIN and receiving account number are configured."""
-        return bool(self.bank_bin.strip() and self.account_number.strip())
+        """True when the receiving bank account and a webhook credential are all set.
+
+        Without a webhook credential every IPN is rejected, so no QR payment could ever be
+        credited automatically; issuing QRs then would take money we cannot match.
+        """
+        bank_fields = (self.bank_bin, self.bank_name, self.account_number, self.account_name)
+        has_webhook_auth = bool(
+            (self.webhook_api_key or "").strip() or (self.webhook_secret or "").strip()
+        )
+        return all(field.strip() for field in bank_fields) and has_webhook_auth
 
 
 class BillingConfig(BaseModel):
@@ -331,13 +344,14 @@ class Settings(BaseSettings):
     stripe_webhook_tolerance_seconds: int = 300
 
     # VietQR & SePay IPN Gateway (EP03-S3)
-    vietqr_bank_bin: str = "970423"
-    vietqr_bank_name: str = "TPBank"
+    vietqr_bank_bin: str = ""
+    vietqr_bank_name: str = ""
     vietqr_account_number: str = ""
     vietqr_account_name: str = ""
     vietqr_webhook_api_key: str | None = None
     vietqr_webhook_secret: str | None = None
     vietqr_expiry_minutes: int = 15
+    vietqr_late_payment_grace_minutes: int = 30
     vietqr_amount_tolerance_vnd: int = 1000
     vietqr_default_usd_to_vnd_rate: int = 25500
 
@@ -525,6 +539,7 @@ class Settings(BaseSettings):
             webhook_api_key=self.vietqr_webhook_api_key,
             webhook_secret=self.vietqr_webhook_secret,
             expiry_minutes=self.vietqr_expiry_minutes,
+            late_payment_grace_minutes=self.vietqr_late_payment_grace_minutes,
             amount_tolerance_vnd=self.vietqr_amount_tolerance_vnd,
             default_usd_to_vnd_rate=self.vietqr_default_usd_to_vnd_rate,
         )

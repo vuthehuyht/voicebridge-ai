@@ -13,6 +13,8 @@ Executes 5 idempotent maintenance steps guarded by a Redis distributed lock acro
    state before the usage reaches PostgreSQL.
 6. Purge expired transcript/summary S3 artifacts whose `room_transcripts.expires_at` has passed
    and mark their rows `DELETED` via TranscriptRetentionService.
+Also: expire overdue PENDING VietQR QRs, start the next prepaid VietQR cycle after an early
+renewal (step 3b), and retry Stripe cancels a VietQR switch left pending.
 
 Each host mutation commits in its own short transaction to prevent AB-BA deadlocks between
 Step 1 (Wallet) and Step 2/3 (Subscription -> Wallet) and minimize lock duration against live
@@ -36,6 +38,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import get_settings
 from app.integrations.s3 import S3Client, get_s3_client
+from app.integrations.stripe import BaseStripeClient, get_stripe_client
 from app.models.plan import CreditLedger, Plan, Subscription
 from app.models.room import RoomTranscript
 from app.models.wallet import PaymentTransaction, Wallet
@@ -47,6 +50,11 @@ from app.services.entitlement_guard import EntitlementGuard
 from app.services.notification_service import NotificationEvent, NotificationService
 from app.services.transcript_retention import TranscriptRetentionService
 from app.services.usage_journal import USAGE_JOURNAL_TTL_SECONDS, UsageJournal
+from app.services.vietqr_subscription import (
+    PENDING_STRIPE_CANCEL_KEY,
+    cancel_replaced_stripe_subscription,
+    roll_vietqr_cycle,
+)
 from app.services.wallet_service import WalletService
 from app.utils.credits import ZERO_CREDITS, ledger_bucket_breakdown
 from app.utils.time import ensure_utc
@@ -67,6 +75,8 @@ class SweepSummary:
     expired_subscriptions: int = 0
     past_due_downgraded: int = 0
     expired_vietqr_transactions: int = 0
+    vietqr_cycles_rolled: int = 0
+    stripe_cancels_retried: int = 0
     vietqr_reminders_sent: int = 0
     promo_reminders_sent: int = 0
     recovered_usage_journals: int = 0
@@ -137,6 +147,16 @@ def _is_expired_paid_subscription(sub: Subscription, now: datetime) -> bool:
         # paid-to-paid transitions are activated by payment webhooks.
         and (sub.cancel_at_period_end or sub.payment_provider == "VIETQR")
     )
+
+
+def _vietqr_expires_at(tx: PaymentTransaction) -> datetime | None:
+    raw_exp = (tx.metadata_json or {}).get("expiresAt")
+    if not raw_exp:
+        return None
+    try:
+        return ensure_utc(datetime.fromisoformat(str(raw_exp)))
+    except ValueError:
+        return None
 
 
 def _is_past_due_beyond_grace(sub: Subscription, grace_cutoff: datetime) -> bool:
@@ -221,13 +241,19 @@ class CreditSweepWorker:
         redis_client: aioredis.Redis | None = None,
         notification_service: NotificationService | None = None,
         s3_client: S3Client | None = None,
+        stripe_client: BaseStripeClient | None = None,
     ) -> None:
         self.session_factory = session_factory
         self.redis = redis_client
+        self._stripe_client = stripe_client
         self.notification_service = notification_service or NotificationService(
             redis_client=redis_client
         )
         self.s3 = s3_client or get_s3_client()
+
+    @property
+    def stripe_client(self) -> BaseStripeClient:
+        return self._stripe_client or get_stripe_client()
 
     async def _acquire_lock(self, owner_id: str, ttl_seconds: int) -> bool:
         if self.redis is None:
@@ -345,6 +371,7 @@ class CreditSweepWorker:
                 await deps.guard.invalidate(host_id)
             await self._dispatch_notifications(pending, summary)
             await self._expire_overdue_vietqr_transactions(current_time, summary)
+            await self._retry_pending_stripe_cancels(summary)
             await self._recover_usage_journals(current_time, summary)
             await self._purge_expired_transcripts(current_time, summary)
             return summary
@@ -368,6 +395,9 @@ class CreditSweepWorker:
         )
         overdue_past_due_host_ids = await plan_repo.list_past_due_host_ids_exceeding_grace(
             grace_cutoff
+        )
+        vietqr_cycle_host_ids = await plan_repo.list_vietqr_host_ids_due_cycle_grant(
+            current_time
         )
         free_plan = await plan_repo.get_plan_by_code("FREE")
         # End read transaction before opening short per-host write transactions.
@@ -422,7 +452,36 @@ class CreditSweepWorker:
             ):
                 downgraded.add(host_id)
                 summary.past_due_downgraded += 1
+
+        # 3b. Prepaid VietQR cycles (early renewal): grant next cycle's plan credits.
+        for host_id in vietqr_cycle_host_ids:
+            if await self._run_host_step(
+                deps,
+                host_id,
+                "roll VietQR prepaid cycle",
+                self._roll_vietqr_cycle_for_host(deps, host_id, current_time),
+            ):
+                summary.vietqr_cycles_rolled += 1
         return downgraded
+
+    @staticmethod
+    async def _roll_vietqr_cycle_for_host(
+        deps: _SweepDeps, host_id: str, current_time: datetime
+    ) -> bool:
+        rolled = await roll_vietqr_cycle(
+            plan_repo=deps.plan_repo,
+            wallet_repo=deps.wallet_repo,
+            host_id=host_id,
+            now=current_time,
+        )
+        if rolled is None:
+            await deps.session.rollback()
+            return False
+        wallet, plan_delta = rolled
+        await deps.session.commit()
+        if plan_delta != ZERO_CREDITS:
+            await deps.wallet_svc.apply_bucket_deltas_to_redis(wallet, plan=plan_delta)
+        return True
 
     @staticmethod
     async def _run_host_step(
@@ -551,19 +610,33 @@ class CreditSweepWorker:
             rows = list((await session.execute(stmt)).scalars().all())
             expired_count = 0
             for tx in rows:
-                raw_exp = (tx.metadata_json or {}).get("expiresAt")
-                if not raw_exp:
-                    continue
-                try:
-                    exp_dt = ensure_utc(datetime.fromisoformat(str(raw_exp)))
-                except ValueError:
-                    continue
-                if exp_dt <= current_time:
+                exp_dt = _vietqr_expires_at(tx)
+                # A row without a readable expiry can never be paid automatically (the
+                # webhook fails closed on it) and would hold a batch slot forever.
+                if exp_dt is None or exp_dt <= current_time:
                     tx.status = "EXPIRED"
                     expired_count += 1
             if expired_count > 0:
                 await session.commit()
                 summary.expired_vietqr_transactions += expired_count
+
+    async def _retry_pending_stripe_cancels(self, summary: SweepSummary) -> None:
+        """Retry cancelling Stripe subscriptions replaced by a VietQR payment (FR-502).
+
+        Until the cancel succeeds Stripe can still charge the Host's card, so every run
+        retries the remaining ones; each failure is logged at ERROR by the helper.
+        """
+        async with self.session_factory() as session:
+            wallet_repo = WalletRepository(session=session)
+            rows = await wallet_repo.list_vietqr_transactions_pending_stripe_cancel(
+                PENDING_STRIPE_CANCEL_KEY
+            )
+            for tx in rows:
+                if await cancel_replaced_stripe_subscription(
+                    tx=tx, session=session, stripe_client=self.stripe_client
+                ):
+                    summary.stripe_cancels_retried += 1
+            await session.commit()
 
     async def _recover_usage_journals(self, current_time: datetime, summary: SweepSummary) -> None:
         """Step 5: flush usage journals no live session or room transition has recovered.

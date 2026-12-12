@@ -23,7 +23,9 @@ from app.core.exceptions import (
 )
 
 TX_CODE_WORD_RE = re.compile(r"\b(TR\d{6})\b", re.IGNORECASE)
-TX_CODE_ANY_RE = re.compile(r"(TR\d{6})", re.IGNORECASE)
+# Banks glue the memo to other text ("CKTR123456"); still require exactly six digits so a
+# longer number (TR1234567, bank refs) never yields another Host's code.
+TX_CODE_ANY_RE = re.compile(r"(TR\d{6})(?!\d)", re.IGNORECASE)
 
 _NAPAS_AID = "A000000727"
 _NAPAS_SERVICE_ACCOUNT = "QRIBFTTA"
@@ -118,6 +120,11 @@ class SepayWebhookEvent:
     tx_code: str | None
 
 
+def _constant_time_equal(provided: str, expected: str) -> bool:
+    # compare_digest rejects non-ASCII str with TypeError (a 500); compare bytes instead.
+    return hmac.compare_digest(provided.encode("utf-8"), expected.encode("utf-8"))
+
+
 def verify_sepay_webhook_auth(
     *,
     raw_body: bytes,
@@ -142,7 +149,7 @@ def verify_sepay_webhook_auth(
         if (
             len(parts) == 2
             and parts[0].lower() == "apikey"
-            and hmac.compare_digest(parts[1].strip(), clean_api_key)
+            and _constant_time_equal(parts[1].strip(), clean_api_key)
         ):
             return
 
@@ -151,7 +158,7 @@ def verify_sepay_webhook_auth(
         provided = signature.strip()
         if provided.lower().startswith("sha256="):
             provided = provided.split("=", 1)[1].strip()
-        if hmac.compare_digest(provided.lower(), expected.lower()):
+        if _constant_time_equal(provided.lower(), expected.lower()):
             return
 
     raise UnauthorizedException("Invalid VietQR webhook authentication credentials")

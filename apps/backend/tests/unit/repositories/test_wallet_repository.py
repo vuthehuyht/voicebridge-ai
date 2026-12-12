@@ -485,3 +485,34 @@ async def test_wallet_repository_expire_due_promo_grants_records_expired_credits
     assert expired == Decimal("60.00")
     assert grant.remaining_credits == Decimal("0.00")
     assert grant.expired_credits == Decimal("60.00")
+
+
+async def test_list_vietqr_transactions_pending_stripe_cancel(db_session: AsyncSession) -> None:
+    repo = WalletRepository(session=db_session)
+    db_session.add(User(id="wallet-host-cancel", email="cancel@example.com"))
+
+    def tx(code: str, tx_type: str, provider: str, meta: dict[str, object]) -> PaymentTransaction:
+        return PaymentTransaction(
+            host_id="wallet-host-cancel",
+            transaction_id=code,
+            type=tx_type,
+            provider=provider,
+            amount=Decimal("1.00"),
+            credits_granted=Decimal("1.00"),
+            bonus_credits=Decimal("0.00"),
+            status="SUCCEEDED",
+            metadata_json=meta,
+        )
+
+    db_session.add_all(
+        [
+            tx("TR700001", "SUBSCRIPTION", "VIETQR", {"pendingStripeCancel": "sub_1"}),
+            tx("TR700002", "SUBSCRIPTION", "VIETQR", {"stripeCancelledSubscriptionId": "s"}),
+            tx("TR700003", "TOP_UP", "VIETQR", {"pendingStripeCancel": "sub_3"}),
+            tx("cs_700004", "SUBSCRIPTION", "STRIPE", {"pendingStripeCancel": "sub_4"}),
+        ]
+    )
+    await db_session.commit()
+
+    rows = await repo.list_vietqr_transactions_pending_stripe_cancel("pendingStripeCancel")
+    assert [row.transaction_id for row in rows] == ["TR700001"]

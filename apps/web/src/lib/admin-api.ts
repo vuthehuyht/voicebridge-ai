@@ -600,10 +600,23 @@ export interface AdminTransactionItem {
   bankRefCode: string | null;
   refundId: string | null;
   creditsClawedBack: number | null;
+  /** Open manual-review markers left by the VietQR webhook (money not or not fully credited). */
+  reviewFlags: AdminTransactionReviewFlag[];
   createdAt: string;
   completedAt: string | null;
   vatInfo: AdminTransactionVatInfo | null;
 }
+
+export const ADMIN_TRANSACTION_REVIEW_FLAGS = [
+  "LATE_TRANSFER",
+  "AMOUNT_MISMATCH",
+  "OVERPAID",
+  "DUPLICATE_TRANSFER",
+  "HOST_DELETED",
+  "STRIPE_CANCEL_PENDING",
+] as const;
+
+export type AdminTransactionReviewFlag = (typeof ADMIN_TRANSACTION_REVIEW_FLAGS)[number];
 
 export interface AdminTransactionListResponse {
   items: AdminTransactionItem[];

@@ -59,6 +59,21 @@ def test_extract_tx_code_supports_code_field_and_embedded_content() -> None:
     assert extract_tx_code("Chuyen khoan tr998877", None) == "TR998877"
     assert extract_tx_code("Thanh toan", "TR112233") == "TR112233"
     assert extract_tx_code("Khong co ma", None) is None
+    # Glued to other text still matches, but a 7+ digit run never yields a shorter code.
+    assert extract_tx_code("CKTR123456 thanh toan", None) == "TR123456"
+    assert extract_tx_code("REF TR1234567", None) is None
+
+
+def test_verify_sepay_webhook_auth_rejects_non_ascii_credentials_with_401() -> None:
+    with pytest.raises(UnauthorizedException):
+        verify_sepay_webhook_auth(
+            raw_body=b"{}",
+            authorization="Apikey kh\u00f3a",
+            signature="ch\u1eef k\u00fd",
+            api_key="sepay-key",
+            webhook_secret="secret",
+            env="production",
+        )
 
 
 def test_verify_sepay_webhook_auth_apikey_hmac_and_fail_closed() -> None:

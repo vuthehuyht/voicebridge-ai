@@ -348,7 +348,7 @@
 ### `TASK-PAY-04`: Xử lý Webhook Biến động Số dư Ngân hàng (SePay / Casso / VietQR IPN)
 - **Mã chức năng**: `FR-502.2` | **Scope**: `Backend Webhook`
 - **Nghiệp vụ chi tiết**:
-  - Endpoint `POST /api/v1/webhooks/payment/vietqr`: verify HMAC/API key, parse `TR\d{6}`, khớp số tiền (sai số `< 1,000 VND`), khóa dòng `FOR UPDATE` -> kích hoạt Subscription 30 ngày (hoặc cộng `topup_credits`), cập nhật Redis, ghi `credit_ledger`, bắn WebSocket `PAYMENT_CONFIRMED` và gửi email biên lai.
+  - Endpoint `POST /api/v1/webhooks/payment/vietqr`: verify HMAC/API key, parse `TR\d{6}`, khớp số tiền (sai số `< 1,000 VND`), khóa dòng `FOR UPDATE` -> kích hoạt Subscription 30 ngày (hoặc cộng `topup_credits`), cập nhật Redis, ghi `credit_ledger` và gửi email biên lai (frontend poll `GET /api/v1/wallets/transactions/{transactionId}`, không dùng WebSocket `PAYMENT_CONFIRMED`; quy tắc khoản chuyển trễ/dư/trùng xem `FR-502`).
 - **Tiêu chí nghiệm thu (AC)**: Credit/Gói có hiệu lực `< 2 giây` sau khi chuyển khoản.
 
 ### `TASK-PAY-05`: Background Worker Tự động Nạp Gói Credit Ngầm (Stripe Off-session Auto Top-up)

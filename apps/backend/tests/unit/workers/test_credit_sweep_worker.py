@@ -764,6 +764,21 @@ async def test_sweep_expires_overdue_pending_vietqr_transactions() -> None:
                 metadata_json={"expiresAt": (now - timedelta(minutes=2)).isoformat()},
             )
         )
+        # Unreadable expiry: can never be paid automatically, so it must not stay PENDING.
+        session.add(
+            PaymentTransaction(
+                host_id="sw-vqr-host",
+                transaction_id="TR990012",
+                type="TOP_UP",
+                provider="VIETQR",
+                amount=Decimal("10.00"),
+                credits_granted=Decimal("1000.00"),
+                bonus_credits=Decimal("0.00"),
+                bucket="TOPUP",
+                status="PENDING",
+                metadata_json={"expiresAt": "not-a-date"},
+            )
+        )
         await session.commit()
 
     fake_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
@@ -775,13 +790,132 @@ async def test_sweep_expires_overdue_pending_vietqr_transactions() -> None:
         ),
     )
     summary = await worker.run_sweep_once(now=now)
-    assert summary.expired_vietqr_transactions == 1
+    assert summary.expired_vietqr_transactions == 2
+
+    async with TestSessionFactory() as session:
+        statuses = dict(
+            (
+                await session.execute(
+                    select(PaymentTransaction.transaction_id, PaymentTransaction.status).where(
+                        PaymentTransaction.transaction_id.in_(["TR990011", "TR990012"])
+                    )
+                )
+            ).all()
+        )
+    assert statuses == {"TR990011": "EXPIRED", "TR990012": "EXPIRED"}
+    await fake_redis.aclose()
+
+
+async def test_sweep_rolls_prepaid_vietqr_cycle_after_early_renewal() -> None:
+    now = datetime.now(UTC)
+    async with TestSessionFactory() as session:
+        pro = await PlanRepository(session=session).get_plan_by_code("PRO")
+        assert pro is not None
+        # Renewed early: period runs 29 more days, current credits expired a minute ago.
+        session.add_all(
+            [
+                User(id="sw-vqr-roll", email="sw-vqr-roll@example.com"),
+                Wallet(
+                    host_id="sw-vqr-roll",
+                    plan_credits=Decimal("300.00"),
+                    plan_credits_expires_at=now - timedelta(minutes=1),
+                ),
+                Subscription(
+                    host_id="sw-vqr-roll",
+                    plan_id=pro.id,
+                    status="ACTIVE",
+                    payment_provider="VIETQR",
+                    current_period_start=now - timedelta(days=30),
+                    current_period_end=now + timedelta(days=29),
+                ),
+                # Not due yet: credits still valid.
+                User(id="sw-vqr-noroll", email="sw-vqr-noroll@example.com"),
+                Wallet(
+                    host_id="sw-vqr-noroll",
+                    plan_credits=Decimal("300.00"),
+                    plan_credits_expires_at=now + timedelta(days=2),
+                ),
+                Subscription(
+                    host_id="sw-vqr-noroll",
+                    plan_id=pro.id,
+                    status="ACTIVE",
+                    payment_provider="VIETQR",
+                    current_period_start=now - timedelta(days=28),
+                    current_period_end=now + timedelta(days=32),
+                ),
+            ]
+        )
+        await session.commit()
+        monthly = Decimal(pro.monthly_credits)
+
+    fake_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    worker = CreditSweepWorker(
+        session_factory=TestSessionFactory,
+        redis_client=fake_redis,
+        notification_service=NotificationService(
+            ses_client=MockSesClient(), redis_client=fake_redis
+        ),
+    )
+    summary = await worker.run_sweep_once(now=now)
+    assert summary.vietqr_cycles_rolled == 1
+    assert summary.expired_subscriptions == 0
+
+    async with TestSessionFactory() as session:
+        wallet_repo = WalletRepository(session=session)
+        rolled = await wallet_repo.get_by_host_id("sw-vqr-roll")
+        untouched = await wallet_repo.get_by_host_id("sw-vqr-noroll")
+    assert rolled is not None and rolled.plan_credits_expires_at is not None
+    assert rolled.plan_credits == monthly
+    # Capped at the paid period end (the earlier cycle ran 30 days minus 1 minute).
+    assert ensure_utc(rolled.plan_credits_expires_at) == now + timedelta(days=29)
+    assert untouched is not None and untouched.plan_credits == Decimal("300.00")
+    await fake_redis.aclose()
+
+
+async def test_sweep_retries_pending_stripe_cancel_after_vietqr_switch() -> None:
+    from app.integrations.stripe import MockStripeClient
+    from app.models.wallet import PaymentTransaction
+
+    now = datetime.now(UTC)
+    async with TestSessionFactory() as session:
+        session.add(User(id="sw-vqr-cancel", email="sw-vqr-cancel@example.com"))
+        session.add(
+            PaymentTransaction(
+                host_id="sw-vqr-cancel",
+                transaction_id="TR990021",
+                type="SUBSCRIPTION",
+                provider="VIETQR",
+                amount=Decimal("2000.00"),
+                credits_granted=Decimal("2000.00"),
+                bonus_credits=Decimal("0.00"),
+                bucket="PLAN",
+                status="SUCCEEDED",
+                metadata_json={"pendingStripeCancel": "sub_stuck_1"},
+            )
+        )
+        await session.commit()
+
+    fake_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    stripe = MockStripeClient()
+    worker = CreditSweepWorker(
+        session_factory=TestSessionFactory,
+        redis_client=fake_redis,
+        notification_service=NotificationService(
+            ses_client=MockSesClient(), redis_client=fake_redis
+        ),
+        stripe_client=stripe,
+    )
+    summary = await worker.run_sweep_once(now=now)
+    assert summary.stripe_cancels_retried == 1
+    assert stripe.cancelled_subscriptions == ["sub_stuck_1"]
 
     async with TestSessionFactory() as session:
         tx = (
             await session.execute(
-                select(PaymentTransaction).where(PaymentTransaction.transaction_id == "TR990011")
+                select(PaymentTransaction).where(PaymentTransaction.transaction_id == "TR990021")
             )
         ).scalar_one()
-    assert tx.status == "EXPIRED"
+    assert "pendingStripeCancel" not in tx.metadata_json
+    # Nothing left to retry on the next run.
+    assert (await worker.run_sweep_once(now=now)).stripe_cancels_retried == 0
     await fake_redis.aclose()

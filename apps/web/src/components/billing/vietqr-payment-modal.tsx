@@ -18,6 +18,8 @@ interface VietQrPaymentModalProps {
   isRegenerating?: boolean;
 }
 
+const POLL_INTERVAL_MS = 3000;
+
 function formatCountdown(remainingMs: number): string {
   const totalSec = Math.max(0, Math.floor(remainingMs / 1000));
   const mins = Math.floor(totalSec / 60);
@@ -43,6 +45,7 @@ export function VietQrPaymentModal({
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
   const paidNotifiedRef = useRef(false);
+  const copyResetTimerRef = useRef<number | null>(null);
 
   const txId = session?.txCode || session?.transactionId || "";
 
@@ -53,12 +56,10 @@ export function VietQrPaymentModal({
     paidNotifiedRef.current = false;
     setStatus("PENDING");
     const expiresMs = session.expiresAt ? new Date(session.expiresAt).getTime() : Date.now() + 15 * 60 * 1000;
+    // Display only: the server decides when the QR expired (a payment confirmed in the last
+    // seconds, or a client clock running ahead, must never show "expired").
     const updateRemaining = () => {
-      const left = Math.max(0, expiresMs - Date.now());
-      setRemainingMs(left);
-      if (left <= 0) {
-        setStatus((prev) => (prev === "SUCCEEDED" ? "SUCCEEDED" : "EXPIRED"));
-      }
+      setRemainingMs(Math.max(0, expiresMs - Date.now()));
     };
     updateRemaining();
     const timer = window.setInterval(updateRemaining, 1000);
@@ -79,8 +80,10 @@ export function VietQrPaymentModal({
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [session]);
 
+  // Keep polling after the server reports EXPIRED: a transfer that lands shortly after
+  // expiry is still credited automatically (late-payment grace), and the modal should say so.
   useEffect(() => {
-    if (!session || !txId || status !== "PENDING") {
+    if (!session || !txId || status === "SUCCEEDED") {
       return;
     }
     let cancelled = false;
@@ -94,8 +97,8 @@ export function VietQrPaymentModal({
             paidNotifiedRef.current = true;
             onPaidRef.current();
           }
-        } else if (res.status === "EXPIRED") {
-          setStatus("EXPIRED");
+        } else if (res.status === "EXPIRED" || res.status === "PENDING") {
+          setStatus(res.status);
         }
       } catch {
         // Transient polling errors are retried on the next 3-second tick.
@@ -103,18 +106,30 @@ export function VietQrPaymentModal({
     };
     const intervalId = window.setInterval(() => {
       void poll();
-    }, 3000);
+    }, POLL_INTERVAL_MS);
     return () => {
       cancelled = true;
       window.clearInterval(intervalId);
     };
   }, [session, txId, status]);
 
+  useEffect(
+    () => () => {
+      if (copyResetTimerRef.current !== null) {
+        window.clearTimeout(copyResetTimerRef.current);
+      }
+    },
+    []
+  );
+
   const handleCopy = useCallback(async (field: string, value: string) => {
     try {
       await navigator.clipboard.writeText(value);
       setCopiedField(field);
-      window.setTimeout(() => setCopiedField(null), 2000);
+      if (copyResetTimerRef.current !== null) {
+        window.clearTimeout(copyResetTimerRef.current);
+      }
+      copyResetTimerRef.current = window.setTimeout(() => setCopiedField(null), 2000);
     } catch {
       // Clipboard API may be unavailable in restricted contexts.
     }
@@ -133,9 +148,12 @@ export function VietQrPaymentModal({
   const rateFormatted =
     typeof session.exchangeRate === "number"
       ? session.exchangeRate.toLocaleString(locale === "en" ? "en-US" : "vi-VN")
-      : locale === "en"
-        ? "25,500"
-        : "25.500";
+      : "-";
+  // Never show a made-up bank: the QR is only valid for the account the server returned.
+  const bankDisplay =
+    session.bankName && session.bankBin
+      ? `${session.bankName} (${session.bankBin})`
+      : session.bankName || session.bankBin || "-";
   const creditsDisplay = formatCredits(parseDecimalNumber(session.creditsGranted));
 
   return (
@@ -237,7 +255,7 @@ export function VietQrPaymentModal({
               <div className="flex items-center justify-between gap-2">
                 <span className="text-muted-foreground">{t("vietqrModal.bankLabel")}</span>
                 <span className="font-semibold text-foreground">
-                  {session.bankName || "TPBank"} ({session.bankBin || "970423"})
+                  {bankDisplay}
                 </span>
               </div>
               <div className="flex items-center justify-between gap-2">

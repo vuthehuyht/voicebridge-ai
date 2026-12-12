@@ -37,6 +37,10 @@ class AdminTransactionItem(BaseModel):
     bank_ref_code: str | None = Field(default=None, alias="bankRefCode")
     refund_id: str | None = Field(default=None, alias="refundId")
     credits_clawed_back: float | None = Field(default=None, alias="creditsClawedBack")
+    # VietQR money that arrived but was not (or not fully) credited and needs an admin:
+    # LATE_TRANSFER, AMOUNT_MISMATCH, OVERPAID, DUPLICATE_TRANSFER, HOST_DELETED,
+    # STRIPE_CANCEL_PENDING.
+    review_flags: list[str] = Field(default_factory=list, alias="reviewFlags")
     created_at: datetime = Field(alias="createdAt")
     completed_at: datetime | None = Field(default=None, alias="completedAt")
     vat_info: AdminTransactionVatInfo | None = Field(default=None, alias="vatInfo")

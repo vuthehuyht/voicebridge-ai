@@ -178,3 +178,42 @@ async def test_plan_repo_list_all_includes_inactive_plans_and_packs(
     all_packs = await repo.list_all_credit_packs()
     assert len(all_packs) == len(active_packs) + 1
     assert any(pk.code == "PACK_S" and not pk.is_active for pk in all_packs)
+
+
+async def test_list_vietqr_host_ids_due_cycle_grant(db_session: AsyncSession) -> None:
+    from app.models.wallet import Wallet
+
+    repo = PlanRepository(session=db_session)
+    await repo.seed_default_catalog()
+    pro = await repo.get_plan_by_code("PRO")
+    assert pro is not None
+    now = datetime.now(UTC)
+
+    def host(host_id: str, *, provider: str, credits_expire: datetime, period_end: datetime):
+        return [
+            User(id=host_id, email=f"{host_id}@example.com"),
+            Wallet(host_id=host_id, plan_credits_expires_at=credits_expire),
+            Subscription(
+                host_id=host_id,
+                plan_id=pro.id,
+                status="ACTIVE",
+                payment_provider=provider,
+                current_period_end=period_end,
+            ),
+        ]
+
+    later = now + timedelta(days=20)
+    db_session.add_all(
+        host("cyc-due", provider="VIETQR", credits_expire=now - timedelta(minutes=1),
+             period_end=later)
+        + host("cyc-valid", provider="VIETQR", credits_expire=now + timedelta(days=1),
+               period_end=later)
+        + host("cyc-stripe", provider="STRIPE", credits_expire=now - timedelta(minutes=1),
+               period_end=later)
+        # Period already over: the expiry step downgrades it instead.
+        + host("cyc-ended", provider="VIETQR", credits_expire=now - timedelta(days=1),
+               period_end=now - timedelta(minutes=1))
+    )
+    await db_session.commit()
+
+    assert await repo.list_vietqr_host_ids_due_cycle_grant(now) == ["cyc-due"]

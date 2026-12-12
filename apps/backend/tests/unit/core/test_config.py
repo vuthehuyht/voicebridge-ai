@@ -338,5 +338,19 @@ def test_metrics_settings_defaults_and_overrides() -> None:
 def test_vietqr_config_is_configured_property() -> None:
     from app.core.config import VietQRConfig
 
-    assert VietQRConfig(bank_bin="970423", account_number="").is_configured is False
-    assert VietQRConfig(bank_bin="970423", account_number="0000000001").is_configured is True
+    complete = {
+        "bank_bin": "970423",
+        "bank_name": "TPBank",
+        "account_number": "0000000001",
+        "account_name": "VOICEBRIDGE AI",
+        "webhook_api_key": "sepay-key",
+    }
+    assert VietQRConfig(**complete).is_configured is True
+    hmac_only = {**complete, "webhook_api_key": None, "webhook_secret": "s"}
+    assert VietQRConfig(**hmac_only).is_configured is True
+    # Every bank field is required: no default BIN may pair with a real account number.
+    for field in ("bank_bin", "bank_name", "account_number", "account_name"):
+        assert VietQRConfig(**{**complete, field: " "}).is_configured is False
+    # Without any webhook credential no payment could ever be credited automatically.
+    assert VietQRConfig(**{**complete, "webhook_api_key": None}).is_configured is False
+    assert VietQRConfig().bank_bin == ""

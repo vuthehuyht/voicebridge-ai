@@ -465,6 +465,24 @@ describe("Billing Page (/dashboard/billing)", () => {
     expect(screen.getByText(/\+ 50 Cr bonus \(\+5%\)/i)).toBeInTheDocument();
   });
 
+  it("silently refreshes the wallet when the Host returns to the page (late VietQR confirm)", async () => {
+    const fetchSpy = mockBillingFetches();
+    render(<BillingPage />);
+    expect(await screen.findByTestId("current-plan-code")).toHaveTextContent("Pro (PRO)");
+    const walletCalls = () =>
+      fetchSpy.mock.calls.filter(([url]) => String(url).endsWith("/api/v1/wallets/me")).length;
+    const initialCalls = walletCalls();
+
+    fireEvent(window, new Event("focus"));
+    await waitFor(() => expect(walletCalls()).toBe(initialCalls + 1));
+    // No full-page spinner: the tabs stay mounted during a background refresh.
+    expect(screen.getByTestId("current-plan-code")).toBeInTheDocument();
+
+    // Throttled: a second return right away does not refetch.
+    fireEvent(window, new Event("focus"));
+    expect(walletCalls()).toBe(initialCalls + 1);
+  });
+
   it("shows cancel API error inside the confirmation modal and closes modal on Escape", async () => {
     mockBillingFetches({ cancelFails: true });
     render(<BillingPage />);

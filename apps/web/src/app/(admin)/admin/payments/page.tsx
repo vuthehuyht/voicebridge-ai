@@ -364,6 +364,15 @@ export default function AdminPaymentsPage() {
                         >
                           {tx.status}
                         </span>
+                        {(tx.reviewFlags ?? []).map((flag) => (
+                          <span
+                            key={flag}
+                            data-testid="review-flag"
+                            className="mt-1 block w-fit rounded-full bg-rose-100 px-2 py-0.5 text-[10px] font-bold text-rose-800"
+                          >
+                            {t(`payments.reviewFlag.${flag}`)}
+                          </span>
+                        ))}
                       </td>
                       <td className="py-3 pr-4 font-mono text-[11px] text-slate-600">
                         {tx.refundId || tx.bankRefCode || "—"}

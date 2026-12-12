@@ -21,6 +21,7 @@ const mockTx: AdminTransactionItem = {
   bankRefCode: null,
   refundId: null,
   creditsClawedBack: null,
+  reviewFlags: [],
   createdAt: "2026-12-11T00:00:00Z",
   completedAt: "2026-12-11T00:01:00Z",
   vatInfo: null,
