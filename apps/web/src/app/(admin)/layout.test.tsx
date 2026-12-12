@@ -47,7 +47,7 @@ describe("AdminLayout (AdminGuard)", () => {
     resetLocaleStoreForTests();
   });
 
-  it("redirects unauthenticated users to /login", async () => {
+  it("redirects unauthenticated users to /admin/login", async () => {
     getAuthSessionMock.mockReturnValue(null);
     silentRefreshSessionMock.mockResolvedValue(null);
 
@@ -60,7 +60,7 @@ describe("AdminLayout (AdminGuard)", () => {
     );
 
     await waitFor(() => {
-      expect(replaceMock).toHaveBeenCalledWith("/login");
+      expect(replaceMock).toHaveBeenCalledWith("/admin/login?next=%2Fadmin");
     });
     expect(screen.queryByText("Secret Admin Content")).not.toBeInTheDocument();
   });
@@ -126,10 +126,10 @@ describe("AdminLayout (AdminGuard)", () => {
       expect(replaceMock).toHaveBeenCalledWith("/dashboard");
     });
 
-    // Clearing session via logout redirects to /login.
+    // Clearing session via logout redirects to /admin/login.
     sessionListener?.(null);
     await waitFor(() => {
-      expect(replaceMock).toHaveBeenCalledWith("/login");
+      expect(replaceMock).toHaveBeenCalledWith("/admin/login?next=%2Fadmin");
     });
   });
 

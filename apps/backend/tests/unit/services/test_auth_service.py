@@ -11,6 +11,7 @@ from redis.exceptions import ConnectionError as RedisConnectionError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import (
+    AdminAccessRequiredException,
     BadGatewayException,
     ConflictException,
     ForbiddenException,
@@ -1201,3 +1202,50 @@ async def test_login_self_heal_rejects_suspended_user_found_by_id(
 
     with pytest.raises(AccountSuspendedException):
         await service.login(LoginRequest(email=email, password="ValidPassword123@"))
+
+
+async def test_auth_service_login_admin_enforces_role_and_revokes_token(
+    db_session: AsyncSession,
+) -> None:
+    user_repo = UserRepository(session=db_session)
+    wallet_repo = WalletRepository(session=db_session)
+    mock_cognito = MockCognitoClient()
+    service = AuthService(
+        user_repo=user_repo,
+        wallet_repo=wallet_repo,
+        cognito_client=mock_cognito,
+    )
+
+    host_email = "unit.host.only@example.com"
+    admin_email = "unit.sys.admin@example.com"
+    for email, role in ((host_email, "HOST"), (admin_email, "ADMIN")):
+        await service.register(
+            RegisterRequest(
+                email=email,
+                password="ValidPassword123@",
+                confirmPassword="ValidPassword123@",
+                fullName=f"Unit {role}",
+            )
+        )
+        await service.confirm_sign_up(ConfirmRequest(email=email, otpCode="123456"))
+        if role == "ADMIN":
+            admin_user = await user_repo.get_by_email(email)
+            assert admin_user is not None
+            admin_user.role = "ADMIN"
+            await user_repo.update(admin_user)
+
+    mock_cognito.revoke_token = AsyncMock(wraps=mock_cognito.revoke_token)  # type: ignore[method-assign]
+    with pytest.raises(AdminAccessRequiredException):
+        await service.login_admin(LoginRequest(email=host_email, password="ValidPassword123@"))
+    assert mock_cognito.revoke_token.await_count == 1
+
+    # Best-effort revoke failure must not mask AdminAccessRequiredException
+    mock_cognito.revoke_token = AsyncMock(side_effect=RuntimeError("cognito down"))  # type: ignore[method-assign]
+    with pytest.raises(AdminAccessRequiredException):
+        await service.login_admin(LoginRequest(email=host_email, password="ValidPassword123@"))
+
+    result = await service.login_admin(
+        LoginRequest(email=admin_email, password="ValidPassword123@")
+    )
+    assert result.response.user.role == "ADMIN"
+    assert result.refresh_token
