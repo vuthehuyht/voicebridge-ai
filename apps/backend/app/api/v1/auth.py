@@ -152,6 +152,29 @@ async def login(
 
 
 @router.post(
+    "/admin/login",
+    response_model=LoginResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Authenticate System Admin and issue JWT tokens",
+)
+async def login_admin(
+    request: Request,
+    payload: LoginRequest,
+    response: Response,
+    auth_service: Annotated[AuthService, Depends(get_auth_service)],
+) -> LoginResponse:
+    """Authenticate credentials and enforce active ADMIN role before setting refresh cookie."""
+    result = await auth_service.login_admin(payload, client_ip=extract_client_ip(request))
+    set_no_store_headers(response)
+    set_refresh_cookies(
+        response=response,
+        refresh_token=result.refresh_token,
+        remember_me=payload.remember_me,
+    )
+    return result.response
+
+
+@router.post(
     "/logout",
     status_code=status.HTTP_204_NO_CONTENT,
     summary="Sign out this device or every device and revoke tokens",

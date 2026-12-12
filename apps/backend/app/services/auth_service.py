@@ -20,6 +20,7 @@ from app.core.exceptions import (
     AccountNotActiveException,
     AccountReRegistrationCooldownException,
     AccountSuspendedException,
+    AdminAccessRequiredException,
     AppException,
     BadGatewayException,
     ConflictException,
@@ -719,6 +720,21 @@ class AuthService:
             ),
             refresh_token=auth_tokens["refreshToken"],
         )
+
+    async def login_admin(
+        self, request: LoginRequest, *, client_ip: str | None = None
+    ) -> LoginResult:
+        """Authenticate against Cognito and enforce active ADMIN role before issuing session."""
+        result = await self.login(request, client_ip=client_ip)
+        user_profile = result.response.user
+        if user_profile.role != "ADMIN" or user_profile.status != "ACTIVE":
+            if result.refresh_token:
+                try:
+                    await self.cognito.revoke_token(result.refresh_token)
+                except Exception:
+                    logger.debug("Best-effort refresh token revoke failed for non-admin login")
+            raise AdminAccessRequiredException()
+        return result
 
     @staticmethod
     def _build_user_profile(user: User) -> UserProfileResponse:

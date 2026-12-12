@@ -4,6 +4,7 @@ import {
   AUTH_ERROR_CODE,
   confirmRegistration,
   forgotPassword,
+  loginAdmin,
   loginHost,
   refreshHostSession,
   registerHost,
@@ -251,6 +252,79 @@ describe("auth-api", () => {
       name: "ApiError",
       status: 503,
       code: "SERVICE_UNAVAILABLE",
+    });
+  });
+
+  it("calls POST /api/v1/auth/admin/login with credentials include and returns ADMIN user", async () => {
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          tokens: {
+            accessToken: "adm-acc",
+            idToken: "adm-id",
+            refreshToken: null,
+            expiresIn: 3600,
+            tokenType: "Bearer",
+          },
+          user: {
+            id: "adm-1",
+            email: "admin@example.com",
+            role: "ADMIN",
+            status: "ACTIVE",
+            fullName: "System Admin",
+            defaultSourceLang: "vi-VN",
+            defaultTargetLangs: ["en-US"],
+            timezone: "UTC",
+          },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      )
+    );
+
+    const res = await loginAdmin({
+      email: "admin@example.com",
+      password: "Password123!",
+      rememberMe: true,
+    });
+
+    expect(res.user.role).toBe("ADMIN");
+    expect(res.tokens.accessToken).toBe("adm-acc");
+    expect(fetchMock).toHaveBeenCalledWith(
+      "http://localhost:8000/api/v1/auth/admin/login",
+      expect.objectContaining({
+        method: "POST",
+        credentials: "include",
+        body: JSON.stringify({
+          email: "admin@example.com",
+          password: "Password123!",
+          rememberMe: true,
+        }),
+      })
+    );
+  });
+
+  it("throws ApiError on 403 ADMIN_ACCESS_REQUIRED from admin login", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          error: {
+            code: "ADMIN_ACCESS_REQUIRED",
+            message: "Admin privileges required",
+          },
+        }),
+        { status: 403, headers: { "Content-Type": "application/json" } }
+      )
+    );
+
+    await expect(
+      loginAdmin({
+        email: "host@example.com",
+        password: "Password123!",
+      })
+    ).rejects.toMatchObject({
+      name: "ApiError",
+      status: 403,
+      code: "ADMIN_ACCESS_REQUIRED",
     });
   });
 });

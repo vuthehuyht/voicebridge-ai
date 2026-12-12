@@ -1047,3 +1047,59 @@ async def test_auth_refresh_rejects_suspended_and_deleted_users_and_clears_cooki
         assert refresh_resp.status_code == 403
         set_cookies = refresh_resp.headers.get_list("set-cookie")
         assert any("ws_refresh_token=" in c and "Max-Age=0" in c for c in set_cookies)
+
+
+async def test_auth_admin_login_enforces_admin_role(
+    async_client: AsyncClient,
+    db_session: AsyncSession,
+) -> None:
+    from sqlalchemy import select
+
+    from app.models.user import User
+
+    for email, role in (("host.only@example.com", "HOST"), ("sys.admin@example.com", "ADMIN")):
+        reg = await async_client.post(
+            "/api/v1/auth/register",
+            json={
+                "email": email,
+                "password": "Password123!",
+                "confirmPassword": "Password123!",
+                "fullName": f"User {role}",
+            },
+        )
+        assert reg.status_code == 201
+        conf = await async_client.post(
+            "/api/v1/auth/confirm",
+            json={"email": email, "otpCode": "123456"},
+        )
+        assert conf.status_code == 200
+        if role == "ADMIN":
+            user = (await db_session.execute(select(User).where(User.email == email))).scalar_one()
+            user.role = "ADMIN"
+            await db_session.commit()
+
+    # Wrong password returns 401 (does not leak role)
+    bad_pw = await async_client.post(
+        "/api/v1/auth/admin/login",
+        json={"email": "host.only@example.com", "password": "WrongPassword1!"},
+    )
+    assert bad_pw.status_code == 401
+
+    # Regular HOST rejected with 403 ADMIN_ACCESS_REQUIRED and no refresh cookie
+    host_attempt = await async_client.post(
+        "/api/v1/auth/admin/login",
+        json={"email": "host.only@example.com", "password": "Password123!"},
+    )
+    assert host_attempt.status_code == 403
+    assert host_attempt.json()["error"]["code"] == "ADMIN_ACCESS_REQUIRED"
+    assert not any("ws_refresh_token=" in c for c in host_attempt.headers.get_list("set-cookie"))
+
+    # Active ADMIN succeeds with tokens and refresh cookie
+    admin_ok = await async_client.post(
+        "/api/v1/auth/admin/login",
+        json={"email": "sys.admin@example.com", "password": "Password123!", "rememberMe": True},
+    )
+    assert admin_ok.status_code == 200
+    assert admin_ok.json()["user"]["role"] == "ADMIN"
+    assert "no-store" in admin_ok.headers.get("cache-control", "")
+    assert any("ws_refresh_token=" in c for c in admin_ok.headers.get_list("set-cookie"))

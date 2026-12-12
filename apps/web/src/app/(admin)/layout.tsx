@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useEffect, useRef, useState } from "react";
-import { useRouter } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import { AdminSessionProvider } from "@/components/admin/admin-session-context";
 import { AdminShell } from "@/components/admin/admin-shell";
 import {
@@ -22,8 +22,19 @@ export default function AdminLayout({
   children: React.ReactNode;
 }) {
   const router = useRouter();
+  const pathname = usePathname();
   const routerRef = useRef(router);
   routerRef.current = router;
+  const isSafeAdminPath =
+    pathname === "/admin" ||
+    (typeof pathname === "string" &&
+      pathname.startsWith("/admin/") &&
+      !pathname.startsWith("/admin/login"));
+  const adminLoginUrl = isSafeAdminPath
+    ? `/admin/login?next=${encodeURIComponent(pathname)}`
+    : "/admin/login";
+  const adminLoginUrlRef = useRef(adminLoginUrl);
+  adminLoginUrlRef.current = adminLoginUrl;
   const t = useDomainTranslator(adminMessages);
 
   const [session, setSession] = useState<AuthSession | null>(null);
@@ -41,7 +52,7 @@ export default function AdminLayout({
         setSession(null);
         setAdminUser(null);
         setIsReady(false);
-        routerRef.current.replace("/login");
+        routerRef.current.replace(adminLoginUrlRef.current);
         return;
       }
       if (
@@ -66,7 +77,7 @@ export default function AdminLayout({
         return;
       }
       if (!currentSession) {
-        routerRef.current.replace("/login");
+        routerRef.current.replace(adminLoginUrlRef.current);
         return;
       }
 
@@ -117,7 +128,7 @@ export default function AdminLayout({
       }
       if (!refreshed) {
         if (Date.now() >= expiresAt) {
-          routerRef.current.replace("/login");
+          routerRef.current.replace(adminLoginUrlRef.current);
         } else {
           const retryDelayMs = Math.min(15_000, Math.max(1_000, expiresAt - Date.now()));
           retryTimerId = window.setTimeout(() => {

@@ -4,8 +4,21 @@ export type AdminMessageKey =
   | "shell.brandTitle"
   | "shell.roleBadge"
   | "shell.backToDashboard"
+  | "shell.signOut"
+  | "shell.signOutError"
   | "shell.navLabel"
   | "shell.comingSoon"
+  | "login.title"
+  | "login.subtitle"
+  | "login.emailLabel"
+  | "login.passwordLabel"
+  | "login.rememberMe"
+  | "login.submit"
+  | "login.submitting"
+  | "login.backToHostLogin"
+  | "login.accessDenied"
+  | "login.requiredFields"
+  | "login.networkError"
   | "nav.overview"
   | "nav.hosts"
   | "nav.plansPricing"
@@ -352,8 +365,21 @@ export const adminMessages: LocaleMessages<AdminMessageKey> = {
     "shell.brandTitle": "VoiceBridgeAI Admin",
     "shell.roleBadge": "ADMIN",
     "shell.backToDashboard": "Về trang Host",
+    "shell.signOut": "Đăng xuất",
+    "shell.signOutError": "Không thể đăng xuất lúc này. Vui lòng thử lại.",
     "shell.navLabel": "Điều hướng cổng quản trị",
     "shell.comingSoon": "Sắp có",
+    "login.title": "Đăng nhập Cổng Quản trị",
+    "login.subtitle": "Chỉ dành cho tài khoản System Admin được cấp quyền.",
+    "login.emailLabel": "Email quản trị",
+    "login.passwordLabel": "Mật khẩu",
+    "login.rememberMe": "Ghi nhớ đăng nhập",
+    "login.submit": "Đăng nhập Admin",
+    "login.submitting": "Đang xác thực...",
+    "login.backToHostLogin": "Đăng nhập tài khoản Host",
+    "login.accessDenied": "Tài khoản này không có quyền System Admin.",
+    "login.requiredFields": "Vui lòng nhập đầy đủ email và mật khẩu.",
+    "login.networkError": "Không thể kết nối máy chủ xác thực. Vui lòng thử lại.",
     "nav.overview": "Tổng quan điều hành",
     "nav.hosts": "Quản lý Host 360°",
     "nav.plansPricing": "Gói & bảng giá động",
@@ -706,8 +732,21 @@ export const adminMessages: LocaleMessages<AdminMessageKey> = {
     "shell.brandTitle": "VoiceBridgeAI Admin",
     "shell.roleBadge": "ADMIN",
     "shell.backToDashboard": "Host Dashboard",
+    "shell.signOut": "Sign out",
+    "shell.signOutError": "Unable to sign out right now. Please try again.",
     "shell.navLabel": "Admin portal navigation",
     "shell.comingSoon": "Soon",
+    "login.title": "Admin Portal Sign In",
+    "login.subtitle": "Restricted to authorized System Administrator accounts.",
+    "login.emailLabel": "Admin Email",
+    "login.passwordLabel": "Password",
+    "login.rememberMe": "Remember me",
+    "login.submit": "Sign In to Admin",
+    "login.submitting": "Signing in...",
+    "login.backToHostLogin": "Go to Host Sign In",
+    "login.accessDenied": "This account does not have System Administrator privileges.",
+    "login.requiredFields": "Please enter both email and password.",
+    "login.networkError": "Unable to reach authentication server. Please try again.",
     "nav.overview": "Executive Overview",
     "nav.hosts": "Hosts 360°",
     "nav.plansPricing": "Plans & Pricing",

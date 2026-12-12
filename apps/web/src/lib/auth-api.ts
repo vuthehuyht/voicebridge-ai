@@ -156,6 +156,16 @@ export function loginHost(
   });
 }
 
+export function loginAdmin(
+  payload: LoginHostPayload
+): Promise<LoginHostResponse> {
+  return apiRequest<LoginHostResponse>("/api/v1/auth/admin/login", {
+    method: "POST",
+    body: JSON.stringify(payload),
+    skipAuthRefresh: true,
+  });
+}
+
 export interface LogoutHostOptions {
   /** Access token to authorize the request; may be expired (the backend checks signature only). */
   accessToken: string;

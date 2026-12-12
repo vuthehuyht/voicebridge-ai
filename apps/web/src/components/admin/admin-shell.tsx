@@ -1,19 +1,22 @@
 "use client";
 
-import React from "react";
+import React, { useState } from "react";
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import {
   Activity,
   ArrowLeft,
   BarChart3,
   CreditCard,
   Layers,
+  LogOut,
   ShieldCheck,
   Tag,
   Users,
 } from "lucide-react";
 import { LanguageSwitcher } from "@/components/layout/language-switcher";
+import { signOutSession } from "@/lib/auth-logout";
+import { clearAuthSession } from "@/lib/auth-storage";
 import { adminMessages } from "@/lib/i18n/messages/admin";
 import { useDomainTranslator } from "@/lib/i18n/provider";
 import type { UserMe } from "@/lib/user-api";
@@ -49,7 +52,25 @@ export function AdminShell({
   children: React.ReactNode;
 }) {
   const pathname = usePathname();
+  const router = useRouter();
   const t = useDomainTranslator(adminMessages);
+  const [isSigningOut, setIsSigningOut] = useState(false);
+  const [signOutError, setSignOutError] = useState<string | null>(null);
+
+  const handleSignOut = async () => {
+    if (isSigningOut) return;
+    setIsSigningOut(true);
+    setSignOutError(null);
+    try {
+      await signOutSession();
+    } catch {
+      setSignOutError(t("shell.signOutError"));
+      setIsSigningOut(false);
+      return;
+    }
+    clearAuthSession();
+    router.replace("/admin/login");
+  };
 
   return (
     <div className="flex min-h-screen flex-col bg-slate-50">
@@ -81,8 +102,27 @@ export function AdminShell({
               <ArrowLeft className="h-3.5 w-3.5" />
               <span>{t("shell.backToDashboard")}</span>
             </Link>
+            <button
+              type="button"
+              onClick={() => void handleSignOut()}
+              disabled={isSigningOut}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-white px-3 py-1.5 text-xs font-semibold text-rose-700 transition-colors hover:bg-rose-50 disabled:opacity-60"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+              <span>{t("shell.signOut")}</span>
+            </button>
           </div>
         </div>
+        {signOutError && (
+          <div className="mx-auto max-w-7xl px-4 pb-3 sm:px-6 lg:px-8">
+            <p
+              role="alert"
+              className="rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs font-medium text-destructive"
+            >
+              {signOutError}
+            </p>
+          </div>
+        )}
       </header>
 
       <div className="mx-auto flex w-full max-w-7xl flex-1 flex-col gap-6 px-4 py-6 sm:px-6 lg:flex-row lg:px-8">
