@@ -14,6 +14,7 @@ from app.api.deps import (
     get_payment_service,
     get_receipt_service,
     get_user_repository,
+    get_vietqr_payment_service,
     get_wallet_service,
 )
 from app.models.user import User
@@ -35,9 +36,11 @@ from app.schemas.responses.wallet import (
     TopupHistoryResponse,
     UsageHistoryResponse,
     WalletDetailResponse,
+    WalletTransactionStatusResponse,
 )
 from app.services.payment_service import PaymentService
 from app.services.receipt_service import ReceiptService
+from app.services.vietqr_payment_service import VietQRPaymentService
 from app.services.wallet_service import WalletService
 
 router = APIRouter(prefix="/wallets", tags=["wallets"])
@@ -203,18 +206,36 @@ async def download_transaction_receipt(
     )
 
 
+@router.get(
+    "/transactions/{transaction_id}",
+    response_model=WalletTransactionStatusResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Poll payment transaction status (used by VietQR modal)",
+)
+async def get_wallet_transaction_status(
+    transaction_id: str,
+    current_user: Annotated[User, Depends(get_current_user)],
+    vietqr_service: Annotated[VietQRPaymentService, Depends(get_vietqr_payment_service)],
+) -> WalletTransactionStatusResponse:
+    """Return current status (PENDING/SUCCEEDED/EXPIRED/FAILED) for host's transaction."""
+    return await vietqr_service.get_transaction_status(current_user.id, transaction_id)
+
+
 @router.post(
     "/topup",
     response_model=CheckoutSessionResponse,
     status_code=status.HTTP_201_CREATED,
-    summary="Create a Stripe Checkout Session for a fixed top-up Credit Pack",
+    summary="Create a Stripe or VietQR Checkout Session for a fixed top-up Credit Pack",
 )
 async def create_wallet_topup_checkout(
     payload: WalletTopupRequest,
     current_user: Annotated[User, Depends(get_current_user)],
     payment_service: Annotated[PaymentService, Depends(get_payment_service)],
+    vietqr_service: Annotated[VietQRPaymentService, Depends(get_vietqr_payment_service)],
 ) -> CheckoutSessionResponse:
-    """Create a one-time Stripe Checkout Session for PACK_S/M/L with host tier bonus."""
+    """Create a one-time Stripe Checkout or dynamic VietQR session for PACK_S/M/L."""
+    if payload.provider == "VIETQR":
+        return await vietqr_service.create_topup_checkout(current_user, payload)
     return await payment_service.create_topup_checkout(current_user, payload)
 
 

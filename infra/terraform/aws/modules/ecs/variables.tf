@@ -138,6 +138,30 @@ variable "bedrock_model_id" {
   default     = ""
 }
 
+variable "vietqr_bank_bin" {
+  description = "Receiving bank NAPAS BIN code injected as VIETQR_BANK_BIN (empty keeps app default)"
+  type        = string
+  default     = ""
+}
+
+variable "vietqr_bank_name" {
+  description = "Receiving bank name injected as VIETQR_BANK_NAME (empty keeps app default)"
+  type        = string
+  default     = ""
+}
+
+variable "vietqr_account_number" {
+  description = "Receiving bank account number injected as VIETQR_ACCOUNT_NUMBER"
+  type        = string
+  default     = ""
+}
+
+variable "vietqr_account_name" {
+  description = "Receiving bank account holder name injected as VIETQR_ACCOUNT_NAME"
+  type        = string
+  default     = ""
+}
+
 variable "bedrock_region" {
   description = "Optional AWS region override for Bedrock injected as BEDROCK_REGION; empty falls back to AWS_REGION"
   type        = string

@@ -188,14 +188,18 @@ resource "random_password" "email_hash_pepper" {
 # Single JSON secret per env: Secrets Manager bills $0.40/secret/month, so all runtime
 # secrets share one secret and ECS injects each key individually.
 locals {
-  has_stripe_secret_key     = nonsensitive(var.stripe_secret_key != "")
-  has_stripe_webhook_secret = nonsensitive(var.stripe_webhook_secret != "")
+  has_stripe_secret_key      = nonsensitive(var.stripe_secret_key != "")
+  has_stripe_webhook_secret  = nonsensitive(var.stripe_webhook_secret != "")
+  has_vietqr_webhook_api_key = nonsensitive(var.vietqr_webhook_api_key != "")
+  has_vietqr_webhook_secret  = nonsensitive(var.vietqr_webhook_secret != "")
 
   # Optional keys are only added when set so ECS never injects an empty value.
   app_secret_keys = concat(
     ["DATABASE_URL", "JWT_SECRET_KEY", "EMAIL_HASH_PEPPER"],
     local.has_stripe_secret_key ? ["STRIPE_SECRET_KEY"] : [],
-    local.has_stripe_webhook_secret ? ["STRIPE_WEBHOOK_SECRET"] : []
+    local.has_stripe_webhook_secret ? ["STRIPE_WEBHOOK_SECRET"] : [],
+    local.has_vietqr_webhook_api_key ? ["VIETQR_WEBHOOK_API_KEY"] : [],
+    local.has_vietqr_webhook_secret ? ["VIETQR_WEBHOOK_SECRET"] : []
   )
 
   app_secrets = merge(
@@ -205,7 +209,9 @@ locals {
       EMAIL_HASH_PEPPER = random_password.email_hash_pepper.result
     },
     local.has_stripe_secret_key ? { STRIPE_SECRET_KEY = var.stripe_secret_key } : {},
-    local.has_stripe_webhook_secret ? { STRIPE_WEBHOOK_SECRET = var.stripe_webhook_secret } : {}
+    local.has_stripe_webhook_secret ? { STRIPE_WEBHOOK_SECRET = var.stripe_webhook_secret } : {},
+    local.has_vietqr_webhook_api_key ? { VIETQR_WEBHOOK_API_KEY = var.vietqr_webhook_api_key } : {},
+    local.has_vietqr_webhook_secret ? { VIETQR_WEBHOOK_SECRET = var.vietqr_webhook_secret } : {}
   )
 }
 
@@ -384,6 +390,10 @@ module "ecs" {
   ses_sender_email         = local.ses_sender_email
   bedrock_model_id         = var.bedrock_model_id
   bedrock_region           = var.bedrock_region
+  vietqr_bank_bin          = var.vietqr_bank_bin
+  vietqr_bank_name         = var.vietqr_bank_name
+  vietqr_account_number    = var.vietqr_account_number
+  vietqr_account_name      = var.vietqr_account_name
   trusted_proxy_cidrs      = module.vpc.vpc_cidr_block
 }
 

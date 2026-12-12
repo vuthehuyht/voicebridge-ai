@@ -324,3 +324,33 @@ async def test_topup_returns_503_when_stripe_is_not_configured(
     body = resp.json()
     assert body["error"]["code"] == "SERVICE_UNAVAILABLE"
     assert body["error"]["message"] == "Payment provider is not configured"
+
+
+async def test_wallet_vietqr_topup_and_status_polling(async_client: AsyncClient) -> None:
+    token, _ = await _register_and_login(async_client, "wallet_vietqr@example.com")
+    headers = {"Authorization": f"Bearer {token}"}
+
+    resp = await async_client.post(
+        "/api/v1/wallets/topup",
+        json={"packCode": "PACK_S", "provider": "VIETQR"},
+        headers=headers,
+    )
+    assert resp.status_code == 201
+    body = resp.json()
+    assert body["provider"] == "VIETQR"
+    assert body["txCode"].startswith("TR")
+
+    poll = await async_client.get(
+        f"/api/v1/wallets/transactions/{body['txCode']}",
+        headers=headers,
+    )
+    assert poll.status_code == 200
+    assert poll.json()["status"] == "PENDING"
+
+    # Other host cannot read someone else's transaction
+    other_token, _ = await _register_and_login(async_client, "wallet_vietqr_other@example.com")
+    other_poll = await async_client.get(
+        f"/api/v1/wallets/transactions/{body['txCode']}",
+        headers={"Authorization": f"Bearer {other_token}"},
+    )
+    assert other_poll.status_code == 404

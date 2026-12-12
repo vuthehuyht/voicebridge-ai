@@ -5,34 +5,58 @@ import { Loader2, Sparkles } from "lucide-react";
 import { apiErrorMessage } from "@/lib/api-base";
 import { billingMessages } from "@/lib/i18n/messages/billing";
 import { useDomainTranslator } from "@/lib/i18n/provider";
-import type { CreditPackListResponse } from "@/lib/plan-api";
+import type { CreditPackListResponse, PaymentProvider } from "@/lib/plan-api";
 import { redirectToStripeCheckout } from "@/lib/stripe-checkout";
 import { formatCredits, parseDecimalNumber } from "@/lib/utils";
-import { createWalletTopupCheckout } from "@/lib/wallet-api";
+import { createWalletTopupCheckout, type WalletCheckoutResponse } from "@/lib/wallet-api";
 import type { BillingFeedback } from "./billing-feedback";
+import { PaymentMethodSelector } from "./payment-method-selector";
+import { VietQrPaymentModal } from "./vietqr-payment-modal";
 
 interface CreditPackGridProps {
   creditPacks: CreditPackListResponse;
+  onBillingRefresh?: () => void;
   feedback: BillingFeedback;
 }
 
-/** The fixed Stripe Checkout credit packs, priced with the Host's plan top-up bonus. */
-export function CreditPackGrid({ creditPacks, feedback }: CreditPackGridProps) {
+/** The fixed Stripe & VietQR Checkout credit packs, priced with the Host's plan top-up bonus. */
+export function CreditPackGrid({
+  creditPacks,
+  onBillingRefresh,
+  feedback,
+}: CreditPackGridProps) {
   const t = useDomainTranslator(billingMessages);
+  const [provider, setProvider] = useState<PaymentProvider>("STRIPE");
   const [checkoutTarget, setCheckoutTarget] = useState<string | null>(null);
+  const [vietqrSession, setVietqrSession] = useState<WalletCheckoutResponse | null>(null);
+  const [vietqrPack, setVietqrPack] = useState<{ code: string; name: string } | null>(null);
 
-  const handlePackCheckout = async (packCode: string, packName: string) => {
+  const handlePackCheckout = async (
+    packCode: string,
+    packName: string,
+    selectedProvider: PaymentProvider = provider
+  ) => {
     setCheckoutTarget(packCode);
     feedback.clear();
     try {
-      const session = await createWalletTopupCheckout(packCode);
+      const session =
+        selectedProvider === "VIETQR"
+          ? await createWalletTopupCheckout(packCode, { provider: "VIETQR" })
+          : await createWalletTopupCheckout(packCode);
+      if (selectedProvider === "VIETQR" || session.provider === "VIETQR") {
+        setVietqrPack({ code: packCode, name: packName });
+        setVietqrSession(session);
+        return;
+      }
       feedback.showStatus(
         t("packGrid.checkoutCreated", {
           packName,
           credits: formatCredits(parseDecimalNumber(session.creditsGranted)),
         })
       );
-      redirectToStripeCheckout(session.checkoutUrl);
+      if (session.checkoutUrl) {
+        redirectToStripeCheckout(session.checkoutUrl);
+      }
     } catch (error) {
       feedback.showError(apiErrorMessage(error, t("packGrid.checkoutError")));
     } finally {
@@ -42,14 +66,21 @@ export function CreditPackGrid({ creditPacks, feedback }: CreditPackGridProps) {
 
   return (
     <section className="space-y-4">
-      <div className="flex items-center gap-2">
-        <Sparkles className="h-4 w-4 text-indigo-600" />
-        <h2 className="text-base font-bold text-foreground">
-          {t("packGrid.title", {
-            planCode: creditPacks.planCode,
-            bonusPct: creditPacks.topupBonusPct,
-          })}
-        </h2>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-2">
+          <Sparkles className="h-4 w-4 text-indigo-600" />
+          <h2 className="text-base font-bold text-foreground">
+            {t("packGrid.title", {
+              planCode: creditPacks.planCode,
+              bonusPct: creditPacks.topupBonusPct,
+            })}
+          </h2>
+        </div>
+        <PaymentMethodSelector
+          value={provider}
+          onChange={setProvider}
+          disabled={checkoutTarget !== null}
+        />
       </div>
 
       <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
@@ -93,6 +124,23 @@ export function CreditPackGrid({ creditPacks, feedback }: CreditPackGridProps) {
           );
         })}
       </div>
+
+      <VietQrPaymentModal
+        session={vietqrSession}
+        onClose={() => {
+          setVietqrSession(null);
+          setVietqrPack(null);
+        }}
+        onPaid={() => {
+          onBillingRefresh?.();
+        }}
+        onRegenerate={
+          vietqrPack
+            ? () => void handlePackCheckout(vietqrPack.code, vietqrPack.name, "VIETQR")
+            : undefined
+        }
+        isRegenerating={vietqrPack !== null && checkoutTarget === vietqrPack.code}
+      />
     </section>
   );
 }

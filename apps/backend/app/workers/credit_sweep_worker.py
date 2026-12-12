@@ -38,7 +38,7 @@ from app.core.config import get_settings
 from app.integrations.s3 import S3Client, get_s3_client
 from app.models.plan import CreditLedger, Plan, Subscription
 from app.models.room import RoomTranscript
-from app.models.wallet import Wallet
+from app.models.wallet import PaymentTransaction, Wallet
 from app.repositories.plan_repository import PlanRepository
 from app.repositories.room_repository import RoomRepository
 from app.repositories.wallet_repository import WalletRepository
@@ -66,6 +66,7 @@ class SweepSummary:
     expired_promos: int = 0
     expired_subscriptions: int = 0
     past_due_downgraded: int = 0
+    expired_vietqr_transactions: int = 0
     vietqr_reminders_sent: int = 0
     promo_reminders_sent: int = 0
     recovered_usage_journals: int = 0
@@ -343,6 +344,7 @@ class CreditSweepWorker:
             for host_id in downgraded:
                 await deps.guard.invalidate(host_id)
             await self._dispatch_notifications(pending, summary)
+            await self._expire_overdue_vietqr_transactions(current_time, summary)
             await self._recover_usage_journals(current_time, summary)
             await self._purge_expired_transcripts(current_time, summary)
             return summary
@@ -530,6 +532,38 @@ class CreditSweepWorker:
                 summary.vietqr_reminders_sent += 1
             elif item.event == NotificationEvent.PROMO_EXPIRING_SOON:
                 summary.promo_reminders_sent += 1
+
+    async def _expire_overdue_vietqr_transactions(
+        self, current_time: datetime, summary: SweepSummary
+    ) -> None:
+        """Mark PENDING VietQR transactions past their 15-minute TTL as EXPIRED."""
+        async with self.session_factory() as session:
+            stmt = (
+                select(PaymentTransaction)
+                .where(
+                    PaymentTransaction.provider == "VIETQR",
+                    PaymentTransaction.status == "PENDING",
+                )
+                .order_by(PaymentTransaction.created_at.asc())
+                .with_for_update(skip_locked=True)
+                .limit(200)
+            )
+            rows = list((await session.execute(stmt)).scalars().all())
+            expired_count = 0
+            for tx in rows:
+                raw_exp = (tx.metadata_json or {}).get("expiresAt")
+                if not raw_exp:
+                    continue
+                try:
+                    exp_dt = ensure_utc(datetime.fromisoformat(str(raw_exp)))
+                except ValueError:
+                    continue
+                if exp_dt <= current_time:
+                    tx.status = "EXPIRED"
+                    expired_count += 1
+            if expired_count > 0:
+                await session.commit()
+                summary.expired_vietqr_transactions += expired_count
 
     async def _recover_usage_journals(self, current_time: datetime, summary: SweepSummary) -> None:
         """Step 5: flush usage journals no live session or room transition has recovered.

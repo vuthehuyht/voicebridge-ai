@@ -736,3 +736,52 @@ async def test_credit_sweep_purges_expired_transcripts_and_isolates_failures() -
     assert rows["sw-tr-exp-err"] == "READY"
     assert rows["sw-tr-valid"] == "READY"
     await fake_redis.aclose()
+
+
+async def test_sweep_expires_overdue_pending_vietqr_transactions() -> None:
+    from app.models.wallet import PaymentTransaction
+
+    now = datetime.now(UTC)
+    async with TestSessionFactory() as session:
+        host = User(
+            id="sw-vqr-host",
+            email="sw-vqr@example.com",
+            role="HOST",
+            status="ACTIVE",
+        )
+        session.add(host)
+        session.add(
+            PaymentTransaction(
+                host_id="sw-vqr-host",
+                transaction_id="TR990011",
+                type="TOP_UP",
+                provider="VIETQR",
+                amount=Decimal("10.00"),
+                credits_granted=Decimal("1000.00"),
+                bonus_credits=Decimal("0.00"),
+                bucket="TOPUP",
+                status="PENDING",
+                metadata_json={"expiresAt": (now - timedelta(minutes=2)).isoformat()},
+            )
+        )
+        await session.commit()
+
+    fake_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    worker = CreditSweepWorker(
+        session_factory=TestSessionFactory,
+        redis_client=fake_redis,
+        notification_service=NotificationService(
+            ses_client=MockSesClient(), redis_client=fake_redis
+        ),
+    )
+    summary = await worker.run_sweep_once(now=now)
+    assert summary.expired_vietqr_transactions == 1
+
+    async with TestSessionFactory() as session:
+        tx = (
+            await session.execute(
+                select(PaymentTransaction).where(PaymentTransaction.transaction_id == "TR990011")
+            )
+        ).scalar_one()
+    assert tx.status == "EXPIRED"
+    await fake_redis.aclose()

@@ -107,6 +107,44 @@ variable "stripe_webhook_secret" {
   sensitive   = true
 }
 
+variable "vietqr_bank_bin" {
+  description = "Receiving bank NAPAS BIN code for VietQR (e.g. 970423 for TPBank)"
+  type        = string
+  default     = ""
+}
+
+variable "vietqr_bank_name" {
+  description = "Receiving bank display name for VietQR (e.g. TPBank)"
+  type        = string
+  default     = ""
+}
+
+variable "vietqr_account_number" {
+  description = "Receiving bank account number for VietQR"
+  type        = string
+  default     = ""
+}
+
+variable "vietqr_account_name" {
+  description = "Receiving bank account holder name for VietQR"
+  type        = string
+  default     = ""
+}
+
+variable "vietqr_webhook_api_key" {
+  description = "SePay webhook API Key for /api/v1/webhooks/payment/vietqr. Stored in Secrets Manager; set via TF_VAR_vietqr_webhook_api_key or gitignored terraform.tfvars"
+  type        = string
+  default     = ""
+  sensitive   = true
+}
+
+variable "vietqr_webhook_secret" {
+  description = "Optional SePay HMAC-SHA256 webhook secret. Stored in Secrets Manager; set via TF_VAR_vietqr_webhook_secret or gitignored terraform.tfvars"
+  type        = string
+  default     = ""
+  sensitive   = true
+}
+
 variable "ses_sandbox_recipient_emails" {
   description = "Recipient addresses to verify while SES is in sandbox (set in the gitignored terraform.tfvars, not in code)"
   type        = list(string)

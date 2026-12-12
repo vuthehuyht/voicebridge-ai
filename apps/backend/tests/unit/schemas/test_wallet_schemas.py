@@ -54,3 +54,49 @@ def test_subscription_downgrade_request_normalizes_the_plan_code() -> None:
     assert SubscriptionDowngradeRequest(planCode=" pro ").plan_code == "PRO"
     with pytest.raises(ValidationError):
         SubscriptionDowngradeRequest(planCode="")
+
+
+def test_vietqr_request_and_response_schemas() -> None:
+    from app.schemas.requests.wallet import SubscriptionCheckoutRequest, WalletTopupRequest
+    from app.schemas.responses.wallet import (
+        CheckoutSessionResponse,
+        VietQRWebhookResponse,
+        WalletTransactionStatusResponse,
+    )
+
+    sub_req = SubscriptionCheckoutRequest(planCode=" pro ", provider="VIETQR")
+    assert sub_req.plan_code == "PRO"
+    assert sub_req.provider == "VIETQR"
+
+    topup_req = WalletTopupRequest(packCode=" pack_s ", provider="VIETQR")
+    assert topup_req.pack_code == "PACK_S"
+    assert topup_req.provider == "VIETQR"
+
+    checkout = CheckoutSessionResponse(
+        transactionId="TR123456",
+        provider="VIETQR",
+        amountUsd=Decimal("19.00"),
+        creditsGranted=Decimal("2000.00"),
+        bonusCredits=Decimal("0.00"),
+        txCode="TR123456",
+        amountVnd=484500,
+    )
+    assert checkout.session_id is None
+    assert checkout.checkout_url is None
+    assert checkout.tx_code == "TR123456"
+
+    status_res = WalletTransactionStatusResponse(
+        transactionId="TR123456",
+        provider="VIETQR",
+        type="SUBSCRIPTION",
+        status="SUCCEEDED",
+        amountUsd=Decimal("19.00"),
+        amountVnd=484500,
+        creditsGranted=Decimal("2000.00"),
+        bonusCredits=Decimal("0.00"),
+    )
+    assert status_res.status == "SUCCEEDED"
+
+    wh = VietQRWebhookResponse(status="processed", txCode="TR123456")
+    assert wh.received is True
+    assert wh.tx_code == "TR123456"

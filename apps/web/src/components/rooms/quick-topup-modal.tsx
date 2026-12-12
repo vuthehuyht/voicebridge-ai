@@ -1,16 +1,23 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Coins, ExternalLink, Loader2, X } from "lucide-react";
+import { PaymentMethodSelector } from "@/components/billing/payment-method-selector";
+import { VietQrPaymentModal } from "@/components/billing/vietqr-payment-modal";
 import { apiErrorMessage } from "@/lib/api-base";
 import { getCurrentLocale } from "@/lib/i18n/locale-store";
 import { roomsMessages } from "@/lib/i18n/messages/rooms";
 import { useDomainTranslator } from "@/lib/i18n/provider";
 import { translateFromDictionary } from "@/lib/i18n/translate";
-import { type CreditPackCode, type CreditPackItem, listCreditPacks } from "@/lib/plan-api";
+import {
+  type CreditPackCode,
+  type CreditPackItem,
+  type PaymentProvider,
+  listCreditPacks,
+} from "@/lib/plan-api";
 import { openStripeCheckoutInNewTab } from "@/lib/stripe-checkout";
 import { formatCredits, parseDecimalNumber } from "@/lib/utils";
-import { createWalletTopupCheckout } from "@/lib/wallet-api";
+import { createWalletTopupCheckout, type WalletCheckoutResponse } from "@/lib/wallet-api";
 
 interface QuickTopupModalProps {
   isOpen: boolean;
@@ -19,13 +26,20 @@ interface QuickTopupModalProps {
 
 export function QuickTopupModal({ isOpen, onClose }: QuickTopupModalProps) {
   const t = useDomainTranslator(roomsMessages);
+  const [provider, setProvider] = useState<PaymentProvider>("STRIPE");
   const [packs, setPacks] = useState<CreditPackItem[]>([]);
   const [isLoading, setIsLoading] = useState(false);
   const [busyPack, setBusyPack] = useState<string | null>(null);
+  const [vietqrSession, setVietqrSession] = useState<WalletCheckoutResponse | null>(null);
+  const [vietqrPackCode, setVietqrPackCode] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
   useEffect(() => {
     if (!isOpen) {
+      setVietqrSession(null);
+      setVietqrPackCode(null);
       return;
     }
     let cancelled = false;
@@ -53,23 +67,32 @@ export function QuickTopupModal({ isOpen, onClose }: QuickTopupModalProps) {
         }
       });
 
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen]);
+
+  useEffect(() => {
+    if (!isOpen) {
+      return;
+    }
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        onClose();
+      if (event.key === "Escape" && !vietqrSession) {
+        onCloseRef.current();
       }
     };
     window.addEventListener("keydown", onKeyDown);
-    return () => {
-      cancelled = true;
-      window.removeEventListener("keydown", onKeyDown);
-    };
-  }, [isOpen, onClose]);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [isOpen, vietqrSession]);
 
   if (!isOpen) {
     return null;
   }
 
-  const handleCheckout = async (packCode: string) => {
+  const handleCheckout = async (
+    packCode: string,
+    selectedProvider: PaymentProvider = provider
+  ) => {
     if (busyPack) {
       return;
     }
@@ -78,11 +101,17 @@ export function QuickTopupModal({ isOpen, onClose }: QuickTopupModalProps) {
     try {
       const origin = typeof window !== "undefined" ? window.location.origin : "http://localhost:3000";
       const res = await createWalletTopupCheckout(packCode as CreditPackCode, {
+        provider: selectedProvider,
         successUrl: `${origin}/dashboard/billing?topup=success`,
         cancelUrl: `${origin}/dashboard/billing?topup=cancel`,
       });
+      if (selectedProvider === "VIETQR" || res.provider === "VIETQR") {
+        setVietqrPackCode(packCode);
+        setVietqrSession(res);
+        return;
+      }
       // Open Stripe Checkout in a new tab so the live Host Studio WebSocket & mic are never dropped.
-      if (!openStripeCheckoutInNewTab(res.checkoutUrl)) {
+      if (!res.checkoutUrl || !openStripeCheckoutInNewTab(res.checkoutUrl)) {
         setErrorMessage(t("topup.invalidUrl"));
         return;
       }
@@ -148,8 +177,16 @@ export function QuickTopupModal({ isOpen, onClose }: QuickTopupModalProps) {
             <span>{t("topup.loading")}</span>
           </div>
         ) : (
-          <div className="mt-4 grid gap-3">
-            {packs.map((pack) => (
+          <div className="mt-4 space-y-3">
+            <div className="flex justify-end">
+              <PaymentMethodSelector
+                value={provider}
+                onChange={setProvider}
+                disabled={busyPack !== null}
+              />
+            </div>
+            <div className="grid gap-3">
+              {packs.map((pack) => (
               <div
                 key={pack.code}
                 className="flex items-center justify-between gap-3 rounded-xl border border-border bg-muted/30 px-4 py-3"
@@ -186,9 +223,25 @@ export function QuickTopupModal({ isOpen, onClose }: QuickTopupModalProps) {
                 </button>
               </div>
             ))}
+            </div>
           </div>
         )}
       </div>
+
+      <VietQrPaymentModal
+        session={vietqrSession}
+        onClose={() => {
+          setVietqrSession(null);
+          setVietqrPackCode(null);
+        }}
+        onPaid={() => {
+          // Keep VietQrPaymentModal open on its confirmation view; host closes when ready.
+        }}
+        onRegenerate={
+          vietqrPackCode ? () => void handleCheckout(vietqrPackCode, "VIETQR") : undefined
+        }
+        isRegenerating={vietqrPackCode !== null && busyPack === vietqrPackCode}
+      />
     </div>
   );
 }

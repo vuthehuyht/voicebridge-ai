@@ -127,6 +127,30 @@ export type BillingMessageKey =
   | "plansTab.nextRenewal"
   | "plansTab.keepCurrentBtn"
   | "plansTab.cancelRenewalBtn"
+  | "plansTab.renewVietqrBtn"
+  | "paymentMethod.label"
+  | "paymentMethod.stripe"
+  | "paymentMethod.vietqr"
+  | "vietqrModal.ariaLabel"
+  | "vietqrModal.title"
+  | "vietqrModal.subtitle"
+  | "vietqrModal.bankLabel"
+  | "vietqrModal.accountLabel"
+  | "vietqrModal.holderLabel"
+  | "vietqrModal.amountLabel"
+  | "vietqrModal.rateNote"
+  | "vietqrModal.contentLabel"
+  | "vietqrModal.copyBtn"
+  | "vietqrModal.copiedBtn"
+  | "vietqrModal.countdownLabel"
+  | "vietqrModal.waitingStatus"
+  | "vietqrModal.paidTitle"
+  | "vietqrModal.paidDesc"
+  | "vietqrModal.expiredTitle"
+  | "vietqrModal.expiredDesc"
+  | "vietqrModal.regenerateBtn"
+  | "vietqrModal.closeBtn"
+  | "vietqrModal.closeAria"
   | "promo.redeemSuccess"
   | "promo.redeemError"
   | "promo.title"
@@ -365,6 +389,30 @@ export const billingMessages: LocaleMessages<BillingMessageKey> = {
     "plansTab.nextRenewal": "từ kỳ gia hạn tiếp theo",
     "plansTab.keepCurrentBtn": "Giữ gói hiện tại",
     "plansTab.cancelRenewalBtn": "Hủy gia hạn cuối chu kỳ",
+    "plansTab.renewVietqrBtn": "Gia hạn bằng VietQR",
+    "paymentMethod.label": "Phương thức thanh toán",
+    "paymentMethod.stripe": "Thẻ quốc tế (Stripe)",
+    "paymentMethod.vietqr": "Chuyển khoản VietQR",
+    "vietqrModal.ariaLabel": "Thanh toán chuyển khoản VietQR",
+    "vietqrModal.title": "Quét mã VietQR để thanh toán",
+    "vietqrModal.subtitle": "Mở ứng dụng ngân hàng bất kỳ, quét mã QR hoặc chuyển khoản đúng số tiền và nội dung bên dưới.",
+    "vietqrModal.bankLabel": "Ngân hàng",
+    "vietqrModal.accountLabel": "Số tài khoản",
+    "vietqrModal.holderLabel": "Chủ tài khoản",
+    "vietqrModal.amountLabel": "Số tiền VND",
+    "vietqrModal.rateNote": "Quy đổi từ ${usd} · Tỷ giá {rate} đ/USD",
+    "vietqrModal.contentLabel": "Nội dung chuyển khoản (bắt buộc)",
+    "vietqrModal.copyBtn": "Sao chép",
+    "vietqrModal.copiedBtn": "Đã chép",
+    "vietqrModal.countdownLabel": "Mã QR hết hạn sau: {time}",
+    "vietqrModal.waitingStatus": "Đang chờ xác nhận chuyển khoản tự động...",
+    "vietqrModal.paidTitle": "Thanh toán VietQR thành công!",
+    "vietqrModal.paidDesc": "Hệ thống đã cộng {credits} vào tài khoản của bạn.",
+    "vietqrModal.expiredTitle": "Mã VietQR đã hết hạn",
+    "vietqrModal.expiredDesc": "Mã QR chỉ có hiệu lực trong 15 phút. Vui lòng tạo mã mới để tiếp tục.",
+    "vietqrModal.regenerateBtn": "Tạo mã QR mới",
+    "vietqrModal.closeBtn": "Đóng",
+    "vietqrModal.closeAria": "Đóng hộp thoại VietQR",
 
     "promo.redeemSuccess":
       "Áp dụng mã {code} thành công! Đã cộng {credits} vào ngăn Khuyến mãi.",
@@ -618,6 +666,30 @@ export const billingMessages: LocaleMessages<BillingMessageKey> = {
     "plansTab.nextRenewal": "on next renewal",
     "plansTab.keepCurrentBtn": "Keep current plan",
     "plansTab.cancelRenewalBtn": "Cancel at period end",
+    "plansTab.renewVietqrBtn": "Renew with VietQR",
+    "paymentMethod.label": "Payment method",
+    "paymentMethod.stripe": "International Card (Stripe)",
+    "paymentMethod.vietqr": "VietQR Bank Transfer",
+    "vietqrModal.ariaLabel": "VietQR bank transfer payment",
+    "vietqrModal.title": "Scan VietQR to Pay",
+    "vietqrModal.subtitle": "Open any Vietnamese banking app, scan the QR code or transfer the exact amount and reference below.",
+    "vietqrModal.bankLabel": "Bank",
+    "vietqrModal.accountLabel": "Account Number",
+    "vietqrModal.holderLabel": "Account Holder",
+    "vietqrModal.amountLabel": "Amount (VND)",
+    "vietqrModal.rateNote": "Converted from ${usd} · Rate {rate} VND/USD",
+    "vietqrModal.contentLabel": "Transfer Reference (required)",
+    "vietqrModal.copyBtn": "Copy",
+    "vietqrModal.copiedBtn": "Copied",
+    "vietqrModal.countdownLabel": "QR expires in: {time}",
+    "vietqrModal.waitingStatus": "Waiting for automatic bank confirmation...",
+    "vietqrModal.paidTitle": "VietQR Payment Confirmed!",
+    "vietqrModal.paidDesc": "Credited {credits} to your account.",
+    "vietqrModal.expiredTitle": "VietQR Code Expired",
+    "vietqrModal.expiredDesc": "This QR code is valid for 15 minutes. Generate a new one to continue.",
+    "vietqrModal.regenerateBtn": "Generate New QR",
+    "vietqrModal.closeBtn": "Close",
+    "vietqrModal.closeAria": "Close VietQR dialog",
 
     "promo.redeemSuccess":
       "Promo code {code} applied! Added {credits} to your Promo bucket.",

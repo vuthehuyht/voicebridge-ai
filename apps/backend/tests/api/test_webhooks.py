@@ -314,3 +314,63 @@ async def test_stripe_webhook_api_layer_signature_and_payload_validation(
     )
     assert resp_missing_secret.status_code == 400
     assert resp_missing_secret.json()["error"]["code"] == "WEBHOOK_SIGNING_SECRET_NOT_CONFIGURED"
+
+
+async def test_vietqr_sepay_webhook_pack_and_subscription_idempotent(
+    async_client: AsyncClient,
+    db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(get_settings(), "vietqr_webhook_api_key", "sepay_sandbox_key_123")
+    token, host_id = await _register_and_login(async_client, "wh_vietqr@example.com")
+    headers = {"Authorization": f"Bearer {token}"}
+
+    checkout = await async_client.post(
+        "/api/v1/wallets/topup",
+        json={"packCode": "PACK_S", "provider": "VIETQR"},
+        headers=headers,
+    )
+    assert checkout.status_code == 201
+    vqr_body = checkout.json()
+    assert vqr_body["provider"] == "VIETQR"
+    tx_code = vqr_body["txCode"]
+    amount_vnd = vqr_body["amountVnd"]
+
+    sepay_payload = {
+        "id": 92704,
+        "gateway": "TPBank",
+        "transferType": "in",
+        "transferAmount": amount_vnd,
+        "content": f"Thanh toan {tx_code}",
+        "referenceCode": "FT_SEPAY_001",
+    }
+
+    # Wrong API key rejected with 401
+    bad_auth = await async_client.post(
+        "/api/v1/webhooks/payment/vietqr",
+        json=sepay_payload,
+        headers={"Authorization": "Apikey wrong_key"},
+    )
+    assert bad_auth.status_code == 401
+
+    # Replay 3 times with valid Apikey -> credited exactly once
+    for idx, expected_status in enumerate(("processed", "already_processed", "already_processed")):
+        ok_resp = await async_client.post(
+            "/api/v1/webhooks/payment/vietqr",
+            json=sepay_payload,
+            headers={"Authorization": "Apikey sepay_sandbox_key_123"},
+        )
+        assert ok_resp.status_code == 200
+        assert ok_resp.json()["status"] == expected_status
+        assert ok_resp.json()["txCode"] == tx_code
+        if idx == 0:
+            status_poll = await async_client.get(
+                f"/api/v1/wallets/transactions/{tx_code}",
+                headers=headers,
+            )
+            assert status_poll.status_code == 200
+            assert status_poll.json()["status"] == "SUCCEEDED"
+
+    wallet = await WalletRepository(session=db_session).get_by_host_id(host_id)
+    assert wallet is not None
+    assert wallet.topup_credits == Decimal("1000.00")

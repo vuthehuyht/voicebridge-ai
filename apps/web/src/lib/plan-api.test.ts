@@ -260,4 +260,31 @@ describe("plan-api", () => {
     expect(String(fetchSpy.mock.calls[0][0])).toContain("/api/v1/subscriptions/checkout");
     expect(fetchSpy.mock.calls[0][1]?.method).toBe("POST");
   });
+
+  it("calls POST /api/v1/subscriptions/checkout with provider=VIETQR", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          sessionId: null,
+          checkoutUrl: null,
+          transactionId: "TR112233",
+          provider: "VIETQR",
+          amountUsd: "19.00",
+          creditsGranted: "2000.00",
+          bonusCredits: "0.00",
+          txCode: "TR112233",
+          qrCodeDataUrl: "data:image/png;base64,abc",
+          amountVnd: 484500,
+        }),
+        { status: 201, headers: { "Content-Type": "application/json" } }
+      )
+    );
+
+    const session = await createSubscriptionCheckout("PRO", { provider: "VIETQR" });
+    expect(session.provider).toBe("VIETQR");
+    expect(session.txCode).toBe("TR112233");
+    expect(fetchSpy.mock.calls[0][1]?.body).toBe(
+      JSON.stringify({ planCode: "PRO", provider: "VIETQR" })
+    );
+  });
 });

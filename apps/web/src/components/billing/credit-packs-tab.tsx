@@ -18,6 +18,7 @@ interface CreditPacksTabProps {
   creditPacks: CreditPackListResponse | null;
   entitlements: PlanEntitlements | null;
   onWalletChange: (wallet: WalletDetail) => void;
+  onBillingRefresh?: () => void;
   feedback: BillingFeedback;
 }
 
@@ -27,13 +28,20 @@ export function CreditPacksTab({
   creditPacks,
   entitlements,
   onWalletChange,
+  onBillingRefresh,
   feedback,
 }: CreditPacksTabProps) {
   return (
     <div className="space-y-6">
       <WalletBucketsSummary wallet={walletDetail ?? fallbackWallet} />
 
-      {creditPacks && <CreditPackGrid creditPacks={creditPacks} feedback={feedback} />}
+      {creditPacks && (
+        <CreditPackGrid
+          creditPacks={creditPacks}
+          onBillingRefresh={onBillingRefresh}
+          feedback={feedback}
+        />
+      )}
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         <PromoCodeForm onWalletChange={onWalletChange} feedback={feedback} />

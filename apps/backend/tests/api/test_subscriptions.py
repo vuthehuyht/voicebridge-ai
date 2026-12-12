@@ -156,3 +156,22 @@ async def test_subscription_downgrade_endpoint(
     assert stripe_client.price_changes[-1] == ("sub_stripe_down_001", "price_business_api")
     nothing_to_undo = await async_client.delete("/api/v1/subscriptions/downgrade", headers=headers)
     assert nothing_to_undo.status_code == 400
+
+
+async def test_subscription_vietqr_checkout_endpoint(async_client: AsyncClient) -> None:
+    token, _ = await _register_and_login(async_client, email="sub_vietqr@example.com")
+    headers = {"Authorization": f"Bearer {token}"}
+
+    resp = await async_client.post(
+        "/api/v1/subscriptions/checkout",
+        json={"planCode": "PRO", "provider": "VIETQR"},
+        headers=headers,
+    )
+    assert resp.status_code == 201
+    body = resp.json()
+    assert body["provider"] == "VIETQR"
+    assert body["sessionId"] is None
+    assert body["checkoutUrl"] is None
+    assert body["txCode"].startswith("TR")
+    assert body["qrCodeDataUrl"].startswith("data:image/png;base64,")
+    assert body["amountVnd"] > 0

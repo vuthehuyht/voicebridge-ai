@@ -62,5 +62,6 @@ def test_label_translates_known_codes_and_keeps_unknown_ones() -> None:
     assert label(PROVIDER_LABELS, "STRIPE") == "Thẻ quốc tế (Stripe)"
     assert label(BUCKET_LABELS, "PLAN") == "Credit của gói (theo chu kỳ)"
     assert label(STATUS_LABELS, "SUCCEEDED") == "Đã thanh toán"
+    assert label(STATUS_LABELS, "EXPIRED") == "Hết hạn"
     assert label(STATUS_LABELS, "SOMETHING_NEW") == "SOMETHING_NEW"
     assert label(STATUS_LABELS, None) == "-"
