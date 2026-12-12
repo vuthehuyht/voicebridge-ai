@@ -29,6 +29,21 @@ const mockSession = {
   expiresAt: new Date(Date.now() + 10 * 60 * 1000).toISOString(),
 };
 
+function statusResponse(status: "PENDING" | "SUCCEEDED" | "EXPIRED") {
+  return {
+    transactionId: "TR482910",
+    provider: "VIETQR",
+    type: "TOP_UP",
+    status,
+    amountUsd: "10.00",
+    amountVnd: 255000,
+    creditsGranted: "1000.00",
+    bonusCredits: "0.00",
+    expiresAt: mockSession.expiresAt,
+    completedAt: status === "SUCCEEDED" ? new Date().toISOString() : null,
+  };
+}
+
 describe("VietQrPaymentModal", () => {
   beforeEach(() => {
     vi.useFakeTimers();
@@ -167,5 +182,76 @@ describe("VietQrPaymentModal", () => {
 
     fireEvent.keyDown(window, { key: "Escape" });
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not show expired when only the local countdown ran out", async () => {
+    const onPaid = vi.fn();
+    vi.mocked(getWalletTransactionStatus)
+      .mockResolvedValueOnce(statusResponse("PENDING"))
+      .mockResolvedValueOnce(statusResponse("SUCCEEDED"));
+    const almostExpired = {
+      ...mockSession,
+      expiresAt: new Date(Date.now() + 1000).toISOString(),
+    };
+
+    render(
+      <I18nProvider>
+        <VietQrPaymentModal session={almostExpired} onClose={vi.fn()} onPaid={onPaid} />
+      </I18nProvider>
+    );
+
+    // Countdown hits 00:00 but the server still says PENDING: keep waiting, no "expired".
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3100);
+    });
+    expect(screen.queryByText("VietQR Code Expired")).not.toBeInTheDocument();
+    expect(screen.getByText(/00:00/)).toBeInTheDocument();
+
+    // The payment confirmed right at expiry still lands on the success screen.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3000);
+    });
+    expect(onPaid).toHaveBeenCalledTimes(1);
+    expect(screen.getByText("VietQR Payment Confirmed!")).toBeInTheDocument();
+  });
+
+  it("keeps polling after EXPIRED so a late transfer within grace is confirmed", async () => {
+    const onPaid = vi.fn();
+    vi.mocked(getWalletTransactionStatus)
+      .mockResolvedValueOnce(statusResponse("EXPIRED"))
+      .mockResolvedValueOnce(statusResponse("SUCCEEDED"));
+
+    render(
+      <I18nProvider>
+        <VietQrPaymentModal session={mockSession} onClose={vi.fn()} onPaid={onPaid} />
+      </I18nProvider>
+    );
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3100);
+    });
+    expect(screen.getByText("VietQR Code Expired")).toBeInTheDocument();
+    expect(screen.getByText(/do not pay again/)).toBeInTheDocument();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3100);
+    });
+    expect(onPaid).toHaveBeenCalledTimes(1);
+    expect(screen.getByText("VietQR Payment Confirmed!")).toBeInTheDocument();
+  });
+
+  it("shows a dash instead of a made-up bank or exchange rate", () => {
+    vi.mocked(getWalletTransactionStatus).mockResolvedValue(statusResponse("PENDING"));
+    const sparse = { ...mockSession, bankName: null, bankBin: null, exchangeRate: null };
+
+    render(
+      <I18nProvider>
+        <VietQrPaymentModal session={sparse} onClose={vi.fn()} onPaid={vi.fn()} />
+      </I18nProvider>
+    );
+
+    expect(screen.queryByText(/TPBank/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/25,500/)).not.toBeInTheDocument();
+    expect(screen.getByText(/Rate - VND\/USD/)).toBeInTheDocument();
   });
 });

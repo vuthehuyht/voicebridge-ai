@@ -39,6 +39,7 @@ describe("AdminPaymentsPage", () => {
           bankRefCode: null,
           refundId: null,
           creditsClawedBack: null,
+          reviewFlags: ["LATE_TRANSFER"],
           createdAt: "2026-12-11T00:00:00Z",
           completedAt: null,
           vatInfo: {
@@ -63,6 +64,7 @@ describe("AdminPaymentsPage", () => {
           bankRefCode: null,
           refundId: null,
           creditsClawedBack: null,
+          reviewFlags: [],
           createdAt: "2026-12-11T00:05:00Z",
           completedAt: "2026-12-11T00:06:00Z",
           vatInfo: null,
@@ -97,6 +99,7 @@ describe("AdminPaymentsPage", () => {
         bankRefCode: "FT2601",
         refundId: null,
         creditsClawedBack: null,
+        reviewFlags: [],
         createdAt: "2026-12-11T00:00:00Z",
         completedAt: "2026-12-11T01:00:00Z",
         vatInfo: null,
@@ -122,6 +125,7 @@ describe("AdminPaymentsPage", () => {
         bankRefCode: null,
         refundId: "re_mock_1",
         creditsClawedBack: 1800,
+        reviewFlags: [],
         createdAt: "2026-12-11T00:05:00Z",
         completedAt: "2026-12-11T00:06:00Z",
         vatInfo: null,
@@ -145,6 +149,10 @@ describe("AdminPaymentsPage", () => {
 
       expect(await screen.findByText("TR900001")).toBeInTheDocument();
       expect(screen.getByText(/0101234567/)).toBeInTheDocument();
+      // Money that arrived but was not credited is visible to the admin.
+      expect(screen.getAllByTestId("review-flag").map((el) => el.textContent)).toEqual([
+        "Late transfer",
+      ]);
 
       // Reconcile VietQR
       fireEvent.click(screen.getByRole("button", { name: "Reconcile VietQR" }));

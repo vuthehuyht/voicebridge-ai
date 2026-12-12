@@ -5,22 +5,20 @@ from __future__ import annotations
 import csv
 import io
 import math
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
 from app.core.exceptions import (
     InvalidAdminDateRangeException,
     PaymentTransactionNotFoundException,
-    PlanNotFoundException,
     StripeRefundFailedException,
     StripeRefundReferenceMissingException,
     TransactionNotReconcilableException,
     TransactionNotRefundableException,
-    WalletNotFoundException,
 )
 from app.integrations.stripe import BaseStripeClient
-from app.models.plan import CreditLedger, Plan, Subscription
+from app.models.plan import CreditLedger
 from app.models.user import User, UserProfile
 from app.models.wallet import PaymentTransaction, Wallet
 from app.repositories.admin_payment_repository import AdminPaymentRepository
@@ -38,11 +36,16 @@ from app.schemas.responses.admin_payments import (
 )
 from app.services.admin_audit_service import AdminAuditService
 from app.services.entitlement_guard import EntitlementGuard
+from app.services.vietqr_subscription import (
+    PENDING_STRIPE_CANCEL_KEY,
+    activate_vietqr_subscription,
+    cancel_replaced_stripe_subscription,
+    resolve_vietqr_plan,
+)
 from app.services.wallet_service import WalletService, extract_amount_usd
 from app.utils.credits import TWO_DP, ZERO_CREDITS, ledger_bucket_breakdown, usd_to_cents
 from app.utils.time import ensure_utc
 
-DEFAULT_SUBSCRIPTION_DAYS = 30
 _VALID_BUCKETS: tuple[CreditBucket, ...] = ("PROMO", "PLAN", "TOPUP")
 
 
@@ -80,6 +83,27 @@ def _map_vat_info(profile: UserProfile | None) -> AdminTransactionVatInfo | None
     )
 
 
+def _review_flags(tx: PaymentTransaction, meta: dict[str, Any]) -> list[str]:
+    """Open manual-review markers the VietQR webhook left on a transaction.
+
+    A flag disappears once the admin action that resolves it has happened: a reconcile
+    (status leaves PENDING/EXPIRED) for late/short transfers, a refund for money that must go
+    back, the sweep's successful Stripe cancel for a pending one. A second transfer on a
+    settled code has no resolving action here, so it stays visible.
+    """
+    unresolved = tx.status in ("PENDING", "EXPIRED")
+    refunded = bool(meta.get("refundId"))
+    checks = (
+        ("LATE_TRANSFER", unresolved and bool(meta.get("lateBankRef"))),
+        ("AMOUNT_MISMATCH", unresolved and bool(meta.get("amountMismatch"))),
+        ("OVERPAID", not refunded and bool(meta.get("overpaidVnd"))),
+        ("HOST_DELETED", not refunded and bool(meta.get("refundRequired"))),
+        ("DUPLICATE_TRANSFER", bool(meta.get("duplicatePayments"))),
+        ("STRIPE_CANCEL_PENDING", bool(meta.get(PENDING_STRIPE_CANCEL_KEY))),
+    )
+    return [flag for flag, is_open in checks if is_open]
+
+
 def _map_transaction(
     tx: PaymentTransaction,
     host: User,
@@ -111,6 +135,7 @@ def _map_transaction(
         bank_ref_code=str(meta["bankRefCode"]) if meta.get("bankRefCode") else None,
         refund_id=str(meta["refundId"]) if meta.get("refundId") else None,
         credits_clawed_back=clawed_back,
+        review_flags=_review_flags(tx, meta),
         created_at=tx.created_at,
         completed_at=tx.completed_at,
         vat_info=_map_vat_info(profile),
@@ -249,97 +274,6 @@ class AdminPaymentService:
             )
         return buf.getvalue()
 
-    async def _resolve_subscription_plan(self, tx: PaymentTransaction) -> Plan:
-        if tx.plan_id is not None:
-            plan = await self._plan_repo.get_plan_by_id(tx.plan_id)
-            if plan is not None:
-                return plan
-        plan_code = str((tx.metadata_json or {}).get("planCode") or "").strip().upper()
-        if plan_code:
-            plan = await self._plan_repo.get_plan_by_code(plan_code)
-            if plan is not None:
-                return plan
-        raise PlanNotFoundException("Subscription plan on transaction could not be resolved.")
-
-    async def _activate_vietqr_subscription(
-        self,
-        *,
-        tx: PaymentTransaction,
-        now: datetime,
-        reason: str,
-    ) -> tuple[Wallet, Decimal, Decimal]:
-        """Activate/renew VietQR subscription, resetting plan_credits without rollover."""
-        plan = await self._resolve_subscription_plan(tx)
-        period_end = now + timedelta(days=DEFAULT_SUBSCRIPTION_DAYS)
-        existing_sub = await self._plan_repo.get_subscription_by_host_id(
-            tx.host_id, include_plan=False, for_update=True
-        )
-        if existing_sub is None:
-            self._plan_repo.session.add(
-                Subscription(
-                    host_id=tx.host_id,
-                    plan_id=plan.id,
-                    status="ACTIVE",
-                    payment_provider="VIETQR",
-                    current_period_start=now,
-                    current_period_end=period_end,
-                )
-            )
-        else:
-            existing_sub.plan_id = plan.id
-            existing_sub.status = "ACTIVE"
-            existing_sub.payment_provider = "VIETQR"
-            existing_sub.current_period_start = now
-            existing_sub.current_period_end = period_end
-            existing_sub.past_due_since = None
-            existing_sub.cancel_at_period_end = False
-            existing_sub.scheduled_plan_id = None
-
-        wallet = await self._wallet_repo.get_by_host_id(tx.host_id, for_update=True)
-        if wallet is None:
-            raise WalletNotFoundException()
-
-        grant_amount = Decimal(tx.credits_granted or plan.monthly_credits).quantize(
-            TWO_DP, rounding=ROUND_HALF_UP
-        )
-        old_plan_credits = Decimal(wallet.plan_credits or 0).quantize(
-            TWO_DP, rounding=ROUND_HALF_UP
-        )
-        if old_plan_credits > ZERO_CREDITS:
-            await self._plan_repo.record_credit_ledger(
-                CreditLedger(
-                    host_id=tx.host_id,
-                    event_type="CREDIT_EXPIRED",
-                    reference_id=tx.transaction_id,
-                    description=(
-                        f"Expired unused {plan.code} plan credits on manual VietQR reconcile"
-                    ),
-                    credits_delta=-old_plan_credits,
-                    bucket_breakdown=ledger_bucket_breakdown(plan=-old_plan_credits),
-                    balance_after=wallet.total_credits - old_plan_credits,
-                )
-            )
-
-        wallet.plan_credits = grant_amount
-        wallet.plan_credits_expires_at = period_end
-        await self._wallet_repo.session.flush()
-        await self._wallet_repo.session.refresh(wallet)
-
-        if grant_amount > ZERO_CREDITS:
-            await self._plan_repo.record_credit_ledger(
-                CreditLedger(
-                    host_id=tx.host_id,
-                    event_type="GRANT_PLAN",
-                    reference_id=tx.transaction_id,
-                    description=f"Manual VietQR reconcile ({plan.code}): {reason[:120]}",
-                    credits_delta=grant_amount,
-                    bucket_breakdown=ledger_bucket_breakdown(plan=grant_amount),
-                    balance_after=wallet.total_credits,
-                )
-            )
-
-        return wallet, grant_amount, grant_amount - old_plan_credits
-
     async def reconcile_vietqr_transaction(
         self,
         *,
@@ -363,12 +297,24 @@ class AdminPaymentService:
         }
 
         is_subscription = tx.type == "SUBSCRIPTION"
+        replaced_stripe_sub_id: str | None = None
         if is_subscription:
-            wallet, granted, plan_redis_delta = await self._activate_vietqr_subscription(
-                tx=tx, now=now, reason=payload.reason
+            plan = await resolve_vietqr_plan(self._plan_repo, tx)
+            activation = await activate_vietqr_subscription(
+                plan_repo=self._plan_repo,
+                wallet_repo=self._wallet_repo,
+                tx=tx,
+                plan=plan,
+                now=now,
+                grant_description=f"Manual VietQR reconcile ({plan.code}): {payload.reason[:120]}",
             )
+            wallet = activation.wallet
+            granted = activation.granted_now
+            replaced_stripe_sub_id = activation.replaced_stripe_sub_id
             redis_delta_kwargs: dict[str, Decimal] = (
-                {"plan": plan_redis_delta} if plan_redis_delta != ZERO_CREDITS else {}
+                {"plan": activation.plan_redis_delta}
+                if activation.plan_redis_delta != ZERO_CREDITS
+                else {}
             )
         else:
             granted = Decimal(tx.credits_granted or 0).quantize(TWO_DP, rounding=ROUND_HALF_UP)
@@ -416,6 +362,10 @@ class AdminPaymentService:
             await self._wallet_service.apply_bucket_deltas_to_redis(wallet, **redis_delta_kwargs)
         if is_subscription:
             await self._entitlement_guard.invalidate(tx.host_id)
+        if replaced_stripe_sub_id:
+            await cancel_replaced_stripe_subscription(
+                tx=tx, session=self._payment_repo.session, stripe_client=self._stripe
+            )
 
         joined = await self._payment_repo.get_transaction_with_host(tx.id)
         if joined is None:

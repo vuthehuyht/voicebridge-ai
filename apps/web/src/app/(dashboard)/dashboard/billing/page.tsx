@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { AlertTriangle, ArrowLeft, Loader2, RefreshCw } from "lucide-react";
 import { ApiError, apiErrorMessage } from "@/lib/api-base";
@@ -27,6 +27,8 @@ import { sortCreditPacksByOrder, sortPlansByOrder } from "@/lib/plan-display";
 import { type UserMe, getMe } from "@/lib/user-api";
 import { formatDate } from "@/lib/utils";
 import { type WalletDetail, getMyWallet } from "@/lib/wallet-api";
+
+const FOCUS_REFRESH_MIN_INTERVAL_MS = 10_000;
 
 const CHECKOUT_RETURN_KEYS: Record<string, BillingMessageKey> = {
   success: "page.checkoutSuccess",
@@ -62,7 +64,11 @@ export default function BillingPage() {
   const [isLoading, setIsLoading] = useState(true);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
-  const [reloadNonce, setReloadNonce] = useState(0);
+  // `silent` reloads keep the tabs mounted (no full-page spinner), so an open VietQR modal
+  // survives the refresh that follows its payment confirmation.
+  const [reload, setReload] = useState({ nonce: 0, silent: false });
+  const reloadNonce = reload.nonce;
+  const lastSilentRefreshRef = useRef(0);
 
   const feedback = useMemo<BillingFeedback>(
     () => ({
@@ -78,8 +84,33 @@ export default function BillingPage() {
   );
 
   const handleRetryLoad = useCallback(() => {
-    setReloadNonce((prev) => prev + 1);
+    setReload((prev) => ({ nonce: prev.nonce + 1, silent: false }));
   }, []);
+
+  const refreshBillingSilently = useCallback(() => {
+    lastSilentRefreshRef.current = Date.now();
+    setReload((prev) => ({ nonce: prev.nonce + 1, silent: true }));
+  }, []);
+
+  // A bank transfer can be confirmed after the Host closed the VietQR modal (typically while
+  // they were in their banking app), so refresh balances when the page is shown again.
+  useEffect(() => {
+    const handleReturn = () => {
+      if (document.visibilityState !== "visible") {
+        return;
+      }
+      if (Date.now() - lastSilentRefreshRef.current < FOCUS_REFRESH_MIN_INTERVAL_MS) {
+        return;
+      }
+      refreshBillingSilently();
+    };
+    window.addEventListener("focus", handleReturn);
+    document.addEventListener("visibilitychange", handleReturn);
+    return () => {
+      window.removeEventListener("focus", handleReturn);
+      document.removeEventListener("visibilitychange", handleReturn);
+    };
+  }, [refreshBillingSilently]);
 
   // Read Stripe redirect query param (?checkout=success|cancel) once on mount.
   useEffect(() => {
@@ -97,8 +128,10 @@ export default function BillingPage() {
     let cancelled = false;
 
     const loadBillingData = async () => {
-      setIsLoading(true);
-      setErrorMessage(null);
+      if (!reload.silent) {
+        setIsLoading(true);
+        setErrorMessage(null);
+      }
 
       const [plansRes, subRes, packsRes, meRes, walletRes] = await Promise.allSettled([
         listPlans(),
@@ -118,7 +151,11 @@ export default function BillingPage() {
       setMe(settledValue(meRes));
       setWalletDetail(settledValue(walletRes));
       // A wallet-detail failure is not reported: the Packs tab falls back to the /me wallet.
-      setErrorMessage(loadErrorMessage([plansRes, subRes, packsRes, meRes]));
+      const loadError = loadErrorMessage([plansRes, subRes, packsRes, meRes]);
+      // A background refresh must not wipe an error the Host has not read yet.
+      if (!reload.silent || loadError) {
+        setErrorMessage(loadError);
+      }
       setIsLoading(false);
     };
 
@@ -126,7 +163,7 @@ export default function BillingPage() {
     return () => {
       cancelled = true;
     };
-  }, [reloadNonce]);
+  }, [reload]);
 
   if (isLoading) {
     return (
@@ -211,7 +248,7 @@ export default function BillingPage() {
           plans={plans}
           subscription={subscription}
           onSubscriptionChange={setSubscription}
-          onBillingRefresh={handleRetryLoad}
+          onBillingRefresh={refreshBillingSilently}
           feedback={feedback}
         />
       )}
@@ -223,7 +260,7 @@ export default function BillingPage() {
           creditPacks={creditPacks}
           entitlements={subscription?.entitlements ?? null}
           onWalletChange={setWalletDetail}
-          onBillingRefresh={handleRetryLoad}
+          onBillingRefresh={refreshBillingSilently}
           feedback={feedback}
         />
       )}

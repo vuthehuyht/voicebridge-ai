@@ -279,3 +279,108 @@ async def test_refund_stripe_prefers_tx_bucket_and_checks_status(db_session: Asy
 
     audits = (await db_session.execute(select(AdminAuditLog))).scalars().all()
     assert any(a.action == "PAYMENT_REFUND" for a in audits)
+
+
+async def test_reconcile_vietqr_early_renewal_matches_webhook_and_cancels_stripe(
+    db_session: AsyncSession,
+) -> None:
+    from app.models.plan import Subscription
+
+    fake_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    stripe_client = MockStripeClient()
+    await PlanRepository(session=db_session).seed_default_catalog()
+    pro_plan = await PlanRepository(session=db_session).get_plan_by_code("PRO")
+    assert pro_plan is not None
+
+    admin = User(id="adm-pay-early", email="adm-early@example.com", role="ADMIN", status="ACTIVE")
+    host = User(id="host-pay-early", email="host-early@example.com", role="HOST", status="ACTIVE")
+    db_session.add_all([admin, host])
+    await db_session.flush()
+    old_end = datetime.now(UTC) + timedelta(days=4)
+    db_session.add(
+        Wallet(host_id=host.id, plan_credits=Decimal("250.00"), plan_credits_expires_at=old_end)
+    )
+    db_session.add(
+        Subscription(
+            host_id=host.id,
+            plan_id=pro_plan.id,
+            status="ACTIVE",
+            payment_provider="STRIPE",
+            external_subscription_id="sub_replaced_9",
+            current_period_start=old_end - timedelta(days=30),
+            current_period_end=old_end,
+        )
+    )
+    sub_tx = PaymentTransaction(
+        host_id=host.id,
+        transaction_id="TR900077",
+        type="SUBSCRIPTION",
+        provider="VIETQR",
+        amount=pro_plan.monthly_credits,
+        credits_granted=pro_plan.monthly_credits,
+        bonus_credits=Decimal("0.00"),
+        bucket="PLAN",
+        plan_id=pro_plan.id,
+        status="EXPIRED",
+        metadata_json={"amountUsd": "19.00", "planCode": "PRO", "lateBankRef": "FT_LATE"},
+    )
+    db_session.add(sub_tx)
+    await db_session.commit()
+
+    service = _build_service(db_session, fake_redis, stripe_client)
+    listed = await service.list_transactions()
+    assert next(i for i in listed.items if i.transaction_id == "TR900077").review_flags == [
+        "LATE_TRANSFER"
+    ]
+
+    res = await service.reconcile_vietqr_transaction(
+        admin=admin,
+        tx_id="TR900077",
+        payload=AdminReconcileTransactionRequest(
+            bankRefCode="FT_LATE", reason="Late transfer confirmed on statement"
+        ),
+        ip_address=None,
+    )
+    # Same rule as the webhook: early same-plan renewal grants nothing now, keeps 250 Cr.
+    assert res.credits_delta == 0.0
+    assert res.wallet_total_credits == 250.0
+    assert res.transaction.review_flags == []
+    assert stripe_client.cancelled_subscriptions == ["sub_replaced_9"]
+
+    sub = await PlanRepository(session=db_session).get_subscription_by_host_id(host.id)
+    assert sub is not None and sub.current_period_end is not None
+    assert sub.payment_provider == "VIETQR"
+    assert sub.current_period_end.replace(tzinfo=None) == (
+        old_end + timedelta(days=30)
+    ).replace(tzinfo=None)
+    await fake_redis.aclose()
+
+
+def test_review_flags_open_until_resolved() -> None:
+    from app.services.admin_payment_service import _review_flags
+
+    def tx(status: str) -> PaymentTransaction:
+        return PaymentTransaction(status=status)
+
+    meta = {
+        "lateBankRef": "FT1",
+        "amountMismatch": {"expectedVnd": 1, "receivedVnd": 0},
+        "overpaidVnd": 5000,
+        "refundRequired": "HOST_DELETED",
+        "duplicatePayments": [{"transferId": "2"}],
+        "pendingStripeCancel": "sub_x",
+    }
+    assert _review_flags(tx("EXPIRED"), meta) == [
+        "LATE_TRANSFER",
+        "AMOUNT_MISMATCH",
+        "OVERPAID",
+        "HOST_DELETED",
+        "DUPLICATE_TRANSFER",
+        "STRIPE_CANCEL_PENDING",
+    ]
+    # Reconciled (SUCCEEDED) and refunded: only the duplicate and the Stripe cancel remain.
+    assert _review_flags(tx("REFUNDED"), {**meta, "refundId": "r1"}) == [
+        "DUPLICATE_TRANSFER",
+        "STRIPE_CANCEL_PENDING",
+    ]
+    assert _review_flags(tx("SUCCEEDED"), {}) == []

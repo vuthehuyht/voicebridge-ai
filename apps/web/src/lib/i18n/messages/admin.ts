@@ -243,6 +243,12 @@ export type AdminMessageKey =
   | "payments.table.credits"
   | "payments.table.status"
   | "payments.table.reference"
+  | "payments.reviewFlag.LATE_TRANSFER"
+  | "payments.reviewFlag.AMOUNT_MISMATCH"
+  | "payments.reviewFlag.OVERPAID"
+  | "payments.reviewFlag.DUPLICATE_TRANSFER"
+  | "payments.reviewFlag.HOST_DELETED"
+  | "payments.reviewFlag.STRIPE_CANCEL_PENDING"
   | "payments.table.actions"
   | "payments.table.empty"
   | "payments.actions.reconcile"
@@ -610,6 +616,12 @@ export const adminMessages: LocaleMessages<AdminMessageKey> = {
     "payments.table.credits": "Credits",
     "payments.table.status": "Trạng thái",
     "payments.table.reference": "Mã sao kê / Refund",
+    "payments.reviewFlag.LATE_TRANSFER": "Chuyển khoản trễ",
+    "payments.reviewFlag.AMOUNT_MISMATCH": "Sai số tiền",
+    "payments.reviewFlag.OVERPAID": "Chuyển dư",
+    "payments.reviewFlag.DUPLICATE_TRANSFER": "Chuyển trùng mã",
+    "payments.reviewFlag.HOST_DELETED": "Host đã xóa, cần hoàn tiền",
+    "payments.reviewFlag.STRIPE_CANCEL_PENDING": "Chưa hủy được Stripe",
     "payments.table.actions": "Thao tác",
     "payments.table.empty": "Không có giao dịch nào phù hợp bộ lọc.",
     "payments.actions.reconcile": "Khớp tay VietQR",
@@ -977,6 +989,12 @@ export const adminMessages: LocaleMessages<AdminMessageKey> = {
     "payments.table.credits": "Credits",
     "payments.table.status": "Status",
     "payments.table.reference": "Bank Ref / Refund",
+    "payments.reviewFlag.LATE_TRANSFER": "Late transfer",
+    "payments.reviewFlag.AMOUNT_MISMATCH": "Amount mismatch",
+    "payments.reviewFlag.OVERPAID": "Overpaid",
+    "payments.reviewFlag.DUPLICATE_TRANSFER": "Duplicate transfer",
+    "payments.reviewFlag.HOST_DELETED": "Host deleted, refund",
+    "payments.reviewFlag.STRIPE_CANCEL_PENDING": "Stripe cancel pending",
     "payments.table.actions": "Actions",
     "payments.table.empty": "No transactions match the current filters.",
     "payments.actions.reconcile": "Reconcile VietQR",

@@ -402,6 +402,24 @@ class WalletRepository(BaseRepository[Wallet]):
         result = await self.session.execute(stmt)
         return result.scalar_one_or_none()
 
+    async def list_vietqr_transactions_pending_stripe_cancel(
+        self, marker_key: str, *, limit: int = 50
+    ) -> list[PaymentTransaction]:
+        """Settled VietQR subscription payments whose replaced Stripe subscription is live."""
+        stmt = (
+            select(PaymentTransaction)
+            .where(
+                PaymentTransaction.provider == "VIETQR",
+                PaymentTransaction.type == "SUBSCRIPTION",
+                PaymentTransaction.metadata_json[marker_key].as_string().is_not(None),
+            )
+            .order_by(PaymentTransaction.created_at.asc())
+            .with_for_update(skip_locked=True)
+            .limit(limit)
+        )
+        result = await self.session.execute(stmt)
+        return list(result.scalars().all())
+
     async def get_latest_pending_auto_topup(
         self,
         host_id: str,

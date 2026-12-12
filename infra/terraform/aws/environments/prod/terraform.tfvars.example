@@ -10,6 +10,7 @@ alert_email           = "admin@example.com"
 stripe_publishable_key = "" # e.g. pk_live_xxx; empty disables card checkout UI
 # Stripe secrets: never commit them; export TF_VAR_stripe_secret_key / TF_VAR_stripe_webhook_secret instead
 # VietQR & SePay IPN (store real webhook key in gitignored terraform.tfvars or TF_VAR_vietqr_webhook_api_key)
+# All four bank fields AND a webhook key/secret are required; otherwise QR checkout returns 503.
 # vietqr_bank_bin        = "970423"
 # vietqr_bank_name       = "TPBank"
 # vietqr_account_number  = ""

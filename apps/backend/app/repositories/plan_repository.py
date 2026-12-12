@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.models.plan import CreditLedger, CreditPack, Plan, Subscription
+from app.models.wallet import Wallet
 from app.repositories.base import BaseRepository
 from app.schemas.entitlements import DEFAULT_CREDIT_PACKS_SEED, DEFAULT_PLANS_SEED
 from app.utils.time import ensure_utc
@@ -281,6 +282,29 @@ class PlanRepository(BaseRepository[Plan]):
                     Subscription.cancel_at_period_end.is_(True),
                     Subscription.payment_provider == "VIETQR",
                 ),
+            )
+        )
+        result = await self.session.execute(stmt)
+        return list(result.scalars().all())
+
+    async def list_vietqr_host_ids_due_cycle_grant(self, now: datetime) -> list[str]:
+        """Host IDs of prepaid VietQR plans whose plan credits expired before the period end.
+
+        An early renewal extends ``current_period_end`` without granting credits; the next
+        cycle's credits are due once ``wallets.plan_credits_expires_at`` passes.
+        """
+        stmt = (
+            select(Subscription.host_id)
+            .join(Plan, Subscription.plan_id == Plan.id)
+            .join(Wallet, Wallet.host_id == Subscription.host_id)
+            .where(
+                Subscription.status == "ACTIVE",
+                Subscription.payment_provider == "VIETQR",
+                Plan.code != "FREE",
+                Subscription.current_period_end.is_not(None),
+                Subscription.current_period_end > now,
+                Wallet.plan_credits_expires_at.is_not(None),
+                Wallet.plan_credits_expires_at <= now,
             )
         )
         result = await self.session.execute(stmt)
