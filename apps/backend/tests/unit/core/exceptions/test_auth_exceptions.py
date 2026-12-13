@@ -205,3 +205,20 @@ def test_incorrect_current_password_matches_prior_bad_request_exception() -> Non
     assert exc.status_code == 400
     assert exc.error_code == "INCORRECT_CURRENT_PASSWORD"
     assert exc.message == "Current password is incorrect"
+
+
+def test_invalid_listener_token_and_cognito_sub_missing_exceptions() -> None:
+    from app.core.exceptions import (
+        CognitoUserSubMissingException,
+        InvalidListenerTokenException,
+    )
+
+    listener_exc = InvalidListenerTokenException("bad token")
+    assert (listener_exc.status_code, listener_exc.error_code, listener_exc.message) == (
+        401,
+        "INVALID_LISTENER_TOKEN",
+        "bad token",
+    )
+
+    sub_exc = CognitoUserSubMissingException()
+    assert (sub_exc.status_code, sub_exc.error_code) == (404, "COGNITO_USER_SUB_MISSING")

@@ -75,3 +75,9 @@ def test_admin_exception_status_and_error_codes() -> None:
     promo_below_used = PromoMaxRedemptionsBelowUsedException()
     assert promo_below_used.status_code == 422
     assert promo_below_used.error_code == "PROMO_MAX_REDEMPTIONS_BELOW_USED"
+
+    from app.core.exceptions import DeletedAccountCooldownNotFoundException
+
+    cooldown_missing = DeletedAccountCooldownNotFoundException()
+    assert cooldown_missing.status_code == 404
+    assert cooldown_missing.error_code == "DELETED_ACCOUNT_COOLDOWN_NOT_FOUND"

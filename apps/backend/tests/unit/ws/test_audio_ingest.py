@@ -3315,3 +3315,98 @@ async def test_audio_ingest_skips_e2e_and_stt_latency_when_rx_mono_missing() -> 
     assert METRIC_MT_LATENCY in emitted_names
     assert METRIC_STT_LATENCY not in emitted_names
     assert METRIC_E2E_LATENCY not in emitted_names
+
+
+async def test_stt_async_stream_failure_defers_audio_and_pauses_billing() -> None:
+    from decimal import Decimal
+
+    from app.services.billing_engine import RoomBillingSession
+    from app.services.tts_pipeline import AI_ERROR_5XX_REDIS_KEY
+
+    text_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    bin_redis = fakeredis.aioredis.FakeRedis(decode_responses=False)
+    service = AudioIngestService(redis_client=text_redis, binary_redis_client=bin_redis)
+    billing_session = RoomBillingSession(
+        room_id="rm_stt_5xx",
+        host_id="host_stt_5xx",
+        redis_client=text_redis,
+        session_factory=lambda: None,  # type: ignore[arg-type, return-value]
+        baseline_burn_rate_per_min=Decimal("6.00"),
+    )
+
+    class _StubSttSession:
+        def __init__(self) -> None:
+            self.closed = False
+
+        async def send_audio(self, payload: bytes, *, seq_id: int, timestamp_ms: int) -> None:
+            _ = (payload, seq_id, timestamp_ms)
+
+        async def close(self) -> None:
+            self.closed = True
+
+    class _FailingOpenTranscribeClient:
+        async def start_stream(self, *, room_id: str, language_code: str) -> object:
+            _ = (room_id, language_code)
+            raise RuntimeError("ServiceUnavailableException")
+
+    stt_active = _StubSttSession()
+    stt_retired = _StubSttSession()
+    session = AudioIngestSession(
+        room_id="rm_stt_5xx",
+        ingest_service=service,
+        billing_session=billing_session,
+        stt_reopen_cooldown_seconds=5.0,
+    )
+    session._stt_session = stt_active  # type: ignore[assignment]
+    ws = _StubWebSocket([])
+
+    frame = BinaryAudioFrame(
+        seq_id=1,
+        timestamp_ms=1000,
+        codec=CODEC_PCM_16KHZ,
+        flags=1,
+        audio_payload=b"\x01\x02" * 1600,  # 3200 bytes = 0.1s at 16kHz 16-bit PCM
+    )
+    await session._forward_speech(ws, frame)  # type: ignore[arg-type]
+    assert session._uncommitted_audio_seconds == pytest.approx(0.1)
+    assert session._is_stt_in_error_cooldown is False
+    # Audio seconds are deferred until Final, so a 1s tick does not journal them prematurely.
+    assert billing_session._accumulator._win_audio_seconds == Decimal("0.00")
+
+    # Retired stream failing must NOT drop the active stream's audio or pause billing.
+    await session._handle_stt_stream_failure(
+        ws, stt_retired, RuntimeError("RetiredStreamError")  # type: ignore[arg-type]
+    )
+    assert stt_retired.closed is True
+    assert session._stt_session is stt_active
+    assert session._uncommitted_audio_seconds == pytest.approx(0.1)
+    assert session._is_stt_in_error_cooldown is False
+
+    # Active stream failing discards uncommitted audio, starts cooldown, and increments 5xx counter.
+    await session._handle_stt_stream_failure(
+        ws, stt_active, RuntimeError("InternalFailureException")  # type: ignore[arg-type]
+    )
+    assert stt_active.closed is True
+    assert session._uncommitted_audio_seconds == 0.0
+    assert session._is_stt_in_error_cooldown is True
+    assert await text_redis.hget(AI_ERROR_5XX_REDIS_KEY, "aws_transcribe") == "1"
+    assert billing_session._accumulator.take_journal_batch(seq=1) is None
+
+    # Once cooldown elapses, _is_stt_in_error_cooldown becomes False even during silence.
+    session._stt_last_failure_monotonic = time.monotonic() - 10.0
+    assert session._is_stt_in_error_cooldown is False
+
+    # start_stream 5xx failure also triggers cooldown and increments 5xx counter.
+    session._transcribe_client = _FailingOpenTranscribeClient()  # type: ignore[assignment]
+    await session._open_stt_session(ws)  # type: ignore[arg-type]
+    assert session._is_stt_in_error_cooldown is True
+    assert await text_redis.hget(AI_ERROR_5XX_REDIS_KEY, "aws_transcribe") == "2"
+
+    # Final commits uncommitted audio into billing_session.
+    session._stt_session = stt_active  # type: ignore[assignment]
+    session._uncommitted_audio_seconds = 0.25
+    billing_session.record_audio_seconds(session._uncommitted_audio_seconds)
+    assert billing_session._accumulator._win_audio_seconds == Decimal("0.25")
+
+    await text_redis.aclose()
+    await bin_redis.aclose()

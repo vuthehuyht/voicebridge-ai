@@ -10,7 +10,10 @@ from datetime import UTC, datetime
 import redis.asyncio as aioredis
 
 from app.core.config import get_settings
-from app.core.exceptions import NotFoundException, ValidationException
+from app.core.exceptions import (
+    DeletedAccountCooldownNotFoundException,
+    ValidationException,
+)
 from app.models.user import User
 from app.repositories.admin_host_repository import AdminHostRepository
 from app.repositories.user_repository import hash_email
@@ -146,7 +149,9 @@ class AdminAntiAbuseService:
         rate_key = f"{_REGISTER_IP_PREFIX}{normalized}"
         raw_key = f"{_REGISTER_IP_PREFIX}{raw_stripped}"
         keys_to_delete = [rate_key] if raw_key == rate_key else [rate_key, raw_key]
-        existed = int(await self._redis.exists(*keys_to_delete) or 0)
+        existed = 0
+        for key in keys_to_delete:
+            existed += int(await self._redis.exists(key) or 0)
 
         await self._audit.record(
             admin_id=admin.id,
@@ -160,8 +165,9 @@ class AdminAntiAbuseService:
         )
         await self._host_repo.session.commit()
 
-        # Delete Redis rate-limit keys only after PostgreSQL audit commit succeeds.
-        await self._redis.delete(*keys_to_delete)
+        # Delete Redis rate-limit keys one by one so Cluster mode never hits CROSSSLOT.
+        for key in keys_to_delete:
+            await self._redis.delete(key)
 
     async def list_deleted_cooldowns(
         self,
@@ -213,11 +219,11 @@ class AdminAntiAbuseService:
         try:
             parsed_id = uuid.UUID(record_id)
         except ValueError as exc:
-            raise NotFoundException("Deleted account cooldown record not found.") from exc
+            raise DeletedAccountCooldownNotFoundException() from exc
 
         record = await self._host_repo.get_deleted_cooldown_by_id(parsed_id)
         if record is None:
-            raise NotFoundException("Deleted account cooldown record not found.")
+            raise DeletedAccountCooldownNotFoundException()
 
         now = datetime.now(UTC)
         before_allowed = ensure_utc(record.re_register_allowed_at).isoformat()

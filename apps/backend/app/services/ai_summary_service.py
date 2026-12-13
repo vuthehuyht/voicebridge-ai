@@ -54,7 +54,7 @@ from app.services.entitlement_guard import EntitlementGuard
 from app.services.room_service import require_ready_transcript, summary_status_for
 from app.services.transcript_formats import format_clock
 from app.services.wallet_service import WalletService
-from app.utils.credits import ZERO_CREDITS, ledger_bucket_breakdown
+from app.utils.credits import FOUR_DP, ZERO_CREDITS, ledger_bucket_breakdown
 from app.utils.time import ensure_utc
 
 logger = logging.getLogger(__name__)
@@ -68,7 +68,6 @@ MAX_PROMPT_CHARS = 150_000
 
 _HAIKU_INPUT_USD_PER_TOKEN = Decimal("0.000001")
 _HAIKU_OUTPUT_USD_PER_TOKEN = Decimal("0.000005")
-_FOUR_DP = Decimal("0.0001")
 
 
 def build_transcript_prompt(
@@ -113,7 +112,7 @@ def _compute_cost_usd(generated: GeneratedSummary) -> Decimal:
         Decimal(generated.input_tokens) * _HAIKU_INPUT_USD_PER_TOKEN
         + Decimal(generated.output_tokens) * _HAIKU_OUTPUT_USD_PER_TOKEN
     )
-    return raw.quantize(_FOUR_DP, rounding=ROUND_HALF_UP)
+    return raw.quantize(FOUR_DP, rounding=ROUND_HALF_UP)
 
 
 @dataclass(frozen=True, slots=True)

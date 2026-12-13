@@ -663,6 +663,26 @@ async def test_credit_sweep_flushes_usage_journals_left_by_crashed_sessions(
     await fake_redis.aclose()
 
 
+async def test_credit_sweep_recover_usage_journals_falls_back_when_pricing_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from unittest.mock import AsyncMock
+
+    import app.workers.credit_sweep_worker as sweep_mod
+
+    fake_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    now = datetime(2026, 12, 13, 12, 0, tzinfo=UTC)
+    monkeypatch.setattr(
+        sweep_mod,
+        "resolve_active_billing_config",
+        AsyncMock(side_effect=RuntimeError("pricing store down")),
+    )
+    worker = CreditSweepWorker(session_factory=TestSessionFactory, redis_client=fake_redis)
+    summary = await worker.run_sweep_once(now=now)
+    assert summary.recovered_usage_journals == 0
+    await fake_redis.aclose()
+
+
 async def test_credit_sweep_purges_expired_transcripts_and_isolates_failures() -> None:
     from app.core.exceptions import BadGatewayException
     from app.integrations.s3 import MockS3Client

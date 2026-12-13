@@ -374,6 +374,7 @@ class RoomUsageAccumulator:
         language_counts: dict[str, int] | None = None,
         fanout_events: int = 0,
         monotonic_now: float | None = None,
+        pause_billing_for_ai_error: bool = False,
     ) -> tuple[Decimal, Decimal]:
         """Advance 1-second tick, returning (deductible_0_01_cr, burn_rate_per_min_cr)."""
         _ = monotonic_now
@@ -387,6 +388,9 @@ class RoomUsageAccumulator:
                         self._win_lang_listener_seconds.get(lang, 0) + cnt
                     )
         self._win_fanout_events += max(0, fanout_events)
+
+        if pause_billing_for_ai_error:
+            return ZERO_CREDITS, self._rate_per_min
 
         self._live_ticks += 1
         expected_exact = (
@@ -893,11 +897,11 @@ async def write_usage_window(
         fanout_cost=cost.fanout_cost_usd,
         total_cost=cost.total_cost_usd,
         credits_deducted=actual_deducted,
-        deducted_breakdown={
-            "promo": f"{breakdown['promo']:.2f}",
-            "plan": f"{breakdown['plan']:.2f}",
-            "topup": f"{breakdown['topup']:.2f}",
-        },
+        deducted_breakdown=ledger_bucket_breakdown(
+            promo=breakdown["promo"],
+            plan=breakdown["plan"],
+            topup=breakdown["topup"],
+        ),
     )
     saved_ledger = await room_repo.record_usage_ledger(ledger)
 
@@ -1253,12 +1257,13 @@ class RoomBillingSession:
             ttl_seconds=LISTENER_TTL_SECONDS,
         )
 
-    async def tick_once(self) -> dict[str, object]:
+    async def tick_once(self, *, pause_billing_for_ai_error: bool = False) -> dict[str, object]:
         """Run one 1-second metering + Redis deduction cycle and build BILLING_TICK payload."""
         active_listeners, language_counts = await self._snapshot_active_listeners()
         _, burn_rate = self._accumulator.consume_tick_delta(
             active_listeners=active_listeners,
             language_counts=language_counts,
+            pause_billing_for_ai_error=pause_billing_for_ai_error,
         )
         try:
             wallet_state = await self._journal_usage()

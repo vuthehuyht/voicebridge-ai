@@ -423,3 +423,80 @@ async def test_translate_segment_when_all_targets_fail_in_gather_returns_empty_a
     )
     assert translations == {}
     assert billed == []
+
+
+@pytest.mark.asyncio
+async def test_pipeline_on_mt_error_ignores_permanent_4xx_and_reports_5xx() -> None:
+    from botocore.exceptions import ClientError
+
+    mt_errors = 0
+
+    async def _record_error() -> None:
+        nonlocal mt_errors
+        mt_errors += 1
+
+    class _Permanent4xxTranslateClient(MockTranslateClient):
+        async def translate_text(
+            self,
+            *,
+            text: str,
+            source_lang: str,
+            target_lang: str,
+            terminology_names: list[str] | None = None,
+        ) -> str:
+            _ = (text, source_lang, target_lang, terminology_names)
+            raise ClientError(
+                {
+                    "Error": {"Code": "UnsupportedLanguagePairException", "Message": "bad"},
+                    "ResponseMetadata": {"HTTPStatusCode": 400},
+                },
+                "TranslateText",
+            )
+
+    class _Server5xxTranslateClient(MockTranslateClient):
+        async def translate_text(
+            self,
+            *,
+            text: str,
+            source_lang: str,
+            target_lang: str,
+            terminology_names: list[str] | None = None,
+        ) -> str:
+            _ = (text, source_lang, target_lang, terminology_names)
+            raise ClientError(
+                {
+                    "Error": {"Code": "InternalServerException", "Message": "500"},
+                    "ResponseMetadata": {"HTTPStatusCode": 500},
+                },
+                "TranslateText",
+            )
+
+    p4xx = RealtimeTranslationPipeline(
+        translate_client=_Permanent4xxTranslateClient(),
+        on_mt_error=_record_error,
+        final_max_retries=0,
+    )
+    await p4xx.translate_segment(
+        segment_id="seg-4xx",
+        text="Xin chào",
+        is_final=True,
+        source_lang="vi-VN",
+        target_langs=["en-US"],
+        now_ms=100,
+    )
+    assert mt_errors == 0
+
+    p5xx = RealtimeTranslationPipeline(
+        translate_client=_Server5xxTranslateClient(),
+        on_mt_error=_record_error,
+        final_max_retries=0,
+    )
+    await p5xx.translate_segment(
+        segment_id="seg-5xx",
+        text="Xin chào",
+        is_final=True,
+        source_lang="vi-VN",
+        target_langs=["en-US"],
+        now_ms=200,
+    )
+    assert mt_errors == 1

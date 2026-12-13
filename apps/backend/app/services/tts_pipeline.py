@@ -8,6 +8,7 @@ uploading each result to S3 under the `tts/` prefix (24h lifecycle).
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 from typing import Any
@@ -20,6 +21,7 @@ from app.integrations.tts import TTSClient
 logger = logging.getLogger(__name__)
 
 AI_KILLSWITCH_REDIS_KEY = "ai:provider:killswitch"
+AI_ERROR_5XX_REDIS_KEY = "ai:provider:errors:5xx"
 AZURE_TTS_LANGS = frozenset({"vi-VN", "th-TH", "id-ID"})
 
 
@@ -137,6 +139,9 @@ class RealtimeTtsPipeline:
                 lang,
                 exc,
             )
+            provider = "azure_speech" if lang in AZURE_TTS_LANGS else "aws_polly"
+            with contextlib.suppress(Exception):
+                await self._redis.hincrby(AI_ERROR_5XX_REDIS_KEY, provider, 1)
             return lang, None
         if audio is None:
             return lang, None

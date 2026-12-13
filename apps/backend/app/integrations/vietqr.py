@@ -16,9 +16,9 @@ from typing import Any
 import segno
 
 from app.core.exceptions import (
+    InvalidVietQRWebhookAuthException,
     InvalidWebhookPayloadException,
     MalformedWebhookEventException,
-    UnauthorizedException,
     WebhookSigningSecretNotConfiguredException,
 )
 
@@ -161,7 +161,7 @@ def verify_sepay_webhook_auth(
         if _constant_time_equal(provided.lower(), expected.lower()):
             return
 
-    raise UnauthorizedException("Invalid VietQR webhook authentication credentials")
+    raise InvalidVietQRWebhookAuthException()
 
 
 def parse_sepay_webhook(raw_body: bytes) -> SepayWebhookEvent:

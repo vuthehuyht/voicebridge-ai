@@ -16,11 +16,12 @@ from app.core.db import get_db
 from app.core.exceptions import (
     AccountNotActiveOrSuspendedException,
     AdminAccessRequiredException,
+    InvalidAccessTokenException,
+    InvalidListenerTokenException,
     ListenerTokenNotAllowedException,
     MissingBearerTokenException,
     TokenMissingSubjectException,
     TokenRevokedException,
-    UnauthorizedException,
     UserAccountMissingException,
 )
 from app.core.security import (
@@ -516,7 +517,7 @@ async def _build_token_context(
         # Real Cognito tokens are RS256 (verified via JWKS); offline mode uses local HS256.
         payload = await get_cognito_client().verify_access_token(token, verify_exp=verify_exp)
     except ValueError as e:
-        raise UnauthorizedException(str(e)) from e
+        raise InvalidAccessTokenException(str(e)) from e
 
     # Prevent token type confusion: subscribe-only guest JWTs share jwt_secret_key in local/test.
     if payload.get("token_type") == EPHEMERAL_LISTENER_TOKEN_TYPE:
@@ -625,7 +626,7 @@ async def get_current_listener(
     try:
         payload = decode_ephemeral_listener_token(token)
     except ValueError as exc:
-        raise UnauthorizedException(str(exc)) from exc
+        raise InvalidListenerTokenException(str(exc)) from exc
     return ListenerTokenContext(
         listener_id=str(payload["sub"]),
         room_id=str(payload["room_id"]),

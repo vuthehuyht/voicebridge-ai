@@ -1116,12 +1116,13 @@ class RoomService:
             # A separate session on the same engine: the recovery commits on its own and a
             # failure must not roll back (and expire) the request's session.
             bind = self.room_repo.session.bind
+            pricing = await self._resolve_billing_config()
             await flush_usage_journal(
                 journal,
                 lambda: AsyncSession(bind=bind, expire_on_commit=False),
                 host_id=host_id,
                 room_id=room_id,
-                pricing=get_settings().billing,
+                pricing=pricing,
                 cap_to_balance=True,
             )
         except Exception as exc:

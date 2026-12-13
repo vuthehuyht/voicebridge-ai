@@ -42,13 +42,12 @@ from app.services.listener_presence import (
     tts_count_key,
 )
 from app.services.room_service import RoomService
-from app.services.tts_pipeline import AI_KILLSWITCH_REDIS_KEY
+from app.services.tts_pipeline import AI_ERROR_5XX_REDIS_KEY, AI_KILLSWITCH_REDIS_KEY
 from app.utils.time import ensure_utc
 
 logger = logging.getLogger(__name__)
 
 SYSTEM_BANNER_REDIS_KEY = "system:banner"
-AI_ERROR_5XX_REDIS_KEY = "ai:provider:errors:5xx"
 _ALLOWED_KILLSWITCH_PROVIDERS = frozenset(
     {"aws_polly", "azure_speech", "aws_transcribe", "aws_translate"}
 )

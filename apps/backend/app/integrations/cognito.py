@@ -19,6 +19,7 @@ from app.core.exceptions import (
     BadGatewayException,
     ChallengeRequiredException,
     CognitoUserNotFoundException,
+    CognitoUserSubMissingException,
     EmailAlreadyRegisteredException,
     IncorrectCurrentPasswordException,
     InvalidAccessTokenException,
@@ -26,7 +27,6 @@ from app.core.exceptions import (
     InvalidCredentialsException,
     InvalidRefreshTokenException,
     InvalidResetCodeException,
-    NotFoundException,
     PasswordResetNotEligibleException,
     PasswordResetRequiredException,
     TooManyRequestsException,
@@ -739,7 +739,7 @@ class AwsCognitoClient(CognitoClient):
         }
         sub = attrs.get("sub", "")
         if not sub:
-            raise NotFoundException("User sub attribute not found")
+            raise CognitoUserSubMissingException()
         return {
             "sub": sub,
             "name": attrs.get("name", ""),
