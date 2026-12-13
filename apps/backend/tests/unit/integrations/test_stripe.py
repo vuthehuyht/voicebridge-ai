@@ -815,7 +815,7 @@ async def test_live_stripe_client_coupon_promotion_code_and_locked_checkout() ->
                 200,
                 json={
                     "id": "promo_live_1",
-                    "coupon": "cpn_live_1",
+                    "promotion": {"type": "coupon", "coupon": "cpn_live_1"},
                     "code": "SAVE20",
                     "active": True,
                 },
@@ -866,6 +866,10 @@ async def test_live_stripe_client_coupon_promotion_code_and_locked_checkout() ->
             idempotency_key="pcode_live_idem",
         )
         assert pcode.id == "promo_live_1"
+        # Stripe 2025-09-30.clover removed the top-level `coupon` param on promotion codes.
+        assert calls[-1][2]["promotion[type]"] == ["coupon"]
+        assert calls[-1][2]["promotion[coupon]"] == ["cpn_live_1"]
+        assert "coupon" not in calls[-1][2]
         assert calls[-1][2]["code"] == ["SAVE20"]
         assert calls[-1][2]["max_redemptions"] == ["50"]
 
