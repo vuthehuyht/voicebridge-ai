@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useEffect } from "react";
+import { createPortal } from "react-dom";
 import { X } from "lucide-react";
 import { adminMessages } from "@/lib/i18n/messages/admin";
 import { useDomainTranslator } from "@/lib/i18n/provider";
@@ -57,9 +58,11 @@ export function AdminModalShell({
 
   if (!isOpen) return null;
 
-  return (
+  // Portal to body: a fixed overlay inside a `space-y-*` page wrapper picks up its child
+  // margin-top and leaves a strip of the page uncovered.
+  return createPortal(
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-sm"
       role="dialog"
       aria-modal="true"
       aria-labelledby={titleId}
@@ -111,6 +114,7 @@ export function AdminModalShell({
           </div>
         </form>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }

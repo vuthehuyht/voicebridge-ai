@@ -19,6 +19,32 @@ describe("AdminModalShell", () => {
     expect(isValidAuditReason("x".repeat(1001))).toBe(false);
   });
 
+  it("portals the overlay to document.body so a space-y parent cannot offset it", () => {
+    render(
+      <I18nProvider>
+        <div className="space-y-6" data-testid="page">
+          <section>Page content</section>
+          <AdminModalShell
+            isOpen
+            titleId="portal-title"
+            title="Portal Modal"
+            submitLabel="Save"
+            onClose={vi.fn()}
+            onSubmit={vi.fn()}
+          >
+            <div>Body</div>
+          </AdminModalShell>
+        </div>
+      </I18nProvider>
+    );
+
+    const overlay = screen.getByRole("dialog");
+    expect(overlay.parentElement).toBe(document.body);
+    expect(screen.getByTestId("page")).not.toContainElement(overlay);
+    // Tailwind v3 has no backdrop-blur-xs; it silently produced no blur.
+    expect(overlay).toHaveClass("backdrop-blur-sm");
+  });
+
   it("renders title, error, submit, and blocks Escape while submitting", () => {
     const onClose = vi.fn();
     const onSubmit = vi.fn((e: React.FormEvent) => e.preventDefault());
