@@ -1,10 +1,12 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
+import { adminText } from "@/components/admin/admin-feedback";
 import { AdminModalShell, isValidAuditReason } from "@/components/admin/admin-modal-shell";
 import type { AdminWalletBucket } from "@/lib/admin-api";
 import { adminMessages } from "@/lib/i18n/messages/admin";
 import { useDomainTranslator } from "@/lib/i18n/provider";
+import { useLocalizedMessage } from "@/lib/i18n/use-localized-message";
 
 interface HostWalletAdjustModalProps {
   isOpen: boolean;
@@ -31,7 +33,7 @@ export function HostWalletAdjustModal({
   const [deltaStr, setDeltaStr] = useState("");
   const [expiresDaysStr, setExpiresDaysStr] = useState("");
   const [reason, setReason] = useState("");
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useLocalizedMessage();
 
   useEffect(() => {
     if (!isOpen) {
@@ -41,7 +43,7 @@ export function HostWalletAdjustModal({
       setReason("");
       setError(null);
     }
-  }, [isOpen]);
+  }, [isOpen, setError]);
 
   const parsedDelta = Number(deltaStr);
   const showExpiresInput =
@@ -52,7 +54,7 @@ export function HostWalletAdjustModal({
     if (isSubmitting) return;
 
     if (!Number.isFinite(parsedDelta) || Math.round(parsedDelta * 100) === 0) {
-      setError(t("hostDetail.walletModal.invalidDelta"));
+      setError(adminText("hostDetail.walletModal.invalidDelta"));
       return;
     }
 
@@ -60,7 +62,7 @@ export function HostWalletAdjustModal({
     if (showExpiresInput && expiresDaysStr.trim()) {
       const parsedExp = Number(expiresDaysStr);
       if (!Number.isInteger(parsedExp) || parsedExp < 1 || parsedExp > 3650) {
-        setError(t("hostDetail.walletModal.invalidExpires"));
+        setError(adminText("hostDetail.walletModal.invalidExpires"));
         return;
       }
       expiresDays = parsedExp;
@@ -68,7 +70,7 @@ export function HostWalletAdjustModal({
 
     const cleanedReason = reason.trim();
     if (!isValidAuditReason(cleanedReason)) {
-      setError(t("confirmModal.reasonErrorLength"));
+      setError(adminText("confirmModal.reasonErrorLength"));
       return;
     }
 

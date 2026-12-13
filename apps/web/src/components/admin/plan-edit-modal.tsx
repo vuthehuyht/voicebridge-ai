@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
+import { adminText } from "@/components/admin/admin-feedback";
 import {
   AdminModalShell,
   isValidAuditReason,
@@ -9,6 +10,7 @@ import {
 import type { AdminPlanItem, AdminUpdatePlanPayload } from "@/lib/admin-api";
 import { adminMessages } from "@/lib/i18n/messages/admin";
 import { useDomainTranslator } from "@/lib/i18n/provider";
+import { useLocalizedMessage } from "@/lib/i18n/use-localized-message";
 
 interface PlanEditModalProps {
   plan: AdminPlanItem | null;
@@ -33,7 +35,7 @@ export function PlanEditModal({
   const [isActive, setIsActive] = useState(true);
   const [entitlementsJson, setEntitlementsJson] = useState("{}");
   const [reason, setReason] = useState("");
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useLocalizedMessage();
 
   useEffect(() => {
     if (plan) {
@@ -46,7 +48,7 @@ export function PlanEditModal({
       setReason("");
       setError(null);
     }
-  }, [plan]);
+  }, [plan, setError]);
 
   const handleSubmit = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -65,7 +67,7 @@ export function PlanEditModal({
       parsedBonus < 0 ||
       parsedBonus > 100
     ) {
-      setError(t("plansPricing.planModal.invalidNumber"));
+      setError(adminText("plansPricing.planModal.invalidNumber"));
       return;
     }
 
@@ -73,17 +75,17 @@ export function PlanEditModal({
     try {
       parsedEnt = JSON.parse(entitlementsJson);
     } catch {
-      setError(t("plansPricing.planModal.invalidJson"));
+      setError(adminText("plansPricing.planModal.invalidJson"));
       return;
     }
     if (!parsedEnt || typeof parsedEnt !== "object" || Array.isArray(parsedEnt)) {
-      setError(t("plansPricing.planModal.invalidJson"));
+      setError(adminText("plansPricing.planModal.invalidJson"));
       return;
     }
 
     const cleanedReason = reason.trim();
     if (!isValidAuditReason(cleanedReason)) {
-      setError(t("confirmModal.reasonErrorLength"));
+      setError(adminText("confirmModal.reasonErrorLength"));
       return;
     }
 

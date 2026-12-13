@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { resetLocaleStoreForTests, setCurrentLocale } from "@/lib/i18n/locale-store";
 import { I18nProvider } from "@/lib/i18n/provider";
@@ -74,5 +74,30 @@ describe("AdminConfirmReasonModal", () => {
       </I18nProvider>
     );
     expect(screen.getByRole("alert")).toHaveTextContent("Backend rejected action");
+  });
+
+  it("re-translates the reason validation error after a language switch", async () => {
+    setCurrentLocale("en");
+    render(
+      <I18nProvider>
+        <AdminConfirmReasonModal
+          isOpen={true}
+          title="Confirm"
+          onClose={vi.fn()}
+          onConfirm={vi.fn()}
+        />
+      </I18nProvider>
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Confirm Action" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Audit reason must be between 3 and 1000 characters."
+    );
+
+    act(() => setCurrentLocale("vi"));
+
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Lý do thao tác phải từ 3 đến 1000 ký tự."
+    );
   });
 });

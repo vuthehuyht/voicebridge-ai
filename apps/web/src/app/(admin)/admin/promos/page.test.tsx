@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createAdminPromo, listAdminPromos, updateAdminPromo } from "@/lib/admin-api";
 import { resetLocaleStoreForTests, setCurrentLocale } from "@/lib/i18n/locale-store";
@@ -183,5 +183,34 @@ describe("AdminPromosPage", () => {
         })
       );
     });
+  });
+
+  it("re-translates the success banner when the admin switches language", async () => {
+    const listed = await vi.mocked(listAdminPromos).getMockImplementation()!();
+    vi.mocked(updateAdminPromo).mockResolvedValue({ ...listed.items[0], isActive: false });
+
+    render(
+      <I18nProvider>
+        <AdminPromosPage />
+      </I18nProvider>
+    );
+
+    await screen.findByText("WELCOME50");
+    fireEvent.click(screen.getByRole("button", { name: "Deactivate" }));
+    fireEvent.change(screen.getByLabelText("Audit reason (required)"), {
+      target: { value: "Pause promo" },
+    });
+    // Confirm while the UI is in Vietnamese, then switch back to English below.
+    act(() => setCurrentLocale("vi"));
+    fireEvent.click(screen.getByRole("button", { name: "Xác nhận thực hiện" }));
+
+    expect(
+      await screen.findByText("Đã cập nhật mã khuyến mãi thành công.")
+    ).toBeInTheDocument();
+
+    act(() => setCurrentLocale("en"));
+
+    expect(screen.getByText("Promo code updated successfully.")).toBeInTheDocument();
+    expect(screen.queryByText("Đã cập nhật mã khuyến mãi thành công.")).not.toBeInTheDocument();
   });
 });

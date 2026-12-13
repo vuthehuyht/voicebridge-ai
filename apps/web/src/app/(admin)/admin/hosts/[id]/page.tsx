@@ -5,6 +5,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { ArrowLeft } from "lucide-react";
 import { AdminConfirmReasonModal } from "@/components/admin/admin-confirm-reason-modal";
+import { adminApiError, adminText } from "@/components/admin/admin-feedback";
 import { useAdminSession } from "@/components/admin/admin-session-context";
 import { HostRoomsTable } from "@/components/admin/host-rooms-table";
 import { HostSubscriptionModal } from "@/components/admin/host-subscription-modal";
@@ -19,10 +20,10 @@ import {
   type AdminHostDetailResponse,
   type AdminWalletBucket,
 } from "@/lib/admin-api";
-import { apiErrorMessage } from "@/lib/api-base";
 import { adminMessages } from "@/lib/i18n/messages/admin";
 import { commonMessages } from "@/lib/i18n/messages/common";
 import { useDomainTranslator } from "@/lib/i18n/provider";
+import { useLocalizedMessage } from "@/lib/i18n/use-localized-message";
 import { pathSegmentAt } from "@/lib/route-segment";
 
 type ConfirmModalAction =
@@ -36,15 +37,13 @@ export default function AdminHostDetailPage() {
   const adminSession = useAdminSession();
   const t = useDomainTranslator(adminMessages);
   const tc = useDomainTranslator(commonMessages);
-  const tRef = useRef(t);
-  tRef.current = t;
   const requestIdRef = useRef(0);
 
   const [detail, setDetail] = useState<AdminHostDetailResponse | null>(null);
   const [isLoading, setIsLoading] = useState(true);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [modalError, setModalError] = useState<string | null>(null);
-  const [feedbackMsg, setFeedbackMsg] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useLocalizedMessage();
+  const [modalError, setModalError] = useLocalizedMessage();
+  const [feedbackMsg, setFeedbackMsg] = useLocalizedMessage();
 
   const [confirmAction, setConfirmAction] = useState<ConfirmModalAction | null>(null);
   const [isSubModalOpen, setIsSubModalOpen] = useState(false);
@@ -65,13 +64,13 @@ export default function AdminHostDetailPage() {
       setDetail(res);
     } catch (error) {
       if (requestId !== requestIdRef.current) return;
-      setErrorMsg(apiErrorMessage(error, tRef.current("hostDetail.loadError")));
+      setErrorMsg(adminApiError(error, "hostDetail.loadError"));
     } finally {
       if (requestId === requestIdRef.current) {
         setIsLoading(false);
       }
     }
-  }, []);
+  }, [setErrorMsg]);
 
   useEffect(() => {
     void loadDetail(hostId);
@@ -87,7 +86,7 @@ export default function AdminHostDetailPage() {
       onSuccess();
       await loadDetail(hostId);
     } catch (error) {
-      setModalError(apiErrorMessage(error, t("hostDetail.loadError")));
+      setModalError(adminApiError(error, "hostDetail.loadError"));
     } finally {
       setIsSubmitting(false);
     }
@@ -99,13 +98,13 @@ export default function AdminHostDetailPage() {
       async () => {
         if (confirmAction.kind === "status") {
           await updateAdminHostStatus(hostId, { status: confirmAction.nextStatus, reason });
-          setFeedbackMsg(t("hostDetail.statusUpdated"));
+          setFeedbackMsg(adminText("hostDetail.statusUpdated"));
         } else if (confirmAction.kind === "retryExport") {
           await retryAdminRoomExport(confirmAction.roomId, reason);
-          setFeedbackMsg(t("hostDetail.retryExportSuccess"));
+          setFeedbackMsg(adminText("hostDetail.retryExportSuccess"));
         } else {
           await revokeAdminShareLink(confirmAction.linkId, reason);
-          setFeedbackMsg(t("hostDetail.revokeShareLinkSuccess"));
+          setFeedbackMsg(adminText("hostDetail.revokeShareLinkSuccess"));
         }
       },
       () => setConfirmAction(null)
@@ -121,7 +120,7 @@ export default function AdminHostDetailPage() {
     runModalMutation(
       async () => {
         await assignAdminHostSubscription(hostId, payload);
-        setFeedbackMsg(t("hostDetail.subModal.success"));
+        setFeedbackMsg(adminText("hostDetail.subModal.success"));
       },
       () => setIsSubModalOpen(false)
     );
@@ -135,7 +134,7 @@ export default function AdminHostDetailPage() {
     runModalMutation(
       async () => {
         await adjustAdminHostWallet(hostId, payload);
-        setFeedbackMsg(t("hostDetail.walletModal.success"));
+        setFeedbackMsg(adminText("hostDetail.walletModal.success"));
       },
       () => setIsWalletModalOpen(false)
     );

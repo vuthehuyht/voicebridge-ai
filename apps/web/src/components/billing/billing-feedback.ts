@@ -1,13 +1,11 @@
 import { apiErrorMessage } from "@/lib/api-base";
 import { type BillingMessageKey, billingMessages } from "@/lib/i18n/messages/billing";
 import { translateFromDictionary } from "@/lib/i18n/translate";
-import type { Locale, TranslationParams } from "@/lib/i18n/types";
+import type { TranslationParams } from "@/lib/i18n/types";
+import type { LocalizedText } from "@/lib/i18n/use-localized-message";
 
-/**
- * A banner message rendered for the locale active when it is displayed, not when the action
- * finished, so an open banner follows a later VI/EN switch.
- */
-export type LocalizedText = (locale: Locale) => string;
+// Re-exported so billing callers keep importing it from here; the type lives in lib/i18n.
+export type { LocalizedText };
 
 /**
  * Page-level error/status banners on /dashboard/billing, shared by every billing tab so an

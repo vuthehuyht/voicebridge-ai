@@ -14,11 +14,13 @@ import {
   Tag,
   Users,
 } from "lucide-react";
+import { adminText } from "@/components/admin/admin-feedback";
 import { LanguageSwitcher } from "@/components/layout/language-switcher";
 import { signOutSession } from "@/lib/auth-logout";
 import { clearAuthSession } from "@/lib/auth-storage";
 import { adminMessages } from "@/lib/i18n/messages/admin";
 import { useDomainTranslator } from "@/lib/i18n/provider";
+import { useLocalizedMessage } from "@/lib/i18n/use-localized-message";
 import type { UserMe } from "@/lib/user-api";
 import { cn } from "@/lib/utils";
 
@@ -55,7 +57,7 @@ export function AdminShell({
   const router = useRouter();
   const t = useDomainTranslator(adminMessages);
   const [isSigningOut, setIsSigningOut] = useState(false);
-  const [signOutError, setSignOutError] = useState<string | null>(null);
+  const [signOutError, setSignOutError] = useLocalizedMessage();
 
   const handleSignOut = async () => {
     if (isSigningOut) return;
@@ -64,7 +66,7 @@ export function AdminShell({
     try {
       await signOutSession();
     } catch {
-      setSignOutError(t("shell.signOutError"));
+      setSignOutError(adminText("shell.signOutError"));
       setIsSigningOut(false);
       return;
     }

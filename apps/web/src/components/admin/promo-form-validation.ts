@@ -9,6 +9,7 @@ import type {
   AdminUpdatePromoPayload,
 } from "@/lib/admin-api";
 import type { AdminMessageKey } from "@/lib/i18n/messages/admin";
+import type { TranslationParams } from "@/lib/i18n/types";
 
 const PROMO_CODE_RE = /^[A-Za-z0-9_-]{3,32}$/;
 
@@ -29,10 +30,8 @@ export interface PromoFormValues {
   reason: string;
 }
 
-type AdminTranslator = (key: AdminMessageKey, params?: Record<string, string | number>) => string;
-
 export type ValidatedPromoSubmission =
-  | { ok: false; error: string }
+  | { ok: false; errorKey: AdminMessageKey; errorParams?: TranslationParams }
   | { ok: true; mode: "update"; promoId: string; payload: AdminUpdatePromoPayload }
   | { ok: true; mode: "create"; payload: AdminCreatePromoPayload };
 
@@ -67,11 +66,11 @@ function parseStripeDiscountFields(values: PromoFormValues): StripeDiscountField
 }
 
 // Check order (code -> numbers -> used-count floor -> reason -> expiry) matches the
-// pre-STRIPE_DISCOUNT form so admins see the same first error as before.
+// pre-STRIPE_DISCOUNT form so admins see the same first error as before. Errors are returned
+// as dictionary keys so the modal translates them at display time and follows VI/EN switches.
 export function validateAndBuildPromoPayload(
   values: PromoFormValues,
-  promo: AdminPromoItem | null,
-  t: AdminTranslator
+  promo: AdminPromoItem | null
 ): ValidatedPromoSubmission {
   const isEdit = promo !== null;
   const cleanedReason = values.reason.trim();
@@ -79,7 +78,7 @@ export function validateAndBuildPromoPayload(
   // Stripe discount terms are immutable once provisioned; only the active flag can change.
   if (promo?.promoType === "STRIPE_DISCOUNT") {
     if (!isValidAuditReason(cleanedReason)) {
-      return { ok: false, error: t("confirmModal.reasonErrorLength") };
+      return { ok: false, errorKey: "confirmModal.reasonErrorLength" };
     }
     return {
       ok: true,
@@ -91,7 +90,7 @@ export function validateAndBuildPromoPayload(
 
   const cleanedCode = values.code.trim().toUpperCase();
   if (!isEdit && !PROMO_CODE_RE.test(cleanedCode)) {
-    return { ok: false, error: t("promos.formModal.invalidCode") };
+    return { ok: false, errorKey: "promos.formModal.invalidCode" };
   }
 
   const isStripeCreate = !isEdit && values.promoType === "STRIPE_DISCOUNT";
@@ -99,22 +98,23 @@ export function validateAndBuildPromoPayload(
   const parsedMax = parseRequiredNumber(values.maxRedemptions);
   const validCredits = isStripeCreate || (Number.isFinite(parsedCredits) && parsedCredits > 0);
   if (!validCredits || !Number.isInteger(parsedMax) || parsedMax < 1 || parsedMax > 1_000_000) {
-    return { ok: false, error: t("promos.formModal.invalidNumbers") };
+    return { ok: false, errorKey: "promos.formModal.invalidNumbers" };
   }
   if (promo && parsedMax < promo.redemptionsCount) {
     return {
       ok: false,
-      error: t("promos.formModal.minRedemptionsError", { used: promo.redemptionsCount }),
+      errorKey: "promos.formModal.minRedemptionsError",
+      errorParams: { used: promo.redemptionsCount },
     };
   }
 
   const stripeFields = isStripeCreate ? parseStripeDiscountFields(values) : null;
   if (isStripeCreate && !stripeFields) {
-    return { ok: false, error: t("promos.formModal.invalidStripeFields") };
+    return { ok: false, errorKey: "promos.formModal.invalidStripeFields" };
   }
 
   if (!isValidAuditReason(cleanedReason)) {
-    return { ok: false, error: t("confirmModal.reasonErrorLength") };
+    return { ok: false, errorKey: "confirmModal.reasonErrorLength" };
   }
 
   const effectiveClearExpiry =
@@ -123,7 +123,7 @@ export function validateAndBuildPromoPayload(
   if (!effectiveClearExpiry && values.expiresAt.trim()) {
     const parsedDate = new Date(values.expiresAt);
     if (Number.isNaN(parsedDate.getTime())) {
-      return { ok: false, error: t("promos.formModal.invalidExpiry") };
+      return { ok: false, errorKey: "promos.formModal.invalidExpiry" };
     }
     isoExpiry = parsedDate.toISOString();
   }

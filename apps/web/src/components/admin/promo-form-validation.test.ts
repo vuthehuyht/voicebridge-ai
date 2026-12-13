@@ -2,8 +2,6 @@ import { describe, expect, it } from "vitest";
 import type { AdminPromoItem } from "@/lib/admin-api";
 import { type PromoFormValues, validateAndBuildPromoPayload } from "./promo-form-validation";
 
-const t = (key: string) => key;
-
 const VALID_REASON = "Campaign launch for Q1 hosts";
 
 function values(overrides: Partial<PromoFormValues> = {}): PromoFormValues {
@@ -42,31 +40,33 @@ function promo(overrides: Partial<AdminPromoItem> = {}): AdminPromoItem {
 
 describe("validateAndBuildPromoPayload", () => {
   it("reports an invalid code before a missing audit reason", () => {
-    const result = validateAndBuildPromoPayload(values({ code: "x", reason: "" }), null, t);
-    expect(result).toEqual({ ok: false, error: "promos.formModal.invalidCode" });
+    const result = validateAndBuildPromoPayload(values({ code: "x", reason: "" }), null);
+    expect(result).toEqual({ ok: false, errorKey: "promos.formModal.invalidCode" });
   });
 
   it("reports invalid numbers before a missing audit reason", () => {
     const result = validateAndBuildPromoPayload(
       values({ creditAmount: "0", reason: "" }),
-      null,
-      t
-    );
-    expect(result).toEqual({ ok: false, error: "promos.formModal.invalidNumbers" });
+      null);
+    expect(result).toEqual({ ok: false, errorKey: "promos.formModal.invalidNumbers" });
   });
 
   it("rejects lowering max redemptions below the used count", () => {
-    const result = validateAndBuildPromoPayload(values({ maxRedemptions: "2" }), promo(), t);
-    expect(result).toEqual({ ok: false, error: "promos.formModal.minRedemptionsError" });
+    const result = validateAndBuildPromoPayload(values({ maxRedemptions: "2" }), promo());
+    expect(result).toEqual({
+      ok: false,
+      errorKey: "promos.formModal.minRedemptionsError",
+      errorParams: { used: 5 },
+    });
   });
 
   it("requires a valid audit reason", () => {
-    const result = validateAndBuildPromoPayload(values({ reason: "  " }), null, t);
-    expect(result).toEqual({ ok: false, error: "confirmModal.reasonErrorLength" });
+    const result = validateAndBuildPromoPayload(values({ reason: "  " }), null);
+    expect(result).toEqual({ ok: false, errorKey: "confirmModal.reasonErrorLength" });
   });
 
   it("builds an uppercase CREDIT_GRANT create payload", () => {
-    const result = validateAndBuildPromoPayload(values(), null, t);
+    const result = validateAndBuildPromoPayload(values(), null);
     expect(result).toEqual({
       ok: true,
       mode: "create",
@@ -91,9 +91,7 @@ describe("validateAndBuildPromoPayload", () => {
         durationInMonths: "3",
         minAmountUsd: "10",
       }),
-      null,
-      t
-    );
+      null);
     expect(result).toMatchObject({
       ok: true,
       mode: "create",
@@ -113,9 +111,7 @@ describe("validateAndBuildPromoPayload", () => {
   it("forces once duration for non-subscription STRIPE_DISCOUNT codes", () => {
     const result = validateAndBuildPromoPayload(
       values({ promoType: "STRIPE_DISCOUNT", appliesTo: "TOPUP", duration: "repeating" }),
-      null,
-      t
-    );
+      null);
     expect(result).toMatchObject({
       ok: true,
       payload: { duration: "once", durationInMonths: null },
@@ -128,10 +124,8 @@ describe("validateAndBuildPromoPayload", () => {
   ])("rejects out-of-range discount $discountType=$discountValue", (overrides) => {
     const result = validateAndBuildPromoPayload(
       values({ promoType: "STRIPE_DISCOUNT", ...overrides }),
-      null,
-      t
-    );
-    expect(result).toEqual({ ok: false, error: "promos.formModal.invalidStripeFields" });
+      null);
+    expect(result).toEqual({ ok: false, errorKey: "promos.formModal.invalidStripeFields" });
   });
 
   it("rejects repeating subscription discounts outside 1-12 months", () => {
@@ -142,18 +136,14 @@ describe("validateAndBuildPromoPayload", () => {
         duration: "repeating",
         durationInMonths: "13",
       }),
-      null,
-      t
-    );
-    expect(result).toEqual({ ok: false, error: "promos.formModal.invalidStripeFields" });
+      null);
+    expect(result).toEqual({ ok: false, errorKey: "promos.formModal.invalidStripeFields" });
   });
 
   it("only sends isActive and reason when editing a STRIPE_DISCOUNT code", () => {
     const result = validateAndBuildPromoPayload(
       values({ isActive: false, maxRedemptions: "1" }),
-      promo({ promoType: "STRIPE_DISCOUNT" }),
-      t
-    );
+      promo({ promoType: "STRIPE_DISCOUNT" }));
     expect(result).toEqual({
       ok: true,
       mode: "update",

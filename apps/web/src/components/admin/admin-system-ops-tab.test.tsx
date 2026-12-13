@@ -94,6 +94,11 @@ describe("AdminSystemOpsTab", () => {
         reason: "Azure 5xx",
       });
     });
+    // Success feedback is handed up untranslated so the parent banner follows locale switches.
+    expect(onSuccessFeedback).toHaveBeenCalledTimes(1);
+    const feedback = onSuccessFeedback.mock.calls[0][0] as (locale: "vi" | "en") => string;
+    expect(feedback("en")).toBe("Operations configuration updated successfully.");
+    expect(feedback("vi")).toBe("Đã cập nhật cấu hình vận hành thành công.");
 
     // Clearing banner expiry sends clearExpiresAt: true
     fireEvent.change(screen.getByLabelText("Auto-hide at (optional)"), { target: { value: "" } });
