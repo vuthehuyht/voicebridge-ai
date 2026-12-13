@@ -161,6 +161,23 @@ describe("wallet-api", () => {
     expect(String(fetchSpy.mock.calls[1][0])).toContain("/api/v1/wallets/transactions/TR445566");
   });
 
+  it("cancelStripeCheckout POSTs to the encoded cancel-checkout endpoint", async () => {
+    const { cancelStripeCheckout } = await import("./wallet-api");
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(JSON.stringify({ transactionId: "abc/1", status: "CANCELLED" }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      })
+    );
+
+    const result = await cancelStripeCheckout("abc/1");
+
+    expect(result).toEqual({ transactionId: "abc/1", status: "CANCELLED" });
+    const [url, init] = fetchSpy.mock.calls[0];
+    expect(String(url)).toContain("/api/v1/wallets/transactions/abc%2F1/cancel-checkout");
+    expect(init?.method).toBe("POST");
+  });
+
   it("previews a Stripe promo for every item and only sends codes for eligible items", async () => {
     const { checkoutPromoCode, findPromoPreviewItem, previewStripePromo } = await import(
       "./wallet-api"

@@ -55,6 +55,7 @@ interface MockBillingOptions {
   currentPeriodEnd?: string | null;
   cancelFails?: boolean;
   loadFails?: boolean;
+  cancelCheckoutFails?: boolean;
 }
 
 function mockBillingFetches(options?: MockBillingOptions) {
@@ -79,6 +80,17 @@ function mockBillingFetches(options?: MockBillingOptions) {
     const url = String(input);
     if (options?.loadFails) {
       return Promise.reject(new Error("Network offline"));
+    }
+    if (url.includes("/cancel-checkout")) {
+      if (options?.cancelCheckoutFails) {
+        return Promise.reject(new Error("Network offline"));
+      }
+      return Promise.resolve(
+        new Response(JSON.stringify({ transactionId: "T1", status: "CANCELLED" }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        })
+      );
     }
     if (url.endsWith("/api/v1/plans")) {
       return Promise.resolve(
@@ -463,6 +475,63 @@ describe("Billing Page (/dashboard/billing)", () => {
     expect(screen.getByText("2.050 Cr")).toBeInTheDocument();
     expect(screen.getByText("1.050 Cr")).toBeInTheDocument();
     expect(screen.getByText(/\+ 50 Cr bonus \(\+5%\)/i)).toBeInTheDocument();
+  });
+
+  describe("Stripe cancel return", () => {
+    afterEach(() => {
+      window.history.replaceState(null, "", "/");
+    });
+
+    const cancelCalls = (fetchSpy: ReturnType<typeof mockBillingFetches>) =>
+      fetchSpy.mock.calls
+        .filter(([url]) => String(url).includes("/cancel-checkout"))
+        .map(([url, init]) => [String(url).replace(/^.*\/api\/v1/, ""), init?.method]);
+
+    it("releases the cancelled checkout named by tx and still shows the cancel notice", async () => {
+      window.history.replaceState(null, "", "/dashboard/billing?checkout=cancel&type=plan&tx=T1");
+      const fetchSpy = mockBillingFetches();
+      render(<BillingPage />);
+
+      expect(await screen.findByText(/đã hủy phiên thanh toán stripe/i)).toBeInTheDocument();
+      await waitFor(() =>
+        expect(cancelCalls(fetchSpy)).toEqual([
+          ["/wallets/transactions/T1/cancel-checkout", "POST"],
+        ])
+      );
+    });
+
+    it("releases a quick top-up checkout cancelled from the room modal", async () => {
+      window.history.replaceState(null, "", "/dashboard/billing?topup=cancel&tx=T2");
+      const fetchSpy = mockBillingFetches();
+      render(<BillingPage />);
+
+      expect(await screen.findByTestId("current-plan-code")).toBeInTheDocument();
+      await waitFor(() =>
+        expect(cancelCalls(fetchSpy)).toEqual([
+          ["/wallets/transactions/T2/cancel-checkout", "POST"],
+        ])
+      );
+    });
+
+    it("does not cancel anything on a success return", async () => {
+      window.history.replaceState(null, "", "/dashboard/billing?checkout=success&tx=T1");
+      const fetchSpy = mockBillingFetches();
+      render(<BillingPage />);
+
+      expect(await screen.findByTestId("current-plan-code")).toBeInTheDocument();
+      expect(cancelCalls(fetchSpy)).toEqual([]);
+    });
+
+    it("ignores a failed release call without showing an error", async () => {
+      window.history.replaceState(null, "", "/dashboard/billing?checkout=cancel&tx=T1");
+      const fetchSpy = mockBillingFetches({ cancelCheckoutFails: true });
+      render(<BillingPage />);
+
+      expect(await screen.findByTestId("current-plan-code")).toBeInTheDocument();
+      await waitFor(() => expect(cancelCalls(fetchSpy)).toHaveLength(1));
+      expect(screen.queryByText(/network offline/i)).not.toBeInTheDocument();
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    });
   });
 
   it("silently refreshes the wallet when the Host returns to the page (late VietQR confirm)", async () => {

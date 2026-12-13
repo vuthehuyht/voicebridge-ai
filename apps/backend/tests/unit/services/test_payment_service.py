@@ -7,6 +7,7 @@ import json
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from unittest.mock import AsyncMock
+from uuid import UUID
 
 import fakeredis.aioredis
 import pytest
@@ -451,6 +452,44 @@ def test_checkout_redirect_urls_keep_trusted_client_urls() -> None:
     urls = _checkout_redirect_urls(f" {base_url}/ok ", f"{base_url}/cancel", "pack")
 
     assert urls == (f"{base_url}/ok", f"{base_url}/cancel")
+
+
+def test_with_tx_param_appends_and_preserves_query() -> None:
+    from app.services.payment_service import _with_tx_param
+
+    assert _with_tx_param("https://app.test/x", "T1") == "https://app.test/x?tx=T1"
+    assert (
+        _with_tx_param("https://app.test/x?checkout=cancel&type=plan", "T1")
+        == "https://app.test/x?checkout=cancel&type=plan&tx=T1"
+    )
+    assert _with_tx_param("https://app.test/x?tx=OLD&a=1", "T2") == "https://app.test/x?a=1&tx=T2"
+
+
+async def test_stripe_checkouts_put_transaction_id_in_cancel_url(
+    db_session: AsyncSession,
+) -> None:
+    cancel_urls: list[str] = []
+
+    class RecordingStripe(MockStripeClient):
+        async def create_checkout_session(self, **kwargs: object) -> object:  # type: ignore[override]
+            cancel_urls.append(str(kwargs["cancel_url"]))
+            return await super().create_checkout_session(**kwargs)  # type: ignore[arg-type]
+
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    svc = _make_service(db_session, RecordingStripe(), redis)
+    host = await _create_host(db_session, host_id="host_cancel_tx", plan_code="FREE")
+    base_url = get_settings().stripe.frontend_base_url.rstrip("/")
+
+    plan = await svc.create_subscription_checkout(host, SubscriptionCheckoutRequest(planCode="PRO"))
+    pack = await svc.create_topup_checkout(
+        host, WalletTopupRequest(packCode="PACK_S", cancelUrl=f"{base_url}/dashboard?topup=cancel")
+    )
+
+    assert cancel_urls == [
+        f"{base_url}/dashboard/billing?checkout=cancel&type=plan&tx={plan.transaction_id}",
+        f"{base_url}/dashboard?topup=cancel&tx={pack.transaction_id}",
+    ]
+    await redis.aclose()
 
 
 def test_checkout_redirect_urls_reject_untrusted_origin() -> None:
@@ -2394,4 +2433,129 @@ async def test_unrecorded_redemption_without_prior_use_is_not_flagged_as_reuse(
     ).scalar_one()
     assert tx.status == "SUCCEEDED"
     assert "promoRedemptionDuplicate" not in tx.metadata_json
+    await redis.aclose()
+
+
+async def _pending_tx(
+    db_session: AsyncSession, host_id: str, tx_ref: str, *, provider: str
+) -> PaymentTransaction:
+    tx = PaymentTransaction(
+        host_id=host_id,
+        transaction_id=tx_ref,
+        type="TOPUP",
+        provider=provider,
+        amount=Decimal("1000.00"),
+        credits_granted=Decimal("1000.00"),
+        bonus_credits=Decimal("0.00"),
+        bucket="TOPUP",
+        status="PENDING",
+        metadata_json={"amountUsd": "10.00"},
+    )
+    db_session.add(tx)
+    await db_session.commit()
+    return tx
+
+
+async def test_cancel_stripe_checkout_expires_session_and_cancels_row(
+    db_session: AsyncSession,
+) -> None:
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    stripe = MockStripeClient()
+    host = await _seed_topup_promo_host(
+        db_session, "host_cancel_ok", promo_code="CANCEL1", max_redemptions=1
+    )
+    host_id = host.id
+    svc = _make_service(db_session, stripe, redis)
+    checkout = await svc.create_topup_checkout(
+        host, WalletTopupRequest(packCode="PK_L_CANCEL1", provider="STRIPE", promoCode="CANCEL1")
+    )
+
+    result = await svc.cancel_stripe_checkout(host_id, checkout.transaction_id)
+
+    assert (result.transaction_id, result.status) == (checkout.transaction_id, "CANCELLED")
+    assert [s["status"] for s in stripe.checkout_sessions] == ["expired"]
+    db_session.expire_all()
+    tx = (
+        await db_session.execute(
+            select(PaymentTransaction).where(
+                PaymentTransaction.transaction_id == checkout.transaction_id
+            )
+        )
+    ).scalar_one()
+    assert tx.status == "CANCELLED"
+    assert tx.completed_at is not None
+    assert tx.metadata_json["expiredReason"] == "cancelled_by_host"
+    # The single-use slot is free again for other hosts.
+    assert await svc.wallet_repo.count_pending_stripe_promo_checkouts(
+        UUID(tx.metadata_json["promoCodeId"])
+    ) == 0
+    await redis.aclose()
+
+
+async def test_cancel_stripe_checkout_keeps_paid_session_pending(
+    db_session: AsyncSession,
+) -> None:
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    stripe = MockStripeClient()
+    host = await _seed_topup_promo_host(db_session, "host_cancel_paid", promo_code="CANCEL2")
+    host_id = host.id
+    svc = _make_service(db_session, stripe, redis)
+    checkout = await svc.create_topup_checkout(
+        host, WalletTopupRequest(packCode="PK_L_CANCEL2", provider="STRIPE", promoCode="CANCEL2")
+    )
+    # Paid in another tab before the host landed on the cancel URL.
+    stripe.mark_checkout_session_complete(checkout.session_id)
+
+    result = await svc.cancel_stripe_checkout(host_id, checkout.transaction_id)
+
+    assert result.status == "PENDING"
+    assert await _tx_status(db_session, checkout.transaction_id) == "PENDING"
+    await redis.aclose()
+
+
+async def test_cancel_stripe_checkout_is_noop_for_settled_or_foreign_rows(
+    db_session: AsyncSession,
+) -> None:
+    from app.core.exceptions import PaymentTransactionNotFoundException
+
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    stripe = MockStripeClient()
+    stripe.expire_checkout_session = AsyncMock()  # type: ignore[method-assign]
+    owner = await _create_host(db_session, host_id="host_cancel_owner", plan_code="FREE")
+    other = await _create_host(db_session, host_id="host_cancel_other", plan_code="FREE")
+    owner_id, other_id = owner.id, other.id
+    svc = _make_service(db_session, stripe, redis)
+    await _pending_tx(db_session, owner_id, "tx_cancel_stripe", provider="STRIPE")
+    done = await _pending_tx(db_session, owner_id, "tx_cancel_done", provider="STRIPE")
+    done.status = "CANCELLED"
+    await db_session.commit()
+    await _pending_tx(db_session, owner_id, "TR123456", provider="VIETQR")
+
+    with pytest.raises(PaymentTransactionNotFoundException):
+        await svc.cancel_stripe_checkout(other_id, "tx_cancel_stripe")
+    with pytest.raises(PaymentTransactionNotFoundException):
+        await svc.cancel_stripe_checkout(owner_id, "tx_missing")
+    assert (await svc.cancel_stripe_checkout(owner_id, "tx_cancel_done")).status == "CANCELLED"
+    assert (await svc.cancel_stripe_checkout(owner_id, "TR123456")).status == "PENDING"
+    assert await _tx_status(db_session, "TR123456") == "PENDING"
+    stripe.expire_checkout_session.assert_not_awaited()
+    await redis.aclose()
+
+
+async def test_cancel_stripe_checkout_skips_row_without_session_id(
+    db_session: AsyncSession,
+) -> None:
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    stripe = MockStripeClient()
+    stripe.expire_checkout_session = AsyncMock()  # type: ignore[method-assign]
+    host = await _create_host(db_session, host_id="host_cancel_inflight", plan_code="FREE")
+    host_id = host.id
+    svc = _make_service(db_session, stripe, redis)
+    # Reservation committed, Stripe session not opened yet (concurrent create in flight).
+    await _pending_tx(db_session, host_id, "tx_cancel_inflight", provider="STRIPE")
+
+    result = await svc.cancel_stripe_checkout(host_id, "tx_cancel_inflight")
+
+    assert result.status == "PENDING"
+    stripe.expire_checkout_session.assert_not_awaited()
     await redis.aclose()

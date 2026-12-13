@@ -28,6 +28,7 @@ from app.schemas.requests.wallet import (
     WalletTopupRequest,
 )
 from app.schemas.responses.wallet import (
+    CancelCheckoutResponse,
     CheckoutSessionResponse,
     PaymentMethodItem,
     PaymentMethodListResponse,
@@ -221,6 +222,21 @@ async def get_wallet_transaction_status(
 ) -> WalletTransactionStatusResponse:
     """Return current status (PENDING/SUCCEEDED/EXPIRED/FAILED) for host's transaction."""
     return await vietqr_service.get_transaction_status(current_user.id, transaction_id)
+
+
+@router.post(
+    "/transactions/{transaction_id}/cancel-checkout",
+    response_model=CancelCheckoutResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Release a Stripe checkout the host cancelled (called from the cancel URL landing)",
+)
+async def cancel_stripe_checkout(
+    transaction_id: str,
+    current_user: Annotated[User, Depends(get_current_user)],
+    payment_service: Annotated[PaymentService, Depends(get_payment_service)],
+) -> CancelCheckoutResponse:
+    """Expire the host's open Stripe session and mark its PENDING transaction CANCELLED."""
+    return await payment_service.cancel_stripe_checkout(current_user.id, transaction_id)
 
 
 @router.post(
