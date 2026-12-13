@@ -14,6 +14,7 @@ import { type AuthSession, getAuthSession } from "@/lib/auth-storage";
 import { getMe } from "@/lib/user-api";
 
 const REFRESH_LEAD_TIME_MS = 60_000;
+const STUDIO_ROOM_PATH_RE = /^\/dashboard\/rooms\/[^/]+\/?$/;
 
 export default function DashboardLayout({
   children,
@@ -22,7 +23,7 @@ export default function DashboardLayout({
 }) {
   const router = useRouter();
   const pathname = usePathname();
-  const isStudioRoom = Boolean(pathname?.startsWith("/dashboard/rooms/"));
+  const isStudioRoom = Boolean(pathname && STUDIO_ROOM_PATH_RE.test(pathname));
   const routerRef = useRef(router);
   routerRef.current = router;
 

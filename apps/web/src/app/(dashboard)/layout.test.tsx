@@ -95,21 +95,49 @@ describe("DashboardLayout", () => {
   });
 
   it("uses full-width layout on live room studio routes", async () => {
-    mockPathname = "/dashboard/rooms/rm_1";
-    getMeMock.mockResolvedValue({ subscription: { planCode: "PRO" } });
+    for (const studioPath of ["/dashboard/rooms/rm_1", "/dashboard/rooms/rm_1/"]) {
+      mockPathname = studioPath;
+      getMeMock.mockResolvedValue({ subscription: { planCode: "PRO" } });
 
-    render(
-      <DashboardLayout>
-        <div>studio</div>
-      </DashboardLayout>
-    );
+      const { unmount } = render(
+        <DashboardLayout>
+          <div>studio</div>
+        </DashboardLayout>
+      );
 
-    await waitFor(() => {
-      expect(screen.getByTestId("dashboard-header")).toHaveAttribute("data-full-width", "true");
-    });
-    const main = screen.getByRole("main");
-    expect(main).toHaveClass("w-full");
-    expect(main).not.toHaveClass("max-w-7xl");
+      await waitFor(() => {
+        expect(screen.getByTestId("dashboard-header")).toHaveAttribute("data-full-width", "true");
+      });
+      const main = screen.getByRole("main");
+      expect(main).toHaveClass("w-full");
+      expect(main).not.toHaveClass("max-w-7xl");
+      unmount();
+    }
+    mockPathname = "/dashboard";
+  });
+
+  it("uses standard max-w-7xl layout on room history and nested routes", async () => {
+    for (const historyPath of [
+      "/dashboard/rooms/rm_123/history",
+      "/dashboard/rooms/rm_123/history/",
+    ]) {
+      mockPathname = historyPath;
+      getMeMock.mockResolvedValue({ subscription: { planCode: "PRO" } });
+
+      const { unmount } = render(
+        <DashboardLayout>
+          <div>history</div>
+        </DashboardLayout>
+      );
+
+      await waitFor(() => {
+        expect(screen.getByTestId("dashboard-header")).toHaveAttribute("data-full-width", "false");
+      });
+      const main = screen.getByRole("main");
+      expect(main).toHaveClass("max-w-7xl");
+      expect(main).not.toHaveClass("w-full");
+      unmount();
+    }
     mockPathname = "/dashboard";
   });
 
