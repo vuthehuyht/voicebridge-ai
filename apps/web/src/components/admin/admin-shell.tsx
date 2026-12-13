@@ -73,27 +73,81 @@ export function AdminShell({
   };
 
   return (
-    <div className="flex min-h-screen flex-col bg-slate-50">
-      <header className="sticky top-0 z-30 border-b border-border/80 bg-white/95 backdrop-blur">
-        <div className="mx-auto flex max-w-7xl items-center justify-between gap-4 px-4 py-3 sm:px-6 lg:px-8">
-          <div className="flex items-center gap-3">
-            <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-slate-900 text-white">
-              <ShieldCheck className="h-5 w-5" />
-            </span>
-            <div>
-              <div className="flex items-center gap-2">
-                <span className="text-sm font-bold text-slate-900">
-                  {t("shell.brandTitle")}
-                </span>
-                <span className="rounded-full bg-indigo-100 px-2 py-0.5 text-[10px] font-bold tracking-wide text-indigo-700">
-                  {t("shell.roleBadge")}
-                </span>
-              </div>
-              <p className="text-xs text-muted-foreground">{adminUser.email}</p>
+    <div className="min-h-screen bg-slate-50 lg:flex">
+      <aside className="border-b border-border/80 bg-white lg:sticky lg:top-0 lg:flex lg:h-screen lg:w-72 lg:shrink-0 lg:flex-col lg:border-b-0 lg:border-r">
+        <div className="flex items-center gap-3 px-4 py-4 lg:py-5">
+          <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-slate-900 text-white">
+            <ShieldCheck className="h-5 w-5" />
+          </span>
+          <div className="min-w-0">
+            <div className="flex items-center gap-2">
+              <span className="whitespace-nowrap text-sm font-bold text-slate-900">
+                {t("shell.brandTitle")}
+              </span>
+              <span className="rounded-full bg-indigo-100 px-2 py-0.5 text-[10px] font-bold tracking-wide text-indigo-700">
+                {t("shell.roleBadge")}
+              </span>
             </div>
+            <p className="truncate text-xs text-muted-foreground">{adminUser.email}</p>
           </div>
+        </div>
 
-          <div className="flex items-center gap-2.5">
+        <nav
+          aria-label={t("shell.navLabel")}
+          className="overflow-x-auto px-3 pb-3 lg:flex-1 lg:overflow-y-auto lg:border-t lg:border-border/60 lg:pt-4"
+        >
+          <ul className="flex gap-1.5 lg:flex-col">
+            {ADMIN_NAV_ITEMS.map((item) => {
+              const Icon = item.icon;
+              const isActive =
+                item.href === "/admin"
+                  ? pathname === "/admin"
+                  : pathname?.startsWith(item.href);
+
+              if (!item.enabled) {
+                return (
+                  <li key={item.href} className="shrink-0">
+                    <span
+                      aria-disabled="true"
+                      className="flex items-center justify-between gap-2 rounded-xl border border-transparent px-3 py-2 text-xs font-medium text-muted-foreground/70"
+                    >
+                      <span className="flex items-center gap-2 truncate">
+                        <Icon className="h-4 w-4 shrink-0" />
+                        <span className="truncate">{t(item.labelKey)}</span>
+                      </span>
+                      <span className="shrink-0 rounded bg-slate-200/80 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600">
+                        {t("shell.comingSoon")}
+                      </span>
+                    </span>
+                  </li>
+                );
+              }
+
+              return (
+                <li key={item.href} className="shrink-0">
+                  <Link
+                    href={item.href}
+                    aria-current={isActive ? "page" : undefined}
+                    className={cn(
+                      "flex items-center gap-2.5 whitespace-nowrap rounded-xl border px-3 py-2 text-xs font-semibold transition-colors",
+                      isActive
+                        ? "border-indigo-200 bg-indigo-50 text-indigo-700"
+                        : "border-transparent text-slate-700 hover:bg-slate-100 hover:text-slate-900"
+                    )}
+                  >
+                    <Icon className="h-4 w-4 shrink-0" />
+                    <span className="truncate">{t(item.labelKey)}</span>
+                  </Link>
+                </li>
+              );
+            })}
+          </ul>
+        </nav>
+      </aside>
+
+      <div className="flex min-w-0 flex-1 flex-col">
+        <header className="sticky top-0 z-30 border-b border-border/80 bg-white/95 backdrop-blur">
+          <div className="flex items-center justify-end gap-2.5 px-4 py-3 sm:px-6 lg:px-8">
             <LanguageSwitcher />
             <Link
               href="/dashboard"
@@ -112,69 +166,21 @@ export function AdminShell({
               <span>{t("shell.signOut")}</span>
             </button>
           </div>
-        </div>
-        {signOutError && (
-          <div className="mx-auto max-w-7xl px-4 pb-3 sm:px-6 lg:px-8">
-            <p
-              role="alert"
-              className="rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs font-medium text-destructive"
-            >
-              {signOutError}
-            </p>
-          </div>
-        )}
-      </header>
+          {signOutError && (
+            <div className="px-4 pb-3 sm:px-6 lg:px-8">
+              <p
+                role="alert"
+                className="rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs font-medium text-destructive"
+              >
+                {signOutError}
+              </p>
+            </div>
+          )}
+        </header>
 
-      <div className="mx-auto flex w-full max-w-7xl flex-1 flex-col gap-6 px-4 py-6 sm:px-6 lg:flex-row lg:px-8">
-        <nav aria-label={t("shell.navLabel")} className="w-full shrink-0 lg:w-60">
-          <ul className="grid grid-cols-2 gap-1.5 sm:grid-cols-3 lg:grid-cols-1">
-            {ADMIN_NAV_ITEMS.map((item) => {
-              const Icon = item.icon;
-              const isActive =
-                item.href === "/admin"
-                  ? pathname === "/admin"
-                  : pathname?.startsWith(item.href);
-
-              if (!item.enabled) {
-                return (
-                  <li key={item.href}>
-                    <span
-                      aria-disabled="true"
-                      className="flex items-center justify-between gap-2 rounded-xl border border-transparent px-3 py-2 text-xs font-medium text-muted-foreground/70"
-                    >
-                      <span className="flex items-center gap-2 truncate">
-                        <Icon className="h-4 w-4 shrink-0" />
-                        <span className="truncate">{t(item.labelKey)}</span>
-                      </span>
-                      <span className="shrink-0 rounded bg-slate-200/80 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600">
-                        {t("shell.comingSoon")}
-                      </span>
-                    </span>
-                  </li>
-                );
-              }
-
-              return (
-                <li key={item.href}>
-                  <Link
-                    href={item.href}
-                    className={cn(
-                      "flex items-center gap-2 rounded-xl border px-3 py-2 text-xs font-semibold transition-colors",
-                      isActive
-                        ? "border-indigo-200 bg-indigo-50 text-indigo-700"
-                        : "border-transparent text-slate-700 hover:bg-white hover:text-slate-900"
-                    )}
-                  >
-                    <Icon className="h-4 w-4 shrink-0" />
-                    <span className="truncate">{t(item.labelKey)}</span>
-                  </Link>
-                </li>
-              );
-            })}
-          </ul>
-        </nav>
-
-        <main className="min-w-0 flex-1">{children}</main>
+        <main className="min-w-0 flex-1 px-4 py-6 sm:px-6 lg:px-8">
+          <div className="mx-auto w-full max-w-7xl">{children}</div>
+        </main>
       </div>
     </div>
   );
