@@ -12,7 +12,7 @@ import uuid
 from datetime import UTC, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any, NamedTuple
-from urllib.parse import urlparse
+from urllib.parse import parse_qsl, urlencode, urlparse
 
 import redis.asyncio as aioredis
 from redis.exceptions import RedisError
@@ -34,6 +34,7 @@ from app.core.exceptions import (
     MalformedWebhookEventException,
     PaymentMethodNotFoundException,
     PaymentMethodNotOwnedException,
+    PaymentTransactionNotFoundException,
     PlanDowngradeRequiresScheduleException,
     PlanNotFoundException,
     PromoCodeBelowStripeMinimumException,
@@ -67,6 +68,7 @@ from app.schemas.requests.wallet import (
     WalletTopupRequest,
 )
 from app.schemas.responses.wallet import (
+    CancelCheckoutResponse,
     CheckoutSessionResponse,
     PaymentMethodItem,
     PaymentMethodListResponse,
@@ -208,6 +210,14 @@ def _checkout_redirect_urls(
         _validate_redirect_url(success_url, f"{billing_url}?checkout=success&type={item_type}"),
         _validate_redirect_url(cancel_url, f"{billing_url}?checkout=cancel&type={item_type}"),
     )
+
+
+def _with_tx_param(url: str, tx_ref: str) -> str:
+    """Tag a Stripe cancel URL with the transaction id so the landing page can release it."""
+    parsed = urlparse(url)
+    query = [(k, v) for k, v in parse_qsl(parsed.query, keep_blank_values=True) if k != "tx"]
+    query.append(("tx", tx_ref))
+    return parsed._replace(query=urlencode(query)).geturl()
 
 
 def payment_email_context(
@@ -477,6 +487,35 @@ class PaymentService:
             tx.metadata_json = {**tx.metadata_json, "expiredReason": "superseded_by_new_checkout"}
             await self.wallet_repo.session.commit()
 
+    async def cancel_stripe_checkout(
+        self, host_id: str, transaction_id: str
+    ) -> CancelCheckoutResponse:
+        """Release a host's open Stripe checkout when they return through its cancel URL.
+
+        Idempotent: settled, VietQR or still-opening rows are returned unchanged, and a session
+        that was already paid stays PENDING so its completion webhook can still grant it.
+        """
+        tx = await self.wallet_repo.get_transaction_by_provider_id(transaction_id)
+        if tx is None or tx.host_id != host_id:
+            raise PaymentTransactionNotFoundException()
+        session_id = str((tx.metadata_json or {}).get("stripeSessionId") or "")
+        if tx.provider != "STRIPE" or tx.status != "PENDING" or not session_id:
+            return CancelCheckoutResponse(transaction_id=tx.transaction_id, status=tx.status)
+        if await self._expire_stripe_checkout(session_id):
+            locked = await self.wallet_repo.get_transaction_by_provider_id(
+                transaction_id, for_update=True
+            )
+            if locked is not None and locked.status == "PENDING":
+                locked.status = "CANCELLED"
+                locked.completed_at = datetime.now(UTC)
+                locked.metadata_json = {
+                    **(locked.metadata_json or {}),
+                    "expiredReason": "cancelled_by_host",
+                }
+                await self.wallet_repo.session.commit()
+                tx = locked
+        return CancelCheckoutResponse(transaction_id=tx.transaction_id, status=tx.status)
+
     async def _expire_stripe_checkout(self, session_id: str) -> bool:
         """Expire a Checkout Session; True when it can no longer be paid."""
         try:
@@ -641,7 +680,7 @@ class PaymentService:
                 unit_amount_cents=unit_amount_cents,
                 product_name=product_name,
                 success_url=success_url,
-                cancel_url=cancel_url,
+                cancel_url=_with_tx_param(cancel_url, tx_ref),
                 metadata=metadata,
                 client_reference_id=tx_ref,
                 idempotency_key=tx_ref,

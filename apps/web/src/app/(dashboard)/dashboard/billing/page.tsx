@@ -26,7 +26,7 @@ import {
 import { sortCreditPacksByOrder, sortPlansByOrder } from "@/lib/plan-display";
 import { type UserMe, getMe } from "@/lib/user-api";
 import { formatDate } from "@/lib/utils";
-import { type WalletDetail, getMyWallet } from "@/lib/wallet-api";
+import { type WalletDetail, cancelStripeCheckout, getMyWallet } from "@/lib/wallet-api";
 
 const FOCUS_REFRESH_MIN_INTERVAL_MS = 10_000;
 
@@ -112,15 +112,23 @@ export default function BillingPage() {
     };
   }, [refreshBillingSilently]);
 
-  // Read Stripe redirect query param (?checkout=success|cancel) once on mount.
+  // Read Stripe redirect query params (?checkout=success|cancel, ?topup=cancel, &tx=) once on mount.
   useEffect(() => {
     if (typeof window === "undefined") {
       return;
     }
-    const checkoutState = new URLSearchParams(window.location.search).get("checkout");
+    const params = new URLSearchParams(window.location.search);
+    const checkoutState = params.get("checkout");
     const messageKey = checkoutState ? CHECKOUT_RETURN_KEYS[checkoutState] : undefined;
     if (messageKey) {
       setStatusMessage(translateFromDictionary(billingMessages, getCurrentLocale(), messageKey));
+    }
+    // The backend tags every Stripe cancel URL with tx: release that checkout now instead of
+    // letting it hold a promo slot until its TTL. Best effort, the page works without it.
+    const cancelledTx = params.get("tx");
+    const cancelled = checkoutState === "cancel" || params.get("topup") === "cancel";
+    if (cancelled && cancelledTx) {
+      cancelStripeCheckout(cancelledTx).catch(() => undefined);
     }
   }, []);
 

@@ -245,6 +245,22 @@ export function getWalletTransactionStatus(
   );
 }
 
+export interface CancelCheckoutResult {
+  transactionId: string;
+  status: string;
+}
+
+/** Release a Stripe checkout the host cancelled, so a promo slot it held is freed right away. */
+export function cancelStripeCheckout(transactionId: string): Promise<CancelCheckoutResult> {
+  return apiRequest<CancelCheckoutResult>(
+    `/api/v1/wallets/transactions/${encodeURIComponent(transactionId)}/cancel-checkout`,
+    {
+      method: "POST",
+      auth: true,
+    }
+  );
+}
+
 /** Price of one plan or credit pack under a STRIPE_DISCOUNT code; ineligible items keep full price. */
 export interface StripePromoPreviewItem {
   itemCode: string;

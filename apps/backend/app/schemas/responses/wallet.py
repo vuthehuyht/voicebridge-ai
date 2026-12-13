@@ -170,6 +170,15 @@ class WalletTransactionStatusResponse(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
 
+class CancelCheckoutResponse(BaseModel):
+    """Status of a host's Stripe checkout after the cancel landing tried to release it."""
+
+    transaction_id: str = Field(..., alias="transactionId")
+    status: str
+
+    model_config = ConfigDict(populate_by_name=True)
+
+
 class SetupIntentResponse(BaseModel):
     """Stripe SetupIntent client secret for saving a card off-session."""
 

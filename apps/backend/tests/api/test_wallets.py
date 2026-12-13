@@ -451,3 +451,63 @@ async def test_wallet_promo_preview_rate_limited_returns_429_with_retry_after(
     error = limited.json()["error"]
     assert error["code"] == "PROMO_PREVIEW_RATE_LIMITED"
     assert error["details"]["retryAfter"] == 30
+
+
+async def test_cancel_checkout_endpoint_releases_promo_slot(
+    async_client: AsyncClient,
+    db_session: AsyncSession,
+) -> None:
+    from app.models.wallet import PromoCode
+
+    token, _ = await _register_and_login(async_client, "wallet_cancel_a@example.com")
+    other_token, _ = await _register_and_login(async_client, "wallet_cancel_b@example.com")
+    headers = {"Authorization": f"Bearer {token}"}
+    other_headers = {"Authorization": f"Bearer {other_token}"}
+    db_session.add(
+        PromoCode(
+            code="ONESHOT",
+            promo_type="STRIPE_DISCOUNT",
+            credit_amount=Decimal("0.00"),
+            discount_type="PERCENT",
+            discount_value=Decimal("10.00"),
+            applies_to="TOPUP",
+            duration="once",
+            stripe_coupon_id="cpn_oneshot",
+            stripe_promotion_code_id="promo_oneshot",
+            max_redemptions=1,
+            redemptions_count=0,
+            is_active=True,
+        )
+    )
+    await db_session.commit()
+    checkout_body = {"packCode": "PACK_S", "provider": "STRIPE", "promoCode": "ONESHOT"}
+
+    first = await async_client.post("/api/v1/wallets/topup", json=checkout_body, headers=headers)
+    assert first.status_code == 201
+    tx_id = first.json()["transactionId"]
+    # The single slot is held by host A's open checkout.
+    blocked = await async_client.post(
+        "/api/v1/wallets/topup", json=checkout_body, headers=other_headers
+    )
+    assert blocked.status_code >= 400
+
+    foreign = await async_client.post(
+        f"/api/v1/wallets/transactions/{tx_id}/cancel-checkout", headers=other_headers
+    )
+    assert foreign.status_code == 404
+    assert foreign.json()["error"]["code"] == "PAYMENT_TRANSACTION_NOT_FOUND"
+    missing = await async_client.post(
+        "/api/v1/wallets/transactions/tx_missing/cancel-checkout", headers=headers
+    )
+    assert missing.status_code == 404
+
+    cancelled = await async_client.post(
+        f"/api/v1/wallets/transactions/{tx_id}/cancel-checkout", headers=headers
+    )
+    assert cancelled.status_code == 200
+    assert cancelled.json() == {"transactionId": tx_id, "status": "CANCELLED"}
+
+    released = await async_client.post(
+        "/api/v1/wallets/topup", json=checkout_body, headers=other_headers
+    )
+    assert released.status_code == 201
