@@ -17,7 +17,6 @@ from app.api.deps import get_binary_redis, get_redis
 from app.core.config import BillingConfig, get_settings
 from app.core.exceptions import InvalidRoomStateTransitionException
 from app.core.lifecycle import get_drain_coordinator
-from app.integrations.appsync import get_appsync_client
 from app.integrations.s3 import get_s3_client
 from app.integrations.transcribe import get_transcribe_client
 from app.integrations.translate import get_translate_client
@@ -236,7 +235,6 @@ def _build_ingest_session(
         session_started_at=room.started_at,
         transcribe_client=get_transcribe_client(),
         translate_client=get_translate_client(),
-        appsync_client=get_appsync_client(),
         subtitle_publisher=build_subtitle_publisher(redis_client),
         tts_pipeline=(
             RealtimeTtsPipeline(

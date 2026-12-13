@@ -87,6 +87,17 @@ class RoomCheckResponse(BaseModel):
     model_config = ConfigDict(populate_by_name=True, serialize_by_alias=True)
 
 
+class RealtimeTransportConfig(BaseModel):
+    """AppSync Events WebSocket connection details for 1,000-listener fan-out."""
+
+    transport: Literal["appsync"] = "appsync"
+    realtime_url: str = Field(alias="realtimeUrl")
+    api_key: str = Field(alias="apiKey")
+    channel_prefix: str = Field(alias="channelPrefix")
+
+    model_config = ConfigDict(populate_by_name=True, serialize_by_alias=True)
+
+
 class JoinRoomResponse(BaseModel):
     """Ephemeral subscribe-only credentials returned to a guest listener (FR-106)."""
 
@@ -99,6 +110,7 @@ class JoinRoomResponse(BaseModel):
     expires_in: int = Field(alias="expiresIn")
     app_sync_endpoint: str = Field(alias="appSyncEndpoint")
     channel_prefix: str = Field(alias="channelPrefix")
+    realtime: RealtimeTransportConfig | None = None
     room: RoomCheckResponse
 
     model_config = ConfigDict(populate_by_name=True, serialize_by_alias=True)

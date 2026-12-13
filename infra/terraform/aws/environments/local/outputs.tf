@@ -41,8 +41,8 @@ output "cognito_client_id" {
 }
 
 output "appsync_endpoint_url" {
-  description = "AppSync Realtime Subtitle Fan-out GraphQL URL"
-  value       = module.appsync.graphql_url
+  description = "AppSync Events HTTP URL"
+  value       = module.appsync.appsync_http_url
 }
 
 output "backend_env_path" {

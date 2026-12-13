@@ -144,12 +144,12 @@ resource "aws_iam_policy" "backend_ai_and_data_policy" {
             "${var.s3_bucket_arn}/*"
           ]
         },
-        # AppSync: Publish subtitle events
+        # AppSync: Publish subtitle events (IAM SigV4)
         {
           Sid    = "AllowAppSyncPublish"
           Effect = "Allow"
           Action = [
-            "appsync:GraphQL"
+            "appsync:EventPublish"
           ]
           Resource = [
             "${var.appsync_api_arn}/*"

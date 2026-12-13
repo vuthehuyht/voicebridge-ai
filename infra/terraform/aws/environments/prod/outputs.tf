@@ -49,8 +49,13 @@ output "cognito_client_id" {
 }
 
 output "appsync_endpoint_url" {
-  description = "AWS AppSync Events GraphQL / WSS Endpoint"
-  value       = module.appsync.graphql_url
+  description = "AWS AppSync Events HTTP Endpoint"
+  value       = module.appsync.appsync_http_url
+}
+
+output "appsync_realtime_url" {
+  description = "AWS AppSync Events WebSocket Realtime URL"
+  value       = module.appsync.appsync_realtime_url
 }
 
 output "kms_key_arn" {

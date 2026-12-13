@@ -9,7 +9,11 @@ import { translateWsControlEvent } from "./errors/error-messages";
 import { getCurrentLocale } from "./i18n/locale-store";
 import { roomsMessages, type RoomsMessageKey } from "./i18n/messages/rooms";
 import { translateFromDictionary } from "./i18n/translate";
-import { parseOptionalMs } from "./transcript-time";
+import {
+  parseNonNegativeInt,
+  parseSpeakerStatus,
+  parseSubtitleSegmentPayload,
+} from "./subtitle-message-parsers";
 import type { SubtitleSegmentPayload } from "./audio-ingest-client";
 
 export type SubscriberConnectionState =
@@ -47,14 +51,6 @@ export interface SubtitleSubscriberCallbacks {
   onBackfillCompleted?: (backfillVersion: number) => void;
   onRoomStateChanged?: (status: string, reason?: string) => void;
   onError?: (message: string) => void;
-}
-
-function parseSpeakerStatus(raw: unknown): SpeakerStatus | undefined {
-  return raw === "ONLINE" || raw === "RECONNECTING" ? raw : undefined;
-}
-
-function parseNonNegativeInt(raw: unknown): number | undefined {
-  return typeof raw === "number" && Number.isInteger(raw) && raw >= 0 ? raw : undefined;
 }
 
 export interface SubtitleSubscriberOptions {
@@ -439,41 +435,15 @@ export class SubtitleSubscriber {
     }
 
     if (eventType === "SUBTITLE_SEGMENT") {
-      const sourceText = String(parsed.sourceText ?? "").trim();
-      const isFinal = Boolean(parsed.isFinal);
-      const rawTranslated =
-        typeof parsed.translatedText === "string" ? parsed.translatedText.trim() : "";
-      const translatedText = rawTranslated || (isFinal ? sourceText : "");
-      const targetLang = String(parsed.targetLang ?? "").trim();
-      if (!sourceText || !translatedText || !targetLang) {
+      const segment = parseSubtitleSegmentPayload(parsed, this.roomId);
+      if (!segment) {
         return;
       }
-      const seqStart = Number(parsed.seqStart ?? 0);
-      const seqEnd = Number(parsed.seqEnd ?? seqStart);
-      const safeSeqStart = Number.isFinite(seqStart) ? seqStart : 0;
-      const safeSeqEnd = Number.isFinite(seqEnd) ? seqEnd : safeSeqStart;
       // Cursor afterSeq tracks only Final seqStart so a dropped Partial never skips its Final.
-      if (isFinal && safeSeqStart > this.lastFinalSeqStart) {
-        this.lastFinalSeqStart = safeSeqStart;
+      if (segment.isFinal && segment.seqStart > this.lastFinalSeqStart) {
+        this.lastFinalSeqStart = segment.seqStart;
       }
-      const ts = Number(parsed.ts ?? Date.now());
-      this.callbacks.onSubtitleSegment?.({
-        roomId: String(parsed.roomId ?? this.roomId),
-        segmentId: String(parsed.segmentId ?? `seg-${safeSeqStart}`),
-        seqStart: safeSeqStart,
-        seqEnd: safeSeqEnd,
-        isFinal,
-        replay: parsed.replay === true ? true : undefined,
-        backfill: parsed.backfill === true ? true : undefined,
-        sourceLang: String(parsed.sourceLang ?? ""),
-        sourceText,
-        targetLang,
-        translatedText,
-        ttsAudioUrl: parsed.ttsAudioUrl ? String(parsed.ttsAudioUrl) : null,
-        startTimeMs: parseOptionalMs(parsed.startTimeMs),
-        endTimeMs: parseOptionalMs(parsed.endTimeMs),
-        ts: Number.isFinite(ts) ? ts : Date.now(),
-      });
+      this.callbacks.onSubtitleSegment?.(segment);
       return;
     }
 

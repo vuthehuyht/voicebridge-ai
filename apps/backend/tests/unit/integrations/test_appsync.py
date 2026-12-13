@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock
 
 import httpx
 import pytest
+from botocore.credentials import Credentials
 
 import app.integrations.appsync as appsync_mod
 from app.integrations.appsync import (
@@ -61,6 +62,12 @@ def test_appsyncclient_is_abstract_and_implemented_by_every_client() -> None:
 def test_build_appsync_channel_and_normalize_publish_url() -> None:
     assert build_appsync_channel("rm_1", "vi-VN") == "/rooms/rm_1/lang/vi-VN"
     assert build_appsync_channel("rm_1", "*") == "/rooms/rm_1/control"
+    assert build_appsync_channel("rm_1", "vi-VN", channel_secret="sec123") == (
+        "/rooms/rm_1/sec123/lang/vi-VN"
+    )
+    assert build_appsync_channel("rm_1", "*", channel_secret="sec123") == (
+        "/rooms/rm_1/sec123/control"
+    )
     assert normalize_publish_url("https://abc.appsync-api.ap-southeast-1.amazonaws.com") == (
         "https://abc.appsync-api.ap-southeast-1.amazonaws.com/event"
     )
@@ -70,6 +77,21 @@ def test_build_appsync_channel_and_normalize_publish_url() -> None:
     for bad_url in ("wss://events.example.com", "   ", "/event"):
         with pytest.raises(ValueError, match="http\\(s\\)"):
             normalize_publish_url(bad_url)
+
+
+async def test_get_or_create_room_channel_secret_is_idempotent() -> None:
+    import fakeredis.aioredis
+
+    from app.integrations.appsync import get_or_create_room_channel_secret
+
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    first = await get_or_create_room_channel_secret(redis, "rm_sec")
+    second = await get_or_create_room_channel_secret(redis, "rm_sec")
+    assert len(first) >= 16
+    assert first == second
+    assert await redis.hget("room:{rm_sec}:meta", "channel_secret") == first
+    assert (await redis.ttl("room:{rm_sec}:meta")) > 0
+    await redis.aclose()
 
 
 async def test_noop_appsync_client_is_stateless_and_returns_true() -> None:
@@ -89,7 +111,7 @@ async def test_get_appsync_client_selects_mock_noop_or_live_by_env_and_config(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     try:
-        # Offline guardrail: test env always uses MockAppSyncClient even if live keys are set.
+        # Offline guardrail: test env always uses MockAppSyncClient even if live endpoint is set.
         for ep, key in ((None, None), ("https://events.example.com", "da2-secret")):
             set_appsync_client(None)
             monkeypatch.setattr(
@@ -97,24 +119,25 @@ async def test_get_appsync_client_selects_mock_noop_or_live_by_env_and_config(
                 "get_settings",
                 lambda u=ep, k=key: SimpleNamespace(
                     env="test",
+                    aws_region="ap-southeast-1",
                     appsync=SimpleNamespace(endpoint_url=u, api_key=k),
                 ),
             )
             assert isinstance(get_appsync_client(), MockAppSyncClient)
 
-        for env_name, ep, key in (
-            ("local", None, None),
-            ("production", None, None),
-            ("production", "   ", "   "),
-            ("production", "https://events.example.com", None),
+        for env_name, ep in (
+            ("local", None),
+            ("production", None),
+            ("production", "   "),
         ):
             set_appsync_client(None)
             monkeypatch.setattr(
                 appsync_mod,
                 "get_settings",
-                lambda e=env_name, u=ep, k=key: SimpleNamespace(
+                lambda e=env_name, u=ep: SimpleNamespace(
                     env=e,
-                    appsync=SimpleNamespace(endpoint_url=u, api_key=k),
+                    aws_region="ap-southeast-1",
+                    appsync=SimpleNamespace(endpoint_url=u, api_key=None),
                 ),
             )
             assert isinstance(get_appsync_client(), NoOpAppSyncClient)
@@ -125,6 +148,7 @@ async def test_get_appsync_client_selects_mock_noop_or_live_by_env_and_config(
             "get_settings",
             lambda: SimpleNamespace(
                 env="production",
+                aws_region="ap-southeast-1",
                 appsync=SimpleNamespace(
                     endpoint_url="wss://events.example.com",
                     api_key="da2-secret-never-logged",
@@ -142,9 +166,10 @@ async def test_get_appsync_client_selects_mock_noop_or_live_by_env_and_config(
             "get_settings",
             lambda: SimpleNamespace(
                 env="production",
+                aws_region="ap-southeast-1",
                 appsync=SimpleNamespace(
                     endpoint_url="https://events.example.com",
-                    api_key="da2-secret-key",
+                    api_key=None,
                 ),
             ),
         )
@@ -155,7 +180,15 @@ async def test_get_appsync_client_selects_mock_noop_or_live_by_env_and_config(
         set_appsync_client(None)
 
 
-async def test_aws_appsync_events_client_publishes_expected_http_request() -> None:
+def _static_creds() -> Credentials:
+    return Credentials(
+        "AKIAIOSFODNN7EXAMPLE",
+        "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+        "tok-123",
+    )
+
+
+async def test_aws_appsync_events_client_publishes_sigv4_signed_http_request() -> None:
     captured: list[httpx.Request] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -165,20 +198,23 @@ async def test_aws_appsync_events_client_publishes_expected_http_request() -> No
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http_client:
         client = AwsAppSyncEventsClient(
             endpoint_url="https://events.example.com/",
-            api_key="da2-secret-key",
+            region="ap-southeast-1",
             http_client=http_client,
+            credentials_provider=_static_creds,
         )
         ok_lang = await client.publish_subtitle_event(
             room_id="rm_42",
             target_lang="vi-VN",
             event_type="SUBTITLE_SEGMENT",
             payload={"translatedText": "Xin chào"},
+            channel_secret="sec42",
         )
         ok_ctrl = await client.publish_subtitle_event(
             room_id="rm_42",
             target_lang="*",
             event_type="ROOM_ENDED",
             payload={"status": "ENDED"},
+            channel_secret="sec42",
         )
 
     assert ok_lang is True
@@ -187,9 +223,14 @@ async def test_aws_appsync_events_client_publishes_expected_http_request() -> No
 
     req0 = captured[0]
     assert str(req0.url) == "https://events.example.com/event"
-    assert req0.headers["x-api-key"] == "da2-secret-key"
+    assert "x-api-key" not in req0.headers
+    auth_header = req0.headers.get("authorization", "")
+    assert auth_header.startswith("AWS4-HMAC-SHA256 ")
+    assert "ap-southeast-1/appsync/aws4_request" in auth_header
+    assert "x-amz-date" in req0.headers
+    assert req0.headers.get("x-amz-security-token") == "tok-123"
     body0 = json.loads(req0.content)
-    assert body0["channel"] == "/rooms/rm_42/lang/vi-VN"
+    assert body0["channel"] == "/rooms/rm_42/sec42/lang/vi-VN"
     assert len(body0["events"]) == 1
     assert json.loads(body0["events"][0]) == {
         "roomId": "rm_42",
@@ -199,20 +240,45 @@ async def test_aws_appsync_events_client_publishes_expected_http_request() -> No
     }
 
     body1 = json.loads(captured[1].content)
-    assert body1["channel"] == "/rooms/rm_42/control"
+    assert body1["channel"] == "/rooms/rm_42/sec42/control"
+
+
+async def test_aws_appsync_events_client_returns_false_when_credentials_missing(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda _req: httpx.Response(200))
+    ) as http_client:
+        client = AwsAppSyncEventsClient(
+            endpoint_url="https://events.example.com",
+            http_client=http_client,
+            credentials_provider=lambda: None,
+        )
+        with caplog.at_level(logging.WARNING):
+            ok = await client.publish_subtitle_event(
+                room_id="rm_nocreds",
+                target_lang="en-US",
+                event_type="SUBTITLE_SEGMENT",
+                payload={"translatedText": "Hi"},
+                channel_secret="super-secret-chan-token",
+            )
+    assert ok is False
+    assert "SigV4 signing failed" in caplog.text
+    assert "super-secret-chan-token" not in caplog.text
 
 
 async def test_aws_appsync_events_client_handles_partial_http_and_network_failures(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    secret_key = "da2-never-log-this-secret"
+    secret_aws_key = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYNEVERLOG"
+    secret_chan_token = "super-secret-chan-token"
 
     async def assert_failure(transport: httpx.AsyncBaseTransport, expected_log: str) -> None:
         async with httpx.AsyncClient(transport=transport) as http_client:
             client = AwsAppSyncEventsClient(
                 endpoint_url="https://events.example.com",
-                api_key=secret_key,
                 http_client=http_client,
+                credentials_provider=lambda: Credentials("AKIATEST", secret_aws_key, "tok"),
             )
             caplog.clear()
             with caplog.at_level(logging.WARNING):
@@ -221,10 +287,12 @@ async def test_aws_appsync_events_client_handles_partial_http_and_network_failur
                     target_lang="en-US",
                     event_type="SUBTITLE_SEGMENT",
                     payload={"translatedText": "Hi"},
+                    channel_secret=secret_chan_token,
                 )
             assert ok is False
             assert expected_log in caplog.text
-            assert secret_key not in caplog.text
+            assert secret_aws_key not in caplog.text
+            assert secret_chan_token not in caplog.text
 
     await assert_failure(
         httpx.MockTransport(
@@ -262,7 +330,10 @@ async def test_close_appsync_client_closes_owned_client_and_resets_singleton() -
 
 
 async def test_aws_appsync_events_client_aclose_respects_http_client_ownership() -> None:
-    owned = AwsAppSyncEventsClient(endpoint_url="https://events.example.com", api_key="da2-key")
+    owned = AwsAppSyncEventsClient(
+        endpoint_url="https://events.example.com",
+        credentials_provider=_static_creds,
+    )
     assert owned._client.is_closed is False
     await owned.aclose()
     assert owned._client.is_closed is True
@@ -271,8 +342,8 @@ async def test_aws_appsync_events_client_aclose_respects_http_client_ownership()
     try:
         borrowed = AwsAppSyncEventsClient(
             endpoint_url="https://events.example.com",
-            api_key="da2-key",
             http_client=external,
+            credentials_provider=_static_creds,
         )
         await borrowed.aclose()
         assert external.is_closed is False

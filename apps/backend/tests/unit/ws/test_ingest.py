@@ -401,7 +401,6 @@ def test_build_ingest_session_forwards_drain_timeouts(monkeypatch: pytest.Monkey
     monkeypatch.setattr(ingest_mod, "get_settings", lambda: settings)
     monkeypatch.setattr(ingest_mod, "get_transcribe_client", lambda: None)
     monkeypatch.setattr(ingest_mod, "get_translate_client", lambda: None)
-    monkeypatch.setattr(ingest_mod, "get_appsync_client", lambda: None)
     monkeypatch.setattr(ingest_mod, "build_subtitle_publisher", lambda *_a: None)
 
     ctx = SimpleNamespace(

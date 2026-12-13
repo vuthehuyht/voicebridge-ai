@@ -115,7 +115,7 @@ Mọi phản hồi lỗi REST trả về cấu trúc JSON thống nhất:
 | `POST` | `/api/v1/rooms` | Host | `DONE` | **Tạo phòng mới** (`FR-201`). Kiểm tra `EntitlementGuard` & ví đủ $\ge 10$ phút (`402`).<br>- **Body**: `{"title": "Hội thảo AI", "mode": "BROADCAST", "sourceLang": "vi-VN", "targetLangs": ["en-US", "ja-JP", "ko-KR"], "allowListenerDownload": true, "passcode": null}`<br>- **Response (`201`)**: `{"roomId": "rm_...", "roomCode": "849-201", "status": "IDLE", "joinUrl": "https://.../r/849-201", "estimatedBurnRatePerMinCredits": "9.70", "duplexRouting": {...}}` |
 | `GET` | `/api/v1/rooms` | Host | `DONE` | Danh sách các phòng đã tạo của Host (phân trang `limit`/`offset`, lọc theo `status`). |
 | `GET` | `/api/v1/rooms/check/{roomCode}` | Public (Guest) | `DONE` | Kiểm tra mã phòng trước khi tham gia (`404` không tồn tại, `410` phòng đã kết thúc). |
-| `POST` | `/api/v1/rooms/join` | Public (Guest) | `DONE` | **Người nghe vào phòng** (`FR-106`, `FR-202`). Verify passcode (rate-limit 5 lần/5p), kiểm tra `maxListeners` nguyên tử (`429` khi đầy), cấp Ephemeral JWT 4h chỉ `SUBSCRIBE`.<br>- **Body**: `{"roomCode": "849-201", "passcode": null, "displayName": "Minh", "preferredLang": "ja-JP"}`<br>- **Response (`200`)**: `{"roomId": "rm_...", "listenerId": "lst_...", "ephemeralToken": "eyJ...", "appSyncEndpoint": "wss://...", "channelPrefix": "rooms/rm_.../lang/"}` |
+| `POST` | `/api/v1/rooms/join` | Public (Guest) | `DONE` | **Người nghe vào phòng** (`FR-106`, `FR-202`). Verify passcode (rate-limit 5 lần/5p), kiểm tra `maxListeners` nguyên tử (`429` khi đầy), cấp Ephemeral JWT 4h chỉ `SUBSCRIBE`.<br>- **Body**: `{"roomCode": "849-201", "passcode": null, "displayName": "Minh", "preferredLang": "ja-JP"}`<br>- **Response (`200`)**: `{"roomId": "rm_...", "listenerId": "lst_...", "ephemeralToken": "eyJ...", "appSyncEndpoint": "https://...", "channelPrefix": "/rooms/rm_.../<secret>", "realtime": {"transport": "appsync", "realtimeUrl": "wss://.../event/realtime", "apiKey": "...", "channelPrefix": "/rooms/rm_.../<secret>"} \| null}` |
 | `GET` | `/api/v1/rooms/{roomId}` | Host / Listener | `DONE` | Lấy chi tiết cấu hình phòng, trạng thái hiện tại, sĩ số online và trạng thái biên bản (`transcriptStatus`: `NONE` \| `PENDING` \| `READY` \| `FAILED` \| `DELETED`; `summaryStatus`: `NONE` \| `PROCESSING` \| `READY` \| `FAILED` \| `DELETED`). |
 | `GET` | `/api/v1/rooms/{roomId}/qr` | Host | `DONE` | Sinh mã QR chia sẻ phòng (`?format=svg\|png` qua `segno`). |
 | `POST` | `/api/v1/rooms/{roomId}/heartbeat` | Listener | `DONE` | Duy trì hiện diện (TTL `90s` trên Redis ZSET để chịu được browser throttle ở tab nền), đồng bộ `tts_count` nguyên tử theo `entitlements.allowTts`. |
@@ -325,7 +325,7 @@ Tất cả các endpoint ghi/sửa/xóa dưới đây bắt buộc gửi trườ
 | `4404` | Không tìm thấy phòng | Dừng, báo lỗi |
 | `4409` | Phòng đã `ENDED` hoặc `listener_id` vượt giới hạn `2` kết nối đồng thời | Dừng, tải bản chốt qua REST/S3 (khi phòng đã kết thúc) |
 | Khác (`1001`, `1006`, `4503`…) | Sự cố tạm thời (deploy, Task chết, mạng, Redis presence tạm thời không khả dụng lúc handshake) | Reconnect kèm `afterSeq` |
-- **AppSync Topic Kênh Ngôn ngữ**: `rooms/{roomId}/lang/{langCode}` (ví dụ: `rooms/rm_123/lang/vi-VN`)
+- **AppSync Topic Kênh Ngôn ngữ**: `/rooms/{roomId}/{channelSecret}/lang/{langCode}` (và `/rooms/{roomId}/{channelSecret}/control` cho sự kiện phòng)
 - **Payload Bản tin Phụ đề & Âm thanh (`SUBTITLE_EVENT`)**:
 
 ```json

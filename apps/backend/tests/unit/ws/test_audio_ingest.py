@@ -2187,6 +2187,7 @@ async def test_process_segment_does_not_block_on_slow_appsync_publish() -> None:
             target_lang: str,
             event_type: str,
             payload: dict[str, Any],
+            channel_secret: str = "",
         ) -> bool:
             await asyncio.sleep(0.15)
             return await super().publish_subtitle_event(
@@ -2194,6 +2195,7 @@ async def test_process_segment_does_not_block_on_slow_appsync_publish() -> None:
                 target_lang=target_lang,
                 event_type=event_type,
                 payload=payload,
+                channel_secret=channel_secret,
             )
 
     text_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)

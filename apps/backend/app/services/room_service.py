@@ -68,7 +68,12 @@ from app.core.security import (
     hash_password,
     verify_password,
 )
-from app.integrations.appsync import AppSyncClient, get_appsync_client
+from app.integrations.appsync import (
+    AppSyncClient,
+    NoOpAppSyncClient,
+    get_appsync_client,
+    get_or_create_room_channel_secret,
+)
 from app.integrations.s3 import S3Client, get_s3_client
 from app.models.room import Room, RoomTranscript
 from app.models.user import User
@@ -89,6 +94,7 @@ from app.schemas.responses.room import (
     DuplexRoutingInfo,
     HeartbeatResponse,
     JoinRoomResponse,
+    RealtimeTransportConfig,
     RoomCheckResponse,
     RoomLanguageOption,
     RoomListResponse,
@@ -114,7 +120,11 @@ from app.services.transcript_retention import TranscriptRetentionService
 from app.utils.credits import TWO_DP
 from app.utils.time import ensure_utc
 from app.ws.audio_ingest import ingest_state_hash_key
-from app.ws.subtitle_bus import SubtitlePublisher, build_subtitle_publisher
+from app.ws.subtitle_bus import (
+    AppSyncFanoutSubtitlePublisher,
+    SubtitlePublisher,
+    build_subtitle_publisher,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -286,7 +296,14 @@ class RoomService:
         self.entitlement_guard = entitlement_guard
         self.redis = redis_client
         self.appsync = appsync_client or get_appsync_client()
-        self.subtitle_publisher = subtitle_publisher or build_subtitle_publisher(redis_client)
+        base_pub = subtitle_publisher or build_subtitle_publisher(redis_client)
+        if (
+            appsync_client is not None
+            and not isinstance(appsync_client, NoOpAppSyncClient)
+            and not isinstance(base_pub, AppSyncFanoutSubtitlePublisher)
+        ):
+            base_pub = AppSyncFanoutSubtitlePublisher(base_pub, appsync_client, redis_client)
+        self.subtitle_publisher = base_pub
         self.s3 = s3_client or get_s3_client()
 
     # ------------------------------------------------------------------
@@ -611,6 +628,21 @@ class RoomService:
 
         resolved = await self.entitlement_guard.get_entitlements(room.host_id)
         settings = get_settings()
+        realtime: RealtimeTransportConfig | None = None
+        channel_prefix = f"rooms/{room.id}/lang/"
+        if (
+            settings.appsync.realtime_url
+            and settings.appsync.api_key
+            and self.redis is not None
+            and not isinstance(self.appsync, NoOpAppSyncClient)
+        ):
+            channel_secret = await get_or_create_room_channel_secret(self.redis, room.id)
+            channel_prefix = f"/rooms/{room.id}/{channel_secret}"
+            realtime = RealtimeTransportConfig(
+                realtime_url=settings.appsync.realtime_url,
+                api_key=settings.appsync.api_key,
+                channel_prefix=channel_prefix,
+            )
         room_check = self._to_room_check_response(
             room,
             active_listeners=new_active_count,
@@ -625,7 +657,8 @@ class RoomService:
             ephemeral_token=ephemeral_token,
             expires_in=EPHEMERAL_LISTENER_EXPIRE_HOURS * 3600,
             app_sync_endpoint=settings.appsync.endpoint_url or "wss://localhost:8000/appsync",
-            channel_prefix=f"rooms/{room.id}/lang/",
+            channel_prefix=channel_prefix,
+            realtime=realtime,
             room=room_check,
         )
 
@@ -1590,21 +1623,13 @@ class RoomService:
         event_type: str,
         payload: dict[str, Any],
     ) -> None:
-        # Listeners on every task learn about PAUSE/RESUME/END through the subtitle bus.
+        # Listeners on every task (and AppSync Events when active) learn about
+        # PAUSE/RESUME/END through the unified subtitle bus.
         bus_payload: dict[str, object] = {"event": event_type, "roomId": room_id, **payload}
         try:
             await self.subtitle_publisher.publish_room_event(room_id, bus_payload)
         except Exception as exc:
             logger.warning("Subtitle bus %s failed for room %s: %s", event_type, room_id, exc)
-        try:
-            await self.appsync.publish_subtitle_event(
-                room_id=room_id,
-                target_lang="*",
-                event_type=event_type,
-                payload=payload,
-            )
-        except Exception as exc:
-            logger.warning("AppSync broadcast %s failed for room %s: %s", event_type, room_id, exc)
 
     async def _resolve_billing_config(self) -> BillingConfig:
         return await resolve_active_billing_config(

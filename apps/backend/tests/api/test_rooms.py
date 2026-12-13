@@ -105,6 +105,7 @@ async def test_rooms_full_e2e_lifecycle_api(
     )
     assert join_res.status_code == 200
     join_data = join_res.json()
+    assert join_data["realtime"] is None
     listener_headers = {"Authorization": f"Bearer {join_data['ephemeralToken']}"}
 
     # 6. Listener inspects room detail and sends heartbeat

@@ -34,7 +34,7 @@ from app.core.metrics import (
     METRIC_TTS_LATENCY,
     get_metrics_emitter,
 )
-from app.integrations.appsync import AppSyncClient
+from app.integrations.appsync import AppSyncClient, NoOpAppSyncClient
 from app.integrations.transcribe import (
     TranscribeClient,
     TranscribeStreamSession,
@@ -56,14 +56,18 @@ from app.ws.backfill_session import BackfillSession
 from app.ws.ingest_replay import REPLAY_FRAME_INTERVAL_SECONDS, UncommittedAudioReplay
 from app.ws.session_clock import SessionClock
 from app.ws.speaker_presence import INGEST_ONLINE_TTL_SECONDS, ingest_online_key
-from app.ws.subtitle_bus import SubtitlePublisher
+from app.ws.subtitle_bus import (
+    AppSyncFanoutSubtitlePublisher,
+    LocalSubtitlePublisher,
+    SubtitlePublisher,
+)
+from app.ws.subtitle_hub import get_subtitle_hub
 
 logger = logging.getLogger(__name__)
 
 MAX_CONSECUTIVE_INVALID_FRAMES = 20
 MAX_CONSECUTIVE_BILLING_FLUSH_FAILURES = 3
 OWNER_LOCK_TTL_SECONDS = 15
-APPSYNC_MAX_CONCURRENT_PUBLISHES = 16
 SHUTDOWN_BG_DRAIN_TIMEOUT_SECONDS = 2.5
 
 WS_CLOSE_INVALID_PROTOCOL = 4400
@@ -606,9 +610,20 @@ class AudioIngestSession:
         self._source_lang = source_lang
         self._target_langs = list(target_langs or [])
         self._transcribe_client = transcribe_client
-        self._appsync_client = appsync_client
         # Every subscriber, on this task or another, is reached through the bus publisher.
-        self._subtitle_publisher = subtitle_publisher
+        if (
+            appsync_client is not None
+            and not isinstance(appsync_client, NoOpAppSyncClient)
+            and not isinstance(subtitle_publisher, AppSyncFanoutSubtitlePublisher)
+        ):
+            base_pub = subtitle_publisher or LocalSubtitlePublisher(get_subtitle_hub())
+            self._subtitle_publisher: SubtitlePublisher | None = AppSyncFanoutSubtitlePublisher(
+                base_pub,
+                appsync_client,
+                ingest_service._redis,
+            )
+        else:
+            self._subtitle_publisher = subtitle_publisher
         self._tts_pipeline = tts_pipeline
         self._billing_session = billing_session
         self._billing_tick_interval_seconds = max(0.05, billing_tick_interval_seconds)
@@ -626,8 +641,6 @@ class AudioIngestSession:
         self._init_handover_state(drain_utterance_timeout_seconds, handover_close_grace_seconds)
         self._frame_rx_mono: dict[int, float] = {}
         self._tts_tasks: set[asyncio.Task[None]] = set()
-        self._appsync_tasks: set[asyncio.Task[None]] = set()
-        self._appsync_sem = asyncio.Semaphore(APPSYNC_MAX_CONCURRENT_PUBLISHES)
         self._translation_pipeline = (
             RealtimeTranslationPipeline(
                 translate_client=translate_client,
@@ -1225,7 +1238,6 @@ class AudioIngestSession:
             properties={"roomId": self._room_id},
         )
 
-        appsync_publishes: list[Awaitable[bool]] = []
         for target_lang, audio_url in tts_urls.items():
             translated_text = translations.get(target_lang)
             if translated_text is None:
@@ -1234,7 +1246,7 @@ class AudioIngestSession:
                 self._billing_session.record_tts_chars(len(translated_text))
             payload = self._build_subtitle(seg, target_lang, translated_text, audio_url, timing)
             try:
-                publish = await self._deliver_subtitle(websocket, target_lang, payload)
+                await self._deliver_subtitle(websocket, target_lang, payload)
             except Exception as exc:
                 logger.warning(
                     "Failed to deliver TTS follow-up for room %s segment %s lang %s: %s",
@@ -1244,9 +1256,6 @@ class AudioIngestSession:
                     exc,
                 )
                 return
-            if publish is not None:
-                appsync_publishes.append(publish)
-        await self._await_appsync(appsync_publishes)
 
     def _build_subtitle(
         self,
@@ -1268,44 +1277,12 @@ class AudioIngestSession:
 
     async def _deliver_subtitle(
         self, websocket: WebSocket, target_lang: str, payload: dict[str, object]
-    ) -> Awaitable[bool] | None:
-        """Send to the Host and the subtitle bus; return the pending AppSync publish."""
+    ) -> None:
+        """Send to the Host and the unified subtitle bus (including AppSync fan-out)."""
         with contextlib.suppress(WebSocketDisconnect, RuntimeError):
             await self._send_json(websocket, payload)
         if self._subtitle_publisher is not None:
             await self._subtitle_publisher.publish_segment(self._room_id, target_lang, payload)
-        if self._appsync_client is None:
-            return None
-        return self._appsync_client.publish_subtitle_event(
-            room_id=self._room_id,
-            target_lang=target_lang,
-            event_type="SUBTITLE_SEGMENT",
-            payload=payload,
-        )
-
-    def _schedule_appsync(self, publishes: list[Awaitable[bool]]) -> None:
-        """Dispatch AppSync fan-out in the background so it never stalls STT consumption."""
-        if not publishes:
-            return
-        task = asyncio.create_task(
-            self._run_appsync_bounded(publishes),
-            name=f"ws-ingest-appsync-{self._room_id}",
-        )
-        self._appsync_tasks.add(task)
-        task.add_done_callback(self._appsync_tasks.discard)
-
-    async def _run_appsync_bounded(self, publishes: list[Awaitable[bool]]) -> None:
-        async with self._appsync_sem:
-            await self._await_appsync(publishes)
-
-    async def _await_appsync(self, publishes: list[Awaitable[bool]]) -> None:
-        """Run AppSync publishes in parallel; a failed language never blocks the others."""
-        if not publishes:
-            return
-        outcomes = await asyncio.gather(*publishes, return_exceptions=True)
-        for outcome in outcomes:
-            if isinstance(outcome, BaseException):
-                logger.warning("AppSync fan-out failed for room %s: %s", self._room_id, outcome)
 
     async def _stt_consume_loop(
         self, websocket: WebSocket, stt_session: TranscribeStreamSession
@@ -1442,13 +1419,9 @@ class AudioIngestSession:
         translations: dict[str, str],
         timing: dict[str, int | None],
     ) -> None:
-        appsync_publishes: list[Awaitable[bool]] = []
         for target_lang, translated_text in translations.items():
             payload = self._build_subtitle(seg, target_lang, translated_text, None, timing)
-            publish = await self._deliver_subtitle(websocket, target_lang, payload)
-            if publish is not None:
-                appsync_publishes.append(publish)
-        self._schedule_appsync(appsync_publishes)
+            await self._deliver_subtitle(websocket, target_lang, payload)
 
     async def _translate(
         self, pipeline: RealtimeTranslationPipeline, seg: TranscriptSegmentEvent
@@ -1607,9 +1580,11 @@ class AudioIngestSession:
         await _cancel_and_wait(self._stt_tasks)
         await _cancel_and_wait(tasks)
         await _drain_then_cancel(
-            self._tts_tasks | self._appsync_tasks,
+            self._tts_tasks,
             drain_seconds=SHUTDOWN_BG_DRAIN_TIMEOUT_SECONDS,
         )
+        if isinstance(self._subtitle_publisher, AppSyncFanoutSubtitlePublisher):
+            await self._subtitle_publisher.drain(SHUTDOWN_BG_DRAIN_TIMEOUT_SECONDS)
         await self._release_billing_once(
             check_room_lifecycle=not (self._superseded or self._handover_requested)
         )
@@ -1621,18 +1596,11 @@ class AudioIngestSession:
         event_type: str,
         payload: dict[str, object],
     ) -> None:
+        _ = event_type
         with contextlib.suppress(Exception):
             await self._send_json(websocket, payload)
         if self._subtitle_publisher is not None:
             await self._subtitle_publisher.publish_room_event(self._room_id, payload)
-        if self._appsync_client is not None:
-            with contextlib.suppress(Exception):
-                await self._appsync_client.publish_subtitle_event(
-                    room_id=self._room_id,
-                    target_lang="*",
-                    event_type=event_type,
-                    payload=payload,
-                )
 
     async def _flush_periodic_billing(self, consecutive_failures: int) -> int:
         if self._billing_session is None:

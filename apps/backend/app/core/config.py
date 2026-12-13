@@ -95,6 +95,7 @@ class AppSyncConfig(BaseModel):
     """AWS AppSync Realtime WebSocket and Events API settings."""
 
     endpoint_url: str | None = None
+    realtime_url: str | None = None
     api_key: str | None = None
 
 
@@ -305,6 +306,7 @@ class Settings(BaseSettings):
 
     # AppSync
     appsync_endpoint_url: str | None = None
+    appsync_realtime_url: str | None = None
     appsync_api_key: str | None = None
 
     # Security
@@ -466,6 +468,7 @@ class Settings(BaseSettings):
     def appsync(self) -> AppSyncConfig:
         return AppSyncConfig(
             endpoint_url=self.appsync_endpoint_url,
+            realtime_url=self.appsync_realtime_url,
             api_key=self.appsync_api_key,
         )
 

@@ -92,6 +92,13 @@ export interface JoinRoomPayload {
   preferredLang?: string | null;
 }
 
+export interface RealtimeTransportConfig {
+  transport: "appsync";
+  realtimeUrl: string;
+  apiKey: string;
+  channelPrefix: string;
+}
+
 export interface JoinRoomResponse {
   roomId: string;
   roomCode: string;
@@ -102,6 +109,7 @@ export interface JoinRoomResponse {
   expiresIn: number;
   appSyncEndpoint: string;
   channelPrefix: string;
+  realtime?: RealtimeTransportConfig | null;
   room: RoomCheckResponse;
 }
 

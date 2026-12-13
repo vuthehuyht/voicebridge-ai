@@ -7,100 +7,70 @@ terraform {
   }
 }
 
-# AppSync Realtime WebSocket API for 1,000-listener subtitle fan-out
-resource "aws_appsync_graphql_api" "events" {
-  name                = "${var.project_name}-${var.environment}-events"
-  authentication_type = "API_KEY"
-
-  additional_authentication_provider {
-    authentication_type = "AWS_IAM"
-  }
-
-  schema = <<EOF
-schema {
-  query: Query
-  mutation: Mutation
-  subscription: Subscription
+# Extend the listener key's Expires in-place every 180 days. `time_rotating.unix`
+# is the next rotation timestamp (now + 180d), so adding 15552000s (180d) keeps
+# Expires at ~360d from now, safely under the 365-day AWS AppSync ApiKey limit.
+resource "time_rotating" "listener_key" {
+  rotation_days = 180
 }
 
-type Query {
-  getRoomHealth(roomId: ID!): String
-}
+# AppSync Events API provisioned via CloudFormation so hashicorp/aws ~> 5.0 supports
+# AWS::AppSync::Api and AWS::AppSync::ChannelNamespace without a v6 provider upgrade.
+resource "aws_cloudformation_stack" "events" {
+  name = "${var.project_name}-${var.environment}-appsync-events"
 
-type SubtitleEvent @aws_api_key @aws_iam {
-  roomId: ID!
-  lang: String!
-  seqId: Int!
-  isFinal: Boolean!
-  text: String!
-  timestampMs: Float!
-}
-
-type Mutation @aws_iam {
-  publishSubtitleEvent(
-    roomId: ID!
-    lang: String!
-    seqId: Int!
-    isFinal: Boolean!
-    text: String!
-    timestampMs: Float!
-  ): SubtitleEvent @aws_iam
-}
-
-type Subscription {
-  onSubtitleEvent(roomId: ID!, lang: String!): SubtitleEvent
-    @aws_subscribe(mutations: ["publishSubtitleEvent"])
-    @aws_api_key
-    @aws_iam
-}
-EOF
+  template_body = jsonencode({
+    AWSTemplateFormatVersion = "2010-09-09"
+    Description              = "AppSync Events WebSocket API for 1,000-listener subtitle fan-out"
+    Resources = {
+      AppSyncEventApi = {
+        Type = "AWS::AppSync::Api"
+        Properties = {
+          Name = "${var.project_name}-${var.environment}-events"
+          EventConfig = {
+            AuthProviders = [
+              { AuthType = "API_KEY" },
+              { AuthType = "AWS_IAM" },
+            ]
+            ConnectionAuthModes       = [{ AuthType = "API_KEY" }]
+            DefaultPublishAuthModes   = [{ AuthType = "AWS_IAM" }]
+            DefaultSubscribeAuthModes = [{ AuthType = "API_KEY" }]
+          }
+          Tags = [
+            { Key = "Name", Value = "${var.project_name}-${var.environment}-appsync" },
+            { Key = "Environment", Value = var.environment },
+          ]
+        }
+      }
+      RoomsNamespace = {
+        Type = "AWS::AppSync::ChannelNamespace"
+        Properties = {
+          ApiId              = { "Fn::GetAtt" = ["AppSyncEventApi", "ApiId"] }
+          Name               = "rooms"
+          PublishAuthModes   = [{ AuthType = "AWS_IAM" }]
+          SubscribeAuthModes = [{ AuthType = "API_KEY" }]
+        }
+      }
+      ListenerApiKey = {
+        Type = "AWS::AppSync::ApiKey"
+        Properties = {
+          ApiId       = { "Fn::GetAtt" = ["AppSyncEventApi", "ApiId"] }
+          Description = "Subscribe-only listener key for AppSync Events"
+          Expires     = time_rotating.listener_key.unix + 15552000
+        }
+      }
+    }
+    Outputs = {
+      AppSyncApiId        = { Value = { "Fn::GetAtt" = ["AppSyncEventApi", "ApiId"] } }
+      AppSyncApiArn       = { Value = { "Fn::GetAtt" = ["AppSyncEventApi", "ApiArn"] } }
+      HttpEndpointDns     = { Value = { "Fn::GetAtt" = ["AppSyncEventApi", "Dns.Http"] } }
+      RealtimeEndpointDns = { Value = { "Fn::GetAtt" = ["AppSyncEventApi", "Dns.Realtime"] } }
+      ApiKey              = { Value = { "Fn::GetAtt" = ["ListenerApiKey", "ApiKey"] } }
+    }
+  })
 
   tags = {
     Name        = "${var.project_name}-${var.environment}-appsync"
     Environment = var.environment
   }
-}
-
-# Default API Key for Listeners Web Client
-# Rotate the listener key every 180 days: the time_rotating trigger replaces the key (new value,
-# created before the old one is destroyed) so it never silently expires after ~364 days.
-resource "time_rotating" "listener_key" {
-  rotation_days = 180
-}
-
-resource "aws_appsync_api_key" "listener_key" {
-  api_id      = aws_appsync_graphql_api.events.id
-  description = "Default public read key for listener subscription"
-  expires     = timeadd(time_rotating.listener_key.rfc3339, "8736h") # 364 days (AWS limit < 365 days)
-
-  lifecycle {
-    create_before_destroy = true
-    replace_triggered_by  = [time_rotating.listener_key]
-  }
-}
-
-# None DataSource for pure Pub/Sub Event Fan-out (No compute/database cost)
-resource "aws_appsync_datasource" "none" {
-  api_id = aws_appsync_graphql_api.events.id
-  name   = "NoneSource"
-  type   = "NONE"
-}
-
-# Resolver for publishSubtitleEvent mutation
-resource "aws_appsync_resolver" "publish" {
-  api_id      = aws_appsync_graphql_api.events.id
-  type        = "Mutation"
-  field       = "publishSubtitleEvent"
-  data_source = aws_appsync_datasource.none.name
-
-  request_template = <<EOF
-{
-  "version": "2017-02-28",
-  "payload": $util.toJson($context.arguments)
-}
-EOF
-
-  response_template = <<EOF
-$util.toJson($context.result)
-EOF
 }
