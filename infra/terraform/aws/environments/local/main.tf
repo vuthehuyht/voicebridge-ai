@@ -150,10 +150,10 @@ resource "aws_iam_user_policy" "local_dev_policy" {
         Resource = [module.cognito.user_pool_arn]
       },
       {
-        Sid    = "AppSyncGraphQLAccess"
+        Sid    = "AppSyncEventsPublishAccess"
         Effect = "Allow"
         Action = [
-          "appsync:GraphQL"
+          "appsync:EventPublish"
         ]
         Resource = [
           "${module.appsync.api_arn}/*"
@@ -188,7 +188,8 @@ resource "local_file" "backend_env" {
     cognito_client_id     = module.cognito.user_pool_client_id
     s3_bucket_name        = module.s3_cloudfront.bucket_name
     cdn_base_url          = module.s3_cloudfront.cloudfront_domain_name
-    appsync_endpoint_url  = module.appsync.graphql_url
+    appsync_endpoint_url  = module.appsync.appsync_http_url
+    appsync_realtime_url  = module.appsync.appsync_realtime_url
     appsync_api_key       = module.appsync.api_key
     jwt_secret_key        = var.jwt_secret_key
     azure_speech_key      = var.azure_speech_key
@@ -203,7 +204,7 @@ resource "local_file" "web_env" {
   content = templatefile("${path.module}/templates/web.env.tftpl", {
     cognito_user_pool_id = module.cognito.user_pool_id
     cognito_client_id    = module.cognito.user_pool_client_id
-    appsync_endpoint_url = module.appsync.graphql_url
+    appsync_endpoint_url = module.appsync.appsync_http_url
     appsync_api_key      = module.appsync.api_key
     cdn_base_url         = module.s3_cloudfront.cloudfront_domain_name
   })

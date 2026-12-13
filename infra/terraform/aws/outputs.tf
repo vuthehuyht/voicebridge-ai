@@ -34,11 +34,11 @@ output "cognito_client_id" {
 }
 
 output "appsync_graphql_url" {
-  description = "AppSync GraphQL Endpoint"
-  value       = module.appsync.graphql_url
+  description = "AppSync Events HTTP Endpoint"
+  value       = module.appsync.appsync_http_url
 }
 
 output "appsync_realtime_url" {
-  description = "AppSync Realtime WebSocket Endpoint"
-  value       = module.appsync.realtime_url
+  description = "AppSync Events Realtime WebSocket Endpoint"
+  value       = module.appsync.appsync_realtime_url
 }

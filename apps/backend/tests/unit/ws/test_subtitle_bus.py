@@ -569,3 +569,85 @@ async def test_relay_resyncs_listeners_who_joined_during_initial_outage() -> Non
         await asyncio.wait_for(sub.resync_requested.wait(), 2.0)
     finally:
         await relay.stop()
+
+
+async def test_appsync_fanout_publisher_delivers_segments_and_control_events() -> None:
+    from app.integrations.appsync import MockAppSyncClient
+    from app.ws.subtitle_bus import AppSyncFanoutSubtitlePublisher
+
+    server = fakeredis.FakeServer()
+    redis = fakeredis.aioredis.FakeRedis(server=server, decode_responses=True)
+    hub = RoomSubtitleHub()
+    sub = hub.subscribe("rm-appsync", "vi-VN")
+    appsync = MockAppSyncClient()
+    pub = AppSyncFanoutSubtitlePublisher(LocalSubtitlePublisher(hub), appsync, redis)
+
+    await pub.publish_segment("rm-appsync", "vi-VN", _segment("Xin chào"))
+    await pub.publish_room_event(
+        "rm-appsync", {"event": "ROOM_STATE_CHANGED", "roomId": "rm-appsync", "status": "PAUSED"}
+    )
+    await pub.drain(drain_seconds=2.0)
+
+    assert (await _next(sub.queue))["translatedText"] == "Xin chào"
+    assert (await _next(sub.queue))["event"] == "ROOM_STATE_CHANGED"
+    assert len(appsync.published_events) == 2
+    by_lang = {ev["targetLang"]: ev for ev in appsync.published_events}
+    assert by_lang["vi-VN"]["channel"].startswith("/rooms/rm-appsync/")
+    assert by_lang["vi-VN"]["channel"].endswith("/lang/vi-VN")
+    assert by_lang["*"]["channel"].endswith("/control")
+    await redis.aclose()
+
+
+async def test_appsync_fanout_publisher_tolerates_appsync_failure() -> None:
+    from app.integrations.appsync import MockAppSyncClient
+    from app.ws.subtitle_bus import AppSyncFanoutSubtitlePublisher
+
+    class _BrokenAppSync(MockAppSyncClient):
+        async def publish_subtitle_event(self, *args: Any, **kwargs: Any) -> bool:
+            _ = (args, kwargs)
+            raise RuntimeError("AppSync HTTP 500")
+
+    hub = RoomSubtitleHub()
+    sub = hub.subscribe("rm-fail", "en-US")
+    pub = AppSyncFanoutSubtitlePublisher(LocalSubtitlePublisher(hub), _BrokenAppSync(), None)
+
+    await pub.publish_segment("rm-fail", "en-US", _segment("Hello"))
+    await pub.drain(drain_seconds=2.0)
+    assert (await _next(sub.queue))["translatedText"] == "Hello"
+
+
+async def test_appsync_fanout_publisher_caches_channel_secret_and_evicts_on_room_ended(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.integrations.appsync import MockAppSyncClient
+    from app.ws.subtitle_bus import AppSyncFanoutSubtitlePublisher
+
+    calls = 0
+
+    async def fake_secret(_redis: Any, room_id: str) -> str:
+        nonlocal calls
+        calls += 1
+        return f"sec-{room_id}-{calls}"
+
+    monkeypatch.setattr(bus_mod, "get_or_create_room_channel_secret", fake_secret)
+
+    server = fakeredis.FakeServer()
+    redis = fakeredis.aioredis.FakeRedis(server=server, decode_responses=True)
+    hub = RoomSubtitleHub()
+    appsync = MockAppSyncClient()
+    pub = AppSyncFanoutSubtitlePublisher(LocalSubtitlePublisher(hub), appsync, redis)
+
+    await pub.publish_segment("rm-cache", "vi-VN", _segment("One"))
+    await pub.publish_segment("rm-cache", "en-US", _segment("Two"))
+    await pub.drain(drain_seconds=2.0)
+    assert calls == 1
+    assert all(
+        ev["channel"].startswith("/rooms/rm-cache/sec-rm-cache-1/")
+        for ev in appsync.published_events
+    )
+
+    await pub.publish_room_event(
+        "rm-cache", {"event": "ROOM_ENDED", "roomId": "rm-cache", "status": "ENDED"}
+    )
+    assert "rm-cache" not in pub._secret_cache
+    await redis.aclose()

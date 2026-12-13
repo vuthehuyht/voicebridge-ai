@@ -55,9 +55,23 @@ variable "s3_bucket_name" {
   type        = string
 }
 
-variable "appsync_graphql_url" {
-  description = "AppSync GraphQL Endpoint"
+variable "appsync_endpoint_url" {
+  description = "AppSync Events HTTP Publish Base Endpoint"
   type        = string
+  default     = ""
+}
+
+variable "appsync_realtime_url" {
+  description = "AppSync Events WebSocket Realtime URL"
+  type        = string
+  default     = ""
+}
+
+variable "appsync_api_key" {
+  description = "Subscribe-only API key for AppSync Events listener connections"
+  type        = string
+  default     = ""
+  sensitive   = true
 }
 
 variable "cognito_user_pool_id" {

@@ -893,7 +893,11 @@ async def test_room_events_reach_subtitle_bus_and_appsync(
             ("rm_bus", {"event": "ROOM_ENDED", "roomId": "rm_bus", "status": "ENDED"})
         ]
     # A bus failure never blocks the AppSync publish.
-    assert any(ev["eventType"] == "ROOM_ENDED" for ev in appsync.published_events)
+    assert len(appsync.published_events) == 1
+    assert appsync.published_events[0]["eventType"] == "ROOM_ENDED"
+    assert appsync.published_events[0]["channel"].startswith("/rooms/rm_bus/")
+    assert appsync.published_events[0]["channel"].endswith("/control")
+    assert appsync.published_events[0]["channel"] != "/rooms/rm_bus/control"
     await redis.aclose()
 
 
@@ -1064,6 +1068,108 @@ async def test_recover_usage_journal_uses_active_billing_config(
     # 6.0 audio_seconds at $0.1200/min = $0.0120
     assert row.stt_cost == Decimal("0.0120")
     await redis.aclose()
+
+
+async def test_join_room_returns_appsync_realtime_config_when_configured(
+    db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.core.config import get_settings
+
+    host = await _seed_host(
+        db_session, host_id="host-join-rt", plan_code="PRO", credits=Decimal("100.00")
+    )
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    service = RoomService(
+        room_repo=RoomRepository(db_session),
+        wallet_repo=WalletRepository(db_session),
+        entitlement_guard=EntitlementGuard(
+            plan_repo=PlanRepository(db_session), redis_client=redis
+        ),
+        redis_client=redis,
+        appsync_client=MockAppSyncClient(),
+    )
+    created = await service.create_room(
+        host,
+        CreateRoomRequest(
+            title="Live Broadcast",
+            sourceLang="en-US",
+            targetLangs=["vi-VN"],
+            mode="BROADCAST",
+        ),
+    )
+
+    monkeypatch.setenv("APPSYNC_REALTIME_URL", "wss://rt.example.com/event/realtime")
+    monkeypatch.setenv("APPSYNC_API_KEY", "da2-test-key")
+    get_settings.cache_clear()
+    try:
+        joined = await service.join_room(
+            JoinRoomRequest(
+                roomCode=created.room_code,
+                displayName="Listener A",
+                preferredLang="vi-VN",
+            )
+        )
+        assert joined.realtime is not None
+        assert joined.realtime.transport == "appsync"
+        assert joined.realtime.realtime_url == "wss://rt.example.com/event/realtime"
+        assert joined.realtime.api_key == "da2-test-key"
+        secret = await redis.hget(f"room:{{{created.room_id}}}:meta", "channel_secret")
+        assert isinstance(secret, str) and len(secret) >= 16
+        assert joined.realtime.channel_prefix == f"/rooms/{created.room_id}/{secret}"
+    finally:
+        monkeypatch.delenv("APPSYNC_REALTIME_URL", raising=False)
+        monkeypatch.delenv("APPSYNC_API_KEY", raising=False)
+        get_settings.cache_clear()
+        await redis.aclose()
+
+
+async def test_join_room_omits_realtime_when_appsync_publisher_is_noop(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.core.config import get_settings
+    from app.integrations.appsync import NoOpAppSyncClient
+
+    host = await _seed_host(
+        db_session, host_id="host-join-noop", plan_code="PRO", credits=Decimal("100.00")
+    )
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    service = RoomService(
+        room_repo=RoomRepository(db_session),
+        wallet_repo=WalletRepository(db_session),
+        entitlement_guard=EntitlementGuard(
+            plan_repo=PlanRepository(db_session), redis_client=redis
+        ),
+        redis_client=redis,
+        appsync_client=NoOpAppSyncClient(),
+    )
+    created = await service.create_room(
+        host,
+        CreateRoomRequest(
+            title="NoOp AppSync Room",
+            sourceLang="en-US",
+            targetLangs=["vi-VN"],
+            mode="BROADCAST",
+        ),
+    )
+
+    monkeypatch.setenv("APPSYNC_REALTIME_URL", "wss://rt.example.com/event/realtime")
+    monkeypatch.setenv("APPSYNC_API_KEY", "da2-test-key")
+    get_settings.cache_clear()
+    try:
+        joined = await service.join_room(
+            JoinRoomRequest(
+                roomCode=created.room_code,
+                displayName="Listener NoOp",
+                preferredLang="vi-VN",
+            )
+        )
+        assert joined.realtime is None
+    finally:
+        monkeypatch.delenv("APPSYNC_REALTIME_URL", raising=False)
+        monkeypatch.delenv("APPSYNC_API_KEY", raising=False)
+        get_settings.cache_clear()
+        await redis.aclose()
 
 
 async def _usage_rows_for(db_session: AsyncSession, room_id: str) -> list[Decimal]:

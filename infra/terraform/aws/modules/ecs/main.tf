@@ -88,7 +88,7 @@ resource "aws_ecs_task_definition" "backend" {
         { name = "AWS_DEFAULT_REGION", value = var.aws_region },
         { name = "REDIS_URL", value = var.redis_url },
         { name = "S3_BUCKET_NAME", value = var.s3_bucket_name },
-        { name = "APPSYNC_ENDPOINT_URL", value = var.appsync_graphql_url },
+        { name = "APPSYNC_ENDPOINT_URL", value = var.appsync_endpoint_url },
         { name = "COGNITO_USER_POOL_ID", value = var.cognito_user_pool_id },
         { name = "COGNITO_CLIENT_ID", value = var.cognito_client_id },
         { name = "CORS_ORIGINS", value = jsonencode(var.cors_origins) },
@@ -98,7 +98,12 @@ resource "aws_ecs_task_definition" "backend" {
         # Uvicorn only honours X-Forwarded-For/-Proto from these peers (the ALB nodes live in
         # the VPC), so logs and rate limits see the real client IP instead of the ALB's.
         { name = "FORWARDED_ALLOW_IPS", value = var.trusted_proxy_cidrs }
-        ], var.ses_sender_email != "" ? [
+        ], var.appsync_realtime_url != "" ? [
+        { name = "APPSYNC_REALTIME_URL", value = var.appsync_realtime_url }
+        ] : [], var.appsync_api_key != "" ? [
+        # Subscribe-only listener key returned by POST /api/v1/rooms/join; backend publishes via ECS task IAM SigV4.
+        { name = "APPSYNC_API_KEY", value = var.appsync_api_key }
+        ] : [], var.ses_sender_email != "" ? [
         # Without this the backend falls back to an undeliverable *.local sender
         { name = "SES_SENDER_EMAIL", value = var.ses_sender_email }
         ] : [], var.bedrock_model_id != "" ? [

@@ -341,7 +341,9 @@ module "ecs" {
   backend_image            = "${module.ecr.backend_repository_url}:${var.backend_image_tag}"
   redis_url                = module.elasticache.redis_url
   s3_bucket_name           = module.s3_cloudfront.bucket_name
-  appsync_graphql_url      = module.appsync.graphql_url
+  appsync_endpoint_url     = module.appsync.appsync_http_url
+  appsync_realtime_url     = module.appsync.appsync_realtime_url
+  appsync_api_key          = module.appsync.api_key
   cognito_user_pool_id     = module.cognito.user_pool_id
   cognito_client_id        = module.cognito.user_pool_client_id
   cors_origins             = local.effective_cors_origins

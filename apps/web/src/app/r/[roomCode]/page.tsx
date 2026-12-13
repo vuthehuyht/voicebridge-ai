@@ -31,7 +31,10 @@ import {
   sendListenerHeartbeat,
 } from "@/lib/room-api";
 import {
-  SubtitleSubscriber,
+  createListenerSubscriber,
+  type ListenerSubscriber,
+} from "@/lib/listener-subscriber";
+import {
   type SpeakerStatus,
   type SubscriberConnectionState,
 } from "@/lib/subtitle-subscriber";
@@ -79,7 +82,7 @@ export default function GuestRoomJoinPage() {
   // Set until a full (afterSeq 0) history load lands: a newer hydrate supersedes older ones,
   // and an incremental one could never return backfilled rows (lower seqStart).
   const fullRehydratePendingRef = useRef(false);
-  const subscriberRef = useRef<SubtitleSubscriber | null>(null);
+  const subscriberRef = useRef<ListenerSubscriber | null>(null);
   const audioQueueRef = useRef<AdaptiveAudioQueue | null>(null);
   const ensureAudioQueue = useCallback((): AdaptiveAudioQueue => {
     audioQueueRef.current ??= new AdaptiveAudioQueue(undefined, {
@@ -234,8 +237,9 @@ export default function GuestRoomJoinPage() {
 
     void hydrateHistory(initialLang, { tokenOverride: ephemeralTokenRef.current || joinedSession.ephemeralToken });
 
-    const subscriber = new SubtitleSubscriber({
+    const subscriber = createListenerSubscriber({
       roomId: joinedSession.roomId,
+      realtime: joinedSession.realtime ?? null,
       getToken: async (options) => {
         if (!options?.forceRefresh) {
           return ephemeralTokenRef.current || joinedSession.ephemeralToken;

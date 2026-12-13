@@ -27,6 +27,12 @@ from redis.exceptions import RedisError
 
 from app.core.config import get_settings
 from app.core.db import get_session_factory
+from app.integrations.appsync import (
+    AppSyncClient,
+    AwsAppSyncEventsClient,
+    get_appsync_client,
+    get_or_create_room_channel_secret,
+)
 from app.repositories.room_repository import ENDED_ROOM_STATUSES, RoomRepository
 from app.ws.subtitle_hub import RoomSubtitleHub, get_subtitle_hub
 
@@ -159,12 +165,111 @@ class RedisSubtitlePublisher(SubtitlePublisher):
             await deliver_envelope(self._fallback_hub, room_id, envelope)
 
 
+class AppSyncFanoutSubtitlePublisher(SubtitlePublisher):
+    """Wrap the local/Redis publisher to fan out events to AWS AppSync Events in the background."""
+
+    def __init__(
+        self,
+        inner: SubtitlePublisher,
+        appsync_client: AppSyncClient,
+        redis_client: aioredis.Redis | None,
+        *,
+        max_concurrent: int = 16,
+    ) -> None:
+        self._inner = inner
+        self._appsync = appsync_client
+        self._redis = redis_client
+        self._sem = asyncio.Semaphore(max_concurrent)
+        self._tasks: set[asyncio.Task[None]] = set()
+        self._secret_cache: dict[str, str] = {}
+
+    async def publish_segment(
+        self, room_id: str, target_lang: str, payload: dict[str, object]
+    ) -> None:
+        await self._inner.publish_segment(room_id, target_lang, payload)
+        event_type = str(payload.get("event") or "SUBTITLE_SEGMENT")
+        self._schedule(room_id, target_lang, event_type, dict(payload))
+
+    async def publish_room_event(self, room_id: str, payload: dict[str, object]) -> None:
+        try:
+            await self._inner.publish_room_event(room_id, payload)
+        except Exception as exc:
+            logger.warning("Inner subtitle bus room event failed for %s: %s", room_id, exc)
+        event_type = str(payload.get("event") or "ROOM_EVENT")
+        # Control events (ROOM_ENDED, QUOTA_EXHAUSTED, etc.) are rare and must reach
+        # AppSync before the caller closes the room socket.
+        await self._publish_bounded(room_id, "*", event_type, dict(payload))
+        if event_type == ROOM_ENDED_EVENT:
+            self._secret_cache.pop(room_id, None)
+
+    def _schedule(
+        self,
+        room_id: str,
+        target_lang: str,
+        event_type: str,
+        payload: dict[str, object],
+    ) -> None:
+        task = asyncio.create_task(
+            self._publish_bounded(room_id, target_lang, event_type, payload),
+            name=f"appsync-fanout-{room_id}",
+        )
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+
+    async def _resolve_channel_secret(self, room_id: str) -> str:
+        if self._redis is None:
+            return ""
+        cached = self._secret_cache.get(room_id)
+        if cached is not None:
+            return cached
+        secret = await get_or_create_room_channel_secret(self._redis, room_id)
+        if len(self._secret_cache) >= 1024:
+            self._secret_cache.clear()
+        self._secret_cache[room_id] = secret
+        return secret
+
+    async def _publish_bounded(
+        self,
+        room_id: str,
+        target_lang: str,
+        event_type: str,
+        payload: dict[str, object],
+    ) -> None:
+        async with self._sem:
+            try:
+                channel_secret = await self._resolve_channel_secret(room_id)
+                await self._appsync.publish_subtitle_event(
+                    room_id=room_id,
+                    target_lang=target_lang,
+                    event_type=event_type,
+                    payload=payload,
+                    channel_secret=channel_secret,
+                )
+            except Exception as exc:
+                logger.warning("AppSync fan-out failed for room %s: %s", room_id, exc)
+
+    async def drain(self, drain_seconds: float = 1.0) -> None:
+        """Wait briefly for in-flight AppSync background publishes during shutdown."""
+        if not self._tasks:
+            return
+        pending = list(self._tasks)
+        _, still_running = await asyncio.wait(pending, timeout=drain_seconds)
+        for task in still_running:
+            task.cancel()
+
+
 def build_subtitle_publisher(redis_client: aioredis.Redis | None) -> SubtitlePublisher:
-    """Pick the bus publisher: Redis Pub/Sub when a relay runs, the local hub otherwise."""
+    """Pick the bus publisher and wrap with AppSync Events fan-out when live AppSync is enabled."""
     hub = get_subtitle_hub()
-    if redis_client is None or get_subtitle_relay() is None:
-        return LocalSubtitlePublisher(hub)
-    return RedisSubtitlePublisher(redis_client, hub)
+    inner: SubtitlePublisher = (
+        LocalSubtitlePublisher(hub)
+        if redis_client is None or get_subtitle_relay() is None
+        else RedisSubtitlePublisher(redis_client, hub)
+    )
+    appsync = get_appsync_client()
+    if not isinstance(appsync, AwsAppSyncEventsClient):
+        return inner
+    return AppSyncFanoutSubtitlePublisher(inner, appsync, redis_client)
 
 
 class SubtitleRelay:
