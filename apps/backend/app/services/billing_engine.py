@@ -8,7 +8,6 @@ import dataclasses
 import logging
 import time
 import uuid
-from collections import deque
 from collections.abc import Awaitable, Callable
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, field
@@ -239,15 +238,33 @@ class RedisWalletState:
         return (self.promo + self.plan + self.topup).quantize(TWO_DP, rounding=ROUND_HALF_UP)
 
 
-def compute_usage_cost(snapshot: UsageSnapshot, pricing: BillingConfig) -> UsageCostResult:
-    """Apply the per-second Credit formula and parallel USD COGS calculation."""
-    stt_cr = (snapshot.audio_seconds / SECONDS_PER_MINUTE) * pricing.stt_credits_per_min
-    mt_cr = (Decimal(snapshot.mt_chars) / CHARS_PER_THOUSAND) * pricing.mt_credits_per_1k_chars
-    tts_cr = (Decimal(snapshot.tts_chars) / CHARS_PER_THOUSAND) * pricing.tts_credits_per_1k_chars
-    listener_cr = (
-        Decimal(snapshot.listener_seconds) / LISTENER_SECONDS_UNIT
-    ) * pricing.listener_credits_per_100_min
-    credits_exact = (stt_cr + mt_cr + tts_cr + listener_cr).quantize(SIX_DP, rounding=ROUND_HALF_UP)
+def compute_room_rate_per_min(
+    target_lang_count: int = 1,
+    pricing: BillingConfig | None = None,
+) -> Decimal:
+    """Return fixed Credits/min rate: base (5 Cr) + extra (2 Cr) per additional target language."""
+    cfg = pricing or get_settings().billing
+    langs = max(1, target_lang_count)
+    rate = cfg.base_credits_per_min + (Decimal(langs - 1) * cfg.extra_lang_credits_per_min)
+    return rate.quantize(TWO_DP, rounding=ROUND_HALF_UP)
+
+
+def compute_usage_cost(
+    snapshot: UsageSnapshot,
+    pricing: BillingConfig,
+    *,
+    target_lang_count: int = 1,
+    rate_per_min: Decimal | None = None,
+) -> UsageCostResult:
+    """Apply time-based Credit formula (5 + 2*(N-1) Cr/min) and parallel USD COGS calculation."""
+    effective_rate = (
+        rate_per_min
+        if rate_per_min is not None
+        else compute_room_rate_per_min(target_lang_count, pricing)
+    )
+    credits_exact = (
+        (snapshot.duration_seconds / SECONDS_PER_MINUTE) * effective_rate
+    ).quantize(SIX_DP, rounding=ROUND_HALF_UP)
     credits_rounded = credits_exact.quantize(TWO_DP, rounding=ROUND_HALF_UP)
 
     stt_usd = (
@@ -288,17 +305,17 @@ class RoomUsageAccumulator:
         *,
         pricing: BillingConfig,
         baseline_burn_rate_per_min: Decimal,
+        target_lang_count: int = 1,
         now_utc: datetime | None = None,
         monotonic_now: float | None = None,
     ) -> None:
+        _ = (baseline_burn_rate_per_min, monotonic_now)
         self._pricing = pricing
-        self._baseline_burn_rate = max(ZERO_CREDITS, baseline_burn_rate_per_min)
+        self._rate_per_min = compute_room_rate_per_min(target_lang_count, pricing)
         start_dt = now_utc or datetime.now(UTC)
-        mono = time.monotonic() if monotonic_now is None else monotonic_now
-        self._session_started_mono = mono
         self._window_started_at = start_dt
 
-        # Usage metered since the last journal batch
+        # Usage metered since the last journal batch (for COGS & analytics)
         self._win_audio_seconds = Decimal("0.00")
         self._win_mt_chars = 0
         self._win_mt_partial_chars = 0
@@ -308,17 +325,12 @@ class RoomUsageAccumulator:
         self._win_peak_listeners = 0
         self._win_lang_listener_seconds: dict[str, int] = {}
 
-        # Un-ticked 1s delta counters (consumed by tick_step every 1s)
-        self._tick_audio_seconds = Decimal("0.00")
-        self._tick_mt_chars = 0
-        self._tick_tts_chars = 0
-        self._tick_listener_seconds = 0
-
-        # Sub-cent carry-over keeps 1s Redis deductions aligned with the journaled credits.
+        # Cumulative live-tick billing eliminates per-second rounding drift (60s == exact rate/min).
+        self._live_ticks = 0
+        self._billed_credits = ZERO_CREDITS
         self._carry_credits = Decimal("0.000000")
         self._unjournaled_credits = ZERO_CREDITS
         self._session_credits_exact = Decimal("0.000000")
-        self._rolling_ticks: deque[tuple[float, Decimal]] = deque()
 
     @property
     def session_credits_used(self) -> Decimal:
@@ -336,14 +348,12 @@ class RoomUsageAccumulator:
         if sec <= Decimal("0"):
             return
         self._win_audio_seconds += sec
-        self._tick_audio_seconds += sec
 
     def record_mt_chars(self, chars: int) -> None:
         """Record translated characters (only called for successful MT calls)."""
         if chars <= 0:
             return
         self._win_mt_chars += chars
-        self._tick_mt_chars += chars
 
     def record_mt_partial_chars(self, chars: int) -> None:
         """Record partial re-translation characters: counted as COGS only, never billed."""
@@ -356,7 +366,6 @@ class RoomUsageAccumulator:
         if chars <= 0:
             return
         self._win_tts_chars += chars
-        self._tick_tts_chars += chars
 
     def consume_tick_delta(
         self,
@@ -367,7 +376,7 @@ class RoomUsageAccumulator:
         monotonic_now: float | None = None,
     ) -> tuple[Decimal, Decimal]:
         """Advance 1-second tick, returning (deductible_0_01_cr, burn_rate_per_min_cr)."""
-        mono = time.monotonic() if monotonic_now is None else monotonic_now
+        _ = monotonic_now
         listeners = max(0, active_listeners)
         self._win_listener_seconds += listeners
         self._win_peak_listeners = max(self._win_peak_listeners, listeners)
@@ -378,53 +387,24 @@ class RoomUsageAccumulator:
                         self._win_lang_listener_seconds.get(lang, 0) + cnt
                     )
         self._win_fanout_events += max(0, fanout_events)
-        self._tick_listener_seconds += listeners
 
-        tick_snapshot = UsageSnapshot(
-            start_time=self._window_started_at,
-            end_time=self._window_started_at,
-            duration_seconds=Decimal("1.00"),
-            audio_seconds=self._tick_audio_seconds,
-            mt_chars=self._tick_mt_chars,
-            tts_chars=self._tick_tts_chars,
-            listener_seconds=self._tick_listener_seconds,
-            fanout_events=0,
-        )
-        self._tick_audio_seconds = Decimal("0.00")
-        self._tick_mt_chars = 0
-        self._tick_tts_chars = 0
-        self._tick_listener_seconds = 0
-
-        cost = compute_usage_cost(tick_snapshot, self._pricing)
-        self._session_credits_exact += cost.credits_exact
-
-        available = self._carry_credits + cost.credits_exact
-        deductible = available.quantize(TWO_DP, rounding=ROUND_DOWN)
-        self._carry_credits = available - deductible
+        self._live_ticks += 1
+        expected_exact = (
+            Decimal(self._live_ticks) * self._rate_per_min
+        ) / SECONDS_PER_MINUTE
+        expected_cents = expected_exact.quantize(TWO_DP, rounding=ROUND_DOWN)
+        deductible = max(ZERO_CREDITS, expected_cents - self._billed_credits)
+        self._billed_credits += deductible
+        self._carry_credits = expected_exact - self._billed_credits
+        self._session_credits_exact = expected_exact
         self._unjournaled_credits += deductible
 
-        self._rolling_ticks.append((mono, cost.credits_exact))
-        cutoff = mono - float(self._pricing.burn_rate_window_seconds)
-        while self._rolling_ticks and self._rolling_ticks[0][0] < cutoff:
-            self._rolling_ticks.popleft()
-
-        burn_rate = self.compute_burn_rate_per_min(monotonic_now=mono)
-        return deductible, burn_rate
+        return deductible, self._rate_per_min
 
     def compute_burn_rate_per_min(self, *, monotonic_now: float | None = None) -> Decimal:
-        """Compute rolling Cr/min burn rate, falling back to baseline during warmup/silence."""
-        mono = time.monotonic() if monotonic_now is None else monotonic_now
-        elapsed_session = mono - self._session_started_mono
-        if elapsed_session < 15.0 or not self._rolling_ticks:
-            return self._baseline_burn_rate
-
-        rolling_sum = sum((item[1] for item in self._rolling_ticks), Decimal("0"))
-        if rolling_sum <= Decimal("0"):
-            return self._baseline_burn_rate
-
-        window_span = min(float(self._pricing.burn_rate_window_seconds), max(1.0, elapsed_session))
-        per_min = (rolling_sum / Decimal(str(window_span))) * SECONDS_PER_MINUTE
-        return per_min.quantize(TWO_DP, rounding=ROUND_HALF_UP)
+        """Return fixed per-minute Credit burn rate for the active room."""
+        _ = monotonic_now
+        return self._rate_per_min
 
     def take_journal_batch(
         self,
@@ -444,6 +424,10 @@ class RoomUsageAccumulator:
         if final and self._carry_credits > Decimal("0"):
             final_carry = self._carry_credits.quantize(TWO_DP, rounding=ROUND_HALF_UP)
             self._carry_credits = Decimal("0.000000")
+            self._billed_credits += final_carry
+        if final:
+            self._live_ticks = 0
+            self._billed_credits = ZERO_CREDITS
 
         credits = (self._unjournaled_credits + final_carry).quantize(TWO_DP, rounding=ROUND_HALF_UP)
         has_usage = (
@@ -864,6 +848,7 @@ async def write_usage_window(
     journal_seqs: dict[str, int] | None = None,
 ) -> UsageLedger:
     """Stage one flush window (wallet, usage_ledger, room total) in the caller's transaction."""
+    # Only the 4 *_cost_usd AWS COGS fields come from `cost`; credits use `credits_to_flush`.
     cost = compute_usage_cost(snapshot, pricing)
     wallet_repo = WalletRepository(session=db)
     room_repo = RoomRepository(session=db)
@@ -1081,6 +1066,7 @@ class RoomBillingSession:
         auto_degrade_tts: bool = True,
         max_duration_seconds: int | None = None,
         prior_duration_seconds: int = 0,
+        target_lang_count: int = 1,
         pricing: BillingConfig | None = None,
     ) -> None:
         self.room_id = room_id
@@ -1106,6 +1092,7 @@ class RoomBillingSession:
         self._accumulator = RoomUsageAccumulator(
             pricing=self._pricing,
             baseline_burn_rate_per_min=baseline_burn_rate_per_min,
+            target_lang_count=target_lang_count,
         )
         self._allow_auto_topup = allow_auto_topup
         self._auto_topup_enabled = auto_topup_enabled

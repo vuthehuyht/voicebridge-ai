@@ -5,12 +5,13 @@ from __future__ import annotations
 import json
 import logging
 from datetime import UTC, datetime
-from decimal import ROUND_HALF_UP, Decimal
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Any
 
 import redis.asyncio as aioredis
 from redis.exceptions import RedisError
 
+from app.core.config import BillingConfig, get_settings
 from app.core.exceptions import CreditPackNotFoundException, PlanNotFoundException
 from app.models.admin import PricingConfig
 from app.models.plan import CreditPack, Plan
@@ -38,6 +39,82 @@ logger = logging.getLogger(__name__)
 PRICING_ACTIVE_REDIS_KEY = "pricing:active"
 FOUR_DP = Decimal("0.0001")
 SIX_DP = Decimal("0.000001")
+
+
+def _decimal_override(
+    raw: Any, fallback: Decimal, *, strictly_positive: bool = False
+) -> Decimal:
+    if raw is None:
+        return fallback
+    try:
+        val = Decimal(str(raw))
+    except (InvalidOperation, ValueError, TypeError):
+        return fallback
+    if not val.is_finite():
+        return fallback
+    if strictly_positive and val <= Decimal("0"):
+        return fallback
+    if not strictly_positive and val < Decimal("0"):
+        return fallback
+    return val
+
+
+def _apply_pricing_dict(base: BillingConfig, data: dict[str, Any]) -> BillingConfig:
+    return base.model_copy(
+        update={
+            "base_credits_per_min": _decimal_override(
+                data.get("baseCreditsPerMin"),
+                base.base_credits_per_min,
+                strictly_positive=True,
+            ),
+            "extra_lang_credits_per_min": _decimal_override(
+                data.get("extraLangCreditsPerMin"), base.extra_lang_credits_per_min
+            ),
+            "stt_cogs_usd_per_min": _decimal_override(
+                data.get("sttCogsUsdPerMin"), base.stt_cogs_usd_per_min
+            ),
+            "mt_cogs_usd_per_1k_chars": _decimal_override(
+                data.get("mtCogsUsdPer1kChars"), base.mt_cogs_usd_per_1k_chars
+            ),
+            "tts_cogs_usd_per_1k_chars": _decimal_override(
+                data.get("ttsCogsUsdPer1kChars"), base.tts_cogs_usd_per_1k_chars
+            ),
+            "fanout_cogs_usd_per_100_min": _decimal_override(
+                data.get("fanoutCogsUsdPer100Min"), base.fanout_cogs_usd_per_100_min
+            ),
+        }
+    )
+
+
+async def resolve_active_billing_config(
+    redis_client: aioredis.Redis | None,
+    admin_repo: AdminRepository | None = None,
+) -> BillingConfig:
+    """Resolve active room billing rates from Redis cache, falling back to DB then Settings."""
+    base = get_settings().billing
+    if redis_client is not None:
+        try:
+            cached = await redis_client.get(PRICING_ACTIVE_REDIS_KEY)
+            if cached:
+                data = json.loads(cached)
+                if isinstance(data, dict):
+                    return _apply_pricing_dict(base, data)
+        except (RedisError, ValueError, TypeError):
+            pass
+
+    if admin_repo is not None:
+        active = await admin_repo.get_active_pricing_config()
+        if active is not None:
+            mapped = AdminPricingService._map_pricing(active)
+            payload = mapped.model_dump(by_alias=True, mode="json")
+            if redis_client is not None:
+                try:
+                    await redis_client.set(PRICING_ACTIVE_REDIS_KEY, json.dumps(payload))
+                except RedisError:
+                    pass
+            return _apply_pricing_dict(base, payload)
+
+    return base
 
 
 class AdminPricingService:
@@ -197,9 +274,31 @@ class AdminPricingService:
         await self._admin_repo.deactivate_active_pricing_configs()
 
         now = datetime.now(UTC)
+        base_rate = (
+            payload.base_credits_per_min
+            if payload.base_credits_per_min is not None
+            else (
+                Decimal(previous.base_credits_per_min)
+                if previous is not None
+                else Decimal("5.00")
+            )
+        )
+        extra_lang_rate = (
+            payload.extra_lang_credits_per_min
+            if payload.extra_lang_credits_per_min is not None
+            else (
+                Decimal(previous.extra_lang_credits_per_min)
+                if previous is not None
+                else Decimal("2.00")
+            )
+        )
         new_config = PricingConfig(
             version=next_version,
             is_active=True,
+            base_credits_per_min=base_rate.quantize(FOUR_DP, rounding=ROUND_HALF_UP),
+            extra_lang_credits_per_min=extra_lang_rate.quantize(
+                FOUR_DP, rounding=ROUND_HALF_UP
+            ),
             stt_credits_per_min=payload.stt_credits_per_min.quantize(
                 FOUR_DP, rounding=ROUND_HALF_UP
             ),
@@ -308,6 +407,8 @@ class AdminPricingService:
             id=str(config.id),
             version=config.version,
             is_active=config.is_active,
+            base_credits_per_min=float(config.base_credits_per_min),
+            extra_lang_credits_per_min=float(config.extra_lang_credits_per_min),
             stt_credits_per_min=float(config.stt_credits_per_min),
             mt_credits_per_1k_chars=float(config.mt_credits_per_1k_chars),
             tts_credits_per_1k_chars=float(config.tts_credits_per_1k_chars),

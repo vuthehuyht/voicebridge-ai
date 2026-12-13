@@ -484,6 +484,8 @@ export interface AdminPricingConfigItem {
   id: string;
   version: number;
   isActive: boolean;
+  baseCreditsPerMin: number;
+  extraLangCreditsPerMin: number;
   sttCreditsPerMin: number;
   mtCreditsPer1kChars: number;
   ttsCreditsPer1kChars: number;
@@ -507,6 +509,8 @@ export interface AdminPricingResponse {
 }
 
 export interface AdminUpdatePricingPayload {
+  baseCreditsPerMin?: number;
+  extraLangCreditsPerMin?: number;
   sttCreditsPerMin: number;
   mtCreditsPer1kChars: number;
   ttsCreditsPer1kChars: number;

@@ -52,7 +52,7 @@ describe("WalletCard", () => {
     );
 
     expect(screen.getByTestId("wallet-plan-badge")).toHaveTextContent("Gói Free");
-    expect(screen.getByText(/Ước tính ~10 phút 1-on-1 \(2 người\)/i)).toBeInTheDocument();
+    expect(screen.getByText(/Ước tính ~15 phút 1-on-1 \(2 người\)/i)).toBeInTheDocument();
     expect(screen.getByRole("alert")).toHaveTextContent(/Số dư dưới 100 Cr/i);
 
     const autoTopUpSwitch = screen.getByRole("switch", { name: "Auto Top-up" });
@@ -88,7 +88,7 @@ describe("WalletCard", () => {
       />
     );
 
-    expect(screen.getByText(/Ước tính ~136 phút Broadcast/i)).toBeInTheDocument();
+    expect(screen.getByText(/Ước tính ~410 phút Broadcast/i)).toBeInTheDocument();
     expect(screen.getByTestId("bucket-promo")).toHaveTextContent("50 Cr");
     expect(screen.getByTestId("bucket-promo")).toHaveTextContent(/HSD /i);
     expect(screen.getByTestId("bucket-plan")).toHaveTextContent("1.800 Cr");

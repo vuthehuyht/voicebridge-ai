@@ -61,6 +61,8 @@ def test_nested_domain_properties() -> None:
     assert settings.audio_ingest.transcript_ttl_seconds == 43200
 
     # Billing (EPIC-07)
+    assert str(settings.billing.base_credits_per_min) == "5.00"
+    assert str(settings.billing.extra_lang_credits_per_min) == "2.00"
     assert str(settings.billing.stt_credits_per_min) == "5.50"
     assert str(settings.billing.mt_credits_per_1k_chars) == "3.50"
     assert str(settings.billing.tts_credits_per_1k_chars) == "4.00"

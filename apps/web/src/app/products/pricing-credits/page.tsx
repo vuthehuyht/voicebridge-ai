@@ -252,12 +252,8 @@ export default function PricingCreditsProductPage() {
     ? buildComparisonGroupsFromPlans(apiPlans, locale)
     : staticComparisonGroups;
 
-  // Per-minute estimate based on retail rates (STT 5.5 + MT ~2.8/lang + TTS ~3.2/lang + Listeners 0.5/100)
-  const sttPerMin = 5.5;
-  const mtPerMin = targetLangs * 2.8;
-  const ttsPerMin = withTts ? targetLangs * 3.2 : 0;
-  const listenerPerMin = (listeners / 100) * 0.5;
-  const burnRatePerMin = sttPerMin + mtPerMin + ttsPerMin + listenerPerMin;
+  // Time-based room pricing: 5 Cr/min for 1 target language + 2 Cr/min per additional language.
+  const burnRatePerMin = 5 + Math.max(0, targetLangs - 1) * 2;
   const proApiPlan = apiPlans?.find((p) => p.code === PLAN_CODE.PRO);
   const proPlanMonthly = parseDecimalNumber(proApiPlan?.monthlyCredits, 1800);
   const proMinutes = Math.floor(proPlanMonthly / burnRatePerMin);

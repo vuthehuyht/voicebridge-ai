@@ -22,7 +22,11 @@ from app.schemas.requests.admin_pricing import (
     AdminUpdatePricingConfigRequest,
 )
 from app.services.admin_audit_service import AdminAuditService
-from app.services.admin_pricing_service import PRICING_ACTIVE_REDIS_KEY, AdminPricingService
+from app.services.admin_pricing_service import (
+    PRICING_ACTIVE_REDIS_KEY,
+    AdminPricingService,
+    resolve_active_billing_config,
+)
 
 
 def _build_service(
@@ -172,3 +176,92 @@ async def test_update_pricing_versions_config_and_syncs_redis(
     logs = (await db_session.execute(select(AdminAuditLog))).scalars().all()
     assert len(logs) == 1
     assert logs[0].action == "PRICING_CONFIG_UPDATE"
+
+
+async def test_resolve_active_billing_config_reads_redis_and_falls_back(
+    db_session: AsyncSession,
+) -> None:
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    admin_repo = AdminRepository(session=db_session)
+
+    # 1. Empty Redis & empty DB -> Settings defaults
+    default_cfg = await resolve_active_billing_config(redis, admin_repo)
+    assert default_cfg.base_credits_per_min == Decimal("5.00")
+    assert default_cfg.extra_lang_credits_per_min == Decimal("2.00")
+
+    # 2. DB fallback when Redis misses (and warms Redis)
+    db_session.add(
+        PricingConfig(
+            version=1,
+            is_active=True,
+            base_credits_per_min=Decimal("8.0000"),
+            extra_lang_credits_per_min=Decimal("3.0000"),
+            reason="DB active pricing",
+        )
+    )
+    await db_session.commit()
+    from_db = await resolve_active_billing_config(redis, admin_repo)
+    assert from_db.base_credits_per_min == Decimal("8.0000")
+    assert from_db.extra_lang_credits_per_min == Decimal("3.0000")
+    assert await redis.get(PRICING_ACTIVE_REDIS_KEY) is not None
+
+    # 3. Corrupt / out-of-range values in Redis fall back safely
+    await redis.set(
+        PRICING_ACTIVE_REDIS_KEY,
+        json.dumps({"baseCreditsPerMin": "NaN", "extraLangCreditsPerMin": -5}),
+    )
+    sanitized = await resolve_active_billing_config(redis, admin_repo)
+    assert sanitized.base_credits_per_min == Decimal("5.00")
+    assert sanitized.extra_lang_credits_per_min == Decimal("2.00")
+
+    # 4. Valid Redis override
+    await redis.set(
+        PRICING_ACTIVE_REDIS_KEY,
+        json.dumps({"baseCreditsPerMin": 6.5, "extraLangCreditsPerMin": 2.5}),
+    )
+    overridden = await resolve_active_billing_config(redis, admin_repo)
+    assert overridden.base_credits_per_min == Decimal("6.5")
+    assert overridden.extra_lang_credits_per_min == Decimal("2.5")
+    await redis.aclose()
+
+
+async def test_update_pricing_preserves_room_rates_when_omitted(
+    db_session: AsyncSession,
+) -> None:
+    admin = User(id="adm-preserve", email="adm-preserve@example.com", role="ADMIN", status="ACTIVE")
+    db_session.add(admin)
+    db_session.add(
+        PricingConfig(
+            version=1,
+            is_active=True,
+            base_credits_per_min=Decimal("7.5000"),
+            extra_lang_credits_per_min=Decimal("2.5000"),
+            reason="Initial custom rate",
+        )
+    )
+    await db_session.commit()
+
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    svc = _build_service(db_session, redis)
+    res = await svc.update_pricing(
+        admin=admin,
+        payload=AdminUpdatePricingConfigRequest(
+            sttCreditsPerMin=Decimal("5.5"),
+            mtCreditsPer1kChars=Decimal("3.5"),
+            ttsCreditsPer1kChars=Decimal("4.0"),
+            listenerCreditsPer100Min=Decimal("0.5"),
+            aiSummaryProCredits=Decimal("15"),
+            aiSummaryBusinessCredits=Decimal("25"),
+            sttCogsUsdPerMin=Decimal("0.024"),
+            mtCogsUsdPer1kChars=Decimal("0.015"),
+            ttsCogsUsdPer1kChars=Decimal("0.016"),
+            fanoutCogsUsdPer100Min=Decimal("0.002"),
+            usdToVndRate=26000,
+            reason="FX only update",
+        ),
+        ip_address=None,
+    )
+    assert res.active is not None
+    assert res.active.base_credits_per_min == 7.5
+    assert res.active.extra_lang_credits_per_min == 2.5
+    await redis.aclose()

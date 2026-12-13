@@ -159,6 +159,8 @@ export type BillingMessageKey =
   | "promo.inputAria"
   | "promo.applyBtn"
   | "breakdown.csvError"
+  | "breakdown.cellSessionTime"
+  | "breakdown.sessionTimeNote"
   | "breakdown.cellMt"
   | "breakdown.cellTts"
   | "breakdown.cellListeners"
@@ -424,6 +426,8 @@ export const billingMessages: LocaleMessages<BillingMessageKey> = {
     "promo.applyBtn": "Áp dụng",
 
     "breakdown.csvError": "Không thể tải file CSV đối soát phiên.",
+    "breakdown.cellSessionTime": "Phí thời lượng phòng LIVE",
+    "breakdown.sessionTimeNote": "Tính theo giây thực tế (đã gộp STT, dịch MT, giọng đọc TTS & người nghe).",
     "breakdown.cellMt": "MT Dịch",
     "breakdown.cellTts": "TTS Giọng nói",
     "breakdown.cellListeners": "Người nghe",
@@ -701,6 +705,8 @@ export const billingMessages: LocaleMessages<BillingMessageKey> = {
     "promo.applyBtn": "Apply",
 
     "breakdown.csvError": "Unable to download session breakdown CSV.",
+    "breakdown.cellSessionTime": "LIVE room session fee",
+    "breakdown.sessionTimeNote": "Billed per LIVE second (includes STT, MT translation, TTS audio & listeners).",
     "breakdown.cellMt": "MT Translation",
     "breakdown.cellTts": "TTS Voice",
     "breakdown.cellListeners": "Listeners",

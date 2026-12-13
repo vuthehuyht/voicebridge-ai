@@ -67,10 +67,10 @@ def test_aggregate_session_credits_sums_components_and_buckets() -> None:
     assert agg.total_listener_seconds == 6000
     assert agg.total_translated_chars == 2000
     assert agg.total_tts_chars == 1000
-    assert agg.stt_credits == Decimal("5.50")
-    assert agg.mt_credits == Decimal("7.00")
-    assert agg.tts_credits == Decimal("4.00")
-    assert agg.listener_credits == Decimal("0.50")
+    assert agg.stt_credits == Decimal("17.00")
+    assert agg.mt_credits == Decimal("0.00")
+    assert agg.tts_credits == Decimal("0.00")
+    assert agg.listener_credits == Decimal("0.00")
     assert agg.total_credits == Decimal("17.00")
     assert agg.bucket_breakdown == {"promo": "5.00", "plan": "10.00", "topup": "2.00"}
     assert len(agg.intervals) == 2

@@ -6,7 +6,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from decimal import ROUND_HALF_UP, Decimal
 
-from app.core.config import BillingConfig, get_settings
+from app.core.config import BillingConfig
 from app.models.room import UsageLedger
 from app.schemas.responses.wallet import SessionIntervalItem
 from app.utils.credits import TWO_DP, ZERO_CREDITS
@@ -36,8 +36,8 @@ def aggregate_session_credits(
     *,
     pricing: BillingConfig | None = None,
 ) -> AggregatedSessionCredits:
-    """Aggregate UsageLedger rows into 4-component credits, 3-bucket totals, and interval items."""
-    cfg = pricing or get_settings().billing
+    """Aggregate UsageLedger rows into time-based Credits, 3-bucket totals, and interval items."""
+    _ = pricing
 
     total_audio_sec = ZERO_CREDITS
     total_listener_sec = 0
@@ -74,18 +74,13 @@ def aggregate_session_credits(
             )
         )
 
-    stt_credits = ((total_audio_sec / Decimal("60")) * cfg.stt_credits_per_min).quantize(
-        TWO_DP, rounding=ROUND_HALF_UP
-    )
-    mt_credits = (
-        (Decimal(total_mt_chars) / Decimal("1000")) * cfg.mt_credits_per_1k_chars
-    ).quantize(TWO_DP, rounding=ROUND_HALF_UP)
-    tts_credits = (
-        (Decimal(total_tts_chars) / Decimal("1000")) * cfg.tts_credits_per_1k_chars
-    ).quantize(TWO_DP, rounding=ROUND_HALF_UP)
-    listener_credits = (
-        (Decimal(total_listener_sec) / Decimal("6000")) * cfg.listener_credits_per_100_min
-    ).quantize(TWO_DP, rounding=ROUND_HALF_UP)
+    total_credits_rounded = total_credits.quantize(TWO_DP, rounding=ROUND_HALF_UP)
+    # Time-based room pricing bills one flat rate per minute; attribute billed credits to the
+    # primary session timer bucket while keeping raw MT/TTS/listener counters intact for COGS.
+    stt_credits = total_credits_rounded
+    mt_credits = ZERO_CREDITS
+    tts_credits = ZERO_CREDITS
+    listener_credits = ZERO_CREDITS
 
     return AggregatedSessionCredits(
         total_audio_seconds=total_audio_sec.quantize(TWO_DP, rounding=ROUND_HALF_UP),
@@ -96,7 +91,7 @@ def aggregate_session_credits(
         mt_credits=mt_credits,
         tts_credits=tts_credits,
         listener_credits=listener_credits,
-        total_credits=total_credits.quantize(TWO_DP, rounding=ROUND_HALF_UP),
+        total_credits=total_credits_rounded,
         bucket_breakdown={k: f"{v:.2f}" for k, v in bucket_totals.items()},
         intervals=intervals,
     )

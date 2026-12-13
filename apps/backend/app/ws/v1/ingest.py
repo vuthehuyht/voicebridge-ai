@@ -14,7 +14,7 @@ from redis.exceptions import RedisError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.api.deps import get_binary_redis, get_redis
-from app.core.config import get_settings
+from app.core.config import BillingConfig, get_settings
 from app.core.exceptions import InvalidRoomStateTransitionException
 from app.core.lifecycle import get_drain_coordinator
 from app.integrations.appsync import get_appsync_client
@@ -25,11 +25,13 @@ from app.integrations.tts import get_tts_client
 from app.models.room import Room
 from app.models.user import User
 from app.models.wallet import Wallet
+from app.repositories.admin_repository import AdminRepository
 from app.repositories.plan_repository import PlanRepository
 from app.repositories.room_repository import RoomRepository
 from app.repositories.wallet_repository import WalletRepository
 from app.schemas.entitlements import PlanEntitlements
 from app.schemas.requests.room import RoomStateActionRequest
+from app.services.admin_pricing_service import resolve_active_billing_config
 from app.services.billing_engine import RoomBillingSession
 from app.services.entitlement_guard import EntitlementGuard
 from app.services.room_service import RoomService, estimate_burn_rate_per_min
@@ -62,6 +64,7 @@ class _IngestContext:
     entitlements: PlanEntitlements
     wallet: Wallet | None
     prior_duration_seconds: int
+    active_pricing: BillingConfig
 
 
 async def _prior_duration_seconds(redis_client: aioredis.Redis, room: Room, now: float) -> int:
@@ -92,6 +95,10 @@ async def _load_ingest_context(
         entitlements=resolved.entitlements,
         wallet=await WalletRepository(session=db).get_by_host_id(host_id),
         prior_duration_seconds=await _prior_duration_seconds(redis_client, room, time.time()),
+        active_pricing=await resolve_active_billing_config(
+            redis_client,
+            AdminRepository(session=db),
+        ),
     )
 
 
@@ -105,6 +112,8 @@ async def _start_billing_session(
     entitlements = ctx.entitlements
     wallet = ctx.wallet
     max_minutes = entitlements.max_room_duration_minutes
+    target_lang_count = len(ctx.room.target_languages or [])
+    active_pricing = getattr(ctx, "active_pricing", None) or get_settings().billing
     billing_session = RoomBillingSession(
         room_id=ctx.room.id,
         host_id=host_id,
@@ -112,8 +121,9 @@ async def _start_billing_session(
         session_factory=session_factory,
         baseline_burn_rate_per_min=estimate_burn_rate_per_min(
             mode=ctx.room.mode,
-            target_lang_count=len(ctx.room.target_languages or []),
+            target_lang_count=target_lang_count,
             allow_tts=entitlements.allow_tts,
+            pricing=active_pricing,
         ),
         allow_auto_topup=entitlements.allow_auto_topup,
         auto_topup_enabled=wallet.auto_topup_enabled if wallet is not None else False,
@@ -124,7 +134,8 @@ async def _start_billing_session(
         auto_degrade_tts=wallet.auto_degrade_tts if wallet is not None else True,
         max_duration_seconds=max_minutes * 60 if max_minutes is not None else None,
         prior_duration_seconds=ctx.prior_duration_seconds,
-        pricing=get_settings().billing,
+        target_lang_count=target_lang_count,
+        pricing=active_pricing,
     )
     try:
         await billing_session.initialize(

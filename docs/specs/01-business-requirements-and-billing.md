@@ -162,19 +162,18 @@ sequenceDiagram
   - **Không tính cước khi Diễn giả mất kết nối** *(`03` mục 2.6.6)*: chỉ đo cước khi WebSocket ingest đang kết nối (người-giây nghe cũng dừng cộng); phần âm thanh tồn đọng được bù vào biên bản sau khi nối lại (tối đa 3 phút/lần mất kết nối) **không tính phí** STT/MT.
   - Đo & trừ realtime mỗi **1 giây** trên Redis (`wallet:{hostId}:credits`, xử lý nguyên tử qua Lua script để hỗ trợ nhiều phòng chạy song song không bao giờ âm), flush nguyên tử xuống PostgreSQL (`wallets` + `usage_ledger`) định kỳ mỗi **15 giây** và **ngay lập tức** khi `PAUSE` / `END_ROOM` / `QUOTA_EXHAUSTED`.
 
-$$\text{Credits} = \left(\frac{S_{\text{audio}}}{60} \times R_{\text{stt}}\right) + \left(\frac{C_{\text{mt}}}{1000} \times R_{\text{mt}}\right) + \left(\frac{C_{\text{tts}}}{1000} \times R_{\text{tts}}\right) + \left(\frac{S_{\text{listener}}}{6000} \times R_{\text{listener\_100/phút}}\right)$$
+$$\text{Credits} = \frac{D_{\text{live}}}{60} \times \left(R_{\text{base}} + \max(0, N - 1) \times R_{\text{extra\_lang}}\right)$$
 
-| Ký hiệu | Ý nghĩa | AWS COGS tham khảo | Đơn giá bán lẻ mặc định (Credits) |
-| :--- | :--- | :--- | :--- |
-| $S_{\text{audio}}$ | Số **giây thực tế** có tiếng nói (`vad_flag = 1`, bước `0.1s`) | `$0.024 / phút` | **`5.5 Cr / phút`** (Khoảng lặng = `0 Cr`, Margin ~56%) |
-| $C_{\text{mt}}$ | Số ký tự dịch máy của bản **`Final`** (ký tự dịch tạm `Partial` không tính phí) | `$0.015 / 1k ký tự` | **`3.5 Cr / 1.000 ký tự`** (Margin ~57%) |
-| $C_{\text{tts}}$ | Số ký tự tổng hợp giọng đọc Neural (`tts_count > 0`) | `$0.016 / 1k ký tự` | **`4.0 Cr / 1.000 ký tự`** (Margin ~60%) |
-| $S_{\text{listener}}$ | Tổng **người-giây** kết nối thực tế | `~$0.002 / 100 người / phút` | **`0.5 Cr / 100 người / phút`** |
-| $C_{\text{summary}}$ | Phí **AI Tóm tắt Nội dung** (On-Demand 1 lần/phòng) | `~$0.02 - $0.03 / phòng` *(Claude Haiku 4.5)* | **`15 Cr`** (`PRO`) / **`25 Cr`** (`BUSINESS+`); xem lại từ cache = **`0 Cr`** *(ghi `credit_ledger` `event_type = AI_SUMMARY`, tối đa 1 lần/phòng nhờ partial unique index `uq_credit_ledger_ai_summary`)* |
+| Thành phần | Ý nghĩa | Đơn giá mặc định (Admin Portal cấu hình động) |
+| :--- | :--- | :--- |
+| $D_{\text{live}}$ | Thời gian phòng ở trạng thái **`LIVE`** (giây wall-clock khi WS ingest đang kết nối; dừng khi `PAUSED` hoặc `ENDED`) | Tính từng **1 giây** (hết 60 giây trừ đúng 1 phút) |
+| $R_{\text{base}}$ | Đơn giá mặc định cho **1 ngôn ngữ đích** (áp dụng cho cả `1-on-1` và `Broadcast` 1 ngôn ngữ) | **`5.00 Cr / phút`** (`$0.05/phút`) |
+| $R_{\text{extra\_lang}}$ | Phụ phí cho **mỗi ngôn ngữ đích thêm** từ ngôn ngữ thứ 2 trở đi ($N \ge 2$) | **`+2.00 Cr / phút / ngôn ngữ`** |
+| $C_{\text{summary}}$ | Phí **AI Tóm tắt Nội dung** (On-Demand 1 lần/phòng) | **`15 Cr`** (`PRO`) / **`25 Cr`** (`BUSINESS+`); xem lại từ cache = **`0 Cr`** *(ghi `credit_ledger` `event_type = AI_SUMMARY`, tối đa 1 lần/phòng nhờ partial unique index `uq_credit_ledger_ai_summary`)* |
 
-> **Minh bạch chế độ `1-on-1` & Hiển thị Burn Rate**:
-> - Trên giao diện, hệ thống quy đổi sang **Tốc độ tiêu thụ (`Burn Rate Cr/phút`)** và **Số phút còn lại ước tính** cập nhật từng giây.
-> - Riêng chế độ **`1-on-1` Full-duplex** có **2 người nói đồng thời (2 luồng STT + MT)** -> UI phải hiển thị rõ Burn Rate tính cho cả 2 chiều nói (Host là người chịu toàn bộ chi phí phòng).
+> **Theo dõi AWS COGS song song & Hiển thị Burn Rate**:
+> - Backend vẫn tiếp tục đo ngầm `audio_seconds`, `mt_character_count` (Final + Partial), `tts_character_count`, `listener_seconds` và 4 cột chi phí USD (`stt_cost`, `mt_cost`, `tts_cost`, `fanout_cost`) vào `usage_ledger` để Admin Portal giám sát biên lợi nhuận thực tế; các chỉ số này **không** làm nhảy giá Credit của Host.
+> - Trên giao diện, Burn Rate cố định theo số ngôn ngữ đích của phòng: `5 Cr/phút` (1 ngôn ngữ), `7 Cr/phút` (2 ngôn ngữ), `9 Cr/phút` (3 ngôn ngữ)... và điều kiện mở phòng 10 phút tối thiểu là `50 Cr` cho phòng 1 ngôn ngữ.
 
 ### 5.3. Quy trình Kiểm soát Hạn mức & Xử lý Cạn Credit (Quota Exhaustion Workflow)
 

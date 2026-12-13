@@ -252,6 +252,8 @@ export type RoomsMessageKey =
   | "analytics.languagesEmpty"
   | "analytics.listenerMinutes"
   | "analytics.creditsTitle"
+  | "analytics.creditSessionTime"
+  | "analytics.creditSessionTimeNote"
   | "analytics.creditStt"
   | "analytics.creditMt"
   | "analytics.creditTts"
@@ -644,6 +646,8 @@ export const roomsMessages: LocaleMessages<RoomsMessageKey> = {
     "analytics.languagesEmpty": "Chưa có dữ liệu phân bố ngôn ngữ cho phiên này.",
     "analytics.listenerMinutes": "{minutes} người-phút",
     "analytics.creditsTitle": "Bóc tách Credit tiêu thụ",
+    "analytics.creditSessionTime": "Phí thời lượng phòng LIVE",
+    "analytics.creditSessionTimeNote": "Tính theo giây thực tế (đã gộp STT, dịch MT, TTS & người nghe).",
     "analytics.creditStt": "Nhận dạng giọng nói (STT)",
     "analytics.creditMt": "Dịch thuật (MT)",
     "analytics.creditTts": "Giọng đọc (TTS)",
@@ -977,6 +981,8 @@ export const roomsMessages: LocaleMessages<RoomsMessageKey> = {
     "analytics.languagesEmpty": "No language distribution data recorded for this session.",
     "analytics.listenerMinutes": "{minutes} listener-min",
     "analytics.creditsTitle": "Credit usage breakdown",
+    "analytics.creditSessionTime": "LIVE room session fee",
+    "analytics.creditSessionTimeNote": "Billed per LIVE second (includes STT, MT, TTS & listeners).",
     "analytics.creditStt": "Speech-to-Text (STT)",
     "analytics.creditMt": "Translation (MT)",
     "analytics.creditTts": "Text-to-Speech (TTS)",

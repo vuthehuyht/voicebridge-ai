@@ -30,7 +30,7 @@ from redis.exceptions import RedisError, ResponseError
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.config import get_settings
+from app.core.config import BillingConfig, get_settings
 from app.core.exceptions import (
     InsufficientCreditsToOpenRoomException,
     InsufficientCreditsToResumeException,
@@ -73,6 +73,7 @@ from app.integrations.s3 import S3Client, get_s3_client
 from app.models.room import Room, RoomTranscript
 from app.models.user import User
 from app.models.wallet import Wallet
+from app.repositories.admin_repository import AdminRepository
 from app.repositories.room_repository import ENDED_ROOM_STATUSES, RoomRepository
 from app.repositories.wallet_repository import WalletRepository
 from app.schemas.entitlements import PlanEntitlements
@@ -94,6 +95,8 @@ from app.schemas.responses.room import (
     RoomResponse,
     TranscriptDownloadResponse,
 )
+from app.services.admin_pricing_service import resolve_active_billing_config
+from app.services.billing_engine import compute_room_rate_per_min
 from app.services.entitlement_guard import EntitlementGuard
 from app.services.listener_presence import (
     LISTENER_PRESENCE_TTL_SECONDS,
@@ -116,9 +119,6 @@ from app.ws.subtitle_bus import SubtitlePublisher, build_subtitle_publisher
 logger = logging.getLogger(__name__)
 
 # Billing pre-flight estimation constants (DOC-01-BRD §5 & EP07-S1)
-STT_CREDITS_PER_MIN = Decimal("5.50")
-MT_CREDITS_PER_MIN_PER_LANG = Decimal("0.40")
-TTS_CREDITS_PER_MIN_PER_LANG = Decimal("1.00")
 MIN_PREFLIGHT_MINUTES = Decimal("10")
 MIN_RESUME_MINUTES = Decimal("5")
 
@@ -260,13 +260,11 @@ def estimate_burn_rate_per_min(
     mode: str,
     target_lang_count: int,
     allow_tts: bool,
+    pricing: BillingConfig | None = None,
 ) -> Decimal:
-    """Estimate Credits burned per minute for pre-flight balance checks (FR-201, FR-204)."""
-    langs = max(1, target_lang_count)
-    tts_part = TTS_CREDITS_PER_MIN_PER_LANG * langs if allow_tts else Decimal("0.00")
-    base = STT_CREDITS_PER_MIN + (MT_CREDITS_PER_MIN_PER_LANG * langs) + tts_part
-    multiplier = Decimal("2") if mode == "1_ON_1" else Decimal("1")
-    return (base * multiplier).quantize(TWO_DP, rounding=ROUND_HALF_UP)
+    """Return fixed Credits/min rate: 5 Cr/min for 1 target lang + 2 Cr/min per extra lang."""
+    _ = (mode, allow_tts)
+    return compute_room_rate_per_min(target_lang_count, pricing)
 
 
 class RoomService:
@@ -348,10 +346,12 @@ class RoomService:
             await self.entitlement_guard.require_feature(host.id, "allowListenerDownload")
 
         # 2. Pre-flight Credit balance check (>= 10 estimated minutes) -> 402 Payment Required
+        active_pricing = await self._resolve_billing_config()
         burn_rate = estimate_burn_rate_per_min(
             mode=payload.mode,
             target_lang_count=len(payload.target_langs),
             allow_tts=resolved.entitlements.allow_tts,
+            pricing=active_pricing,
         )
         required_credits = (burn_rate * MIN_PREFLIGHT_MINUTES).quantize(
             TWO_DP, rounding=ROUND_HALF_UP
@@ -428,6 +428,7 @@ class RoomService:
             active_listeners=0,
             allow_tts=resolved.entitlements.allow_tts,
             max_duration_minutes=resolved.entitlements.max_room_duration_minutes,
+            pricing=active_pricing,
         )
 
     async def list_host_rooms(
@@ -449,6 +450,7 @@ class RoomService:
         )
         total = await self.room_repo.count_by_host(host.id, status=normalized_status)
 
+        active_pricing = await self._resolve_billing_config()
         items: list[RoomResponse] = []
         for room in rooms:
             active_count = (
@@ -462,6 +464,7 @@ class RoomService:
                     active_listeners=active_count,
                     allow_tts=resolved.entitlements.allow_tts,
                     max_duration_minutes=resolved.entitlements.max_room_duration_minutes,
+                    pricing=active_pricing,
                 )
             )
         return RoomListResponse(items=items, total=total, limit=limit, offset=offset)
@@ -509,8 +512,8 @@ class RoomService:
             active_listeners=active_count,
             allow_tts=resolved.entitlements.allow_tts,
             max_duration_minutes=resolved.entitlements.max_room_duration_minutes,
+            pricing=await self._resolve_billing_config(),
         )
-
     async def generate_room_qr(
         self,
         host: User,
@@ -734,6 +737,7 @@ class RoomService:
             active_listeners=active_count,
             allow_tts=resolved.entitlements.allow_tts,
             max_duration_minutes=resolved.entitlements.max_room_duration_minutes,
+            pricing=await self._resolve_billing_config(),
         )
 
     async def update_permissions(
@@ -773,6 +777,7 @@ class RoomService:
             active_listeners=active_count,
             allow_tts=resolved.entitlements.allow_tts,
             max_duration_minutes=resolved.entitlements.max_room_duration_minutes,
+            pricing=await self._resolve_billing_config(),
         )
 
     async def list_transcript_segments(
@@ -936,6 +941,7 @@ class RoomService:
             active_listeners=active_count,
             allow_tts=entitlements.allow_tts,
             max_duration_minutes=max_duration_minutes,
+            pricing=await self._resolve_billing_config(),
         )
 
     async def _activate_room(
@@ -975,6 +981,7 @@ class RoomService:
             mode=room.mode,
             target_lang_count=len(room.target_languages or []),
             allow_tts=entitlements.allow_tts,
+            pricing=await self._resolve_billing_config(),
         )
         min_resume_credits = (burn_rate * MIN_RESUME_MINUTES).quantize(
             TWO_DP, rounding=ROUND_HALF_UP
@@ -1598,6 +1605,12 @@ class RoomService:
         except Exception as exc:
             logger.warning("AppSync broadcast %s failed for room %s: %s", event_type, room_id, exc)
 
+    async def _resolve_billing_config(self) -> BillingConfig:
+        return await resolve_active_billing_config(
+            self.redis,
+            AdminRepository(session=self.room_repo.session),
+        )
+
     def _to_room_response(
         self,
         room: Room,
@@ -1605,12 +1618,14 @@ class RoomService:
         active_listeners: int,
         allow_tts: bool,
         max_duration_minutes: int | None,
+        pricing: BillingConfig | None = None,
     ) -> RoomResponse:
         target_langs = list(room.target_languages or [])
         burn_rate = estimate_burn_rate_per_min(
             mode=room.mode,
             target_lang_count=len(target_langs),
             allow_tts=allow_tts,
+            pricing=pricing,
         )
         duplex_pair = (
             [room.source_language, target_langs[0]] if target_langs else [room.source_language]
@@ -1619,7 +1634,7 @@ class RoomService:
             DuplexRoutingInfo(
                 enabled=True,
                 pair=duplex_pair,
-                burn_rate_multiplier=2,
+                burn_rate_multiplier=1,
             )
             if room.mode == "1_ON_1"
             else DuplexRoutingInfo(enabled=False, pair=[], burn_rate_multiplier=1)
