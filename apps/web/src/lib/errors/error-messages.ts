@@ -110,8 +110,12 @@ export const ERROR_MESSAGES_VI: Record<ErrorCode, ErrorMessageFormatter> = {
     "Bạn cần đặt lại mật khẩu trước khi đăng nhập.",
   [ERROR_CODES.INVALID_REFRESH_TOKEN]:
     "Phiên đăng nhập đã hết hạn hoặc bị thu hồi. Vui lòng đăng nhập lại.",
+  [ERROR_CODES.COGNITO_USER_SUB_MISSING]:
+    "Không tìm thấy thông tin định danh tài khoản trên hệ thống xác thực.",
   [ERROR_CODES.INVALID_ACCESS_TOKEN]:
     "Phiên đăng nhập không hợp lệ hoặc đã hết hạn. Vui lòng đăng nhập lại.",
+  [ERROR_CODES.INVALID_LISTENER_TOKEN]:
+    "Phiên tham gia phòng nghe không hợp lệ hoặc đã hết hạn. Vui lòng tham gia lại.",
   [ERROR_CODES.CHALLENGE_REQUIRED]:
     "Tài khoản yêu cầu bước xác thực bổ sung chưa được hỗ trợ.",
   [ERROR_CODES.SESSION_INVALID]: "Phiên làm việc không hợp lệ. Vui lòng đăng nhập lại.",
@@ -356,6 +360,8 @@ export const ERROR_MESSAGES_VI: Record<ErrorCode, ErrorMessageFormatter> = {
   [ERROR_CODES.PROMO_CODE_ALREADY_EXISTS]: "Mã khuyến mãi này đã tồn tại.",
   [ERROR_CODES.PROMO_MAX_REDEMPTIONS_BELOW_USED]:
     "Giới hạn lượt đổi không được nhỏ hơn số lượt đã sử dụng.",
+  [ERROR_CODES.DELETED_ACCOUNT_COOLDOWN_NOT_FOUND]:
+    "Không tìm thấy bản ghi thời gian chờ đăng ký lại của tài khoản đã xóa.",
 };
 
 export const ERROR_MESSAGES_EN: Record<ErrorCode, ErrorMessageFormatter> = {
@@ -402,8 +408,12 @@ export const ERROR_MESSAGES_EN: Record<ErrorCode, ErrorMessageFormatter> = {
     "You must reset your password before signing in.",
   [ERROR_CODES.INVALID_REFRESH_TOKEN]:
     "Your session has expired or been revoked. Please sign in again.",
+  [ERROR_CODES.COGNITO_USER_SUB_MISSING]:
+    "Account identifier is missing from the authentication provider.",
   [ERROR_CODES.INVALID_ACCESS_TOKEN]:
     "Your session is invalid or expired. Please sign in again.",
+  [ERROR_CODES.INVALID_LISTENER_TOKEN]:
+    "Your listener session is invalid or expired. Please rejoin the room.",
   [ERROR_CODES.CHALLENGE_REQUIRED]:
     "Additional authentication step is required and not supported.",
   [ERROR_CODES.SESSION_INVALID]: "Your session is invalid. Please sign in again.",
@@ -648,6 +658,8 @@ export const ERROR_MESSAGES_EN: Record<ErrorCode, ErrorMessageFormatter> = {
   [ERROR_CODES.PROMO_CODE_ALREADY_EXISTS]: "A promo code with this code already exists.",
   [ERROR_CODES.PROMO_MAX_REDEMPTIONS_BELOW_USED]:
     "Max redemptions cannot be less than the current redemptions count.",
+  [ERROR_CODES.DELETED_ACCOUNT_COOLDOWN_NOT_FOUND]:
+    "Deleted account cooldown record not found.",
 };
 
 /**
@@ -675,6 +687,25 @@ export function translateErrorCode(
  * Translate WebSocket control/error events (`ROOM_AUTO_PAUSED`, `GRACEFUL_DEGRADATION`,
  * `QUOTA_EXHAUSTED`, `ERROR`) to localized UI strings without trusting backend `message`.
  */
+const WS_CONTROL_MESSAGES_VI = {
+  fallback: "Đã xảy ra sự cố kết nối phiên dịch.",
+  autoPaused:
+    "Phòng họp đã tự động tạm dừng do không phát hiện tiếng nói trong 15 phút để bảo vệ số dư ví.",
+  gracefulDegradation:
+    "Số dư Credit dưới 1 phút. Hệ thống tự động tạm tắt giọng nói TTS và giữ phụ đề văn bản.",
+  quotaDurationLimit: "Phiên dịch gói FREE đã đạt giới hạn 15 phút và được đóng an toàn.",
+  quotaExhausted: "Số dư Credit đã hết (0.00 Cr). Phòng họp đã được đóng an toàn.",
+} as const;
+
+const WS_CONTROL_MESSAGES_EN = {
+  fallback: "A translation connection error occurred.",
+  autoPaused: "Room auto-paused after 15 minutes of silence to protect your wallet balance.",
+  gracefulDegradation:
+    "Credit balance is below 1 minute. TTS audio paused; text subtitles remain active.",
+  quotaDurationLimit: "FREE plan session reached the 15-minute limit and was closed safely.",
+  quotaExhausted: "Credit balance exhausted (0.00 Cr). Room closed safely.",
+} as const;
+
 export function translateWsControlEvent(
   event: string,
   reason?: string,
@@ -682,31 +713,19 @@ export function translateWsControlEvent(
   fallback?: string,
   locale: Locale = getCurrentLocale()
 ): string {
-  const resolvedFallback =
-    fallback ??
-    (locale === "en"
-      ? "A translation connection error occurred."
-      : "Đã xảy ra sự cố kết nối phiên dịch.");
+  const dict = locale === "en" ? WS_CONTROL_MESSAGES_EN : WS_CONTROL_MESSAGES_VI;
+  const resolvedFallback = fallback ?? dict.fallback;
 
   if (event === WS_CONTROL_EVENTS.ROOM_AUTO_PAUSED) {
-    return locale === "en"
-      ? "Room auto-paused after 15 minutes of silence to protect your wallet balance."
-      : "Phòng họp đã tự động tạm dừng do không phát hiện tiếng nói trong 15 phút để bảo vệ số dư ví.";
+    return dict.autoPaused;
   }
   if (event === WS_CONTROL_EVENTS.GRACEFUL_DEGRADATION) {
-    return locale === "en"
-      ? "Credit balance is below 1 minute. TTS audio paused; text subtitles remain active."
-      : "Số dư Credit dưới 1 phút. Hệ thống tự động tạm tắt giọng nói TTS và giữ phụ đề văn bản.";
+    return dict.gracefulDegradation;
   }
   if (event === WS_CONTROL_EVENTS.QUOTA_EXHAUSTED) {
-    if (reason === WS_CONTROL_REASONS.DURATION_LIMIT) {
-      return locale === "en"
-        ? "FREE plan session reached the 15-minute limit and was closed safely."
-        : "Phiên dịch gói FREE đã đạt giới hạn 15 phút và được đóng an toàn.";
-    }
-    return locale === "en"
-      ? "Credit balance exhausted (0.00 Cr). Room closed safely."
-      : "Số dư Credit đã hết (0.00 Cr). Phòng họp đã được đóng an toàn.";
+    return reason === WS_CONTROL_REASONS.DURATION_LIMIT
+      ? dict.quotaDurationLimit
+      : dict.quotaExhausted;
   }
   if (event === "ERROR") {
     return translateErrorCode(code, undefined, resolvedFallback, locale);

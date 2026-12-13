@@ -5,7 +5,7 @@ import { Check, CheckCircle2, Clock, Copy, Loader2, QrCode, RefreshCw, X } from 
 import { billingMessages } from "@/lib/i18n/messages/billing";
 import { useDomainTranslator, useI18n } from "@/lib/i18n/provider";
 import type { SubscriptionCheckoutResponse } from "@/lib/plan-api";
-import { formatCredits, parseDecimalNumber } from "@/lib/utils";
+import { formatCredits, formatCurrency, parseDecimalNumber } from "@/lib/utils";
 import { getWalletTransactionStatus, type WalletCheckoutResponse } from "@/lib/wallet-api";
 
 export type VietQrCheckoutSession = SubscriptionCheckoutResponse | WalletCheckoutResponse;
@@ -143,7 +143,7 @@ export function VietQrPaymentModal({
     typeof session.amountVnd === "number"
       ? locale === "en"
         ? `${session.amountVnd.toLocaleString("en-US")} VND`
-        : `${session.amountVnd.toLocaleString("vi-VN")} đ`
+        : formatCurrency(session.amountVnd, "VND")
       : "-";
   const rateFormatted =
     typeof session.exchangeRate === "number"

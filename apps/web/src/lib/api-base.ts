@@ -1,4 +1,5 @@
 import { translateErrorCode } from "./errors/error-messages";
+import type { Locale } from "./i18n/types";
 
 export interface ApiErrorPayload {
   error?: {
@@ -58,9 +59,13 @@ export function getWsBaseUrl(): string {
  * (+ safe details) via the centralized i18n registry, falling back to `fallback`
  * for unknown codes or non-ApiError failures. Never exposes raw server debug messages.
  */
-export function apiErrorMessage(error: unknown, fallback: string): string {
+export function apiErrorMessage(
+  error: unknown,
+  fallback: string,
+  locale?: Locale
+): string {
   if (error instanceof ApiError) {
-    return translateErrorCode(error.code, error.details, fallback);
+    return translateErrorCode(error.code, error.details, fallback, locale);
   }
   return fallback;
 }

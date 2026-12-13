@@ -1,5 +1,4 @@
-import { ApiError } from "@/lib/api-base";
-import { translateErrorCode } from "@/lib/errors/error-messages";
+import { apiErrorMessage } from "@/lib/api-base";
 import { type AdminMessageKey, adminMessages } from "@/lib/i18n/messages/admin";
 import { translateFromDictionary } from "@/lib/i18n/translate";
 import type { TranslationParams } from "@/lib/i18n/types";
@@ -17,8 +16,6 @@ export function adminText(key: AdminMessageKey, params?: TranslationParams): Loc
 export function adminApiError(error: unknown, fallbackKey: AdminMessageKey): LocalizedText {
   return (locale) => {
     const fallback = translateFromDictionary(adminMessages, locale, fallbackKey);
-    return error instanceof ApiError
-      ? translateErrorCode(error.code, error.details, fallback, locale)
-      : fallback;
+    return apiErrorMessage(error, fallback, locale);
   };
 }
