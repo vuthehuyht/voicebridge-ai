@@ -2,7 +2,6 @@
 
 import React, { useState } from "react";
 import { Loader2, Sparkles } from "lucide-react";
-import { apiErrorMessage } from "@/lib/api-base";
 import { billingMessages } from "@/lib/i18n/messages/billing";
 import { useDomainTranslator } from "@/lib/i18n/provider";
 import type { CreditPackListResponse, PaymentProvider } from "@/lib/plan-api";
@@ -15,7 +14,7 @@ import {
   type StripePromoPreviewResponse,
   type WalletCheckoutResponse,
 } from "@/lib/wallet-api";
-import type { BillingFeedback } from "./billing-feedback";
+import { type BillingFeedback, billingText, billingApiError } from "./billing-feedback";
 import { PaymentMethodSelector } from "./payment-method-selector";
 import { PromoPriceTag } from "./promo-price-tag";
 import { StripeDiscountInput } from "./stripe-discount-input";
@@ -66,7 +65,7 @@ export function CreditPackGrid({
         return;
       }
       feedback.showStatus(
-        t("packGrid.checkoutCreated", {
+        billingText("packGrid.checkoutCreated", {
           packName,
           credits: formatCredits(parseDecimalNumber(session.creditsGranted)),
         })
@@ -75,7 +74,7 @@ export function CreditPackGrid({
         redirectToStripeCheckout(session.checkoutUrl);
       }
     } catch (error) {
-      feedback.showError(apiErrorMessage(error, t("packGrid.checkoutError")));
+      feedback.showError(billingApiError(error, "packGrid.checkoutError"));
     } finally {
       setCheckoutTarget(null);
     }

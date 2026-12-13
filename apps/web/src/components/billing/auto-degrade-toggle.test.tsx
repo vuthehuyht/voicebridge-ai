@@ -3,13 +3,24 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { type WalletDetail, updateWalletSettings } from "@/lib/wallet-api";
 import { AutoDegradeToggle } from "./auto-degrade-toggle";
+import type { LocalizedText } from "./billing-feedback";
 
 vi.mock("@/lib/wallet-api", () => ({ updateWalletSettings: vi.fn() }));
 
 const WALLET = { autoDegradeTts: false } as WalletDetail;
 
 function makeFeedback() {
-  return { showError: vi.fn(), showStatus: vi.fn(), clear: vi.fn(), clearError: vi.fn() };
+  const errorText = vi.fn<(message: string) => void>();
+  const statusText = vi.fn<(message: string) => void>();
+  // Components hand over locale-aware text; record what the default vi locale displays.
+  return {
+    showError: (message: LocalizedText) => errorText(message("vi")),
+    showStatus: (message: LocalizedText) => statusText(message("vi")),
+    clear: vi.fn(),
+    clearError: vi.fn(),
+    errorText,
+    statusText,
+  };
 }
 
 describe("AutoDegradeToggle", () => {
@@ -49,7 +60,7 @@ describe("AutoDegradeToggle", () => {
 
     await waitFor(() => expect(onWalletChange).toHaveBeenCalledWith(updated));
     expect(updateWalletSettings).toHaveBeenCalledWith(true);
-    expect(feedback.showStatus).toHaveBeenCalledWith(
+    expect(feedback.statusText).toHaveBeenCalledWith(
       expect.stringContaining("Đã bật tự động hạ cấp TTS")
     );
   });

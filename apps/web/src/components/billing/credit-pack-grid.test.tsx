@@ -6,6 +6,7 @@ import type { CreditPackListResponse } from "@/lib/plan-api";
 import { redirectToStripeCheckout } from "@/lib/stripe-checkout";
 import { createWalletTopupCheckout, previewStripePromo } from "@/lib/wallet-api";
 import { CreditPackGrid } from "./credit-pack-grid";
+import type { LocalizedText } from "./billing-feedback";
 
 vi.mock("@/lib/wallet-api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/wallet-api")>()),
@@ -32,7 +33,17 @@ const PACKS: CreditPackListResponse = {
 };
 
 function makeFeedback() {
-  return { showError: vi.fn(), showStatus: vi.fn(), clear: vi.fn(), clearError: vi.fn() };
+  const errorText = vi.fn<(message: string) => void>();
+  const statusText = vi.fn<(message: string) => void>();
+  // Components hand over locale-aware text; record what the default vi locale displays.
+  return {
+    showError: (message: LocalizedText) => errorText(message("vi")),
+    showStatus: (message: LocalizedText) => statusText(message("vi")),
+    clear: vi.fn(),
+    clearError: vi.fn(),
+    errorText,
+    statusText,
+  };
 }
 
 describe("CreditPackGrid", () => {
@@ -57,7 +68,7 @@ describe("CreditPackGrid", () => {
       )
     );
     expect(createWalletTopupCheckout).toHaveBeenCalledWith("PACK_S");
-    expect(feedback.showStatus).toHaveBeenCalledWith(expect.stringContaining("Starter Pack"));
+    expect(feedback.statusText).toHaveBeenCalledWith(expect.stringContaining("Starter Pack"));
   });
 
   it("reports the API error and does not redirect", async () => {
@@ -70,7 +81,7 @@ describe("CreditPackGrid", () => {
     fireEvent.click(screen.getByRole("button", { name: "Mua Starter Pack" }));
 
     await waitFor(() =>
-      expect(feedback.showError).toHaveBeenCalledWith(
+      expect(feedback.errorText).toHaveBeenCalledWith(
         "Yêu cầu không hợp lệ. Vui lòng kiểm tra lại thông tin."
       )
     );

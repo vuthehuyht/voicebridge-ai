@@ -92,7 +92,7 @@ describe("WalletCard", () => {
     expect(screen.getByTestId("bucket-promo")).toHaveTextContent("50 Cr");
     expect(screen.getByTestId("bucket-promo")).toHaveTextContent(/HSD /i);
     expect(screen.getByTestId("bucket-plan")).toHaveTextContent("1.800 Cr");
-    expect(screen.getByTestId("bucket-plan")).toHaveTextContent(/Reset /i);
+    expect(screen.getByTestId("bucket-plan")).toHaveTextContent(/Làm mới /);
     expect(screen.getByTestId("bucket-topup")).toHaveTextContent("200 Cr");
 
     const autoTopUpSwitch = screen.getByRole("switch", { name: "Auto Top-up" });

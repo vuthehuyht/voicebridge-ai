@@ -3,11 +3,22 @@ import { describe, expect, it, vi } from "vitest";
 import { render, screen } from "@testing-library/react";
 import { DEFAULT_FREE_ENTITLEMENTS } from "@/lib/plan-api";
 import { CreditPacksTab } from "./credit-packs-tab";
+import type { LocalizedText } from "./billing-feedback";
 
 vi.mock("@/lib/wallet-api", () => ({ listPaymentMethods: vi.fn() }));
 
 function makeFeedback() {
-  return { showError: vi.fn(), showStatus: vi.fn(), clear: vi.fn(), clearError: vi.fn() };
+  const errorText = vi.fn<(message: string) => void>();
+  const statusText = vi.fn<(message: string) => void>();
+  // Components hand over locale-aware text; record what the default vi locale displays.
+  return {
+    showError: (message: LocalizedText) => errorText(message("vi")),
+    showStatus: (message: LocalizedText) => statusText(message("vi")),
+    clear: vi.fn(),
+    clearError: vi.fn(),
+    errorText,
+    statusText,
+  };
 }
 
 describe("CreditPacksTab", () => {

@@ -2,12 +2,11 @@
 
 import React, { useState } from "react";
 import { Gift, Loader2 } from "lucide-react";
-import { apiErrorMessage } from "@/lib/api-base";
 import { billingMessages } from "@/lib/i18n/messages/billing";
 import { useDomainTranslator } from "@/lib/i18n/provider";
 import { formatCredits, parseDecimalNumber } from "@/lib/utils";
 import { type WalletDetail, redeemPromoCode } from "@/lib/wallet-api";
-import type { BillingFeedback } from "./billing-feedback";
+import { type BillingFeedback, billingText, billingApiError } from "./billing-feedback";
 
 interface PromoCodeFormProps {
   onWalletChange: (wallet: WalletDetail) => void;
@@ -32,13 +31,13 @@ export function PromoCodeForm({ onWalletChange, feedback }: PromoCodeFormProps) 
       onWalletChange(result.wallet);
       setPromoCodeInput("");
       feedback.showStatus(
-        t("promo.redeemSuccess", {
+        billingText("promo.redeemSuccess", {
           code: result.code,
           credits: formatCredits(parseDecimalNumber(result.creditsGranted)),
         })
       );
     } catch (error) {
-      feedback.showError(apiErrorMessage(error, t("promo.redeemError")));
+      feedback.showError(billingApiError(error, "promo.redeemError"));
     } finally {
       setIsRedeeming(false);
     }

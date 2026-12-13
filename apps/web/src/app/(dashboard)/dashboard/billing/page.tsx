@@ -3,12 +3,15 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { AlertTriangle, ArrowLeft, Loader2, RefreshCw } from "lucide-react";
-import { ApiError, apiErrorMessage } from "@/lib/api-base";
-import { getCurrentLocale } from "@/lib/i18n/locale-store";
+import { ApiError } from "@/lib/api-base";
 import { billingMessages, type BillingMessageKey } from "@/lib/i18n/messages/billing";
 import { useDomainTranslator, useI18n } from "@/lib/i18n/provider";
-import { translateFromDictionary } from "@/lib/i18n/translate";
-import type { BillingFeedback } from "@/components/billing/billing-feedback";
+import {
+  type BillingFeedback,
+  type LocalizedText,
+  billingApiError,
+  billingText,
+} from "@/components/billing/billing-feedback";
 import { BillingTabBar, type BillingTab } from "@/components/billing/billing-tab-bar";
 import { CreditPacksTab } from "@/components/billing/credit-packs-tab";
 import { PlansTab } from "@/components/billing/plans-tab";
@@ -35,17 +38,14 @@ const CHECKOUT_RETURN_KEYS: Record<string, BillingMessageKey> = {
   cancel: "page.checkoutCancel",
 };
 
-/** Localized error message for the first failed initial-load request. */
-function loadErrorMessage(results: PromiseSettledResult<unknown>[]): string | null {
+/** Error banner for the first failed initial-load request, translated at display time. */
+function loadErrorMessage(results: PromiseSettledResult<unknown>[]): LocalizedText | null {
   const reasons = results.flatMap((res) => (res.status === "rejected" ? [res.reason] : []));
   if (reasons.length === 0) {
     return null;
   }
   const firstApiError = reasons.find((err): err is ApiError => err instanceof ApiError);
-  return apiErrorMessage(
-    firstApiError ?? reasons[0],
-    translateFromDictionary(billingMessages, getCurrentLocale(), "page.loadError")
-  );
+  return billingApiError(firstApiError ?? reasons[0], "page.loadError");
 }
 
 function settledValue<T>(res: PromiseSettledResult<T>): T | null {
@@ -62,8 +62,9 @@ export default function BillingPage() {
   const [me, setMe] = useState<UserMe | null>(null);
   const [walletDetail, setWalletDetail] = useState<WalletDetail | null>(null);
   const [isLoading, setIsLoading] = useState(true);
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  // Banners hold LocalizedText, not translated strings, so they follow later locale switches.
+  const [errorMessage, setErrorMessage] = useState<LocalizedText | null>(null);
+  const [statusMessage, setStatusMessage] = useState<LocalizedText | null>(null);
   // `silent` reloads keep the tabs mounted (no full-page spinner), so an open VietQR modal
   // survives the refresh that follows its payment confirmation.
   const [reload, setReload] = useState({ nonce: 0, silent: false });
@@ -72,8 +73,9 @@ export default function BillingPage() {
 
   const feedback = useMemo<BillingFeedback>(
     () => ({
-      showError: setErrorMessage,
-      showStatus: setStatusMessage,
+      // Wrapped: a bare function passed to a state setter would run as an updater.
+      showError: (message) => setErrorMessage(() => message),
+      showStatus: (message) => setStatusMessage(() => message),
       clear: () => {
         setErrorMessage(null);
         setStatusMessage(null);
@@ -121,7 +123,7 @@ export default function BillingPage() {
     const checkoutState = params.get("checkout");
     const messageKey = checkoutState ? CHECKOUT_RETURN_KEYS[checkoutState] : undefined;
     if (messageKey) {
-      setStatusMessage(translateFromDictionary(billingMessages, getCurrentLocale(), messageKey));
+      setStatusMessage(() => billingText(messageKey));
     }
     // The backend tags every Stripe cancel URL with tx: release that checkout now instead of
     // letting it hold a promo slot until its TTL. Best effort, the page works without it.
@@ -162,7 +164,7 @@ export default function BillingPage() {
       const loadError = loadErrorMessage([plansRes, subRes, packsRes, meRes]);
       // A background refresh must not wipe an error the Host has not read yet.
       if (!reload.silent || loadError) {
-        setErrorMessage(loadError);
+        setErrorMessage(() => loadError);
       }
       setIsLoading(false);
     };
@@ -211,7 +213,7 @@ export default function BillingPage() {
           role="alert"
           className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-destructive/30 bg-destructive/10 px-4 py-3 text-xs font-medium text-destructive"
         >
-          <span>{errorMessage}</span>
+          <span>{errorMessage(locale)}</span>
           <button
             type="button"
             onClick={handleRetryLoad}
@@ -228,7 +230,7 @@ export default function BillingPage() {
           role="status"
           className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-medium text-emerald-800"
         >
-          {statusMessage}
+          {statusMessage(locale)}
         </div>
       )}
 

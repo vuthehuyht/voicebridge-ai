@@ -22,7 +22,7 @@ import {
   findPromoPreviewItem,
   type StripePromoPreviewResponse,
 } from "@/lib/wallet-api";
-import type { BillingFeedback } from "./billing-feedback";
+import { type BillingFeedback, billingText, billingApiError } from "./billing-feedback";
 import { CancelSubscriptionModal } from "./cancel-subscription-modal";
 import { PaymentMethodSelector } from "./payment-method-selector";
 import { PlanCard, type PlanCardRelation, getPlanCardRelation } from "./plan-card";
@@ -110,7 +110,7 @@ export function PlansTab({
   const handleCancelled = (updated: SubscriptionDetail) => {
     onSubscriptionChange(updated);
     closeCancelModal();
-    feedback.showStatus(t("plansTab.cancelSuccess"));
+    feedback.showStatus(billingText("plansTab.cancelSuccess"));
   };
 
   const handlePlanDowngrade = async (plan: PlanItem) => {
@@ -118,9 +118,9 @@ export function PlansTab({
     feedback.clear();
     try {
       onSubscriptionChange(await scheduleSubscriptionDowngrade(plan.code));
-      feedback.showStatus(t("plansTab.downgradeSuccess", { planName: plan.name }));
+      feedback.showStatus(billingText("plansTab.downgradeSuccess", { planName: plan.name }));
     } catch (error) {
-      feedback.showError(planChangeErrorMessage(error, t("plansTab.downgradeError")));
+      feedback.showError(billingApiError(error, "plansTab.downgradeError", planChangeErrorMessage));
     } finally {
       setCheckoutTarget(null);
     }
@@ -131,9 +131,9 @@ export function PlansTab({
     feedback.clear();
     try {
       onSubscriptionChange(await cancelScheduledDowngrade());
-      feedback.showStatus(t("plansTab.keepSuccess"));
+      feedback.showStatus(billingText("plansTab.keepSuccess"));
     } catch (error) {
-      feedback.showError(planChangeErrorMessage(error, t("plansTab.keepError")));
+      feedback.showError(billingApiError(error, "plansTab.keepError", planChangeErrorMessage));
     } finally {
       setCheckoutTarget(null);
     }
@@ -161,7 +161,7 @@ export function PlansTab({
         return;
       }
       feedback.showStatus(
-        t("plansTab.checkoutSuccess", {
+        billingText("plansTab.checkoutSuccess", {
           planName: plan.name,
           price: parseDecimalNumber(session.amountUsd ?? plan.priceUsd),
         })
@@ -170,7 +170,7 @@ export function PlansTab({
         redirectToStripeCheckout(session.checkoutUrl);
       }
     } catch (error) {
-      feedback.showError(planChangeErrorMessage(error, t("plansTab.checkoutError")));
+      feedback.showError(billingApiError(error, "plansTab.checkoutError", planChangeErrorMessage));
     } finally {
       setCheckoutTarget(null);
     }

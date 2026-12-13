@@ -9,6 +9,7 @@ import {
   listTopupHistory,
 } from "@/lib/wallet-api";
 import { TopupHistoryTab } from "./topup-history-tab";
+import type { LocalizedText } from "./billing-feedback";
 
 vi.mock("@/lib/wallet-api", () => ({
   downloadTransactionReceipt: vi.fn(),
@@ -34,7 +35,17 @@ const TX: TopupTransactionItem = {
 };
 
 function makeFeedback() {
-  return { showError: vi.fn(), showStatus: vi.fn(), clear: vi.fn(), clearError: vi.fn() };
+  const errorText = vi.fn<(message: string) => void>();
+  const statusText = vi.fn<(message: string) => void>();
+  // Components hand over locale-aware text; record what the default vi locale displays.
+  return {
+    showError: (message: LocalizedText) => errorText(message("vi")),
+    showStatus: (message: LocalizedText) => statusText(message("vi")),
+    clear: vi.fn(),
+    clearError: vi.fn(),
+    errorText,
+    statusText,
+  };
 }
 
 describe("TopupHistoryTab", () => {
@@ -78,7 +89,7 @@ describe("TopupHistoryTab", () => {
     render(<TopupHistoryTab allowVatInvoice={false} reloadNonce={0} feedback={feedback} />);
 
     await waitFor(() =>
-      expect(feedback.showError).toHaveBeenCalledWith("Không thể tải lịch sử nạp tiền.")
+      expect(feedback.errorText).toHaveBeenCalledWith("Không thể tải lịch sử nạp tiền.")
     );
     expect(screen.getByText("Chưa có giao dịch nạp tiền nào.")).toBeInTheDocument();
   });

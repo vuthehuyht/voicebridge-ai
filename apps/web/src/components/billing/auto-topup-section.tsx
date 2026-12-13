@@ -2,7 +2,6 @@
 
 import React, { useEffect, useState } from "react";
 import { CreditCard, Loader2, Lock, Trash2 } from "lucide-react";
-import { apiErrorMessage } from "@/lib/api-base";
 import { billingMessages } from "@/lib/i18n/messages/billing";
 import { useDomainTranslator } from "@/lib/i18n/provider";
 import { formatCredits, parseDecimalNumber } from "@/lib/utils";
@@ -16,7 +15,7 @@ import {
   listPaymentMethods,
   updateAutoTopup,
 } from "@/lib/wallet-api";
-import type { BillingFeedback } from "./billing-feedback";
+import { type BillingFeedback, billingText, billingApiError } from "./billing-feedback";
 import { StripeCardModal } from "./stripe-card-modal";
 
 const MIN_AUTO_TOPUP_THRESHOLD_CREDITS = 100;
@@ -120,7 +119,7 @@ function AutoTopupSettings({
     onWalletChange(await getMyWallet());
     setActiveSetupClientSecret(null);
     feedback.showStatus(
-      t("autoTopup.cardSavedStatus", {
+      billingText("autoTopup.cardSavedStatus", {
         brand: saved.brand.toUpperCase(),
         last4: saved.last4,
       })
@@ -139,7 +138,7 @@ function AutoTopupSettings({
       }
       await finalizePaymentMethod(`pm_mock_${intent.setupIntentId.slice(-8)}`);
     } catch (error) {
-      feedback.showError(apiErrorMessage(error, t("autoTopup.linkCardError")));
+      feedback.showError(billingApiError(error, "autoTopup.linkCardError"));
     } finally {
       setIsCardActionBusy(false);
     }
@@ -152,9 +151,9 @@ function AutoTopupSettings({
       await deletePaymentMethod(pmId);
       setPaymentMethods((prev) => prev.filter((item) => item.id !== pmId));
       onWalletChange(await getMyWallet());
-      feedback.showStatus(t("autoTopup.cardDeletedStatus"));
+      feedback.showStatus(billingText("autoTopup.cardDeletedStatus"));
     } catch (error) {
-      feedback.showError(apiErrorMessage(error, t("autoTopup.deleteCardError")));
+      feedback.showError(billingApiError(error, "autoTopup.deleteCardError"));
     } finally {
       setIsCardActionBusy(false);
     }
@@ -166,7 +165,7 @@ function AutoTopupSettings({
       nextEnabled &&
       (!Number.isFinite(parsedThreshold) || parsedThreshold < MIN_AUTO_TOPUP_THRESHOLD_CREDITS)
     ) {
-      feedback.showError(t("autoTopup.thresholdError"));
+      feedback.showError(billingText("autoTopup.thresholdError"));
       return;
     }
     setIsSaving(true);
@@ -180,14 +179,14 @@ function AutoTopupSettings({
       onWalletChange(updated);
       feedback.showStatus(
         updated.autoTopupEnabled
-          ? t("autoTopup.enabledStatus", {
+          ? billingText("autoTopup.enabledStatus", {
               packCode: updated.autoTopupPackCode ?? packCode,
               threshold: formatCredits(parseDecimalNumber(updated.autoTopupThresholdCredits)),
             })
-          : t("autoTopup.disabledStatus")
+          : billingText("autoTopup.disabledStatus")
       );
     } catch (error) {
-      feedback.showError(apiErrorMessage(error, t("autoTopup.saveError")));
+      feedback.showError(billingApiError(error, "autoTopup.saveError"));
     } finally {
       setIsSaving(false);
     }

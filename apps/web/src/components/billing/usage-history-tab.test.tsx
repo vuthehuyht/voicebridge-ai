@@ -8,6 +8,7 @@ import {
   listUsageHistory,
 } from "@/lib/wallet-api";
 import { UsageHistoryTab } from "./usage-history-tab";
+import type { LocalizedText } from "./billing-feedback";
 
 vi.mock("@/lib/wallet-api", () => ({
   downloadSessionBreakdownCsv: vi.fn(),
@@ -30,7 +31,17 @@ function makeEntry(overrides: Partial<UsageHistoryItem>): UsageHistoryItem {
 }
 
 function makeFeedback() {
-  return { showError: vi.fn(), showStatus: vi.fn(), clear: vi.fn(), clearError: vi.fn() };
+  const errorText = vi.fn<(message: string) => void>();
+  const statusText = vi.fn<(message: string) => void>();
+  // Components hand over locale-aware text; record what the default vi locale displays.
+  return {
+    showError: (message: LocalizedText) => errorText(message("vi")),
+    showStatus: (message: LocalizedText) => statusText(message("vi")),
+    clear: vi.fn(),
+    clearError: vi.fn(),
+    errorText,
+    statusText,
+  };
 }
 
 describe("UsageHistoryTab", () => {

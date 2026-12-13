@@ -14,6 +14,7 @@ import {
 import { redirectToStripeCheckout } from "@/lib/stripe-checkout";
 import { previewStripePromo } from "@/lib/wallet-api";
 import { PlansTab } from "./plans-tab";
+import type { LocalizedText } from "./billing-feedback";
 
 vi.mock("@/lib/wallet-api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/wallet-api")>()),
@@ -50,7 +51,17 @@ const PRO_SUBSCRIPTION: SubscriptionDetail = {
 };
 
 function makeFeedback() {
-  return { showError: vi.fn(), showStatus: vi.fn(), clear: vi.fn(), clearError: vi.fn() };
+  const errorText = vi.fn<(message: string) => void>();
+  const statusText = vi.fn<(message: string) => void>();
+  // Components hand over locale-aware text; record what the default vi locale displays.
+  return {
+    showError: (message: LocalizedText) => errorText(message("vi")),
+    showStatus: (message: LocalizedText) => statusText(message("vi")),
+    clear: vi.fn(),
+    clearError: vi.fn(),
+    errorText,
+    statusText,
+  };
 }
 
 describe("PlansTab", () => {
@@ -78,7 +89,7 @@ describe("PlansTab", () => {
 
     await waitFor(() => expect(onSubscriptionChange).toHaveBeenCalledWith(updated));
     expect(feedback.clear).toHaveBeenCalled();
-    expect(feedback.showStatus).toHaveBeenCalledWith(
+    expect(feedback.statusText).toHaveBeenCalledWith(
       expect.stringContaining("Đã ghi nhận hủy gia hạn cuối chu kỳ")
     );
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
@@ -135,7 +146,7 @@ describe("PlansTab", () => {
     );
     fireEvent.click(screen.getByRole("button", { name: "Nâng lên Business" }));
     await waitFor(() =>
-      expect(feedback.showError).toHaveBeenCalledWith(
+      expect(feedback.errorText).toHaveBeenCalledWith(
         "Hệ thống tạm thời bận. Vui lòng thử lại sau ít phút."
       )
     );
@@ -163,7 +174,7 @@ describe("PlansTab", () => {
     expect(scheduleSubscriptionDowngrade).toHaveBeenCalledWith("PRO");
     expect(createSubscriptionCheckout).not.toHaveBeenCalled();
     expect(redirectToStripeCheckout).not.toHaveBeenCalled();
-    expect(feedback.showStatus).toHaveBeenCalledWith(
+    expect(feedback.statusText).toHaveBeenCalledWith(
       expect.stringContaining("Đã lên lịch hạ xuống gói Pro")
     );
 
@@ -184,7 +195,7 @@ describe("PlansTab", () => {
     vi.mocked(cancelScheduledDowngrade).mockResolvedValueOnce(business);
     fireEvent.click(screen.getByRole("button", { name: "Giữ gói hiện tại" }));
     await waitFor(() => expect(onSubscriptionChange).toHaveBeenLastCalledWith(business));
-    expect(feedback.showStatus).toHaveBeenLastCalledWith(
+    expect(feedback.statusText).toHaveBeenLastCalledWith(
       expect.stringContaining("Đã hủy lịch hạ gói")
     );
   });
@@ -207,7 +218,7 @@ describe("PlansTab", () => {
     fireEvent.click(screen.getByRole("button", { name: "Hạ xuống Pro" }));
 
     await waitFor(() =>
-      expect(feedback.showError).toHaveBeenCalledWith(
+      expect(feedback.errorText).toHaveBeenCalledWith(
         "Không thể thay đổi lịch hạ gói với trạng thái gói hiện tại."
       )
     );

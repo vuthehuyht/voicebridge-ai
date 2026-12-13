@@ -2,12 +2,11 @@
 
 import React, { useState } from "react";
 import { Lock, ShieldCheck } from "lucide-react";
-import { apiErrorMessage } from "@/lib/api-base";
 import { billingMessages } from "@/lib/i18n/messages/billing";
 import { useDomainTranslator } from "@/lib/i18n/provider";
 import { cn } from "@/lib/utils";
 import { type WalletDetail, updateWalletSettings } from "@/lib/wallet-api";
-import type { BillingFeedback } from "./billing-feedback";
+import { type BillingFeedback, billingText, billingApiError } from "./billing-feedback";
 
 interface AutoDegradeToggleProps {
   walletDetail: WalletDetail | null;
@@ -38,11 +37,11 @@ export function AutoDegradeToggle({
       onWalletChange(updated);
       feedback.showStatus(
         updated.autoDegradeTts
-          ? t("autoDegrade.enabledStatus")
-          : t("autoDegrade.disabledStatus")
+          ? billingText("autoDegrade.enabledStatus")
+          : billingText("autoDegrade.disabledStatus")
       );
     } catch (error) {
-      feedback.showError(apiErrorMessage(error, t("autoDegrade.saveError")));
+      feedback.showError(billingApiError(error, "autoDegrade.saveError"));
     } finally {
       setIsSaving(false);
     }

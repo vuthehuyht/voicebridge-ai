@@ -4,11 +4,22 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { ApiError } from "@/lib/api-base";
 import { type WalletDetail, redeemPromoCode } from "@/lib/wallet-api";
 import { PromoCodeForm } from "./promo-code-form";
+import type { LocalizedText } from "./billing-feedback";
 
 vi.mock("@/lib/wallet-api", () => ({ redeemPromoCode: vi.fn() }));
 
 function makeFeedback() {
-  return { showError: vi.fn(), showStatus: vi.fn(), clear: vi.fn(), clearError: vi.fn() };
+  const errorText = vi.fn<(message: string) => void>();
+  const statusText = vi.fn<(message: string) => void>();
+  // Components hand over locale-aware text; record what the default vi locale displays.
+  return {
+    showError: (message: LocalizedText) => errorText(message("vi")),
+    showStatus: (message: LocalizedText) => statusText(message("vi")),
+    clear: vi.fn(),
+    clearError: vi.fn(),
+    errorText,
+    statusText,
+  };
 }
 
 describe("PromoCodeForm", () => {
@@ -36,7 +47,7 @@ describe("PromoCodeForm", () => {
     await waitFor(() => expect(onWalletChange).toHaveBeenCalledWith(wallet));
     expect(redeemPromoCode).toHaveBeenCalledWith("LAUNCH500");
     expect(input).toHaveValue("");
-    expect(feedback.showStatus).toHaveBeenCalledWith(expect.stringContaining("LAUNCH500"));
+    expect(feedback.statusText).toHaveBeenCalledWith(expect.stringContaining("LAUNCH500"));
   });
 
   it("keeps the submit button disabled for a blank code", () => {
@@ -62,7 +73,7 @@ describe("PromoCodeForm", () => {
     fireEvent.click(screen.getByRole("button", { name: "Áp dụng" }));
 
     await waitFor(() =>
-      expect(feedback.showError).toHaveBeenCalledWith("Bạn đã sử dụng mã khuyến mãi này trước đó.")
+      expect(feedback.errorText).toHaveBeenCalledWith("Bạn đã sử dụng mã khuyến mãi này trước đó.")
     );
   });
 });

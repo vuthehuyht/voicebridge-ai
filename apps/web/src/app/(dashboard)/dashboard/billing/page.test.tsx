@@ -1,6 +1,6 @@
 import React from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { resetLocaleStoreForTests, setCurrentLocale } from "@/lib/i18n/locale-store";
 import { I18nProvider } from "@/lib/i18n/provider";
 import BillingPage from "./page";
@@ -500,6 +500,21 @@ describe("Billing Page (/dashboard/billing)", () => {
       );
     });
 
+    it("re-translates the Stripe return notice when the locale changes", async () => {
+      setCurrentLocale("en");
+      window.history.replaceState(null, "", "/dashboard/billing?checkout=success&type=plan");
+      mockBillingFetches();
+      render(
+        <I18nProvider>
+          <BillingPage />
+        </I18nProvider>
+      );
+
+      expect(await screen.findByRole("status")).toHaveTextContent(/^Stripe payment recorded\./);
+      act(() => setCurrentLocale("vi"));
+      expect(screen.getByRole("status")).toHaveTextContent(/^Thanh toán Stripe đã được ghi nhận\./);
+    });
+
     it("releases a quick top-up checkout cancelled from the room modal", async () => {
       window.history.replaceState(null, "", "/dashboard/billing?topup=cancel&tx=T2");
       const fetchSpy = mockBillingFetches();
@@ -570,6 +585,37 @@ describe("Billing Page (/dashboard/billing)", () => {
       fireEvent.keyDown(window, { key: "Escape" });
       expect(screen.queryByRole("dialog")).toBeNull();
     });
+  });
+
+  it("re-translates action status and load error banners when the locale changes", async () => {
+    setCurrentLocale("en");
+    const spy = mockBillingFetches({ loadFails: true });
+    const { unmount } = render(
+      <I18nProvider>
+        <BillingPage />
+      </I18nProvider>
+    );
+    expect(await screen.findByRole("alert")).toHaveTextContent(/^Unable to load all plan/);
+    act(() => setCurrentLocale("vi"));
+    expect(screen.getByRole("alert")).toHaveTextContent(/^Không thể tải đầy đủ thông tin gói/);
+    unmount();
+
+    spy.mockRestore();
+    act(() => setCurrentLocale("en"));
+    mockBillingFetches();
+    render(
+      <I18nProvider>
+        <BillingPage />
+      </I18nProvider>
+    );
+    expect(await screen.findByTestId("current-plan-code")).toHaveTextContent("Pro (PRO)");
+    fireEvent.click(screen.getByRole("button", { name: "Cancel at period end" }));
+    fireEvent.click(screen.getByRole("button", { name: "Confirm cancellation" }));
+    expect(await screen.findByRole("status")).toHaveTextContent(
+      /^End-of-period cancellation recorded\./
+    );
+    act(() => setCurrentLocale("vi"));
+    expect(screen.getByRole("status")).toHaveTextContent(/^Đã ghi nhận hủy gia hạn cuối chu kỳ\./);
   });
 
   it("shows Retry button on load failure, hides fake 0 Cr wallet on Packs tab, and recovers on Retry", async () => {

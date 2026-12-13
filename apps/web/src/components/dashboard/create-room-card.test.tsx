@@ -103,6 +103,34 @@ describe("CreateRoomCard", () => {
     expect(screen.getByRole("checkbox")).toBeDisabled();
   });
 
+  it("keeps the FREE header readable in English: singular copy and no mid-phrase wrapping", () => {
+    setCurrentLocale("en");
+    render(
+      <I18nProvider>
+        <CreateRoomCard
+          initialSourceLang="vi-VN"
+          initialTargetLangs={["en-US"]}
+          onCreateRoom={vi.fn()}
+        />
+      </I18nProvider>
+    );
+
+    expect(screen.queryByText(/1 target languages/)).not.toBeInTheDocument();
+    expect(
+      screen.getByText(/Choose a mode, a source language, and target languages for listeners \(max 1\)\./)
+    ).toBeInTheDocument();
+    const badge = screen.getByText("Selected 1/1 languages");
+    expect(badge).toHaveClass("whitespace-nowrap", "shrink-0");
+    expect(screen.getByText("(FREE plan: max 15 min/room)")).toHaveClass("whitespace-nowrap");
+    expect(
+      screen.getByText("Allow listeners to download transcripts (.TXT/.SRT)")
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Create & open translation room" })).toHaveClass(
+      "whitespace-nowrap",
+      "shrink-0"
+    );
+  });
+
   it("renders English copy, Vietnamese option label, and en-US listener count when locale is en", () => {
     setCurrentLocale("en");
     render(
