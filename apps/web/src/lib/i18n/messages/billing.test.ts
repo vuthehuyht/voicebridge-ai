@@ -19,4 +19,9 @@ describe("billingMessages", () => {
       );
     }
   });
+
+  it("localizes the plan credit reset date in vi", () => {
+    expect(billingMessages.vi["bucketsSummary.planReset"]).toBe("Làm mới vào: {date}");
+    expect(billingMessages.vi["bucketsSummary.planReset"]).not.toMatch(/reset/i);
+  });
 });

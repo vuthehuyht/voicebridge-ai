@@ -19,4 +19,9 @@ describe("dashboardMessages", () => {
       );
     }
   });
+
+  it("localizes the plan credit reset date in vi", () => {
+    expect(dashboardMessages.vi["wallet.planReset"]).toBe("Làm mới {date}");
+    expect(dashboardMessages.vi["wallet.planReset"]).not.toMatch(/reset/i);
+  });
 });

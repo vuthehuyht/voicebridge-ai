@@ -2,12 +2,9 @@
 
 import React, { useEffect, useState } from "react";
 import { Download, Loader2 } from "lucide-react";
-import { apiErrorMessage } from "@/lib/api-base";
 import { saveBlobAs } from "@/lib/download";
-import { getCurrentLocale } from "@/lib/i18n/locale-store";
 import { billingMessages } from "@/lib/i18n/messages/billing";
 import { useDomainTranslator, useI18n } from "@/lib/i18n/provider";
-import { translateFromDictionary } from "@/lib/i18n/translate";
 import { getStatusBadgeClass } from "@/lib/plan-display";
 import { cn, formatCredits, formatDateTime, parseDecimalNumber } from "@/lib/utils";
 import {
@@ -15,7 +12,7 @@ import {
   downloadTransactionReceipt,
   listTopupHistory,
 } from "@/lib/wallet-api";
-import type { BillingFeedback } from "./billing-feedback";
+import { type BillingFeedback, billingApiError } from "./billing-feedback";
 
 interface TopupHistoryTabProps {
   /** Receipts are issued as VAT invoices for plans with the VAT entitlement. */
@@ -45,12 +42,7 @@ export function TopupHistoryTab({ allowVatInvoice, reloadNonce, feedback }: Topu
         }
       } catch (err) {
         if (!cancelled) {
-          showError(
-            apiErrorMessage(
-              err,
-              translateFromDictionary(billingMessages, getCurrentLocale(), "topupHistory.loadError")
-            )
-          );
+          showError(billingApiError(err, "topupHistory.loadError"));
         }
       } finally {
         if (!cancelled) {
@@ -71,7 +63,7 @@ export function TopupHistoryTab({ allowVatInvoice, reloadNonce, feedback }: Topu
       const blob = await downloadTransactionReceipt(tx.id, { vat: allowVatInvoice });
       saveBlobAs(blob, `receipt-${tx.transactionId}.pdf`);
     } catch (error) {
-      feedback.showError(apiErrorMessage(error, t("topupHistory.receiptError")));
+      feedback.showError(billingApiError(error, "topupHistory.receiptError"));
     } finally {
       setDownloadingReceiptId(null);
     }

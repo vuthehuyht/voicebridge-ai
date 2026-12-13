@@ -181,8 +181,9 @@ export function CreateRoomCard({
             <h2 className="text-base font-bold text-foreground">{t("createRoom.title")}</h2>
             <p className="text-xs text-muted-foreground">
               {t("createRoom.subtitle", { max: maxTargetLanguages })}
+              {maxDurationMinutes !== null && " "}
               {maxDurationMinutes !== null && (
-                <span className="ml-1 font-medium text-amber-700">
+                <span className="whitespace-nowrap font-medium text-amber-700">
                   {t("createRoom.limitHint", {
                     plan: planCode ?? PLAN_CODE.FREE,
                     minutes: maxDurationMinutes,
@@ -191,7 +192,7 @@ export function CreateRoomCard({
               )}
             </p>
           </div>
-          <span className="inline-flex items-center self-start rounded-full bg-indigo-50 px-2.5 py-1 text-xs font-semibold text-indigo-700 tabular-nums">
+          <span className="inline-flex shrink-0 items-center self-start whitespace-nowrap rounded-full bg-indigo-50 px-2.5 py-1 text-xs font-semibold text-indigo-700 tabular-nums">
             {t("createRoom.selectedCount", {
               count: targetLangs.length,
               max: maxTargetLanguages,
@@ -397,11 +398,11 @@ export function CreateRoomCard({
               disabled={!allowListenerDownload}
               checked={allowListenerDownload ? allowTranscriptDownload : false}
               onChange={(e) => setAllowTranscriptDownload(e.target.checked)}
-              className="h-4 w-4 rounded border-border text-primary focus:ring-primary/20"
+              className="h-4 w-4 shrink-0 rounded border-border text-primary focus:ring-primary/20"
             />
             <span>{t("createRoom.allowDownloadLabel")}</span>
             {!allowListenerDownload && (
-              <span className="inline-flex items-center gap-0.5 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">
+              <span className="inline-flex shrink-0 items-center gap-0.5 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">
                 <Lock className="h-2.5 w-2.5" />
                 {PLAN_CODE.BUSINESS}+
               </span>
@@ -410,7 +411,7 @@ export function CreateRoomCard({
 
           <button
             type="submit"
-            className="inline-flex h-11 items-center justify-center gap-2 rounded-lg bg-gradient-to-r from-indigo-600 to-indigo-700 px-5 text-sm font-semibold text-white shadow-md shadow-indigo-600/20 transition-all hover:opacity-95"
+            className="inline-flex h-11 shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-lg bg-gradient-to-r from-indigo-600 to-indigo-700 px-5 text-sm font-semibold text-white shadow-md shadow-indigo-600/20 transition-all hover:opacity-95"
           >
             <Play className="h-4 w-4 fill-current" />
             <span>{t("createRoom.submitBtn")}</span>

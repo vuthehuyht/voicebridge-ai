@@ -2,11 +2,8 @@
 
 import React, { useCallback, useEffect, useState } from "react";
 import { Loader2 } from "lucide-react";
-import { apiErrorMessage } from "@/lib/api-base";
-import { getCurrentLocale } from "@/lib/i18n/locale-store";
 import { billingMessages } from "@/lib/i18n/messages/billing";
 import { useDomainTranslator, useI18n } from "@/lib/i18n/provider";
-import { translateFromDictionary } from "@/lib/i18n/translate";
 import { cn, formatCredits, formatDateTime, parseDecimalNumber } from "@/lib/utils";
 import {
   type SessionBreakdownResponse,
@@ -14,7 +11,7 @@ import {
   getSessionBreakdown,
   listUsageHistory,
 } from "@/lib/wallet-api";
-import type { BillingFeedback } from "./billing-feedback";
+import { type BillingFeedback, billingApiError } from "./billing-feedback";
 import { SessionBreakdownModal } from "./session-breakdown-modal";
 
 interface UsageHistoryTabProps {
@@ -48,16 +45,7 @@ export function UsageHistoryTab({ reloadNonce, feedback }: UsageHistoryTabProps)
         }
       } catch (err) {
         if (!cancelled) {
-          showError(
-            apiErrorMessage(
-              err,
-              translateFromDictionary(
-                billingMessages,
-                getCurrentLocale(),
-                "usageHistory.loadError"
-              )
-            )
-          );
+          showError(billingApiError(err, "usageHistory.loadError"));
         }
       } finally {
         if (!cancelled) {
@@ -79,7 +67,7 @@ export function UsageHistoryTab({ reloadNonce, feedback }: UsageHistoryTabProps)
     try {
       setBreakdown(await getSessionBreakdown(roomId));
     } catch (error) {
-      feedback.showError(apiErrorMessage(error, t("usageHistory.breakdownError")));
+      feedback.showError(billingApiError(error, "usageHistory.breakdownError"));
     } finally {
       setIsLoadingBreakdown(false);
     }

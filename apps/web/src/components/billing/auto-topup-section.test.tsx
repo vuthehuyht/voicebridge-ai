@@ -10,6 +10,7 @@ import {
   updateAutoTopup,
 } from "@/lib/wallet-api";
 import { AutoTopupSection } from "./auto-topup-section";
+import type { LocalizedText } from "./billing-feedback";
 
 vi.mock("@/lib/wallet-api", () => ({
   confirmPaymentMethod: vi.fn(),
@@ -41,7 +42,17 @@ const VISA = {
 };
 
 function makeFeedback() {
-  return { showError: vi.fn(), showStatus: vi.fn(), clear: vi.fn(), clearError: vi.fn() };
+  const errorText = vi.fn<(message: string) => void>();
+  const statusText = vi.fn<(message: string) => void>();
+  // Components hand over locale-aware text; record what the default vi locale displays.
+  return {
+    showError: (message: LocalizedText) => errorText(message("vi")),
+    showStatus: (message: LocalizedText) => statusText(message("vi")),
+    clear: vi.fn(),
+    clearError: vi.fn(),
+    errorText,
+    statusText,
+  };
 }
 
 function renderSection(isAllowed = true) {
@@ -88,7 +99,7 @@ describe("AutoTopupSection", () => {
     fireEvent.change(screen.getByRole("spinbutton"), { target: { value: "50" } });
     fireEvent.click(screen.getByRole("button", { name: "Bật Auto Top-up" }));
 
-    expect(feedback.showError).toHaveBeenCalledWith(
+    expect(feedback.errorText).toHaveBeenCalledWith(
       "Ngưỡng kích hoạt Auto Top-up phải từ 100 Cr trở lên."
     );
     expect(updateAutoTopup).not.toHaveBeenCalled();
@@ -144,6 +155,6 @@ describe("AutoTopupSection", () => {
 
     await waitFor(() => expect(onWalletChange).toHaveBeenCalledWith(WALLET));
     expect(confirmPaymentMethod).toHaveBeenCalledWith("pm_mock_abcdefgh");
-    expect(feedback.showStatus).toHaveBeenCalledWith(expect.stringContaining("VISA •••• 4242"));
+    expect(feedback.statusText).toHaveBeenCalledWith(expect.stringContaining("VISA •••• 4242"));
   });
 });

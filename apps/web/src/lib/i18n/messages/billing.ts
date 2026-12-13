@@ -519,7 +519,7 @@ export const billingMessages: LocaleMessages<BillingMessageKey> = {
     "bucketsSummary.promoExpiry": "Hết hạn: {date}",
     "bucketsSummary.noExpirySet": "Chưa có hạn dùng",
     "bucketsSummary.planLabel": "Ngăn 2 · Gói tháng",
-    "bucketsSummary.planReset": "Reset vào: {date}",
+    "bucketsSummary.planReset": "Làm mới vào: {date}",
     "bucketsSummary.paidCycle": "Theo chu kỳ gói trả phí",
     "bucketsSummary.topupLabel": "Ngăn 3 · Nạp thêm",
     "bucketsSummary.topupNote": "Bảo toàn 100%, không bao giờ hết hạn",
