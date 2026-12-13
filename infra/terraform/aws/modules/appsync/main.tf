@@ -7,8 +7,9 @@ terraform {
   }
 }
 
-# Extend the listener key's Expires in-place every 180 days (zero-downtime expiry renewal
-# before the 364-day AWS limit; CloudFormation updates Expires without rotating the key value).
+# Extend the listener key's Expires in-place every 180 days. `time_rotating.unix`
+# is the next rotation timestamp (now + 180d), so adding 15552000s (180d) keeps
+# Expires at ~360d from now, safely under the 365-day AWS AppSync ApiKey limit.
 resource "time_rotating" "listener_key" {
   rotation_days = 180
 }
@@ -55,7 +56,7 @@ resource "aws_cloudformation_stack" "events" {
         Properties = {
           ApiId       = { "Fn::GetAtt" = ["AppSyncEventApi", "ApiId"] }
           Description = "Subscribe-only listener key for AppSync Events"
-          Expires     = time_rotating.listener_key.unix + 31449600
+          Expires     = time_rotating.listener_key.unix + 15552000
         }
       }
     }
