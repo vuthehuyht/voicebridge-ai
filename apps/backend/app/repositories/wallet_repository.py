@@ -10,7 +10,7 @@ from decimal import ROUND_HALF_UP, Decimal
 from typing import Literal
 from uuid import UUID
 
-from sqlalchemy import and_, func, or_, select, update
+from sqlalchemy import ColumnElement, and_, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -623,6 +623,21 @@ class WalletRepository(BaseRepository[Wallet]):
         )
         return (await self.session.execute(stmt)).scalar_one_or_none() is not None
 
+    @staticmethod
+    def _pending_promo_checkout_filters(
+        promo_code_id: UUID, now: datetime | None
+    ) -> list[ColumnElement[bool]]:
+        """Unexpired PENDING Stripe checkouts whose metadata reserves `promo_code_id`."""
+        cutoff = (now or datetime.now(UTC)) - timedelta(seconds=PENDING_PROMO_LOCK_TTL_SECONDS)
+        return [
+            PaymentTransaction.provider == "STRIPE",
+            PaymentTransaction.status == "PENDING",
+            PaymentTransaction.created_at > cutoff,
+            # Filter in SQL: these run while the promo row is locked, so they must not load
+            # every recent pending checkout's metadata into Python.
+            PaymentTransaction.metadata_json["promoCodeId"].as_string() == str(promo_code_id),
+        ]
+
     async def list_host_pending_stripe_promo_checkouts(
         self,
         host_id: str,
@@ -631,20 +646,11 @@ class WalletRepository(BaseRepository[Wallet]):
         now: datetime | None = None,
     ) -> list[PaymentTransaction]:
         """Unexpired PENDING Stripe checkouts of `host_id` that reserve `promo_code_id`."""
-        cutoff = (now or datetime.now(UTC)) - timedelta(seconds=PENDING_PROMO_LOCK_TTL_SECONDS)
         stmt = select(PaymentTransaction).where(
             PaymentTransaction.host_id == host_id,
-            PaymentTransaction.provider == "STRIPE",
-            PaymentTransaction.status == "PENDING",
-            PaymentTransaction.created_at > cutoff,
+            *self._pending_promo_checkout_filters(promo_code_id, now),
         )
-        target = str(promo_code_id)
-        return [
-            tx
-            for tx in (await self.session.execute(stmt)).scalars().all()
-            if isinstance(tx.metadata_json, dict)
-            and str(tx.metadata_json.get("promoCodeId") or "") == target
-        ]
+        return list((await self.session.execute(stmt)).scalars().all())
 
     async def has_pending_stripe_promo_checkout(
         self,
@@ -666,18 +672,10 @@ class WalletRepository(BaseRepository[Wallet]):
         now: datetime | None = None,
     ) -> int:
         """Count unexpired PENDING Stripe checkouts holding `promo_code_id` across all hosts."""
-        cutoff = (now or datetime.now(UTC)) - timedelta(seconds=PENDING_PROMO_LOCK_TTL_SECONDS)
-        stmt = select(PaymentTransaction.metadata_json).where(
-            PaymentTransaction.provider == "STRIPE",
-            PaymentTransaction.status == "PENDING",
-            PaymentTransaction.created_at > cutoff,
+        stmt = select(func.count(PaymentTransaction.id)).where(
+            *self._pending_promo_checkout_filters(promo_code_id, now)
         )
-        target = str(promo_code_id)
-        return sum(
-            1
-            for meta in (await self.session.execute(stmt)).scalars().all()
-            if isinstance(meta, dict) and str(meta.get("promoCodeId") or "") == target
-        )
+        return int((await self.session.execute(stmt)).scalar_one())
 
     async def increment_promo_redemption_count(self, promo_id: UUID) -> None:
         """Atomically increment redemptions_count by 1 for a completed Stripe discount."""

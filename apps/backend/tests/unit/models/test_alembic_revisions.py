@@ -77,3 +77,30 @@ def test_custom_vocabulary_migration_drops_table_column_and_entitlements(
     assert "ALTER TABLE rooms DROP COLUMN IF EXISTS vocabulary_id" in sql
     assert "DROP TABLE IF EXISTS custom_vocabularies" in sql
     assert "entitlements - 'maxCustomVocabs' - 'maxTermsPerVocab'" in sql
+
+
+def test_promo_strict_checks_migration_tightens_constraint(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    sql = _offline_upgrade_sql(
+        "0019_stripe_discount_promo_codes:0020_promo_codes_strict_checks", capsys
+    )
+
+    assert "DROP CONSTRAINT ck_promo_codes_type_fields" in sql
+    assert "discount_value <= 100" in sql
+    assert "duration_in_months BETWEEN 1 AND 12" in sql
+    assert "SET DEFAULT '0.0000'" in sql
+
+
+def test_stripe_discount_downgrade_deactivates_stripe_codes_first(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    command.downgrade(
+        _alembic_config(),
+        "0019_stripe_discount_promo_codes:0018_time_based_room_pricing",
+        sql=True,
+    )
+    sql = capsys.readouterr().out
+
+    deactivate = sql.index("SET is_active = FALSE WHERE promo_type = 'STRIPE_DISCOUNT'")
+    assert deactivate < sql.index("DROP COLUMN promo_type")

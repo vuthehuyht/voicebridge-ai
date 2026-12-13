@@ -89,7 +89,8 @@ def _review_flags(tx: PaymentTransaction, meta: dict[str, Any]) -> list[str]:
     A flag disappears once the admin action that resolves it has happened: a reconcile
     (status leaves PENDING/EXPIRED) for late/short transfers, a refund for money that must go
     back, the sweep's successful Stripe cancel for a pending one. A second transfer on a
-    settled code has no resolving action here, so it stays visible.
+    settled code has no resolving action here, so it stays visible. A Stripe promo code the
+    same host already used stays flagged until the transaction is refunded.
     """
     unresolved = tx.status in ("PENDING", "EXPIRED")
     refunded = bool(meta.get("refundId"))
@@ -100,6 +101,7 @@ def _review_flags(tx: PaymentTransaction, meta: dict[str, Any]) -> list[str]:
         ("HOST_DELETED", not refunded and bool(meta.get("refundRequired"))),
         ("DUPLICATE_TRANSFER", bool(meta.get("duplicatePayments"))),
         ("STRIPE_CANCEL_PENDING", bool(meta.get(PENDING_STRIPE_CANCEL_KEY))),
+        ("PROMO_REUSED", not refunded and bool(meta.get("promoRedemptionDuplicate"))),
     )
     return [flag for flag, is_open in checks if is_open]
 

@@ -582,7 +582,20 @@ async def test_wallet_repo_promo_type_filter_and_pending_ttl(db_session: AsyncSe
     assert await repo.has_pending_stripe_promo_checkout(host.id, stripe_promo.id, now=now) is False
     assert await repo.count_pending_stripe_promo_checkouts(stripe_promo.id, now=now) == 0
 
-    db_session.add(fresh_tx)
+    other_promo_tx = PaymentTransaction(
+        host_id=host.id,
+        transaction_id="tx_ttl_other_promo",
+        type="TOP_UP",
+        provider="STRIPE",
+        amount=Decimal("100.00"),
+        credits_granted=Decimal("100.00"),
+        bonus_credits=Decimal("0.00"),
+        bucket="TOPUP",
+        status="PENDING",
+        metadata_json={"promoCodeId": "00000000-0000-0000-0000-000000000000"},
+        created_at=now - timedelta(seconds=30),
+    )
+    db_session.add_all([fresh_tx, other_promo_tx])
     await db_session.flush()
     assert await repo.has_pending_stripe_promo_checkout(host.id, stripe_promo.id, now=now) is True
     assert await repo.count_pending_stripe_promo_checkouts(stripe_promo.id, now=now) == 1

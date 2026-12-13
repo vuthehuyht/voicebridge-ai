@@ -386,9 +386,10 @@ Cơ sở dữ liệu chính của hệ thống là **PostgreSQL 16**, kết nố
    - `metadata_json`: `JSON` NOT NULL DEFAULT `'{}'`
    - `created_at` / `completed_at`: `TIMESTAMPTZ`
 
-5. **Bảng `promo_codes`** (`app/models/wallet.py` — `FR-509` / `FR-608`, mở rộng tại `0019_stripe_discount_promo_codes`):
-   - `id`: `UUID` Primary Key, `code` (`VARCHAR(32)` UNIQUE Indexed), `promo_type` (`VARCHAR(24)` default `'CREDIT_GRANT'`: `'CREDIT_GRANT'` | `'STRIPE_DISCOUNT'`), `credit_amount` (`NUMERIC(12, 4)` default `0.0000`), `discount_type` (`VARCHAR(16)` NULL: `'PERCENT'` | `'AMOUNT_USD'`), `discount_value` (`NUMERIC(12, 2)` NULL), `applies_to` (`VARCHAR(16)` NULL: `'SUBSCRIPTION'` | `'TOPUP'` | `'BOTH'`), `min_amount_usd` (`NUMERIC(12, 2)` NULL), `duration` (`VARCHAR(16)` NULL: `'once'` | `'repeating'`), `duration_in_months` (`INT` NULL), `stripe_coupon_id` (`VARCHAR(128)` NULL), `stripe_promotion_code_id` (`VARCHAR(128)` UNIQUE Indexed NULL), `max_redemptions` (`INT`), `redemptions_count` (`INT` default `0`), `expires_at` (`TIMESTAMPTZ` NULL), `is_active` (`BOOL` default `TRUE`), `created_at` (`TIMESTAMPTZ`).
-   - Check constraint `ck_promo_codes_type_fields`: đảm bảo `CREDIT_GRANT` có `credit_amount > 0` và `STRIPE_DISCOUNT` có `discount_type`, `discount_value > 0`, `applies_to` hợp lệ.
+5. **Bảng `promo_codes`** (`app/models/wallet.py` — `FR-509` / `FR-608`, mở rộng tại `0019_stripe_discount_promo_codes`, siết ràng buộc tại `0020_promo_codes_strict_checks`):
+   - `id`: `UUID` Primary Key, `code` (`VARCHAR(32)` UNIQUE Indexed), `promo_type` (`VARCHAR(24)` default `'CREDIT_GRANT'`: `'CREDIT_GRANT'` | `'STRIPE_DISCOUNT'`), `credit_amount` (`NUMERIC(12, 4)` server default `0.0000`), `discount_type` (`VARCHAR(16)` NULL: `'PERCENT'` | `'AMOUNT_USD'`), `discount_value` (`NUMERIC(12, 2)` NULL), `applies_to` (`VARCHAR(16)` NULL: `'SUBSCRIPTION'` | `'TOPUP'` | `'BOTH'`), `min_amount_usd` (`NUMERIC(12, 2)` NULL), `duration` (`VARCHAR(16)` NULL: `'once'` | `'repeating'`), `duration_in_months` (`INT` NULL), `stripe_coupon_id` (`VARCHAR(128)` NULL), `stripe_promotion_code_id` (`VARCHAR(128)` UNIQUE Indexed NULL), `max_redemptions` (`INT`), `redemptions_count` (`INT` default `0`), `expires_at` (`TIMESTAMPTZ` NULL), `is_active` (`BOOL` default `TRUE`), `created_at` (`TIMESTAMPTZ`).
+   - Check constraint `ck_promo_codes_type_fields`: `CREDIT_GRANT` có `credit_amount > 0`; `STRIPE_DISCOUNT` có `discount_type`, `applies_to`, `duration` khác `NULL` (CHECK coi `NULL` là đạt nên mỗi cột được chặn `IS NOT NULL` tường minh), `discount_value > 0`, `PERCENT` tối đa `100`, và `duration = 'once'` thì `duration_in_months IS NULL` còn `duration = 'repeating'` chỉ cho `applies_to = 'SUBSCRIPTION'` với `duration_in_months` từ `1` đến `12`.
+   - Downgrade `0019` tắt (`is_active = FALSE`) các mã `STRIPE_DISCOUNT` trước khi xoá cột, để chúng không thành mã `CREDIT_GRANT` `0 Cr` còn dùng được.
 
 6. **Bảng `promo_redemptions`** (`app/models/wallet.py` — `FR-509`):
    - `id`: `UUID` Primary Key, `promo_code_id` (`UUID` FK $\rightarrow$ `promo_codes.id`), `user_id` (`VARCHAR(64)` FK $\rightarrow$ `users.id`), `credit_amount` (`NUMERIC(12, 4)`), `redeemed_at` (`TIMESTAMPTZ`).
@@ -462,8 +463,8 @@ Cơ sở dữ liệu chính của hệ thống là **PostgreSQL 16**, kết nố
     - `action`, `target_type`, `target_id`, `before_json` (`JSONB` NULL), `after_json` (`JSONB` NULL), `reason` (`TEXT` NOT NULL), `ip_address` (`VARCHAR(64)` NULL), `created_at` (`TIMESTAMPTZ` NOT NULL)
     - Trigger PostgreSQL `trg_prevent_admin_audit_log_mutation` + SQLAlchemy event listener chặn mọi `UPDATE`/`DELETE`.
 
-> **Ghi chú Migration (`0001`..`0019` đã áp dụng)**:
-> - Các bảng `plans`, `subscriptions`, `credit_packs`, `credit_ledger`, `deleted_account_records`, `wallet_promo_grants`, `transcript_share_links`, `pricing_configs`, `admin_audit_logs`, cùng `0006_wallet_version`..`0019_stripe_discount_promo_codes` đã được áp dụng (tổng **18 bảng**).
+> **Ghi chú Migration (`0001`..`0020` đã áp dụng)**:
+> - Các bảng `plans`, `subscriptions`, `credit_packs`, `credit_ledger`, `deleted_account_records`, `wallet_promo_grants`, `transcript_share_links`, `pricing_configs`, `admin_audit_logs`, cùng `0006_wallet_version`..`0020_promo_codes_strict_checks` đã được áp dụng (tổng **18 bảng**).
 
 ---
 

@@ -2195,3 +2195,203 @@ async def test_promo_checkout_marks_reservation_failed_when_stripe_rejects_sessi
     # so the single-use slot is free again instead of staying PENDING for 37 minutes.
     assert [tx.status for tx in txs] == ["FAILED"]
     await redis.aclose()
+
+
+def _checkout_completed_event(session_id: str, tx_ref: str, host_id: str, pack_code: str) -> bytes:
+    return json.dumps(
+        {
+            "type": "checkout.session.completed",
+            "data": {
+                "object": {
+                    "id": session_id,
+                    "payment_status": "paid",
+                    "amount_total": 4000,
+                    "currency": "usd",
+                    "metadata": {
+                        "item_type": "pack",
+                        "host_id": host_id,
+                        "pack_code": pack_code,
+                        "transaction_id": tx_ref,
+                    },
+                }
+            },
+        }
+    ).encode("utf-8")
+
+
+async def test_promo_reused_by_same_host_is_flagged_not_recorded_twice(
+    db_session: AsyncSession, caplog: pytest.LogCaptureFixture
+) -> None:
+    from app.models.wallet import PromoCode
+    from app.schemas.requests.wallet import WalletTopupRequest
+
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    host = await _seed_topup_promo_host(db_session, "host_reuse", promo_code="REUSE1")
+    host_id = host.id
+    svc = _make_service(db_session, MockStripeClient(), redis)
+    first = await svc.create_topup_checkout(
+        host, WalletTopupRequest(packCode="PK_L_REUSE1", provider="STRIPE", promoCode="REUSE1")
+    )
+    await svc.handle_stripe_webhook(
+        _checkout_completed_event(first.session_id, first.transaction_id, host_id, "PK_L_REUSE1"),
+        None,
+    )
+
+    # An async payment that outlived the pending-lock window: a second PENDING checkout that
+    # carries the same code completes after the first one already redeemed it.
+    promo = (
+        await db_session.execute(select(PromoCode).where(PromoCode.code == "REUSE1"))
+    ).scalar_one()
+    late = PaymentTransaction(
+        host_id=host_id,
+        transaction_id="topup_chk_late_reuse",
+        type="TOP_UP",
+        provider="STRIPE",
+        amount=Decimal("6000.00"),
+        credits_granted=Decimal("6000.00"),
+        bonus_credits=Decimal("0.00"),
+        bucket="TOPUP",
+        status="PENDING",
+        metadata_json={"promoCodeId": str(promo.id), "promoCode": "REUSE1", "amountUsd": "40.00"},
+    )
+    db_session.add(late)
+    await db_session.commit()
+
+    with caplog.at_level("WARNING"):
+        res = await svc.handle_stripe_webhook(
+            _checkout_completed_event(
+                "cs_late_reuse", "topup_chk_late_reuse", host_id, "PK_L_REUSE1"
+            ),
+            None,
+        )
+    assert res.processed is True
+    assert "used again by host host_reuse" in caplog.text
+
+    db_session.expire_all()
+    late_tx = (
+        await db_session.execute(
+            select(PaymentTransaction).where(
+                PaymentTransaction.transaction_id == "topup_chk_late_reuse"
+            )
+        )
+    ).scalar_one()
+    assert late_tx.status == "SUCCEEDED"
+    assert late_tx.metadata_json["promoRedemptionDuplicate"] is True
+    refreshed = (
+        await db_session.execute(select(PromoCode).where(PromoCode.code == "REUSE1"))
+    ).scalar_one()
+    assert refreshed.redemptions_count == 1
+    await redis.aclose()
+
+
+async def test_promo_code_rate_limit_per_host_and_fails_open(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from redis.exceptions import ConnectionError as RedisConnectionError
+
+    from app.core.exceptions import PromoPreviewRateLimitedException
+    from app.services.payment_service import PROMO_CODE_CHECK_LIMIT_PER_MINUTE
+
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    svc = _make_service(db_session, MockStripeClient(), redis)
+    now = datetime(2026, 12, 13, 10, 0, 15, tzinfo=UTC)
+
+    for _ in range(PROMO_CODE_CHECK_LIMIT_PER_MINUTE):
+        await svc._check_promo_code_rate_limit("host_rl", now=now)
+    with pytest.raises(PromoPreviewRateLimitedException) as exc_info:
+        await svc._check_promo_code_rate_limit("host_rl", now=now)
+    assert exc_info.value.details == {"retryAfter": 45}
+    # The window is per host and per minute.
+    await svc._check_promo_code_rate_limit("host_other", now=now)
+    await svc._check_promo_code_rate_limit("host_rl", now=now + timedelta(minutes=1))
+
+    def broken_pipeline(*args: object, **kwargs: object) -> object:
+        raise RedisConnectionError("redis down")
+
+    monkeypatch.setattr(redis, "pipeline", broken_pipeline)
+    await svc._check_promo_code_rate_limit("host_rl", now=now)
+    await redis.aclose()
+
+
+async def test_checkout_promo_code_spends_the_shared_rate_limit_budget(
+    db_session: AsyncSession,
+) -> None:
+    from app.core.exceptions import (
+        InvalidOrExpiredPromoCodeException,
+        PromoPreviewRateLimitedException,
+    )
+    from app.schemas.requests.wallet import PromoPreviewRequest, WalletTopupRequest
+    from app.services.payment_service import PROMO_CODE_CHECK_LIMIT_PER_MINUTE
+
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    host = await _seed_topup_promo_host(db_session, "host_rl_shared", promo_code="RLSHARED")
+    svc = _make_service(db_session, MockStripeClient(), redis)
+
+    # Probing through checkout with unknown codes uses up the budget...
+    for attempt in range(PROMO_CODE_CHECK_LIMIT_PER_MINUTE):
+        with pytest.raises(InvalidOrExpiredPromoCodeException):
+            await svc.create_topup_checkout(
+                host,
+                WalletTopupRequest(
+                    packCode="PK_L_RLSHARED", provider="STRIPE", promoCode=f"GUESS{attempt}"
+                ),
+            )
+    # ...so both the next checkout and the next preview are throttled.
+    with pytest.raises(PromoPreviewRateLimitedException):
+        await svc.create_topup_checkout(
+            host,
+            WalletTopupRequest(packCode="PK_L_RLSHARED", provider="STRIPE", promoCode="RLSHARED"),
+        )
+    with pytest.raises(PromoPreviewRateLimitedException):
+        await svc.preview_stripe_promo(host, PromoPreviewRequest(code="RLSHARED", itemType="TOPUP"))
+
+    # Checkouts without a code are never throttled.
+    plain = await svc.create_topup_checkout(
+        host, WalletTopupRequest(packCode="PK_L_RLSHARED", provider="STRIPE")
+    )
+    assert plain.checkout_url
+    await redis.aclose()
+
+
+async def test_unrecorded_redemption_without_prior_use_is_not_flagged_as_reuse(
+    db_session: AsyncSession,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.schemas.requests.wallet import WalletTopupRequest
+    from app.services import payment_service as payment_service_module
+
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    host = await _seed_topup_promo_host(db_session, "host_norecord", promo_code="NOREC1")
+    host_id = host.id
+    svc = _make_service(db_session, MockStripeClient(), redis)
+    checkout = await svc.create_topup_checkout(
+        host, WalletTopupRequest(packCode="PK_L_NOREC1", provider="STRIPE", promoCode="NOREC1")
+    )
+    # Simulate an insert failure that is not the (promo, host) unique violation.
+    monkeypatch.setattr(
+        payment_service_module,
+        "record_stripe_promo_redemption_idempotent",
+        AsyncMock(return_value=False),
+    )
+
+    with caplog.at_level("ERROR"):
+        await svc.handle_stripe_webhook(
+            _checkout_completed_event(
+                checkout.session_id, checkout.transaction_id, host_id, "PK_L_NOREC1"
+            ),
+            None,
+        )
+    assert "could not be recorded" in caplog.text
+
+    db_session.expire_all()
+    tx = (
+        await db_session.execute(
+            select(PaymentTransaction).where(
+                PaymentTransaction.transaction_id == checkout.transaction_id
+            )
+        )
+    ).scalar_one()
+    assert tx.status == "SUCCEEDED"
+    assert "promoRedemptionDuplicate" not in tx.metadata_json
+    await redis.aclose()

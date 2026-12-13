@@ -263,6 +263,12 @@ export const ERROR_MESSAGES_VI: Record<ErrorCode, ErrorMessageFormatter> = {
     "Bạn đang có một phiên thanh toán chưa hoàn tất sử dụng mã này.",
   [ERROR_CODES.PROMO_CODE_STRIPE_SYNC_FAILED]:
     "Không thể đồng bộ mã khuyến mãi với Stripe. Vui lòng thử lại.",
+  [ERROR_CODES.PROMO_PREVIEW_RATE_LIMITED]: (details) => {
+    const retryAfter = readPositiveNumber(details, "retryAfter");
+    return retryAfter
+      ? `Bạn đã thử quá nhiều mã giảm giá. Vui lòng thử lại sau ${formatRetryAfterVi(retryAfter)}.`
+      : "Bạn đã thử quá nhiều mã giảm giá. Vui lòng thử lại sau ít phút.";
+  },
   [ERROR_CODES.PAYMENT_TRANSACTION_NOT_FOUND]: "Không tìm thấy giao dịch thanh toán.",
   [ERROR_CODES.RECEIPT_NOT_AVAILABLE]:
     "Biên lai chỉ khả dụng cho các giao dịch đã thanh toán thành công.",
@@ -515,6 +521,12 @@ export const ERROR_MESSAGES_EN: Record<ErrorCode, ErrorMessageFormatter> = {
     "You already have a pending checkout using this promo code.",
   [ERROR_CODES.PROMO_CODE_STRIPE_SYNC_FAILED]:
     "Failed to sync promo code with Stripe. Please try again.",
+  [ERROR_CODES.PROMO_PREVIEW_RATE_LIMITED]: (details) => {
+    const retryAfter = readPositiveNumber(details, "retryAfter");
+    return retryAfter
+      ? `Too many promo code checks. Please retry after ${retryAfter}s.`
+      : "Too many promo code checks. Please retry shortly.";
+  },
   [ERROR_CODES.PAYMENT_TRANSACTION_NOT_FOUND]: "Payment transaction not found.",
   [ERROR_CODES.RECEIPT_NOT_AVAILABLE]:
     "Receipts are only available for completed transactions.",

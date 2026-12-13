@@ -135,3 +135,69 @@ def test_promo_code_model_stripe_discount_fields() -> None:
     assert stripe_promo.promo_type == "STRIPE_DISCOUNT"
     assert stripe_promo.discount_value == Decimal("5.00")
     assert stripe_promo.duration_in_months == 3
+
+
+@pytest.mark.parametrize(
+    ("overrides", "label"),
+    [
+        ({"discount_type": "PERCENT", "discount_value": Decimal("150.00")}, "percent over 100"),
+        ({"duration": "repeating", "duration_in_months": None}, "repeating without months"),
+        ({"duration": "once", "duration_in_months": 3}, "once with months"),
+        (
+            {"applies_to": "TOPUP", "duration": "repeating", "duration_in_months": 3},
+            "repeating top-up",
+        ),
+        ({"applies_to": None}, "missing applies_to"),
+        ({"discount_type": None}, "missing discount_type"),
+        ({"duration": None}, "missing duration"),
+    ],
+)
+async def test_promo_code_check_rejects_inconsistent_stripe_terms(
+    db_session: AsyncSession, overrides: dict[str, object], label: str
+) -> None:
+    from app.models.wallet import PromoCode
+
+    fields: dict[str, object] = {
+        "code": f"BAD_{abs(hash(label)) % 10_000}",
+        "promo_type": "STRIPE_DISCOUNT",
+        "discount_type": "AMOUNT_USD",
+        "discount_value": Decimal("5.00"),
+        "applies_to": "SUBSCRIPTION",
+        "duration": "once",
+        "duration_in_months": None,
+        "max_redemptions": 10,
+    }
+    fields.update(overrides)
+    db_session.add(PromoCode(**fields))
+    with pytest.raises(IntegrityError):
+        await db_session.flush()
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"discount_type": "PERCENT", "discount_value": Decimal("100.00")},
+        {"duration": "repeating", "duration_in_months": 12},
+        {"duration": "repeating", "duration_in_months": 1},
+        {"applies_to": "BOTH", "duration": "once"},
+        {"applies_to": "TOPUP", "discount_type": "AMOUNT_USD", "discount_value": Decimal("9999")},
+    ],
+)
+async def test_promo_code_check_accepts_valid_stripe_term_boundaries(
+    db_session: AsyncSession, overrides: dict[str, object]
+) -> None:
+    from app.models.wallet import PromoCode
+
+    fields: dict[str, object] = {
+        "code": f"OK_{abs(hash(repr(sorted(overrides.items())))) % 100_000}",
+        "promo_type": "STRIPE_DISCOUNT",
+        "discount_type": "AMOUNT_USD",
+        "discount_value": Decimal("5.00"),
+        "applies_to": "SUBSCRIPTION",
+        "duration": "once",
+        "duration_in_months": None,
+        "max_redemptions": 10,
+    }
+    fields.update(overrides)
+    db_session.add(PromoCode(**fields))
+    await db_session.flush()

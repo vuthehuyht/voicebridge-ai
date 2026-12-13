@@ -202,9 +202,13 @@ class PromoCode(Base):
         CheckConstraint(
             "(promo_type = 'CREDIT_GRANT' AND credit_amount > 0) "
             "OR (promo_type = 'STRIPE_DISCOUNT' "
-            "AND discount_type IN ('PERCENT', 'AMOUNT_USD') "
+            "AND discount_type IS NOT NULL AND discount_type IN ('PERCENT', 'AMOUNT_USD') "
             "AND discount_value IS NOT NULL AND discount_value > 0 "
-            "AND applies_to IN ('SUBSCRIPTION', 'TOPUP', 'BOTH'))",
+            "AND (discount_type <> 'PERCENT' OR discount_value <= 100) "
+            "AND applies_to IS NOT NULL AND applies_to IN ('SUBSCRIPTION', 'TOPUP', 'BOTH') "
+            "AND duration IS NOT NULL AND ((duration = 'once' AND duration_in_months IS NULL) "
+            "OR (duration = 'repeating' AND applies_to = 'SUBSCRIPTION' "
+            "AND duration_in_months IS NOT NULL AND duration_in_months BETWEEN 1 AND 12)))",
             name="ck_promo_codes_type_fields",
         ),
     )
@@ -222,7 +226,7 @@ class PromoCode(Base):
         nullable=False,
     )
     credit_amount: Mapped[Decimal] = mapped_column(
-        Numeric(12, 4), default=Decimal("0.0000"), nullable=False
+        Numeric(12, 4), default=Decimal("0.0000"), server_default="0.0000", nullable=False
     )
     discount_type: Mapped[str | None] = mapped_column(String(16), nullable=True)
     discount_value: Mapped[Decimal | None] = mapped_column(Numeric(12, 2), nullable=True)

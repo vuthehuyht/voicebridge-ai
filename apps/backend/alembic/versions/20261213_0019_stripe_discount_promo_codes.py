@@ -55,6 +55,9 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    # Without promo_type a STRIPE_DISCOUNT row would read as an active CREDIT_GRANT code with
+    # credit_amount 0; keep the rows for their redemption history but make them unusable.
+    op.execute("UPDATE promo_codes SET is_active = FALSE WHERE promo_type = 'STRIPE_DISCOUNT'")
     op.drop_constraint("ck_promo_codes_type_fields", "promo_codes", type_="check")
     op.drop_index("ix_promo_codes_stripe_promotion_code_id", table_name="promo_codes")
     op.drop_column("promo_codes", "stripe_promotion_code_id")

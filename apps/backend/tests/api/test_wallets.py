@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
+import pytest
 from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -412,3 +413,41 @@ async def test_wallet_promo_preview_and_vietqr_rejects_stripe_promo(
     )
     assert vietqr_resp.status_code == 422
     assert vietqr_resp.json()["error"]["code"] == "PROMO_CODE_NOT_APPLICABLE"
+
+
+async def test_wallet_promo_preview_rate_limited_returns_429_with_retry_after(
+    async_client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.services import payment_service as payment_service_module
+    from app.services.payment_service import PROMO_CODE_CHECK_LIMIT_PER_MINUTE
+
+    # Pin the clock mid-minute so the loop cannot straddle a window boundary and reset.
+    frozen = datetime.now(UTC).replace(second=30, microsecond=0)
+
+    class _FrozenDatetime(datetime):
+        @classmethod
+        def now(cls, tz: object = None) -> datetime:  # type: ignore[override]
+            return frozen
+
+    monkeypatch.setattr(payment_service_module, "datetime", _FrozenDatetime)
+
+    token, _ = await _register_and_login(async_client, "promo_rl_api@example.com")
+    headers = {"Authorization": f"Bearer {token}"}
+
+    for attempt in range(PROMO_CODE_CHECK_LIMIT_PER_MINUTE):
+        probe = await async_client.post(
+            "/api/v1/wallets/promo-preview",
+            json={"code": f"GUESS{attempt}", "itemType": "TOPUP"},
+            headers=headers,
+        )
+        assert probe.json()["error"]["code"] == "INVALID_OR_EXPIRED_PROMO_CODE"
+
+    limited = await async_client.post(
+        "/api/v1/wallets/promo-preview",
+        json={"code": "GUESSMORE", "itemType": "TOPUP"},
+        headers=headers,
+    )
+    assert limited.status_code == 429
+    error = limited.json()["error"]
+    assert error["code"] == "PROMO_PREVIEW_RATE_LIMITED"
+    assert error["details"]["retryAfter"] == 30

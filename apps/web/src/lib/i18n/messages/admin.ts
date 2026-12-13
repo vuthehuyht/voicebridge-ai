@@ -251,6 +251,7 @@ export type AdminMessageKey =
   | "payments.reviewFlag.DUPLICATE_TRANSFER"
   | "payments.reviewFlag.HOST_DELETED"
   | "payments.reviewFlag.STRIPE_CANCEL_PENDING"
+  | "payments.reviewFlag.PROMO_REUSED"
   | "payments.table.actions"
   | "payments.table.empty"
   | "payments.actions.reconcile"
@@ -649,6 +650,7 @@ export const adminMessages: LocaleMessages<AdminMessageKey> = {
     "payments.reviewFlag.DUPLICATE_TRANSFER": "Chuyển trùng mã",
     "payments.reviewFlag.HOST_DELETED": "Host đã xóa, cần hoàn tiền",
     "payments.reviewFlag.STRIPE_CANCEL_PENDING": "Chưa hủy được Stripe",
+    "payments.reviewFlag.PROMO_REUSED": "Mã giảm giá bị dùng lại",
     "payments.table.actions": "Thao tác",
     "payments.table.empty": "Không có giao dịch nào phù hợp bộ lọc.",
     "payments.actions.reconcile": "Khớp tay VietQR",
@@ -1047,6 +1049,7 @@ export const adminMessages: LocaleMessages<AdminMessageKey> = {
     "payments.reviewFlag.DUPLICATE_TRANSFER": "Duplicate transfer",
     "payments.reviewFlag.HOST_DELETED": "Host deleted, refund",
     "payments.reviewFlag.STRIPE_CANCEL_PENDING": "Stripe cancel pending",
+    "payments.reviewFlag.PROMO_REUSED": "Promo code reused",
     "payments.table.actions": "Actions",
     "payments.table.empty": "No transactions match the current filters.",
     "payments.actions.reconcile": "Reconcile VietQR",

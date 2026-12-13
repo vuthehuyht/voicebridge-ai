@@ -289,6 +289,7 @@ def test_stripe_promo_domain_exceptions() -> None:
         PromoCodeNotApplicableException,
         PromoCodeStripeSyncException,
         PromoCodeTypeMismatchException,
+        PromoPreviewRateLimitedException,
     )
 
     cases = [
@@ -298,6 +299,13 @@ def test_stripe_promo_domain_exceptions() -> None:
         (PromoCodeBelowStripeMinimumException(), 422, "PROMO_CODE_BELOW_STRIPE_MINIMUM"),
         (PromoCodeCheckoutPendingException(), 409, "PROMO_CODE_CHECKOUT_PENDING"),
         (PromoCodeStripeSyncException(), 503, "PROMO_CODE_STRIPE_SYNC_FAILED"),
+        (PromoPreviewRateLimitedException(), 429, "PROMO_PREVIEW_RATE_LIMITED"),
     ]
     for exc, status_code, error_code in cases:
         assert (exc.status_code, exc.error_code) == (status_code, error_code)
+
+
+def test_promo_preview_rate_limited_exception_carries_retry_after() -> None:
+    from app.core.exceptions import PromoPreviewRateLimitedException
+
+    assert PromoPreviewRateLimitedException(retry_after=12).details == {"retryAfter": 12}

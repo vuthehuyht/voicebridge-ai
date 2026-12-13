@@ -175,3 +175,11 @@ async def test_subscription_vietqr_checkout_endpoint(async_client: AsyncClient) 
     assert body["txCode"].startswith("TR")
     assert body["qrCodeDataUrl"].startswith("data:image/png;base64,")
     assert body["amountVnd"] > 0
+
+    with_promo = await async_client.post(
+        "/api/v1/subscriptions/checkout",
+        json={"planCode": "PRO", "provider": "VIETQR", "promoCode": "SAVE20"},
+        headers=headers,
+    )
+    assert with_promo.status_code == 422
+    assert with_promo.json()["error"]["code"] == "PROMO_CODE_NOT_APPLICABLE"
