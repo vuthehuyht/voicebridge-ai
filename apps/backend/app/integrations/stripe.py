@@ -722,8 +722,11 @@ class StripeClient(BaseStripeClient):
         active: bool = True,
         idempotency_key: str,
     ) -> StripePromotionCodeResult:
+        # Since API version 2025-09-30.clover a promotion code references its coupon through
+        # the polymorphic `promotion` hash; the old top-level `coupon` param is rejected.
         form: dict[str, str] = {
-            "coupon": coupon_id,
+            "promotion[type]": "coupon",
+            "promotion[coupon]": coupon_id,
             "code": code.strip().upper(),
             "max_redemptions": str(max_redemptions),
             "active": "true" if active else "false",
