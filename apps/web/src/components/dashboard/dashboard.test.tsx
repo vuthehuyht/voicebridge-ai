@@ -116,6 +116,8 @@ function stubDashboardFetches(handlers?: {
   logout?: (init?: RequestInit) => Promise<Response>;
   me?: () => Promise<Response>;
   packs?: () => Promise<Response>;
+  topup?: (init?: RequestInit) => Promise<Response>;
+  txStatus?: () => Promise<Response>;
 }) {
   return vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
     const url = String(input);
@@ -174,6 +176,55 @@ function stubDashboardFetches(handlers?: {
           { status: 201, headers: { "Content-Type": "application/json" } }
         )
       );
+    }
+    if (url.includes("/api/v1/wallets/topup") && init?.method === "POST") {
+      return handlers?.topup
+        ? handlers.topup(init)
+        : Promise.resolve(
+            new Response(
+              JSON.stringify({
+                sessionId: null,
+                checkoutUrl: null,
+                transactionId: "TR123456",
+                provider: "VIETQR",
+                amountUsd: "30.00",
+                creditsGranted: "3000.00",
+                bonusCredits: "0.00",
+                txCode: "TR123456",
+                qrCodeDataUrl: "data:image/png;base64,iVBORw0KGgo=",
+                qrPayload: "000201",
+                amountVnd: 765000,
+                exchangeRate: 25500,
+                bankName: "TPBank",
+                bankBin: "970423",
+                accountNumber: "0000000001",
+                accountName: "Tai khoan test",
+                expiresAt: "2026-12-13T03:00:00Z",
+              }),
+              { status: 201, headers: { "Content-Type": "application/json" } }
+            )
+          );
+    }
+    if (url.includes("/api/v1/wallets/transactions/")) {
+      return handlers?.txStatus
+        ? handlers.txStatus()
+        : Promise.resolve(
+            new Response(
+              JSON.stringify({
+                transactionId: "TR123456",
+                provider: "VIETQR",
+                type: "TOP_UP",
+                status: "PENDING",
+                amountUsd: "30.00",
+                amountVnd: 765000,
+                creditsGranted: "3000.00",
+                bonusCredits: "0.00",
+                expiresAt: "2026-12-13T03:00:00Z",
+                completedAt: null,
+              }),
+              { status: 200, headers: { "Content-Type": "application/json" } }
+            )
+          );
     }
     if (url.includes("/api/v1/rooms")) {
       return Promise.resolve(
@@ -595,11 +646,26 @@ describe("Host Dashboard (SCR-02)", () => {
     expect(await screen.findByTestId("wallet-balance")).toHaveTextContent("200 Cr");
     expect(await screen.findByText(/đã chọn 2\/10 ngôn ngữ đích/i)).toBeInTheDocument();
 
-    // Open Top-Up modal and confirm the 3.000 Cr pack (PACK_M)
+    // Open Top-Up modal, choose VietQR 3.000 Cr pack (PACK_M), and open dynamic VietQR modal
     fireEvent.click(screen.getByRole("button", { name: /nạp tiền nhanh/i }));
+    fireEvent.click(screen.getByRole("button", { name: /chuyển khoản vietqr/i }));
     fireEvent.click(screen.getByRole("button", { name: /3\.000 Cr/ }));
     fireEvent.click(screen.getByRole("button", { name: /xác nhận nạp 3\.000 Cr/i }));
-    expect(screen.getByTestId("wallet-balance")).toHaveTextContent("3.200 Cr");
+
+    await waitFor(() => {
+      expect(screen.getByText("TR123456")).toBeInTheDocument();
+    });
+    const topupCall = fetchMock.mock.calls.find(([url]) =>
+      String(url).endsWith("/api/v1/wallets/topup")
+    );
+    expect(topupCall).toBeDefined();
+    expect(JSON.parse(String(topupCall?.[1]?.body))).toMatchObject({
+      packCode: "PACK_M",
+      provider: "VIETQR",
+    });
+    // Balance must NOT be optimistically credited before SePay confirms payment
+    expect(screen.getByTestId("wallet-balance")).toHaveTextContent("200 Cr");
+    fireEvent.click(screen.getByRole("button", { name: /đóng hộp thoại vietqr/i }));
 
     // Create a new room
     fireEvent.change(screen.getByLabelText(/tên phòng họp/i), {
@@ -927,5 +993,60 @@ describe("Host Dashboard (SCR-02)", () => {
       });
       expect(screen.queryByRole("alert")).toBeNull();
     });
+  });
+
+  it("shows checkout error notice and keeps balance unchanged when VietQR top-up API fails", async () => {
+    saveAuthSession(
+      {
+        tokens: {
+          accessToken: "acc-topup-err",
+          idToken: "id-topup-err",
+          expiresIn: 3600,
+          tokenType: "Bearer",
+        },
+        user: {
+          id: "user-1",
+          email: "host@example.com",
+          role: "HOST",
+          status: "ACTIVE",
+          fullName: "Nguyen Van A",
+          defaultSourceLang: "vi-VN",
+          defaultTargetLangs: ["en-US"],
+          timezone: "Asia/Ho_Chi_Minh",
+        },
+      },
+      true
+    );
+
+    stubDashboardFetches({
+      topup: () =>
+        Promise.resolve(
+          new Response(
+            JSON.stringify({
+              error: {
+                code: "SERVICE_UNAVAILABLE",
+                message: "VietQR payment provider is not configured",
+              },
+            }),
+            { status: 503, headers: { "Content-Type": "application/json" } }
+          )
+        ),
+    });
+
+    render(
+      <DashboardLayout>
+        <DashboardPage />
+      </DashboardLayout>
+    );
+
+    expect(await screen.findByTestId("wallet-balance")).toHaveTextContent("200 Cr");
+    fireEvent.click(screen.getByRole("button", { name: /nạp tiền nhanh/i }));
+    fireEvent.click(screen.getByRole("button", { name: /chuyển khoản vietqr/i }));
+    fireEvent.click(screen.getByRole("button", { name: /xác nhận nạp/i }));
+
+    expect(await screen.findByRole("status")).toHaveTextContent(
+      /Hệ thống tạm thời bận/i
+    );
+    expect(screen.getByTestId("wallet-balance")).toHaveTextContent("200 Cr");
   });
 });

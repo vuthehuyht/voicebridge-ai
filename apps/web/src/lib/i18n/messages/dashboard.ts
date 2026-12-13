@@ -35,6 +35,7 @@ export type DashboardMessageKey =
   | "wallet.stripeDescSuffix"
   | "wallet.vietqrRatePrefix"
   | "wallet.vietqrHint"
+  | "wallet.vietqrReadyDesc"
   | "wallet.confirmTopupBtn"
   | "createRoom.langViLabel"
   | "createRoom.langViShort"
@@ -80,6 +81,7 @@ export type DashboardMessageKey =
   | "recent.historyAiBtn"
   | "page.syncAccountError"
   | "page.topupQueuedNotice"
+  | "page.topupCheckoutError"
   | "page.autoTopupNotice"
   | "page.statusOn"
   | "page.statusOff"
@@ -126,6 +128,7 @@ export const dashboardMessages: LocaleMessages<DashboardMessageKey> = {
     "wallet.stripeDescSuffix": "vào ngăn Nạp thêm ngay sau khi xác nhận.",
     "wallet.vietqrRatePrefix": "Quy đổi:",
     "wallet.vietqrHint": "Quét mã bằng app ngân hàng, ví tự động cộng Credit sau 3–5 giây.",
+    "wallet.vietqrReadyDesc": "Bấm xác nhận để tạo mã VietQR động kèm nội dung chuyển khoản riêng cho giao dịch của bạn.",
     "wallet.confirmTopupBtn": "Xác nhận nạp {amount}",
 
     "createRoom.langViLabel": "Tiếng Việt (vi-VN)",
@@ -175,7 +178,8 @@ export const dashboardMessages: LocaleMessages<DashboardMessageKey> = {
     "page.syncAccountError":
       "Không thể đồng bộ thông tin ví Credit và gói dịch vụ. Quyền tạo phòng đang tạm giới hạn ở mức Free.",
     "page.topupQueuedNotice":
-      "Đã ghi nhận yêu cầu nạp +{amount} qua {provider} (cổng thanh toán sẽ kích hoạt ở EP03-S2/S3).",
+      "Đang chuyển sang cổng thanh toán Stripe cho gói {amount}...",
+    "page.topupCheckoutError": "Không thể khởi tạo phiên thanh toán. Vui lòng thử lại.",
     "page.autoTopupNotice": "Auto Top-up đã chuyển sang trạng thái {status}.",
     "page.statusOn": "BẬT",
     "page.statusOff": "TẮT",
@@ -223,6 +227,7 @@ export const dashboardMessages: LocaleMessages<DashboardMessageKey> = {
     "wallet.stripeDescSuffix": "in your Top-up bucket right after confirmation.",
     "wallet.vietqrRatePrefix": "Converted:",
     "wallet.vietqrHint": "Scan with your banking app; Credits arrive automatically within 3–5 seconds.",
+    "wallet.vietqrReadyDesc": "Click confirm to generate a dynamic VietQR code with a unique transfer reference.",
     "wallet.confirmTopupBtn": "Confirm top-up {amount}",
 
     "createRoom.langViLabel": "Vietnamese (vi-VN)",
@@ -272,7 +277,8 @@ export const dashboardMessages: LocaleMessages<DashboardMessageKey> = {
     "page.syncAccountError":
       "Unable to sync Credit wallet and subscription details. Room creation is temporarily limited to Free tier.",
     "page.topupQueuedNotice":
-      "Top-up request for +{amount} via {provider} recorded (checkout gateway activates in EP03-S2/S3).",
+      "Redirecting to Stripe Checkout for {amount}...",
+    "page.topupCheckoutError": "Unable to start payment checkout. Please try again.",
     "page.autoTopupNotice": "Auto Top-up switched to {status}.",
     "page.statusOn": "ON",
     "page.statusOff": "OFF",
