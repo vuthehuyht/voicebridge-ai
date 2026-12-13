@@ -348,12 +348,12 @@ export const marketingMessages: LocaleMessages<MarketingMessageKey> = {
     "pricing.plan.enterprise.feat4": "Lưu biên bản 365 ngày + Analytics PDF",
     "pricing.sim.title": "Bộ mô phỏng tốc độ tiêu thụ Credit (Burn Rate)",
     "pricing.sim.subtitle":
-      "Điều chỉnh cấu hình phòng để ước tính số Credit tiêu thụ mỗi phút (tính chính xác theo từng giây thực tế).",
+      "Mặc định 5 Cr/phút cho 1 ngôn ngữ đích (cả 1-on-1 & Broadcast), +2 Cr/phút cho mỗi ngôn ngữ đích thêm (không đổi khi bật TTS hay thêm người nghe).",
     "pricing.sim.targetLangsLabel": "Số ngôn ngữ đích đồng thời",
     "pricing.sim.targetLangsValue": "{count} ngôn ngữ",
     "pricing.sim.listenersLabel": "Số người nghe trực tuyến",
     "pricing.sim.listenersValue": "{count} người",
-    "pricing.sim.ttsLabel": "Bật giọng đọc Neural TTS (Polly + Azure vi-VN)",
+    "pricing.sim.ttsLabel": "Bật giọng đọc Neural TTS (Polly + Azure vi-VN — đã gộp trong giá/phút)",
     "pricing.sim.burnRateLabel": "Ước tính Burn Rate",
     "pricing.sim.burnRateValue": "{rate} Cr / phút",
     "pricing.sim.durationLabel": "Thời lượng với gói {name} ({credits})",
@@ -411,7 +411,7 @@ export const marketingMessages: LocaleMessages<MarketingMessageKey> = {
       "Không. Toàn bộ Top-up Credits được bảo toàn 100% để bạn tiếp tục sử dụng. Biên bản các phòng đã kết thúc vẫn giữ nguyên hạn lưu trữ tại thời điểm tạo phòng và có thêm 14 ngày ân hạn để tải về.",
     "pricing.faq.q3": "Chế độ 1-on-1 song công 2 chiều tính Credit như thế nào?",
     "pricing.faq.a3":
-      "Do cả hai người tham gia đều có thể nói đồng thời (2 luồng nhận diện giọng nói & dịch máy chạy song song), tổng thời lượng tiếng nói của cả 2 đầu micro được tính chính xác theo từng giây vào ví của Host.",
+      "Phòng 1-on-1 dùng mức giá chuẩn 5 Cr/phút (1 ngôn ngữ đích), tính theo thời gian phòng LIVE từng giây (dừng khi Pause), không phụ thuộc tốc độ nói hay số ký tự.",
     "pricing.faq.q4":
       "Nếu dịch vụ AI gặp sự cố (lỗi 5xx), tôi có bị trừ Credit không?",
     "pricing.faq.a4":
@@ -677,12 +677,12 @@ export const marketingMessages: LocaleMessages<MarketingMessageKey> = {
     "pricing.plan.enterprise.feat4": "365-day retention + Analytics PDF",
     "pricing.sim.title": "Credit Burn Rate Simulator",
     "pricing.sim.subtitle":
-      "Adjust room configuration to estimate Credit consumption per minute (billed accurately per second).",
+      "5 Cr/min base for 1 target language (both 1-on-1 & Broadcast), plus +2 Cr/min per extra target language (unchanged by TTS or listener count).",
     "pricing.sim.targetLangsLabel": "Concurrent target languages",
     "pricing.sim.targetLangsValue": "{count} languages",
     "pricing.sim.listenersLabel": "Online listeners",
     "pricing.sim.listenersValue": "{count} listeners",
-    "pricing.sim.ttsLabel": "Enable Neural TTS voices (Polly + Azure vi-VN)",
+    "pricing.sim.ttsLabel": "Enable Neural TTS voices (Polly + Azure vi-VN — included in per-min rate)",
     "pricing.sim.burnRateLabel": "Estimated Burn Rate",
     "pricing.sim.burnRateValue": "{rate} Cr / min",
     "pricing.sim.durationLabel": "Duration on {name} ({credits})",
@@ -740,7 +740,7 @@ export const marketingMessages: LocaleMessages<MarketingMessageKey> = {
       "No. All Top-up Credits are preserved 100% for future use. Completed room transcripts keep their original retention period plus a 14-day download grace period.",
     "pricing.faq.q3": "How is 1-on-1 full-duplex mode billed in Credits?",
     "pricing.faq.a3":
-      "Because both participants can speak simultaneously (two parallel STT & MT streams), spoken audio duration from both microphones is metered accurately per second against the Host's wallet.",
+      "1-on-1 rooms use the standard 5 Cr/min rate (1 target language), billed per LIVE second (pauses when PAUSED) regardless of speaking speed or character count.",
     "pricing.faq.q4":
       "Am I charged Credits if an AI provider experiences a 5xx error?",
     "pricing.faq.a4":

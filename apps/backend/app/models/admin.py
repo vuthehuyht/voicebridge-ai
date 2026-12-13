@@ -60,6 +60,12 @@ class PricingConfig(Base):
         server_default=text("false"),
         nullable=False,
     )
+    base_credits_per_min: Mapped[Decimal] = mapped_column(
+        Numeric(10, 4), default=Decimal("5.0000"), nullable=False
+    )
+    extra_lang_credits_per_min: Mapped[Decimal] = mapped_column(
+        Numeric(10, 4), default=Decimal("2.0000"), nullable=False
+    )
     stt_credits_per_min: Mapped[Decimal] = mapped_column(
         Numeric(10, 4), default=Decimal("5.5000"), nullable=False
     )

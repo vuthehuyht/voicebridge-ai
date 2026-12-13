@@ -117,12 +117,26 @@ export function SessionAnalyticsPanel({ roomId, roomCode }: SessionAnalyticsPane
     },
   ];
 
-  const creditCells = [
-    { label: t("analytics.creditStt"), credits: cb.sttCredits },
-    { label: t("analytics.creditMt"), credits: cb.mtCredits },
-    { label: t("analytics.creditTts"), credits: cb.ttsCredits },
-    { label: t("analytics.creditListeners"), credits: cb.listenerCredits },
-  ];
+  const isTimeBasedOnly =
+    parseDecimalNumber(cb.totalCredits, 0) > 0 &&
+    parseDecimalNumber(cb.mtCredits, 0) === 0 &&
+    parseDecimalNumber(cb.ttsCredits, 0) === 0 &&
+    parseDecimalNumber(cb.listenerCredits, 0) === 0;
+
+  const creditCells = isTimeBasedOnly
+    ? [
+        {
+          label: t("analytics.creditSessionTime"),
+          credits: cb.totalCredits,
+          note: t("analytics.creditSessionTimeNote"),
+        },
+      ]
+    : [
+        { label: t("analytics.creditStt"), credits: cb.sttCredits },
+        { label: t("analytics.creditMt"), credits: cb.mtCredits },
+        { label: t("analytics.creditTts"), credits: cb.ttsCredits },
+        { label: t("analytics.creditListeners"), credits: cb.listenerCredits },
+      ];
 
   const bucketItems = [
     { label: t("analytics.bucketPromo"), value: cb.bucketBreakdown.promo ?? "0.00" },
@@ -224,13 +238,22 @@ export function SessionAnalyticsPanel({ roomId, roomCode }: SessionAnalyticsPane
 
       <section className="space-y-3 rounded-xl border border-border bg-card p-4">
         <h3 className="text-sm font-bold text-foreground">{t("analytics.creditsTitle")}</h3>
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+        <div
+          className={
+            isTimeBasedOnly
+              ? "grid grid-cols-1 gap-3"
+              : "grid grid-cols-2 gap-3 sm:grid-cols-4"
+          }
+        >
           {creditCells.map((cell) => (
             <div key={cell.label} className="rounded-lg border border-border p-3 text-xs">
               <p className="text-muted-foreground">{cell.label}</p>
               <p className="mt-1 font-bold tabular-nums text-foreground">
                 {formatCredits(parseDecimalNumber(cell.credits, 0))}
               </p>
+              {"note" in cell && cell.note && (
+                <p className="mt-1 text-[11px] text-muted-foreground">{cell.note}</p>
+              )}
             </div>
           ))}
         </div>

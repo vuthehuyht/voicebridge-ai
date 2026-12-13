@@ -39,8 +39,7 @@ const FALLBACK_TOP_UP_PACKAGES = [
 ] as const;
 
 const USD_TO_VND_RATE = 25500;
-const BROADCAST_CREDITS_PER_MINUTE = 15;
-const ONE_ON_ONE_CREDITS_PER_MINUTE = 7.5;
+const BASE_ROOM_CREDITS_PER_MINUTE = 5;
 const LOW_BALANCE_THRESHOLD_CREDITS = 100;
 const AUTO_TOP_UP_CREDITS = 1000;
 
@@ -103,10 +102,7 @@ export function WalletCard({
   };
 
   const supportsBroadcast = allowBroadcast ?? planCode !== PLAN_CODE.FREE;
-  const estimatedRatePerMinute = supportsBroadcast
-    ? BROADCAST_CREDITS_PER_MINUTE
-    : ONE_ON_ONE_CREDITS_PER_MINUTE;
-  const estimatedMinutes = Math.max(0, Math.floor(balance / estimatedRatePerMinute));
+  const estimatedMinutes = Math.max(0, Math.floor(balance / BASE_ROOM_CREDITS_PER_MINUTE));
   const isLowBalance = balance < LOW_BALANCE_THRESHOLD_CREDITS;
 
   const promoCredits = buckets?.promoCredits ?? 0;

@@ -451,17 +451,18 @@ Cơ sở dữ liệu chính của hệ thống là **PostgreSQL 16**, kết nố
     - `last_accessed_at`: `TIMESTAMPTZ` NULL; `access_count`: `INTEGER` NOT NULL DEFAULT `0`
     - `created_at`: `TIMESTAMPTZ` NOT NULL
 
-12. **Bảng `pricing_configs`** *(Migration `0016_admin_portal`, `FR-604`/`FR-606`)* (`app/models/admin.py` — Lịch sử phiên bản đơn giá Credit, COGS tham chiếu & tỷ giá VND):
+12. **Bảng `pricing_configs`** *(Migration `0016_admin_portal` + `0018_time_based_room_pricing`, `FR-604`/`FR-606`)* (`app/models/admin.py` — Lịch sử phiên bản đơn giá Credit, COGS tham chiếu & tỷ giá VND):
     - `id`: `UUID` Primary Key; `version`: `INTEGER` NOT NULL **UNIQUE**; `is_active`: `BOOLEAN` NOT NULL (partial unique index `WHERE is_active = true`, mặc định seed `version = 1`)
-    - Đơn giá Credit & COGS (`stt_credits_per_min`, `mt_credits_per_1k_chars`, `tts_credits_per_1k_chars`, `listener_credits_per_100_min`, `ai_summary_pro_credits`, `ai_summary_business_credits`, `*_cogs_usd_*`), `usd_to_vnd_rate` (`INTEGER`, mặc định `25500`), `effective_from`, `created_by`, `reason`, `created_at`
+    - Đơn giá phòng theo thời gian: `base_credits_per_min` (`NUMERIC(10,4)`, mặc định `5.0000`), `extra_lang_credits_per_min` (`NUMERIC(10,4)`, mặc định `2.0000`)
+    - Đơn giá thành phần legacy & COGS tham chiếu (`stt_credits_per_min`, `mt_credits_per_1k_chars`, `tts_credits_per_1k_chars`, `listener_credits_per_100_min`, `ai_summary_pro_credits`, `ai_summary_business_credits`, `*_cogs_usd_*`), `usd_to_vnd_rate` (`INTEGER`, mặc định `25500`), `effective_from`, `created_by`, `reason`, `created_at`
 
 13. **Bảng `admin_audit_logs`** *(Migration `0016_admin_portal`, `FR-604`..`FR-609`)* (`app/models/admin.py` — Nhật ký kiểm toán quản trị **append-only**):
     - `id`: `UUID` Primary Key; `admin_id`: `VARCHAR(64)` NOT NULL (FK $\rightarrow$ `users.id` ON DELETE RESTRICT)
     - `action`, `target_type`, `target_id`, `before_json` (`JSONB` NULL), `after_json` (`JSONB` NULL), `reason` (`TEXT` NOT NULL), `ip_address` (`VARCHAR(64)` NULL), `created_at` (`TIMESTAMPTZ` NOT NULL)
     - Trigger PostgreSQL `trg_prevent_admin_audit_log_mutation` + SQLAlchemy event listener chặn mọi `UPDATE`/`DELETE`.
 
-> **Ghi chú Migration (`0001`..`0016` đã áp dụng; `0017+` Planned — xem [2026-11-19-credit-plans-and-billing-design.md](../superpowers/specs/2026-11-19-credit-plans-and-billing-design.md))**:
-> - Các bảng `plans`, `subscriptions`, `credit_packs`, `credit_ledger`, `deleted_account_records`, `wallet_promo_grants`, `transcript_share_links`, `pricing_configs`, `admin_audit_logs`, cùng `0006_wallet_version`..`0016_admin_portal` đã được áp dụng (tổng **18 bảng**). Phần còn lại ở migration `0017+` *(Planned)*: các cột room scheduling bổ sung.
+> **Ghi chú Migration (`0001`..`0018` đã áp dụng)**:
+> - Các bảng `plans`, `subscriptions`, `credit_packs`, `credit_ledger`, `deleted_account_records`, `wallet_promo_grants`, `transcript_share_links`, `pricing_configs`, `admin_audit_logs`, cùng `0006_wallet_version`..`0018_time_based_room_pricing` đã được áp dụng (tổng **18 bảng**).
 
 ---
 

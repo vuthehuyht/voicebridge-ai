@@ -215,6 +215,8 @@ export type AdminMessageKey =
   | "plansPricing.history.rates"
   | "plansPricing.history.fxRate"
   | "plansPricing.history.reason"
+  | "plansPricing.pricingForm.baseCreditsLabel"
+  | "plansPricing.pricingForm.extraLangCreditsLabel"
   | "plansPricing.pricingForm.sttCreditsLabel"
   | "plansPricing.pricingForm.mtCreditsLabel"
   | "plansPricing.pricingForm.ttsCreditsLabel"
@@ -587,6 +589,8 @@ export const adminMessages: LocaleMessages<AdminMessageKey> = {
     "plansPricing.history.rates": "STT / MT / TTS (Cr)",
     "plansPricing.history.fxRate": "USD -> VND",
     "plansPricing.history.reason": "Lý do",
+    "plansPricing.pricingForm.baseCreditsLabel": "Mặc định 1 ngôn ngữ (Cr / phút)",
+    "plansPricing.pricingForm.extraLangCreditsLabel": "Ngôn ngữ thêm (Cr / phút)",
     "plansPricing.pricingForm.sttCreditsLabel": "STT (Cr / phút)",
     "plansPricing.pricingForm.mtCreditsLabel": "MT (Cr / 1k ký tự)",
     "plansPricing.pricingForm.ttsCreditsLabel": "TTS (Cr / 1k ký tự)",
@@ -960,6 +964,8 @@ export const adminMessages: LocaleMessages<AdminMessageKey> = {
     "plansPricing.history.rates": "STT / MT / TTS (Cr)",
     "plansPricing.history.fxRate": "USD -> VND",
     "plansPricing.history.reason": "Reason",
+    "plansPricing.pricingForm.baseCreditsLabel": "Base 1-lang rate (Cr / min)",
+    "plansPricing.pricingForm.extraLangCreditsLabel": "Extra lang rate (Cr / min)",
     "plansPricing.pricingForm.sttCreditsLabel": "STT Cr / min",
     "plansPricing.pricingForm.mtCreditsLabel": "MT Cr / 1k chars",
     "plansPricing.pricingForm.ttsCreditsLabel": "TTS Cr / 1k chars",

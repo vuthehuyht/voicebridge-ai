@@ -27,6 +27,8 @@ import { useDomainTranslator } from "@/lib/i18n/provider";
 type PricingTab = "plans" | "packs" | "pricing";
 
 interface PricingDraft {
+  baseCreditsPerMin: string;
+  extraLangCreditsPerMin: string;
   sttCreditsPerMin: string;
   mtCreditsPer1kChars: string;
   ttsCreditsPer1kChars: string;
@@ -43,6 +45,8 @@ interface PricingDraft {
 
 function toDraft(active: AdminPricingConfigItem | null): PricingDraft {
   return {
+    baseCreditsPerMin: String(active?.baseCreditsPerMin ?? 5.0),
+    extraLangCreditsPerMin: String(active?.extraLangCreditsPerMin ?? 2.0),
     sttCreditsPerMin: String(active?.sttCreditsPerMin ?? 5.5),
     mtCreditsPer1kChars: String(active?.mtCreditsPer1kChars ?? 3.5),
     ttsCreditsPer1kChars: String(active?.ttsCreditsPer1kChars ?? 4.0),
@@ -148,6 +152,8 @@ export default function AdminPlansPricingPage() {
     event.preventDefault();
     if (isSubmitting) return;
 
+    const baseRate = parseRequiredNumber(draft.baseCreditsPerMin);
+    const extraLangRate = parseRequiredNumber(draft.extraLangCreditsPerMin);
     const stt = parseRequiredNumber(draft.sttCreditsPerMin);
     const mt = parseRequiredNumber(draft.mtCreditsPer1kChars);
     const tts = parseRequiredNumber(draft.ttsCreditsPer1kChars);
@@ -160,8 +166,17 @@ export default function AdminPlansPricingPage() {
     const fanoutCogs = parseRequiredNumber(draft.fanoutCogsUsdPer100Min);
     const vndRate = parseRequiredNumber(draft.usdToVndRate);
 
-    const positiveOk = [stt, mt, tts].every((v) => Number.isFinite(v) && v > 0);
-    const nonNegOk = [listener, aiPro, aiBiz, sttCogs, mtCogs, ttsCogs, fanoutCogs].every(
+    const positiveOk = [baseRate, stt, mt, tts].every((v) => Number.isFinite(v) && v > 0);
+    const nonNegOk = [
+      extraLangRate,
+      listener,
+      aiPro,
+      aiBiz,
+      sttCogs,
+      mtCogs,
+      ttsCogs,
+      fanoutCogs,
+    ].every(
       (v) => Number.isFinite(v) && v >= 0
     );
     const vndOk = Number.isInteger(vndRate) && vndRate >= 1000 && vndRate <= 1_000_000;
@@ -182,6 +197,8 @@ export default function AdminPlansPricingPage() {
     setFeedbackMsg(null);
     try {
       const res = await updateAdminPricing({
+        baseCreditsPerMin: baseRate,
+        extraLangCreditsPerMin: extraLangRate,
         sttCreditsPerMin: stt,
         mtCreditsPer1kChars: mt,
         ttsCreditsPer1kChars: tts,
@@ -390,6 +407,38 @@ export default function AdminPlansPricingPage() {
             </div>
 
             <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+              <div>
+                <label
+                  htmlFor="pricing-base-cr"
+                  className="block text-xs font-semibold text-slate-700"
+                >
+                  {t("plansPricing.pricingForm.baseCreditsLabel")}
+                </label>
+                <input
+                  id="pricing-base-cr"
+                  type="number"
+                  step="0.01"
+                  value={draft.baseCreditsPerMin}
+                  onChange={(e) => setDraft({ ...draft, baseCreditsPerMin: e.target.value })}
+                  className="mt-1 w-full rounded-xl border border-border px-3 py-1.5 text-xs"
+                />
+              </div>
+              <div>
+                <label
+                  htmlFor="pricing-extra-lang-cr"
+                  className="block text-xs font-semibold text-slate-700"
+                >
+                  {t("plansPricing.pricingForm.extraLangCreditsLabel")}
+                </label>
+                <input
+                  id="pricing-extra-lang-cr"
+                  type="number"
+                  step="0.01"
+                  value={draft.extraLangCreditsPerMin}
+                  onChange={(e) => setDraft({ ...draft, extraLangCreditsPerMin: e.target.value })}
+                  className="mt-1 w-full rounded-xl border border-border px-3 py-1.5 text-xs"
+                />
+              </div>
               <div>
                 <label
                   htmlFor="pricing-stt-cr"
@@ -623,8 +672,13 @@ export default function AdminPlansPricingPage() {
                     <tr key={item.id}>
                       <td className="py-2.5 pr-4 font-bold">v{item.version}</td>
                       <td className="py-2.5 pr-4">
-                        {item.sttCreditsPerMin} / {item.mtCreditsPer1kChars} /{" "}
-                        {item.ttsCreditsPer1kChars}
+                        <span className="font-semibold text-slate-900">
+                          {item.baseCreditsPerMin} Cr + {item.extraLangCreditsPerMin}/lang
+                        </span>
+                        <span className="block text-[11px] text-muted-foreground">
+                          COGS/legacy: {item.sttCreditsPerMin} / {item.mtCreditsPer1kChars} /{" "}
+                          {item.ttsCreditsPer1kChars}
+                        </span>
                       </td>
                       <td className="py-2.5 pr-4">{item.usdToVndRate.toLocaleString()}</td>
                       <td className="py-2.5 pr-4 text-slate-700">{item.reason}</td>

@@ -20,6 +20,8 @@ async def test_pricing_config_single_active_constraint(db_session: AsyncSession)
     )
     db_session.add(first)
     await db_session.commit()
+    assert first.base_credits_per_min == Decimal("5.0000")
+    assert first.extra_lang_credits_per_min == Decimal("2.0000")
     assert first.stt_credits_per_min == Decimal("5.5000")
     assert first.usd_to_vnd_rate == 25500
 

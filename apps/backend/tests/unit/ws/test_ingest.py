@@ -441,3 +441,47 @@ def test_build_ingest_session_forwards_drain_timeouts(monkeypatch: pytest.Monkey
     )
     assert session._drain_utterance_timeout_seconds == 11.0
     assert session._handover_close_grace_seconds == 6.5
+
+
+@pytest.mark.asyncio
+async def test_start_billing_session_uses_target_lang_count_and_active_pricing(
+    db_session: Any,
+) -> None:
+    import json
+    from decimal import Decimal
+    from types import SimpleNamespace
+
+    from tests.conftest import TestSessionFactory
+
+    from app.core.config import get_settings
+    from app.schemas.entitlements import PlanEntitlements
+    from app.ws.v1.ingest import _IngestContext, _start_billing_session
+
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    await redis.set(
+        "pricing:active",
+        json.dumps({"baseCreditsPerMin": 5.0, "extraLangCreditsPerMin": 2.0}),
+    )
+    room = SimpleNamespace(
+        id="rm-ingest-rate",
+        mode="BROADCAST",
+        target_languages=["en-US", "ja-JP", "ko-KR"],
+    )
+    ctx = _IngestContext(
+        room=room,  # type: ignore[arg-type]
+        entitlements=PlanEntitlements(),
+        wallet=None,
+        prior_duration_seconds=0,
+        active_pricing=get_settings().billing,
+    )
+    session = await _start_billing_session(
+        ctx,
+        "host-ingest-rate",
+        redis,
+        TestSessionFactory,
+    )
+    try:
+        assert session._accumulator._rate_per_min == Decimal("9.00")
+    finally:
+        await session.release(check_room_lifecycle=False, force_release_room=True)
+        await redis.aclose()

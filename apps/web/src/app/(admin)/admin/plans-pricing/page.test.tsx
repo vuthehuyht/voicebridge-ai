@@ -62,6 +62,8 @@ describe("AdminPlansPricingPage", () => {
         id: "cfg-1",
         version: 1,
         isActive: true,
+        baseCreditsPerMin: 5.0,
+        extraLangCreditsPerMin: 2.0,
         sttCreditsPerMin: 5.5,
         mtCreditsPer1kChars: 3.5,
         ttsCreditsPer1kChars: 4.0,
@@ -116,6 +118,8 @@ describe("AdminPlansPricingPage", () => {
         id: "cfg-2",
         version: 2,
         isActive: true,
+        baseCreditsPerMin: 5.0,
+        extraLangCreditsPerMin: 2.0,
         sttCreditsPerMin: 5.5,
         mtCreditsPer1kChars: 3.5,
         ttsCreditsPer1kChars: 4.0,
@@ -185,6 +189,19 @@ describe("AdminPlansPricingPage", () => {
     expect(updateAdminPricing).not.toHaveBeenCalled();
 
     fireEvent.change(screen.getByLabelText("USD -> VND Rate"), { target: { value: "26000" } });
+    fireEvent.change(screen.getByLabelText("Base 1-lang rate (Cr / min)"), {
+      target: { value: "0" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Publish New Version" }));
+    expect(screen.getByRole("alert")).toHaveTextContent(/1,000 and 1,000,000/i);
+    expect(updateAdminPricing).not.toHaveBeenCalled();
+
+    fireEvent.change(screen.getByLabelText("Base 1-lang rate (Cr / min)"), {
+      target: { value: "6" },
+    });
+    fireEvent.change(screen.getByLabelText("Extra lang rate (Cr / min)"), {
+      target: { value: "2.5" },
+    });
     fireEvent.change(screen.getByLabelText("Listeners Cr / 100 min"), { target: { value: "0.75" } });
     fireEvent.change(screen.getByLabelText("AI Summary Pro (Cr)"), { target: { value: "18" } });
     fireEvent.click(screen.getByRole("button", { name: "Publish New Version" }));
@@ -192,6 +209,8 @@ describe("AdminPlansPricingPage", () => {
     await waitFor(() => {
       expect(updateAdminPricing).toHaveBeenCalledWith(
         expect.objectContaining({
+          baseCreditsPerMin: 6,
+          extraLangCreditsPerMin: 2.5,
           listenerCreditsPer100Min: 0.75,
           aiSummaryProCredits: 18,
           usdToVndRate: 26000,

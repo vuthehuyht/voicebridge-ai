@@ -42,12 +42,26 @@ export function SessionBreakdownModal({ breakdown, onClose }: SessionBreakdownMo
     }
   };
 
-  const costCells: { label: string; credits: string }[] = [
-    { label: "STT", credits: breakdown.sttCredits },
-    { label: t("breakdown.cellMt"), credits: breakdown.mtCredits },
-    { label: t("breakdown.cellTts"), credits: breakdown.ttsCredits },
-    { label: t("breakdown.cellListeners"), credits: breakdown.listenerCredits },
-  ];
+  const isTimeBasedOnly =
+    parseDecimalNumber(breakdown.totalCredits) > 0 &&
+    parseDecimalNumber(breakdown.mtCredits) === 0 &&
+    parseDecimalNumber(breakdown.ttsCredits) === 0 &&
+    parseDecimalNumber(breakdown.listenerCredits) === 0;
+
+  const costCells: { label: string; credits: string; note?: string }[] = isTimeBasedOnly
+    ? [
+        {
+          label: t("breakdown.cellSessionTime"),
+          credits: breakdown.totalCredits,
+          note: t("breakdown.sessionTimeNote"),
+        },
+      ]
+    : [
+        { label: "STT", credits: breakdown.sttCredits },
+        { label: t("breakdown.cellMt"), credits: breakdown.mtCredits },
+        { label: t("breakdown.cellTts"), credits: breakdown.ttsCredits },
+        { label: t("breakdown.cellListeners"), credits: breakdown.listenerCredits },
+      ];
 
   return (
     <div
@@ -81,11 +95,18 @@ export function SessionBreakdownModal({ breakdown, onClose }: SessionBreakdownMo
             <X className="h-4 w-4" />
           </button>
         </div>
-        <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
-          {costCells.map(({ label, credits }) => (
+        <div
+          className={
+            isTimeBasedOnly
+              ? "mt-4 grid grid-cols-1 gap-3"
+              : "mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4"
+          }
+        >
+          {costCells.map(({ label, credits, note }) => (
             <div key={label} className="rounded-lg border border-border p-3 text-xs">
               <p className="text-muted-foreground">{label}</p>
               <p className="mt-1 font-bold">{formatCredits(parseDecimalNumber(credits))}</p>
+              {note && <p className="mt-1 text-[11px] text-muted-foreground">{note}</p>}
             </div>
           ))}
         </div>

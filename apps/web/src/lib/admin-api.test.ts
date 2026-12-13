@@ -208,6 +208,8 @@ describe("admin-api", () => {
     });
 
     await updateAdminPricing({
+      baseCreditsPerMin: 5.0,
+      extraLangCreditsPerMin: 2.0,
       sttCreditsPerMin: 5.5,
       mtCreditsPer1kChars: 3.5,
       ttsCreditsPer1kChars: 4.0,
@@ -224,7 +226,12 @@ describe("admin-api", () => {
     expect(mockedApiRequest).toHaveBeenCalledWith("/api/v1/admin/pricing", {
       method: "PUT",
       auth: true,
-      body: expect.any(String),
+      body: expect.stringContaining('"baseCreditsPerMin":5'),
+    });
+    expect(mockedApiRequest).toHaveBeenCalledWith("/api/v1/admin/pricing", {
+      method: "PUT",
+      auth: true,
+      body: expect.stringContaining('"extraLangCreditsPerMin":2'),
     });
   });
 

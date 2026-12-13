@@ -66,6 +66,8 @@ class AdminPricingConfigItem(BaseModel):
     id: str
     version: int
     is_active: bool = Field(serialization_alias="isActive")
+    base_credits_per_min: float = Field(serialization_alias="baseCreditsPerMin")
+    extra_lang_credits_per_min: float = Field(serialization_alias="extraLangCreditsPerMin")
     stt_credits_per_min: float = Field(serialization_alias="sttCreditsPerMin")
     mt_credits_per_1k_chars: float = Field(serialization_alias="mtCreditsPer1kChars")
     tts_credits_per_1k_chars: float = Field(serialization_alias="ttsCreditsPer1kChars")

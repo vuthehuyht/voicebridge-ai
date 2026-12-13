@@ -42,6 +42,12 @@ class AdminUpdatePricingConfigRequest(BaseModel):
 
     model_config = ConfigDict(populate_by_name=True, str_strip_whitespace=True)
 
+    base_credits_per_min: Decimal | None = Field(
+        alias="baseCreditsPerMin", default=None, gt=Decimal("0")
+    )
+    extra_lang_credits_per_min: Decimal | None = Field(
+        alias="extraLangCreditsPerMin", default=None, ge=Decimal("0")
+    )
     stt_credits_per_min: Decimal = Field(alias="sttCreditsPerMin", gt=Decimal("0"))
     mt_credits_per_1k_chars: Decimal = Field(alias="mtCreditsPer1kChars", gt=Decimal("0"))
     tts_credits_per_1k_chars: Decimal = Field(alias="ttsCreditsPer1kChars", gt=Decimal("0"))

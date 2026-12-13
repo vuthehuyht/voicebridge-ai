@@ -216,6 +216,8 @@ class VietQRConfig(BaseModel):
 class BillingConfig(BaseModel):
     """Per-second Credit Billing conversion rates and AWS COGS reference rates."""
 
+    base_credits_per_min: Decimal = Decimal("5.00")
+    extra_lang_credits_per_min: Decimal = Decimal("2.00")
     stt_credits_per_min: Decimal = Decimal("5.50")
     mt_credits_per_1k_chars: Decimal = Decimal("3.50")
     tts_credits_per_1k_chars: Decimal = Decimal("4.00")
@@ -370,6 +372,8 @@ class Settings(BaseSettings):
     metrics_gauge_interval_seconds: int = 60
 
     # Per-Second Credit Billing (EPIC-07)
+    billing_base_credits_per_min: Decimal = Decimal("5.00")
+    billing_extra_lang_credits_per_min: Decimal = Decimal("2.00")
     billing_stt_credits_per_min: Decimal = Decimal("5.50")
     billing_mt_credits_per_1k_chars: Decimal = Decimal("3.50")
     billing_tts_credits_per_1k_chars: Decimal = Decimal("4.00")
@@ -559,6 +563,8 @@ class Settings(BaseSettings):
     @property
     def billing(self) -> BillingConfig:
         return BillingConfig(
+            base_credits_per_min=self.billing_base_credits_per_min,
+            extra_lang_credits_per_min=self.billing_extra_lang_credits_per_min,
             stt_credits_per_min=self.billing_stt_credits_per_min,
             mt_credits_per_1k_chars=self.billing_mt_credits_per_1k_chars,
             tts_credits_per_1k_chars=self.billing_tts_credits_per_1k_chars,

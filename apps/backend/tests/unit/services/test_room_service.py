@@ -125,7 +125,7 @@ async def test_room_service_preflight_entitlements_and_balance(db_session: Async
             ),
         )
 
-    # FREE plan creates 1_ON_1 room in IDLE lobby with duplex burn rate x2
+    # FREE plan creates 1_ON_1 room in IDLE lobby with flat time-based burn rate (multiplier=1)
     created = await service.create_room(
         free_host,
         CreateRoomRequest(
@@ -137,7 +137,8 @@ async def test_room_service_preflight_entitlements_and_balance(db_session: Async
     )
     assert created.status == "IDLE"
     assert created.duplex_routing.enabled is True
-    assert created.duplex_routing.burn_rate_multiplier == 2
+    assert created.duplex_routing.burn_rate_multiplier == 1
+    assert created.estimated_burn_rate_per_min_credits == Decimal("5.00")
     assert created.max_duration_minutes == 15
 
     # Concurrent room cap (FREE maxConcurrentRooms = 1) blocks opening a second room
@@ -2082,4 +2083,43 @@ async def test_room_service_maintains_lang_count_on_join_heartbeat_and_end(
 
     await service.transition_state(host, room.room_id, RoomStateActionRequest(action="END_ROOM"))
     assert await redis.hgetall(lang_count_key(room.room_id)) == {}
+    await redis.aclose()
+
+
+async def test_room_service_preflight_respects_active_redis_pricing(
+    db_session: AsyncSession,
+) -> None:
+    import json
+
+    from app.core.exceptions import InsufficientCreditsToOpenRoomException
+
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    await redis.set(
+        "pricing:active",
+        json.dumps({"baseCreditsPerMin": 8.0, "extraLangCreditsPerMin": 3.0}),
+    )
+    service = RoomService(
+        room_repo=RoomRepository(db_session),
+        wallet_repo=WalletRepository(db_session),
+        entitlement_guard=EntitlementGuard(
+            plan_repo=PlanRepository(db_session),
+            redis_client=redis,
+        ),
+        redis_client=redis,
+        appsync_client=MockAppSyncClient(),
+    )
+    host = await _seed_host(
+        db_session, host_id="host-dyn-price", plan_code="PRO", credits=Decimal("70.00")
+    )
+    # 1 target lang at 8.00 Cr/min requires 80.00 Cr (10 min preflight); 70.00 Cr is rejected.
+    with pytest.raises(InsufficientCreditsToOpenRoomException):
+        await service.create_room(
+            host,
+            CreateRoomRequest(
+                title="Dynamic Pricing Check",
+                mode="1_ON_1",
+                sourceLang="vi-VN",
+                targetLangs=["en-US"],
+            ),
+        )
     await redis.aclose()

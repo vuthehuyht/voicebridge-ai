@@ -461,10 +461,10 @@ async def test_session_breakdown_uses_retail_credit_rates_not_internal_cogs() ->
         svc = WalletService(wallet_repo=WalletRepository(session=db), redis_client=None)
         bd = await svc.get_session_breakdown(host.id, room.id)
 
-    assert bd.stt_credits == Decimal("5.50")
-    assert bd.mt_credits == Decimal("3.50")
-    assert bd.tts_credits == Decimal("4.00")
-    assert bd.listener_credits == Decimal("0.50")
+    assert bd.stt_credits == Decimal("13.50")
+    assert bd.mt_credits == Decimal("0.00")
+    assert bd.tts_credits == Decimal("0.00")
+    assert bd.listener_credits == Decimal("0.00")
     assert bd.total_credits == Decimal("13.50")
     assert (
         bd.stt_credits + bd.mt_credits + bd.tts_credits + bd.listener_credits
