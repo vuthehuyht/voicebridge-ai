@@ -6,6 +6,7 @@ from decimal import Decimal
 
 ZERO_CREDITS = Decimal("0.00")
 TWO_DP = Decimal("0.01")
+FOUR_DP = Decimal("0.0001")
 HUNDRED = Decimal("100")
 
 

@@ -1040,6 +1040,32 @@ async def test_end_room_recovers_usage_a_crashed_ingest_session_journaled(
     await redis.aclose()
 
 
+async def test_recover_usage_journal_uses_active_billing_config(
+    db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from unittest.mock import AsyncMock
+
+    from sqlalchemy import select
+
+    from app.core.config import BillingConfig
+    from app.models.room import UsageLedger
+
+    service, host, room_id, redis = await _room_with_crashed_ingest_journal(
+        db_session, "host-recover-pricing"
+    )
+    custom_pricing = BillingConfig(stt_cogs_usd_per_min=Decimal("0.1200"))
+    monkeypatch.setattr(service, "_resolve_billing_config", AsyncMock(return_value=custom_pricing))
+
+    await service.transition_state(host, room_id, RoomStateActionRequest(action="END_ROOM"))
+    row = (
+        await db_session.execute(select(UsageLedger).where(UsageLedger.room_id == room_id))
+    ).scalar_one()
+    # 6.0 audio_seconds at $0.1200/min = $0.0120
+    assert row.stt_cost == Decimal("0.0120")
+    await redis.aclose()
+
+
 async def _usage_rows_for(db_session: AsyncSession, room_id: str) -> list[Decimal]:
     from sqlalchemy import select
 

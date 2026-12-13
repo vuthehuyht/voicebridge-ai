@@ -57,11 +57,11 @@ def test_datetime_helpers_render_vietnam_local_time() -> None:
 
 
 def test_label_translates_known_codes_and_keeps_unknown_ones() -> None:
-    assert label(TRANSACTION_TYPE_LABELS, "SUBSCRIPTION") == "Đăng ký / nâng cấp gói"
-    assert label(TRANSACTION_TYPE_LABELS, "top_up") == "Mua thêm credit"
-    assert label(PROVIDER_LABELS, "STRIPE") == "Thẻ quốc tế (Stripe)"
-    assert label(BUCKET_LABELS, "PLAN") == "Credit của gói (theo chu kỳ)"
-    assert label(STATUS_LABELS, "SUCCEEDED") == "Đã thanh toán"
-    assert label(STATUS_LABELS, "EXPIRED") == "Hết hạn"
+    assert label(TRANSACTION_TYPE_LABELS, "SUBSCRIPTION") == "Plan subscription / upgrade"
+    assert label(TRANSACTION_TYPE_LABELS, "top_up") == "Credit top-up"
+    assert label(PROVIDER_LABELS, "STRIPE") == "Card (Stripe)"
+    assert label(BUCKET_LABELS, "PLAN") == "Plan credits (billing cycle)"
+    assert label(STATUS_LABELS, "SUCCEEDED") == "Paid"
+    assert label(STATUS_LABELS, "EXPIRED") == "Expired"
     assert label(STATUS_LABELS, "SOMETHING_NEW") == "SOMETHING_NEW"
     assert label(STATUS_LABELS, None) == "-"

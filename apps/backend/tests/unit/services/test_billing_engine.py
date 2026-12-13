@@ -2480,3 +2480,32 @@ async def test_billing_session_emits_error_metrics_on_tick_and_release_failures(
 
     stages = [payload["stage"] for payload in captured if METRIC_BILLING_ERRORS in payload]
     assert stages == ["tick", "final_flush"]
+
+
+def test_usage_accumulator_pause_for_ai_error() -> None:
+    from app.core.config import get_settings
+    from app.services.billing_engine import RoomUsageAccumulator
+
+    acc = RoomUsageAccumulator(
+        pricing=get_settings().billing,
+        baseline_burn_rate_per_min=Decimal("5.00"),
+        target_lang_count=1,
+    )
+    acc.record_audio_seconds(0.8)
+    # Normal tick increments _live_ticks and bills ~0.08 Cr (5.00 / 60).
+    deducted_ok, rate = acc.consume_tick_delta(active_listeners=1)
+    assert deducted_ok == Decimal("0.08")
+    assert rate == Decimal("5.00")
+
+    # Paused tick for AI 5xx records listener presence but bills 0.00 Cr.
+    deducted_paused, _ = acc.consume_tick_delta(
+        active_listeners=2, pause_billing_for_ai_error=True
+    )
+    assert deducted_paused == Decimal("0.00")
+
+    batch = acc.take_journal_batch(seq=1, final=True)
+    assert batch is not None
+    assert batch.audio_seconds == Decimal("0.80")
+    assert batch.listener_seconds == 3
+    assert batch.peak_listeners == 2
+    assert batch.credits == Decimal("0.08")

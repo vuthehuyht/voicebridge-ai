@@ -309,3 +309,23 @@ def test_promo_preview_rate_limited_exception_carries_retry_after() -> None:
     from app.core.exceptions import PromoPreviewRateLimitedException
 
     assert PromoPreviewRateLimitedException(retry_after=12).details == {"retryAfter": 12}
+
+
+def test_webhook_auth_and_signature_exceptions() -> None:
+    from app.core.exceptions import (
+        InvalidVietQRWebhookAuthException,
+        StripeWebhookSignatureException,
+    )
+
+    vietqr_exc = InvalidVietQRWebhookAuthException()
+    assert (vietqr_exc.status_code, vietqr_exc.error_code) == (
+        401,
+        "INVALID_VIETQR_WEBHOOK_AUTH",
+    )
+
+    stripe_exc = StripeWebhookSignatureException("Missing Stripe-Signature header")
+    assert (stripe_exc.status_code, stripe_exc.error_code, stripe_exc.message) == (
+        400,
+        "STRIPE_WEBHOOK_SIGNATURE_INVALID",
+        "Missing Stripe-Signature header",
+    )

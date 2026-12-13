@@ -51,4 +51,10 @@ describe("apiErrorMessage", () => {
     expect(apiErrorMessage("boom", "Mất kết nối")).toBe("Mất kết nối");
     expect(apiErrorMessage(null, "Mất kết nối")).toBe("Mất kết nối");
   });
+
+  it("forwards explicit locale override to translateErrorCode", () => {
+    const err = new ApiError(401, "INVALID_LISTENER_TOKEN", "bad token");
+    expect(apiErrorMessage(err, "Fallback", "en")).toContain("listener session");
+    expect(apiErrorMessage(err, "Fallback", "vi")).toContain("Phiên tham gia phòng nghe");
+  });
 });

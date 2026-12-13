@@ -42,9 +42,11 @@ from app.integrations.stripe import BaseStripeClient, get_stripe_client
 from app.models.plan import CreditLedger, Plan, Subscription
 from app.models.room import RoomTranscript
 from app.models.wallet import PaymentTransaction, Wallet
+from app.repositories.admin_repository import AdminRepository
 from app.repositories.plan_repository import PlanRepository
 from app.repositories.room_repository import RoomRepository
 from app.repositories.wallet_repository import WalletRepository
+from app.services.admin_pricing_service import resolve_active_billing_config
 from app.services.billing_engine import flush_usage_journal
 from app.services.entitlement_guard import EntitlementGuard
 from app.services.notification_service import NotificationEvent, NotificationService
@@ -649,8 +651,14 @@ class CreditSweepWorker:
         ended_since = current_time - timedelta(seconds=USAGE_JOURNAL_TTL_SECONDS)
         async with self.session_factory() as session:
             rooms = await RoomRepository(session).list_room_hosts_open_or_ended_since(ended_since)
+            try:
+                pricing = await resolve_active_billing_config(
+                    self.redis, AdminRepository(session=session)
+                )
+            except Exception as exc:
+                logger.warning("Failed to resolve active billing config during sweep: %s", exc)
+                pricing = get_settings().billing
         journal = UsageJournal(self.redis)
-        pricing = get_settings().billing
         for room_id, host_id in rooms:
             try:
                 if not await journal.has_unflushed(host_id, room_id):

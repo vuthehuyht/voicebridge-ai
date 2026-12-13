@@ -23,7 +23,11 @@ from typing import Any
 import httpx
 
 from app.core.config import get_settings
-from app.core.exceptions import BadRequestException, ServiceUnavailableException
+from app.core.exceptions import (
+    BadRequestException,
+    ServiceUnavailableException,
+    StripeWebhookSignatureException,
+)
 from app.utils.time import ensure_utc
 
 logger = logging.getLogger(__name__)
@@ -306,7 +310,7 @@ def verify_stripe_webhook_signature(
 ) -> None:
     """Verify Stripe's `Stripe-Signature` HMAC-SHA256 header with replay protection."""
     if not signature_header or not signature_header.strip():
-        raise BadRequestException("Missing Stripe-Signature header")
+        raise StripeWebhookSignatureException("Missing Stripe-Signature header")
 
     timestamp_str: str | None = None
     signatures: list[str] = []
@@ -318,16 +322,18 @@ def verify_stripe_webhook_signature(
             signatures.append(value)
 
     if not timestamp_str or not signatures:
-        raise BadRequestException("Malformed Stripe-Signature header")
+        raise StripeWebhookSignatureException("Malformed Stripe-Signature header")
 
     try:
         timestamp = int(timestamp_str)
     except ValueError as exc:
-        raise BadRequestException("Invalid timestamp in Stripe-Signature header") from exc
+        raise StripeWebhookSignatureException(
+            "Invalid timestamp in Stripe-Signature header"
+        ) from exc
 
     current_ts = int(time.time()) if now_timestamp is None else now_timestamp
     if tolerance_seconds > 0 and abs(current_ts - timestamp) > tolerance_seconds:
-        raise BadRequestException("Stripe webhook timestamp outside allowed tolerance")
+        raise StripeWebhookSignatureException("Stripe webhook timestamp outside allowed tolerance")
 
     signed_payload = f"{timestamp}.".encode() + payload
     expected_sig = hmac.new(
@@ -337,7 +343,7 @@ def verify_stripe_webhook_signature(
     ).hexdigest()
 
     if not any(hmac.compare_digest(expected_sig, candidate) for candidate in signatures):
-        raise BadRequestException("Invalid Stripe webhook signature")
+        raise StripeWebhookSignatureException("Invalid Stripe webhook signature")
 
 
 class StripeClient(BaseStripeClient):

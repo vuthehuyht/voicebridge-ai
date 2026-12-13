@@ -32,12 +32,11 @@ from app.schemas.responses.admin_pricing import (
     AdminPricingResponse,
 )
 from app.services.admin_audit_service import AdminAuditService
-from app.utils.credits import TWO_DP
+from app.utils.credits import FOUR_DP, TWO_DP
 
 logger = logging.getLogger(__name__)
 
 PRICING_ACTIVE_REDIS_KEY = "pricing:active"
-FOUR_DP = Decimal("0.0001")
 SIX_DP = Decimal("0.000001")
 
 

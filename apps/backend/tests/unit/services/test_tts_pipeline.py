@@ -258,3 +258,32 @@ async def test_tts_pipeline_respects_killswitch_and_tolerates_redis_get_error() 
     )
     assert set(fallback_result.keys()) == {"vi-VN", "en-US"}
     await redis_client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_tts_pipeline_records_5xx_counter_per_provider_on_synthesis_error() -> None:
+    from app.services.tts_pipeline import AI_ERROR_5XX_REDIS_KEY
+
+    redis_client = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    await redis_client.hset("room:{rm_err}:tts_count", mapping={"vi-VN": 1, "en-US": 1})
+
+    class _FailingTtsClient(MockTTSClient):
+        async def synthesize(self, *, text: str, lang: str) -> bytes | None:
+            _ = (text, lang)
+            raise RuntimeError("TTS upstream 503")
+
+    pipeline = RealtimeTtsPipeline(
+        tts_client=_FailingTtsClient(),
+        s3_client=MockS3Client(),
+        redis_client=redis_client,
+    )
+    result = await pipeline.synthesize_segment(
+        room_id="rm_err",
+        segment_id="seg-err-1",
+        translations={"vi-VN": "Xin chao", "en-US": "Hello"},
+        is_final=True,
+    )
+    assert result == {}
+    assert await redis_client.hget(AI_ERROR_5XX_REDIS_KEY, "azure_speech") == "1"
+    assert await redis_client.hget(AI_ERROR_5XX_REDIS_KEY, "aws_polly") == "1"
+    await redis_client.aclose()

@@ -483,6 +483,15 @@ class UserService:
                     f"wallet:{{{user_id}}}:credits",
                     f"wallet:{{{user_id}}}:seed_floor",
                     f"wallet:{{{user_id}}}:active_rooms",
+                    *(
+                        key
+                        for room_id in room_ids
+                        for key in (
+                            f"wallet:{{{user_id}}}:journal:{room_id}",
+                            f"wallet:{{{user_id}}}:journal_inflight:{room_id}",
+                            f"wallet:{{{user_id}}}:journal_seq:{room_id}",
+                        )
+                    ),
                 ),
                 *(
                     (
@@ -497,6 +506,9 @@ class UserService:
                         f"room:{{{room_id}}}:tts_count",
                         f"room:{{{room_id}}}:lang_count",
                         f"room:{{{room_id}}}:ingest_owner",
+                        f"room:{{{room_id}}}:backfill_gaps",
+                        f"room:{{{room_id}}}:meta",
+                        f"room:{{{room_id}}}:ingest_online",
                     )
                     for room_id in room_ids
                 ),

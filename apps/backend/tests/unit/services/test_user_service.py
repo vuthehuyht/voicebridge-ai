@@ -660,6 +660,12 @@ async def test_delete_account_cleans_up_idle_rooms_transcripts_and_redis(
     await s3.upload_bytes("tts/rm-gdpr-ended/seg1_en-US.mp3", b"mp3", content_type="audio/mpeg")
     await fake_redis.zadd("room:{rm-gdpr-ended}:transcript_log", {'{"text":"secret"}': 1})
     await fake_redis.rpush("room:{rm-gdpr-ended}:live_transcripts", '{"text":"secret"}')
+    await fake_redis.rpush("wallet:{user-gdpr-all}:journal:rm-gdpr-ended", "{}")
+    await fake_redis.set("wallet:{user-gdpr-all}:journal_inflight:rm-gdpr-ended", "{}")
+    await fake_redis.hset("wallet:{user-gdpr-all}:journal_seq:rm-gdpr-ended", "s1", "1")
+    await fake_redis.set("room:{rm-gdpr-ended}:backfill_gaps", "[]")
+    await fake_redis.hset("room:{rm-gdpr-ended}:meta", "title", "Ended Room")
+    await fake_redis.set("room:{rm-gdpr-ended}:ingest_online", "1")
 
     monkeypatch.setattr(get_cognito_client(), "authenticate", AsyncMock())
     monkeypatch.setattr(get_cognito_client(), "delete_user", AsyncMock())
@@ -693,6 +699,12 @@ async def test_delete_account_cleans_up_idle_rooms_transcripts_and_redis(
     assert await s3.object_exists("tts/rm-gdpr-ended/seg1_en-US.mp3") is False
     assert await fake_redis.exists("room:{rm-gdpr-ended}:transcript_log") == 0
     assert await fake_redis.exists("room:{rm-gdpr-ended}:live_transcripts") == 0
+    assert await fake_redis.exists("wallet:{user-gdpr-all}:journal:rm-gdpr-ended") == 0
+    assert await fake_redis.exists("wallet:{user-gdpr-all}:journal_inflight:rm-gdpr-ended") == 0
+    assert await fake_redis.exists("wallet:{user-gdpr-all}:journal_seq:rm-gdpr-ended") == 0
+    assert await fake_redis.exists("room:{rm-gdpr-ended}:backfill_gaps") == 0
+    assert await fake_redis.exists("room:{rm-gdpr-ended}:meta") == 0
+    assert await fake_redis.exists("room:{rm-gdpr-ended}:ingest_online") == 0
     await fake_redis.aclose()
 
 

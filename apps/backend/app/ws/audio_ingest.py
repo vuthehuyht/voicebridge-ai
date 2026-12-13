@@ -51,7 +51,7 @@ from app.services.transcript_log import (
     transcript_log_key,
 )
 from app.services.translation_pipeline import RealtimeTranslationPipeline
-from app.services.tts_pipeline import RealtimeTtsPipeline
+from app.services.tts_pipeline import AI_ERROR_5XX_REDIS_KEY, RealtimeTtsPipeline
 from app.ws.backfill_session import BackfillSession
 from app.ws.ingest_replay import REPLAY_FRAME_INTERVAL_SECONDS, UncommittedAudioReplay
 from app.ws.session_clock import SessionClock
@@ -394,6 +394,11 @@ class AudioIngestService:
         await asyncio.gather(binary_pipe.execute(), text_pipe.execute())
         return frame.seq_id, True
 
+    async def record_ai_provider_5xx(self, provider: str) -> None:
+        """Increment the Redis 5xx counter for an AI provider (best-effort)."""
+        with contextlib.suppress(Exception):
+            await self._redis.hincrby(AI_ERROR_5XX_REDIS_KEY, provider, 1)
+
     async def read_uncommitted_frames(
         self, room_id: str, *, after_seq: int, through_seq: int
     ) -> list[BufferedAudioFrame]:
@@ -617,6 +622,7 @@ class AudioIngestSession:
         self._final_flush_attempted = False
         self._superseded = False
         self._closing_for_quota = False
+        self._uncommitted_audio_seconds = 0.0
         self._init_handover_state(drain_utterance_timeout_seconds, handover_close_grace_seconds)
         self._frame_rx_mono: dict[int, float] = {}
         self._tts_tasks: set[asyncio.Task[None]] = set()
@@ -631,6 +637,7 @@ class AudioIngestSession:
                 on_unbilled_chars=(
                     billing_session.record_mt_partial_chars if billing_session is not None else None
                 ),
+                on_mt_error=self._record_mt_5xx,
             )
             if translate_client is not None and self._target_langs
             else None
@@ -876,6 +883,9 @@ class AudioIngestSession:
             frames.append(item.frame)
         return frames
 
+    async def _record_mt_5xx(self) -> None:
+        await self._ingest_service.record_ai_provider_5xx("aws_translate")
+
     async def _forward_speech(self, websocket: WebSocket, frame: BinaryAudioFrame) -> None:
         """Send a speech frame to STT (reopening the stream if needed) and meter it."""
         self._last_speech_monotonic = time.monotonic()
@@ -890,8 +900,7 @@ class AudioIngestSession:
                 seq_id=frame.seq_id,
                 timestamp_ms=frame.timestamp_ms,
             )
-            if self._billing_session is not None:
-                self._billing_session.record_audio_seconds(len(frame.audio_payload) / 32000.0)
+            self._uncommitted_audio_seconds += len(frame.audio_payload) / 32000.0
             self._has_pending_speech = True
             self._final_utterance_event.clear()
         except Exception as exc:
@@ -902,6 +911,8 @@ class AudioIngestSession:
                     exc,
                 )
                 return
+            self._uncommitted_audio_seconds = 0.0
+            await self._ingest_service.record_ai_provider_5xx("aws_transcribe")
             logger.warning("STT send_audio failed for room %s: %s", self._room_id, exc)
             self._stt_session = None
             self._stt_last_failure_monotonic = time.monotonic()
@@ -1004,6 +1015,8 @@ class AudioIngestSession:
             )
         except Exception as exc:
             self._stt_last_failure_monotonic = time.monotonic()
+            self._uncommitted_audio_seconds = 0.0
+            await self._ingest_service.record_ai_provider_5xx("aws_transcribe")
             logger.warning("Failed to start STT stream for room %s: %s", self._room_id, exc)
             with contextlib.suppress(Exception):
                 await self._send_error(
@@ -1019,6 +1032,15 @@ class AudioIngestSession:
         )
         self._stt_tasks.add(task)
         task.add_done_callback(self._stt_tasks.discard)
+
+    @property
+    def _is_stt_in_error_cooldown(self) -> bool:
+        if self._stt_last_failure_monotonic is None or self._stt_session is not None:
+            return False
+        return (
+            time.monotonic() - self._stt_last_failure_monotonic
+            < self._stt_reopen_cooldown_seconds
+        )
 
     async def _maybe_reopen_stt_session(self, websocket: WebSocket) -> None:
         """Reopen STT for a new utterance unless a recent open attempt failed."""
@@ -1294,24 +1316,17 @@ class AudioIngestSession:
                 # A retired stream may still drain its Final after a newer stream has started
                 # an utterance; only the current stream (or none) may clear the pending flag.
                 if seg.is_final and self._stt_session in (stt_session, None):
+                    if self._uncommitted_audio_seconds > 0 and self._billing_session is not None:
+                        self._billing_session.record_audio_seconds(
+                            self._uncommitted_audio_seconds
+                        )
+                    self._uncommitted_audio_seconds = 0.0
                     self._has_pending_speech = False
                     self._final_utterance_event.set()
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            logger.warning("STT output stream interrupted for room %s: %s", self._room_id, exc)
-            if self._stt_session is stt_session:
-                self._stt_session = None
-                self._stt_last_failure_monotonic = time.monotonic()
-            with contextlib.suppress(Exception):
-                await stt_session.close()
-            with contextlib.suppress(Exception):
-                await self._send_error(
-                    websocket, "STT_STREAM_ERROR", "Streaming speech-to-text stream interrupted"
-                )
-            if self._stt_session in (stt_session, None):
-                self._has_pending_speech = False
-                self._final_utterance_event.set()
+            await self._handle_stt_stream_failure(websocket, stt_session, exc)
         else:
             # The provider ended the stream cleanly; let the next speech frame open a new one.
             if self._stt_session is stt_session:
@@ -1319,6 +1334,26 @@ class AudioIngestSession:
             if self._stt_session in (stt_session, None):
                 self._has_pending_speech = False
                 self._final_utterance_event.set()
+
+    async def _handle_stt_stream_failure(
+        self, websocket: WebSocket, stt_session: TranscribeStreamSession, exc: Exception
+    ) -> None:
+        """Discard uncommitted audio on active STT 5xx, start cooldown, and close the stream."""
+        logger.warning("STT output stream interrupted for room %s: %s", self._room_id, exc)
+        if self._stt_session is stt_session:
+            self._uncommitted_audio_seconds = 0.0
+            self._stt_session = None
+            self._stt_last_failure_monotonic = time.monotonic()
+            await self._ingest_service.record_ai_provider_5xx("aws_transcribe")
+        with contextlib.suppress(Exception):
+            await stt_session.close()
+        with contextlib.suppress(Exception):
+            await self._send_error(
+                websocket, "STT_STREAM_ERROR", "Streaming speech-to-text stream interrupted"
+            )
+        if self._stt_session in (stt_session, None):
+            self._has_pending_speech = False
+            self._final_utterance_event.set()
 
     async def _process_segment(self, websocket: WebSocket, seg: TranscriptSegmentEvent) -> None:
         """Echo, translate, atomically commit Final, fan out and schedule TTS."""
@@ -1643,7 +1678,9 @@ class AudioIngestSession:
                 if self._handover_billing_stopped or self._billing_released:
                     tick_payload = None
                 else:
-                    tick_payload = await self._billing_session.tick_once()
+                    tick_payload = await self._billing_session.tick_once(
+                        pause_billing_for_ai_error=self._is_stt_in_error_cooldown
+                    )
             if tick_payload is None:
                 await asyncio.Event().wait()
                 continue

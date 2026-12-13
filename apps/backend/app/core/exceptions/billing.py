@@ -12,6 +12,7 @@ from app.core.exceptions.base import (
     NotFoundException,
     ServiceUnavailableException,
     TooManyRequestsException,
+    UnauthorizedException,
     ValidationException,
 )
 
@@ -389,3 +390,19 @@ class PromoCodeStripeSyncException(ServiceUnavailableException):
         self, message: str = "Failed to sync promo code with Stripe"
     ) -> None:
         super().__init__(message=message, error_code="PROMO_CODE_STRIPE_SYNC_FAILED")
+
+
+class InvalidVietQRWebhookAuthException(UnauthorizedException):
+    """VietQR/SePay webhook request failed API key or HMAC authentication (HTTP 401)."""
+
+    def __init__(
+        self, message: str = "Invalid VietQR webhook authentication credentials"
+    ) -> None:
+        super().__init__(message=message, error_code="INVALID_VIETQR_WEBHOOK_AUTH")
+
+
+class StripeWebhookSignatureException(BadRequestException):
+    """Stripe webhook request failed `Stripe-Signature` verification (HTTP 400)."""
+
+    def __init__(self, message: str = "Invalid Stripe webhook signature") -> None:
+        super().__init__(message=message, error_code="STRIPE_WEBHOOK_SIGNATURE_INVALID")

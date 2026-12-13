@@ -34,19 +34,23 @@ function shouldAttemptRefresh(
   return !AUTH_PUBLIC_PATHS.has(pathWithoutQuery);
 }
 
-/**
- * Send a JSON request to the FastAPI backend and parse RFC 7807 error responses.
- */
-export async function apiRequest<TResponse>(
+async function executeAuthenticatedFetch(
   path: string,
-  options: ApiRequestOptions = {}
-): Promise<TResponse> {
+  options: ApiRequestOptions,
+  {
+    defaultFailurePrefix,
+    defaultJsonContentType,
+  }: {
+    defaultFailurePrefix: string;
+    defaultJsonContentType: boolean;
+  }
+): Promise<Response> {
   const { auth = false, skipAuthRefresh = false, ...fetchOptions } = options;
   const baseUrl = getApiBaseUrl();
   const normalizedPath = path.startsWith("/") ? path : `/${path}`;
 
   const headers = new Headers(fetchOptions.headers);
-  if (!headers.has("Content-Type") && fetchOptions.body) {
+  if (defaultJsonContentType && !headers.has("Content-Type") && fetchOptions.body) {
     headers.set("Content-Type", "application/json");
   }
 
@@ -58,7 +62,7 @@ export async function apiRequest<TResponse>(
       session = await silentRefreshSession();
     }
     if (!session?.tokens.accessToken) {
-      throw new ApiError(401, "UNAUTHORIZED", "Phiên đăng nhập đã hết hạn");
+      throw new ApiError(401, "UNAUTHORIZED", "Session expired");
     }
     headers.set("Authorization", `Bearer ${session.tokens.accessToken}`);
   }
@@ -97,10 +101,25 @@ export async function apiRequest<TResponse>(
     const message =
       payload?.error?.message ??
       (typeof payload?.detail === "string" ? payload.detail : null) ??
-      (response.statusText || `Yêu cầu thất bại (${response.status})`);
+      (response.statusText || `${defaultFailurePrefix} (${response.status})`);
 
     throw new ApiError(response.status, code, message, payload?.error?.details);
   }
+
+  return response;
+}
+
+/**
+ * Send a JSON request to the FastAPI backend and parse RFC 7807 error responses.
+ */
+export async function apiRequest<TResponse>(
+  path: string,
+  options: ApiRequestOptions = {}
+): Promise<TResponse> {
+  const response = await executeAuthenticatedFetch(path, options, {
+    defaultFailurePrefix: "Request failed",
+    defaultJsonContentType: true,
+  });
 
   if (response.status === 204) {
     return undefined as TResponse;
@@ -117,60 +136,14 @@ export async function apiRequestBlob(
   path: string,
   options: ApiRequestOptions = {}
 ): Promise<Blob> {
-  const { auth = true, skipAuthRefresh = false, ...fetchOptions } = options;
-  const baseUrl = getApiBaseUrl();
-  const normalizedPath = path.startsWith("/") ? path : `/${path}`;
-  const headers = new Headers(fetchOptions.headers);
-
-  let refreshAttempted = false;
-  if (auth && !headers.has("Authorization")) {
-    let session = getAuthSession();
-    if (!session) {
-      refreshAttempted = true;
-      session = await silentRefreshSession();
+  const response = await executeAuthenticatedFetch(
+    path,
+    { ...options, auth: options.auth ?? true },
+    {
+      defaultFailurePrefix: "File download failed",
+      defaultJsonContentType: false,
     }
-    if (!session?.tokens.accessToken) {
-      throw new ApiError(401, "UNAUTHORIZED", "Phiên đăng nhập đã hết hạn");
-    }
-    headers.set("Authorization", `Bearer ${session.tokens.accessToken}`);
-  }
-
-  const executeFetch = (requestHeaders: Headers) =>
-    fetch(`${baseUrl}${normalizedPath}`, {
-      ...fetchOptions,
-      credentials: fetchOptions.credentials ?? "include",
-      headers: requestHeaders,
-    });
-
-  let response = await executeFetch(headers);
-
-  if (
-    response.status === 401 &&
-    !refreshAttempted &&
-    shouldAttemptRefresh(normalizedPath, skipAuthRefresh)
-  ) {
-    const refreshed = await silentRefreshSession();
-    if (refreshed?.tokens.accessToken) {
-      const retryHeaders = new Headers(headers);
-      retryHeaders.set("Authorization", `Bearer ${refreshed.tokens.accessToken}`);
-      response = await executeFetch(retryHeaders);
-    }
-  }
-
-  if (!response.ok) {
-    let payload: ApiErrorPayload | null = null;
-    try {
-      payload = (await response.json()) as ApiErrorPayload;
-    } catch {
-      // Non-JSON error body
-    }
-    const code = payload?.error?.code ?? `HTTP_${response.status}`;
-    const message =
-      payload?.error?.message ??
-      (typeof payload?.detail === "string" ? payload.detail : null) ??
-      (response.statusText || `Tải tệp thất bại (${response.status})`);
-    throw new ApiError(response.status, code, message, payload?.error?.details);
-  }
+  );
 
   return response.blob();
 }

@@ -693,11 +693,11 @@ class WalletService:
 
         item_note: str | None = None
         if tx.plan is not None:
-            item_desc = f"Gói {tx.plan.name} ({tx.plan.code})"
-            item_note = "Chu kỳ 30 ngày · credit của gói được cấp mỗi kỳ"
+            item_desc = f"{tx.plan.name} plan ({tx.plan.code})"
+            item_note = "30-day billing cycle · plan credits granted each cycle"
         elif tx.credit_pack is not None:
-            item_desc = f"Gói credit {tx.credit_pack.name} ({tx.credit_pack.code})"
-            item_note = "Credit nạp thêm không hết hạn"
+            item_desc = f"{tx.credit_pack.name} credit pack ({tx.credit_pack.code})"
+            item_note = "Top-up credits never expire"
         else:
             item_desc = f"{tx.type} ({tx.provider})"
 

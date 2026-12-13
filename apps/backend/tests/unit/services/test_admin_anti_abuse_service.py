@@ -136,3 +136,46 @@ async def test_list_and_clear_deleted_cooldowns(db_session: AsyncSession) -> Non
     logs = (await db_session.execute(select(AdminAuditLog))).scalars().all()
     assert len(logs) == 1
     assert logs[0].action == "ANTI_ABUSE_COOLDOWN_CLEAR"
+
+
+async def test_clear_rate_limited_ip_unnormalized_ipv6_avoids_crossslot(
+    db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    await redis.set("auth:register_ip:2001:db8::1", "3")
+    await redis.set("auth:register_ip:2001:0db8::1", "1")
+    service = _build_service(db_session, redis)
+
+    admin = User(id="adm-aa-3", email="admaa3@example.com", role="ADMIN", status="ACTIVE")
+    db_session.add(admin)
+    await db_session.commit()
+
+    exists_calls: list[tuple[str, ...]] = []
+    delete_calls: list[tuple[str, ...]] = []
+    orig_exists = redis.exists
+    orig_delete = redis.delete
+
+    async def spy_exists(*keys: str) -> int:
+        exists_calls.append(keys)
+        return int(await orig_exists(*keys))
+
+    async def spy_delete(*keys: str) -> int:
+        delete_calls.append(keys)
+        return int(await orig_delete(*keys))
+
+    monkeypatch.setattr(redis, "exists", spy_exists)
+    monkeypatch.setattr(redis, "delete", spy_delete)
+
+    await service.clear_rate_limited_ip(
+        admin=admin,
+        target_ip="2001:0db8::1",
+        reason="Cluster single-key delete check",
+        ip_address="127.0.0.1",
+    )
+
+    assert len(exists_calls) == 2
+    assert all(len(call) == 1 for call in exists_calls)
+    assert len(delete_calls) == 2
+    assert all(len(call) == 1 for call in delete_calls)
+    assert (await service.list_rate_limited_ips()).items == []

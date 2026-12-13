@@ -1,6 +1,6 @@
 # Kế hoạch Triển khai System Admin Portal (`ADM-02` → `ADM-06`)
 
-- **Trạng thái tài liệu**: `ACTIVE` (Cập nhật: 2026-12-11)
+- **Trạng thái tài liệu**: `DONE` (Cập nhật: 2026-12-13)
 - **Phạm vi**: Hoàn thiện 5 phân hệ System Admin Portal còn lại (`FR-605`..`FR-609`, `SCR-ADM-02`..`SCR-ADM-06`) cùng các tính năng vận hành thực chiến tích hợp gọn vào từng phân hệ.
 - **Tài liệu liên quan**:
   - [02-functional-specifications.md](../specs/02-functional-specifications.md) (`FR-604`..`FR-609`)

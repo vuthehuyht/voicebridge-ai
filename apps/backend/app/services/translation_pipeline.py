@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
 from botocore.exceptions import ClientError
@@ -134,6 +135,7 @@ class RealtimeTranslationPipeline:
         terminology_names: list[str] | None = None,
         on_billed_chars: Callable[[int], None] | None = None,
         on_unbilled_chars: Callable[[int], None] | None = None,
+        on_mt_error: Callable[[], Awaitable[None]] | None = None,
         final_max_retries: int = 2,
         final_retry_base_delay_seconds: float = 0.1,
     ) -> None:
@@ -144,6 +146,7 @@ class RealtimeTranslationPipeline:
         # platform cost (still reported as COGS) so long sentences never inflate the bill.
         self._on_billed_chars = on_billed_chars
         self._on_unbilled_chars = on_unbilled_chars
+        self._on_mt_error = on_mt_error
         self._final_max_retries = max(0, final_max_retries)
         self._final_retry_base_delay_seconds = max(0.0, final_retry_base_delay_seconds)
 
@@ -252,5 +255,10 @@ class RealtimeTranslationPipeline:
 
         for lang, exc in last_errors.items():
             logger.warning("MT failed for segment=%s target=%s: %s", segment_id, lang, exc)
+        if any(_is_retryable_mt_error(exc) for exc in last_errors.values()) and (
+            self._on_mt_error is not None
+        ):
+            with contextlib.suppress(Exception):
+                await self._on_mt_error()
 
         return results, sent_chars

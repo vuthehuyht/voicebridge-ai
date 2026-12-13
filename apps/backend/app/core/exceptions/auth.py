@@ -199,3 +199,17 @@ class IncorrectCurrentPasswordException(BadRequestException):
             details=details,
             error_code="INCORRECT_CURRENT_PASSWORD",
         )
+
+
+class InvalidListenerTokenException(UnauthorizedException):
+    """The ephemeral guest listener JWT failed verification (HTTP 401)."""
+
+    def __init__(self, message: str = "Invalid or expired listener token") -> None:
+        super().__init__(message=message, error_code="INVALID_LISTENER_TOKEN")
+
+
+class CognitoUserSubMissingException(NotFoundException):
+    """Cognito user attributes did not include the required `sub` claim (HTTP 404)."""
+
+    def __init__(self, message: str = "User sub attribute not found") -> None:
+        super().__init__(message=message, error_code="COGNITO_USER_SUB_MISSING")

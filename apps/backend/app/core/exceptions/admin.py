@@ -172,3 +172,16 @@ class PromoMaxRedemptionsBelowUsedException(ValidationException):
             message=message,
             error_code="PROMO_MAX_REDEMPTIONS_BELOW_USED",
         )
+
+
+class DeletedAccountCooldownNotFoundException(NotFoundException):
+    """Deleted account cooldown record does not exist (HTTP 404)."""
+
+    def __init__(
+        self,
+        message: str = "Deleted account cooldown record not found.",
+    ) -> None:
+        super().__init__(
+            message=message,
+            error_code="DELETED_ACCOUNT_COOLDOWN_NOT_FOUND",
+        )

@@ -2,7 +2,8 @@
 
 Renders deterministic, brand-consistent PDF receipts with fpdf2 (pure Python, no native
 libraries). The bundled Be Vietnam Pro TTF fonts (SIL OFL 1.1, app/assets/fonts) give full
-Vietnamese diacritics support, which the built-in PDF core fonts cannot render.
+Unicode/Vietnamese diacritics support for customer names, company names, and addresses,
+which the built-in PDF core fonts cannot render.
 """
 
 from __future__ import annotations
@@ -131,12 +132,12 @@ class _ReceiptPdf(FPDF):
         self.cell(
             CONTENT_WIDTH / 2,
             4,
-            f"Biên nhận được tạo tự động bởi {BRAND_NAME}.",
+            f"Receipt generated automatically by {BRAND_NAME}.",
         )
         self.cell(
             CONTENT_WIDTH / 2,
             4,
-            "1 USD = 100 Credit · Credit nạp thêm không hết hạn",
+            "1 USD = 100 Credits · Top-up credits never expire",
             align="R",
         )
 
@@ -147,7 +148,7 @@ class ReceiptService:
     def render_pdf(self, ctx: ReceiptContext) -> bytes:
         """Render the receipt context into raw PDF bytes."""
         pdf = _ReceiptPdf()
-        pdf.set_title(f"Biên nhận {ctx.transaction_id}")
+        pdf.set_title(f"Receipt {ctx.transaction_id}")
         pdf.set_author(BRAND_NAME)
         pdf.set_creator(BRAND_NAME)
         pdf.add_page()
@@ -199,11 +200,11 @@ class ReceiptService:
         right_x = PAGE_MARGIN + CONTENT_WIDTH - 90
         pdf.set_xy(right_x, top)
         pdf.font(14, weight="bold")
-        pdf.cell(90, 7, "BIÊN NHẬN THANH TOÁN", align="R")
+        pdf.cell(90, 7, "PAYMENT RECEIPT", align="R")
         pdf.set_xy(right_x, top + 7)
         pdf.font(8, color=SLATE_500)
         subtitle = (
-            "Payment receipt · kèm thông tin xuất hóa đơn GTGT"
+            "Payment receipt · VAT invoice details included"
             if ctx.include_vat_info
             else "Payment receipt"
         )
@@ -227,7 +228,7 @@ class ReceiptService:
 
         pdf.set_xy(inner_x, top + 5)
         pdf.font(8.5, color=SLATE_600)
-        pdf.cell(80, 4.5, "Tổng thanh toán")
+        pdf.cell(80, 4.5, "Total paid")
         pdf.set_xy(inner_x, top + 10.5)
         pdf.font(22, weight="bold")
         pdf.cell(80, 11, format_usd(ctx.amount_usd))
@@ -258,7 +259,7 @@ class ReceiptService:
         right_x = PAGE_MARGIN + CONTENT_WIDTH - 7 - right_w
         pdf.set_xy(right_x, top + 13.5)
         pdf.font(8.5, color=SLATE_600)
-        pdf.cell(right_w, 4.5, "Credit đã cộng vào ví", align="R")
+        pdf.cell(right_w, 4.5, "Credits added to wallet", align="R")
         pdf.set_xy(right_x, top + 18)
         pdf.font(12, weight="bold", color=INDIGO_600)
         pdf.cell(right_w, 6, f"+{format_credits(ctx.credits_granted)}", align="R")
@@ -270,27 +271,27 @@ class ReceiptService:
         issued_at = format_datetime_vn(ctx.completed_at or ctx.created_at)
 
         transaction_rows: list[tuple[str, str | None]] = [
-            ("Số biên nhận", ctx.transaction_id),
-            ("Ngày thanh toán", issued_at),
-            ("Loại giao dịch", label(TRANSACTION_TYPE_LABELS, ctx.transaction_type)),
-            ("Phương thức", label(PROVIDER_LABELS, ctx.provider)),
-            ("Ví nhận credit", label(BUCKET_LABELS, ctx.bucket or "TOPUP")),
+            ("Receipt number", ctx.transaction_id),
+            ("Payment date", issued_at),
+            ("Transaction type", label(TRANSACTION_TYPE_LABELS, ctx.transaction_type)),
+            ("Payment method", label(PROVIDER_LABELS, ctx.provider)),
+            ("Credit bucket", label(BUCKET_LABELS, ctx.bucket or "TOPUP")),
         ]
         customer_rows: list[tuple[str, str | None]] = [
-            ("Họ và tên", ctx.customer_name),
+            ("Full name", ctx.customer_name),
             ("Email", ctx.customer_email),
         ]
         if ctx.include_vat_info:
             customer_rows += [
-                ("Tên công ty", ctx.company_name),
-                ("Mã số thuế", ctx.tax_code),
-                ("Địa chỉ", ctx.company_address),
+                ("Company name", ctx.company_name),
+                ("Tax ID", ctx.tax_code),
+                ("Address", ctx.company_address),
             ]
 
         left_bottom = self._draw_card(
-            pdf, PAGE_MARGIN, top, card_w, "THÔNG TIN GIAO DỊCH", transaction_rows
+            pdf, PAGE_MARGIN, top, card_w, "TRANSACTION DETAILS", transaction_rows
         )
-        right_title = "THÔNG TIN XUẤT HÓA ĐƠN" if ctx.include_vat_info else "KHÁCH HÀNG"
+        right_title = "VAT INVOICE DETAILS" if ctx.include_vat_info else "CUSTOMER"
         right_bottom = self._draw_card(
             pdf, PAGE_MARGIN + card_w + gap, top, card_w, right_title, customer_rows
         )
@@ -329,7 +330,7 @@ class ReceiptService:
 
     def _draw_line_items(self, pdf: _ReceiptPdf, ctx: ReceiptContext, *, top: float) -> float:
         cols = (84.0, 32.0, 26.0, CONTENT_WIDTH - 84.0 - 32.0 - 26.0)
-        headers = ("Mô tả", "Credit gốc", "Thưởng", "Thành tiền")
+        headers = ("Description", "Base credits", "Bonus", "Amount")
 
         pdf.rounded_box(PAGE_MARGIN, top, CONTENT_WIDTH, 8, fill=SLATE_50, radius=2)
         pdf.set_xy(PAGE_MARGIN, top)
@@ -372,9 +373,9 @@ class ReceiptService:
         box_w = 84.0
         x = PAGE_MARGIN + CONTENT_WIDTH - box_w
         rows = [
-            ("Credit gốc", format_credits(base_credits)),
-            ("Credit thưởng", format_credits(ctx.bonus_credits)),
-            ("Tổng credit được cộng", format_credits(ctx.credits_granted)),
+            ("Base credits", format_credits(base_credits)),
+            ("Bonus credits", format_credits(ctx.bonus_credits)),
+            ("Total credits added", format_credits(ctx.credits_granted)),
         ]
         y = top
         for row_label, value in rows:
@@ -389,6 +390,6 @@ class ReceiptService:
         pdf.rounded_box(x, y, box_w, 11, fill=INDIGO_600, radius=2.5)
         pdf.set_xy(x + 3, y)
         pdf.font(9.5, weight="semibold", color=WHITE)
-        pdf.cell(box_w / 2 - 3, 11, "Tổng thanh toán")
+        pdf.cell(box_w / 2 - 3, 11, "Total paid")
         pdf.font(12, weight="bold", color=WHITE)
         pdf.cell(box_w / 2 - 2.5, 11, f"{format_usd(ctx.amount_usd)} USD", align="R")

@@ -4,7 +4,7 @@ import { cancelPendingRefreshes, silentRefreshSessionDetailed } from "./auth-ref
 import { peekAuthSession } from "./auth-storage";
 
 export class LogoutUnavailableError extends Error {
-  constructor(message = "Không thể xác nhận thu hồi phiên đăng nhập") {
+  constructor(message = "Unable to confirm session revocation") {
     super(message);
     this.name = "LogoutUnavailableError";
   }
