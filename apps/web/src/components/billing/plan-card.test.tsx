@@ -102,4 +102,27 @@ describe("PlanCard", () => {
     fireEvent.click(button);
     expect(onCheckout).not.toHaveBeenCalled();
   });
+
+  it("renders the applied promo price for this plan when one is passed", () => {
+    render(
+      <PlanCard
+        plan={makePlan("PRO", 2)}
+        relation="upgrade"
+        isBusy={false}
+        isCheckoutLocked={false}
+        onCheckout={vi.fn()}
+        promoItem={{
+          itemCode: "PRO",
+          originalAmountUsd: "19.00",
+          discountAmountUsd: "3.80",
+          finalAmountUsd: "15.20",
+          eligible: true,
+          reasonCode: null,
+        }}
+      />
+    );
+
+    expect(screen.getByText("$15.20")).toBeInTheDocument();
+    expect(screen.getByText("Tiết kiệm $3.80")).toBeInTheDocument();
+  });
 });

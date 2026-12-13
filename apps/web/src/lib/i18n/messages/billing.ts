@@ -248,7 +248,17 @@ export type BillingMessageKey =
   | "page.pastDuePrefix"
   | "page.pastDueWithDate"
   | "page.pastDueNoDate"
-  | "page.pastDueSuffix";
+  | "page.pastDueSuffix"
+  | "stripeDiscount.label"
+  | "stripeDiscount.placeholder"
+  | "stripeDiscount.applyBtn"
+  | "stripeDiscount.applyError"
+  | "stripeDiscount.clearBtn"
+  | "stripeDiscount.appliedBadge"
+  | "stripeDiscount.appliedHint"
+  | "stripeDiscount.originalPrice"
+  | "stripeDiscount.savings"
+  | "stripeDiscount.notEligible";
 
 export const billingMessages: LocaleMessages<BillingMessageKey> = {
   vi: {
@@ -529,6 +539,17 @@ export const billingMessages: LocaleMessages<BillingMessageKey> = {
     "page.pastDueWithDate": "trong vòng 3 ngày kể từ {date}",
     "page.pastDueNoDate": "trong vòng 3 ngày kể từ khi gia hạn thất bại",
     "page.pastDueSuffix": "để tránh chuyển về gói Free.",
+
+    "stripeDiscount.label": "Mã giảm giá Stripe (tùy chọn)",
+    "stripeDiscount.placeholder": "Nhập mã giảm giá (vd: SAVE20)",
+    "stripeDiscount.applyBtn": "Áp mã giảm",
+    "stripeDiscount.applyError": "Không thể áp dụng mã giảm giá này.",
+    "stripeDiscount.clearBtn": "Xóa mã",
+    "stripeDiscount.appliedBadge": "Đã áp mã {code}",
+    "stripeDiscount.appliedHint": "Giá sau giảm hiển thị trên từng gói bên dưới.",
+    "stripeDiscount.originalPrice": "Giá gốc",
+    "stripeDiscount.savings": "Tiết kiệm {amount}",
+    "stripeDiscount.notEligible": "Mã không áp dụng cho gói này: {reason}",
   },
   en: {
     "planDisplay.modeBoth": "1-on-1 & Broadcast",
@@ -808,5 +829,16 @@ export const billingMessages: LocaleMessages<BillingMessageKey> = {
     "page.pastDueWithDate": "within 3 days of {date}",
     "page.pastDueNoDate": "within 3 days of the failed renewal",
     "page.pastDueSuffix": "to avoid downgrading to Free.",
+
+    "stripeDiscount.label": "Stripe Discount Code (optional)",
+    "stripeDiscount.placeholder": "Enter promo code (e.g. SAVE20)",
+    "stripeDiscount.applyBtn": "Apply Discount",
+    "stripeDiscount.applyError": "Unable to apply this promo code.",
+    "stripeDiscount.clearBtn": "Clear",
+    "stripeDiscount.appliedBadge": "Applied {code}",
+    "stripeDiscount.appliedHint": "Discounted prices are shown on each card below.",
+    "stripeDiscount.originalPrice": "Original price",
+    "stripeDiscount.savings": "Save {amount}",
+    "stripeDiscount.notEligible": "Code does not apply to this item: {reason}",
   },
 };

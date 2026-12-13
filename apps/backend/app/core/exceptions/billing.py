@@ -322,3 +322,58 @@ class DeletedHostSubscriptionCancelFailedException(ServiceUnavailableException):
             message=message,
             error_code="DELETED_HOST_SUBSCRIPTION_CANCEL_FAILED",
         )
+
+
+class PromoCodeTypeMismatchException(ValidationException):
+    """A promo code was used on the wrong flow (CREDIT_GRANT vs STRIPE_DISCOUNT) (HTTP 422)."""
+
+    def __init__(
+        self, message: str = "Promo code type does not match this redemption flow"
+    ) -> None:
+        super().__init__(message=message, error_code="PROMO_CODE_TYPE_MISMATCH")
+
+
+class PromoCodeNotApplicableException(ValidationException):
+    """The Stripe promo code does not apply to this item type or payment provider (HTTP 422)."""
+
+    def __init__(
+        self, message: str = "Promo code is not applicable to this checkout item"
+    ) -> None:
+        super().__init__(message=message, error_code="PROMO_CODE_NOT_APPLICABLE")
+
+
+class PromoCodeMinAmountNotMetException(ValidationException):
+    """The checkout amount is below the promo code's minimum order requirement (HTTP 422)."""
+
+    def __init__(
+        self, message: str = "Order amount does not meet the minimum required for this promo code"
+    ) -> None:
+        super().__init__(message=message, error_code="PROMO_CODE_MIN_AMOUNT_NOT_MET")
+
+
+class PromoCodeBelowStripeMinimumException(ValidationException):
+    """The discounted one-time charge is above $0 but below Stripe's $0.50 minimum (HTTP 422)."""
+
+    def __init__(
+        self, message: str = "Discounted amount is below the minimum Stripe charge of $0.50"
+    ) -> None:
+        super().__init__(message=message, error_code="PROMO_CODE_BELOW_STRIPE_MINIMUM")
+
+
+class PromoCodeCheckoutPendingException(ConflictException):
+    """The host already has an open checkout session reserving this promo code (HTTP 409)."""
+
+    def __init__(
+        self,
+        message: str = "You already have a pending checkout using this promo code",
+    ) -> None:
+        super().__init__(message=message, error_code="PROMO_CODE_CHECKOUT_PENDING")
+
+
+class PromoCodeStripeSyncException(ServiceUnavailableException):
+    """Syncing a STRIPE_DISCOUNT promo code with the Stripe API failed (HTTP 503)."""
+
+    def __init__(
+        self, message: str = "Failed to sync promo code with Stripe"
+    ) -> None:
+        super().__init__(message=message, error_code="PROMO_CODE_STRIPE_SYNC_FAILED")

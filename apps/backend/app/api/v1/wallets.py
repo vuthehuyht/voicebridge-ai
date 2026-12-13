@@ -17,10 +17,12 @@ from app.api.deps import (
     get_vietqr_payment_service,
     get_wallet_service,
 )
+from app.core.exceptions import PromoCodeNotApplicableException
 from app.models.user import User
 from app.repositories.user_repository import UserRepository
 from app.schemas.requests.wallet import (
     ConfirmPaymentMethodRequest,
+    PromoPreviewRequest,
     PromoRedeemRequest,
     UpdateAutoTopupRequest,
     UpdateWalletSettingsRequest,
@@ -30,6 +32,7 @@ from app.schemas.responses.wallet import (
     CheckoutSessionResponse,
     PaymentMethodItem,
     PaymentMethodListResponse,
+    PromoPreviewResponse,
     PromoRedeemResponse,
     SessionBreakdownResponse,
     SetupIntentResponse,
@@ -235,8 +238,27 @@ async def create_wallet_topup_checkout(
 ) -> CheckoutSessionResponse:
     """Create a one-time Stripe Checkout or dynamic VietQR session for PACK_S/M/L."""
     if payload.provider == "VIETQR":
+        if payload.promo_code:
+            raise PromoCodeNotApplicableException(
+                "Stripe discount promo codes only apply to Stripe checkout"
+            )
         return await vietqr_service.create_topup_checkout(current_user, payload)
     return await payment_service.create_topup_checkout(current_user, payload)
+
+
+@router.post(
+    "/promo-preview",
+    response_model=PromoPreviewResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Preview a STRIPE_DISCOUNT promo code before redirecting to Stripe Checkout",
+)
+async def preview_stripe_promo(
+    payload: PromoPreviewRequest,
+    current_user: Annotated[User, Depends(get_current_user)],
+    payment_service: Annotated[PaymentService, Depends(get_payment_service)],
+) -> PromoPreviewResponse:
+    """Validate promo code rules and return original, discount, and final USD amounts."""
+    return await payment_service.preview_stripe_promo(current_user, payload)
 
 
 @router.post(

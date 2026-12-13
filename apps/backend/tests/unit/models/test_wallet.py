@@ -113,3 +113,25 @@ async def test_wallet_version_is_bumped_in_sql_by_every_real_update() -> None:
         await stale.flush()
         await stale.commit()
         assert stale_wallet.version == 2
+
+
+def test_promo_code_model_stripe_discount_fields() -> None:
+    from app.models.wallet import PromoCode
+
+    stripe_promo = PromoCode(
+        code="STRIPE_MODEL_1",
+        promo_type="STRIPE_DISCOUNT",
+        credit_amount=Decimal("0.00"),
+        discount_type="AMOUNT_USD",
+        discount_value=Decimal("5.00"),
+        applies_to="SUBSCRIPTION",
+        min_amount_usd=Decimal("15.00"),
+        duration="repeating",
+        duration_in_months=3,
+        stripe_coupon_id="cpn_m1",
+        stripe_promotion_code_id="promo_m1",
+        max_redemptions=10,
+    )
+    assert stripe_promo.promo_type == "STRIPE_DISCOUNT"
+    assert stripe_promo.discount_value == Decimal("5.00")
+    assert stripe_promo.duration_in_months == 3

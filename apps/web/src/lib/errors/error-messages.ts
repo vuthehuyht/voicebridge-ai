@@ -251,6 +251,18 @@ export const ERROR_MESSAGES_VI: Record<ErrorCode, ErrorMessageFormatter> = {
     "Mã khuyến mãi đã hết lượt sử dụng.",
   [ERROR_CODES.PROMO_CODE_ALREADY_REDEEMED]:
     "Bạn đã sử dụng mã khuyến mãi này trước đó.",
+  [ERROR_CODES.PROMO_CODE_TYPE_MISMATCH]:
+    "Mã khuyến mãi này không dùng được cho phương thức này.",
+  [ERROR_CODES.PROMO_CODE_NOT_APPLICABLE]:
+    "Mã khuyến mãi không áp dụng cho gói hoặc cổng thanh toán đã chọn.",
+  [ERROR_CODES.PROMO_CODE_MIN_AMOUNT_NOT_MET]:
+    "Giá trị đơn hàng chưa đạt mức tối thiểu để áp dụng mã.",
+  [ERROR_CODES.PROMO_CODE_BELOW_STRIPE_MINIMUM]:
+    "Số tiền sau giảm thấp hơn mức thanh toán tối thiểu $0.50 của Stripe.",
+  [ERROR_CODES.PROMO_CODE_CHECKOUT_PENDING]:
+    "Bạn đang có một phiên thanh toán chưa hoàn tất sử dụng mã này.",
+  [ERROR_CODES.PROMO_CODE_STRIPE_SYNC_FAILED]:
+    "Không thể đồng bộ mã khuyến mãi với Stripe. Vui lòng thử lại.",
   [ERROR_CODES.PAYMENT_TRANSACTION_NOT_FOUND]: "Không tìm thấy giao dịch thanh toán.",
   [ERROR_CODES.RECEIPT_NOT_AVAILABLE]:
     "Biên lai chỉ khả dụng cho các giao dịch đã thanh toán thành công.",
@@ -491,6 +503,18 @@ export const ERROR_MESSAGES_EN: Record<ErrorCode, ErrorMessageFormatter> = {
     "This promo code has reached its redemption limit.",
   [ERROR_CODES.PROMO_CODE_ALREADY_REDEEMED]:
     "You have already redeemed this promo code.",
+  [ERROR_CODES.PROMO_CODE_TYPE_MISMATCH]:
+    "This promo code cannot be used in this redemption flow.",
+  [ERROR_CODES.PROMO_CODE_NOT_APPLICABLE]:
+    "This promo code does not apply to the selected item or payment provider.",
+  [ERROR_CODES.PROMO_CODE_MIN_AMOUNT_NOT_MET]:
+    "Order amount does not meet the minimum required for this promo code.",
+  [ERROR_CODES.PROMO_CODE_BELOW_STRIPE_MINIMUM]:
+    "The discounted amount is below Stripe's minimum charge of $0.50.",
+  [ERROR_CODES.PROMO_CODE_CHECKOUT_PENDING]:
+    "You already have a pending checkout using this promo code.",
+  [ERROR_CODES.PROMO_CODE_STRIPE_SYNC_FAILED]:
+    "Failed to sync promo code with Stripe. Please try again.",
   [ERROR_CODES.PAYMENT_TRANSACTION_NOT_FOUND]: "Payment transaction not found.",
   [ERROR_CODES.RECEIPT_NOT_AVAILABLE]:
     "Receipts are only available for completed transactions.",

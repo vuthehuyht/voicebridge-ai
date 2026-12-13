@@ -6,6 +6,13 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
+def _normalize_optional_code(value: str | None) -> str | None:
+    if value is None:
+        return None
+    cleaned = value.strip().upper()
+    return cleaned or None
+
+
 class UpdateWalletSettingsRequest(BaseModel):
     """Toggle cost-protection wallet preferences (PATCH /api/v1/wallets/me/settings)."""
 
@@ -33,6 +40,7 @@ class SubscriptionCheckoutRequest(BaseModel):
 
     plan_code: str = Field(..., alias="planCode", min_length=2, max_length=32)
     provider: Literal["STRIPE", "VIETQR"] = "STRIPE"
+    promo_code: str | None = Field(default=None, alias="promoCode", max_length=32)
     success_url: str | None = Field(default=None, alias="successUrl", max_length=1024)
     cancel_url: str | None = Field(default=None, alias="cancelUrl", max_length=1024)
 
@@ -42,6 +50,11 @@ class SubscriptionCheckoutRequest(BaseModel):
     @classmethod
     def _normalize_plan_code(cls, value: str) -> str:
         return value.strip().upper()
+
+    @field_validator("promo_code")
+    @classmethod
+    def _normalize_optional_promo_code(cls, value: str | None) -> str | None:
+        return _normalize_optional_code(value)
 
 
 class SubscriptionDowngradeRequest(BaseModel):
@@ -62,6 +75,7 @@ class WalletTopupRequest(BaseModel):
 
     pack_code: str = Field(..., alias="packCode", min_length=2, max_length=32)
     provider: Literal["STRIPE", "VIETQR"] = "STRIPE"
+    promo_code: str | None = Field(default=None, alias="promoCode", max_length=32)
     success_url: str | None = Field(default=None, alias="successUrl", max_length=1024)
     cancel_url: str | None = Field(default=None, alias="cancelUrl", max_length=1024)
 
@@ -70,6 +84,25 @@ class WalletTopupRequest(BaseModel):
     @field_validator("pack_code")
     @classmethod
     def _normalize_pack_code(cls, value: str) -> str:
+        return value.strip().upper()
+
+    @field_validator("promo_code")
+    @classmethod
+    def _normalize_topup_promo_code(cls, value: str | None) -> str | None:
+        return _normalize_optional_code(value)
+
+
+class PromoPreviewRequest(BaseModel):
+    """Preview a STRIPE_DISCOUNT promo code against every paid plan or every credit pack."""
+
+    code: str = Field(..., min_length=2, max_length=32)
+    item_type: Literal["SUBSCRIPTION", "TOPUP"] = Field(..., alias="itemType")
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    @field_validator("code")
+    @classmethod
+    def _normalize_upper(cls, value: str) -> str:
         return value.strip().upper()
 
 

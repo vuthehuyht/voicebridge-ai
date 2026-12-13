@@ -385,17 +385,21 @@ class AdminPaymentService:
     ) -> str:
         if tx.provider != "STRIPE":
             return f"vietqr_refund_{tx.id}"
+        amount_cents = usd_to_cents(extract_amount_usd(tx))
+        if amount_cents <= 0:
+            # 100%-off promo checkouts collect $0.00 and may have no PaymentIntent; skip Stripe
+            # API and proceed directly to credit clawback + REFUNDED audit state.
+            return f"stripe_zero_refund_{tx.id}"
         meta = tx.metadata_json or {}
         payment_intent_id = str(meta.get("stripePaymentIntentId") or "").strip() or None
         charge_id = str(meta.get("stripeChargeId") or "").strip() or None
         if not payment_intent_id and not charge_id:
             raise StripeRefundReferenceMissingException()
 
-        amount_cents = usd_to_cents(extract_amount_usd(tx))
         result = await self._stripe.create_refund(
             payment_intent_id=payment_intent_id,
             charge_id=charge_id,
-            amount_cents=amount_cents if amount_cents > 0 else None,
+            amount_cents=amount_cents,
             reason=reason,
             idempotency_key=f"adm_refund_{tx.id}",
         )

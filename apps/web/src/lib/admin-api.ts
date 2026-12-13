@@ -706,10 +706,24 @@ export interface AdminPromoCampaignStats {
   utilizationRatePct: number;
 }
 
+export type AdminPromoType = "CREDIT_GRANT" | "STRIPE_DISCOUNT";
+export type AdminDiscountType = "PERCENT" | "AMOUNT_USD";
+export type AdminPromoAppliesTo = "SUBSCRIPTION" | "TOPUP" | "BOTH";
+export type AdminStripeCouponDuration = "once" | "repeating";
+
 export interface AdminPromoItem {
   id: string;
   code: string;
+  promoType: AdminPromoType | string;
   creditAmount: number;
+  discountType: AdminDiscountType | string | null;
+  discountValue: number | null;
+  appliesTo: AdminPromoAppliesTo | string | null;
+  minAmountUsd: number | null;
+  duration: AdminStripeCouponDuration | string | null;
+  durationInMonths: number | null;
+  stripeCouponId: string | null;
+  stripePromotionCodeId: string | null;
   maxRedemptions: number;
   redemptionsCount: number;
   expiresAt: string | null;
@@ -735,7 +749,14 @@ export interface AdminPromosQuery {
 
 export interface AdminCreatePromoPayload {
   code: string;
-  creditAmount: number;
+  promoType?: AdminPromoType;
+  creditAmount?: number;
+  discountType?: AdminDiscountType;
+  discountValue?: number;
+  appliesTo?: AdminPromoAppliesTo;
+  minAmountUsd?: number | null;
+  duration?: AdminStripeCouponDuration;
+  durationInMonths?: number | null;
   maxRedemptions: number;
   expiresAt: string | null;
   isActive: boolean;

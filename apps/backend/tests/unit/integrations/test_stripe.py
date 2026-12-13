@@ -743,3 +743,204 @@ async def test_stripe_create_refund_live_mock_and_unconfigured() -> None:
             payment_intent_id="pi_x",
             idempotency_key="unconf_1",
         )
+
+
+async def test_stripe_coupon_promotion_code_and_locked_checkout_discount() -> None:
+    from decimal import Decimal
+
+    mock = MockStripeClient()
+    coupon = await mock.create_coupon(
+        percent_off=Decimal("20"),
+        duration="once",
+        name="VB SAVE20",
+        idempotency_key="cpn_idem_1",
+    )
+    assert coupon.id.startswith("cpn_mock_")
+    assert await mock.create_coupon(
+        percent_off=Decimal("20"),
+        duration="once",
+        name="VB SAVE20",
+        idempotency_key="cpn_idem_1",
+    ) == coupon
+
+    pcode = await mock.create_promotion_code(
+        coupon_id=coupon.id,
+        code="SAVE20",
+        max_redemptions=10,
+        idempotency_key="pcode_idem_1",
+    )
+    assert pcode.id.startswith("promo_mock_")
+    assert pcode.active is True
+
+    await mock.set_promotion_code_active(pcode.id, active=False)
+    assert mock.promotion_codes["pcode_idem_1"].active is False
+
+    session = await mock.create_checkout_session(
+        customer_id="cus_1",
+        mode="payment",
+        price_id=None,
+        unit_amount_cents=1000,
+        product_name="Pack S",
+        success_url="https://app.example.com/ok",
+        cancel_url="https://app.example.com/cancel",
+        metadata={"transaction_id": "tx_1"},
+        client_reference_id="tx_1",
+        promotion_code_id=pcode.id,
+    )
+    assert session.id.startswith("cs_test_mock_")
+    assert mock.checkout_sessions[-1]["promotion_code_id"] == pcode.id
+
+    with pytest.raises(ServiceUnavailableException):
+        await UnconfiguredStripeClient().create_coupon(
+            percent_off=Decimal("10"), idempotency_key="u1"
+        )
+
+
+async def test_live_stripe_client_coupon_promotion_code_and_locked_checkout() -> None:
+    import json
+    from decimal import Decimal
+    from urllib.parse import parse_qs
+
+    import httpx
+
+    calls: list[tuple[str, str, dict[str, list[str]]]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = parse_qs(request.content.decode("utf-8"))
+        calls.append((request.method, request.url.path, body))
+        if request.url.path == "/v1/coupons":
+            return httpx.Response(200, json={"id": "cpn_live_1"})
+        if request.url.path == "/v1/promotion_codes":
+            return httpx.Response(
+                200,
+                json={
+                    "id": "promo_live_1",
+                    "coupon": "cpn_live_1",
+                    "code": "SAVE20",
+                    "active": True,
+                },
+            )
+        if request.url.path == "/v1/promotion_codes/promo_live_1":
+            return httpx.Response(200, json={"id": "promo_live_1", "active": False})
+        if request.url.path == "/v1/checkout/sessions/cs_live_promo_1/expire":
+            return httpx.Response(200, json={"id": "cs_live_promo_1", "status": "expired"})
+        if request.url.path == "/v1/checkout/sessions/cs_live_paid_1/expire":
+            return httpx.Response(
+                400,
+                json={"error": {"message": "Only Checkout Sessions with status open"}},
+            )
+        if request.url.path == "/v1/checkout/sessions/cs_live_paid_1":
+            return httpx.Response(200, json={"id": "cs_live_paid_1", "status": "complete"})
+        if request.url.path == "/v1/checkout/sessions":
+            return httpx.Response(
+                200,
+                json={
+                    "id": "cs_live_promo_1",
+                    "url": "https://checkout.stripe.com/pay/cs_live_promo_1",
+                    "customer": "cus_live_1",
+                    "payment_status": "unpaid",
+                },
+            )
+        return httpx.Response(404, json={"error": {"message": "Not found"}})
+
+    client = StripeClient(secret_key="sk_test_live", transport=httpx.MockTransport(handler))
+    try:
+        coupon = await client.create_coupon(
+            percent_off=Decimal("20"),
+            duration="repeating",
+            duration_in_months=3,
+            name="VB SAVE20",
+            idempotency_key="cpn_live_idem",
+        )
+        assert coupon.id == "cpn_live_1"
+        assert calls[-1][2]["percent_off"] == ["20"]
+        assert calls[-1][2]["duration"] == ["repeating"]
+        assert calls[-1][2]["duration_in_months"] == ["3"]
+
+        pcode = await client.create_promotion_code(
+            coupon_id=coupon.id,
+            code="save20",
+            max_redemptions=50,
+            expires_at=datetime(2030, 1, 1, tzinfo=UTC),
+            active=True,
+            idempotency_key="pcode_live_idem",
+        )
+        assert pcode.id == "promo_live_1"
+        assert calls[-1][2]["code"] == ["SAVE20"]
+        assert calls[-1][2]["max_redemptions"] == ["50"]
+
+        await client.set_promotion_code_active(pcode.id, active=False)
+        assert calls[-1][1] == "/v1/promotion_codes/promo_live_1"
+        assert calls[-1][2]["active"] == ["false"]
+
+        session = await client.create_checkout_session(
+            customer_id="cus_live_1",
+            mode="payment",
+            price_id=None,
+            unit_amount_cents=1000,
+            product_name="Pack S",
+            success_url="https://app.example.com/ok",
+            cancel_url="https://app.example.com/cancel",
+            metadata={"transaction_id": "tx_live_1"},
+            client_reference_id="tx_live_1",
+            promotion_code_id=pcode.id,
+        )
+        assert session.id == "cs_live_promo_1"
+        assert calls[-1][2]["discounts[0][promotion_code]"] == ["promo_live_1"]
+        assert "allow_promotion_codes" not in calls[-1][2]
+
+        await client.expire_checkout_session(session.id)
+        assert calls[-1][:2] == ("POST", "/v1/checkout/sessions/cs_live_promo_1/expire")
+        with pytest.raises(BadRequestException):
+            await client.expire_checkout_session("cs_live_paid_1")
+        assert await client.retrieve_checkout_session_status("cs_live_paid_1") == "complete"
+        assert calls[-1][:2] == ("GET", "/v1/checkout/sessions/cs_live_paid_1")
+    finally:
+        await client.aclose()
+    del json
+
+
+async def test_mock_stripe_checkout_session_expire_lifecycle() -> None:
+    client = MockStripeClient()
+    session = await client.create_checkout_session(
+        customer_id="cus_mock_exp",
+        mode="payment",
+        price_id=None,
+        unit_amount_cents=1000,
+        product_name="Pack",
+        success_url="https://app.example.com/ok",
+        cancel_url="https://app.example.com/cancel",
+        metadata={},
+        client_reference_id="tx_mock_exp",
+    )
+    assert await client.retrieve_checkout_session_status(session.id) == "open"
+    await client.expire_checkout_session(session.id)
+    assert await client.retrieve_checkout_session_status(session.id) == "expired"
+    # Like Stripe, only an open session can be expired.
+    with pytest.raises(BadRequestException):
+        await client.expire_checkout_session(session.id)
+
+    paid = await client.create_checkout_session(
+        customer_id="cus_mock_exp",
+        mode="payment",
+        price_id=None,
+        unit_amount_cents=1000,
+        product_name="Pack",
+        success_url="https://app.example.com/ok",
+        cancel_url="https://app.example.com/cancel",
+        metadata={},
+        client_reference_id="tx_mock_paid",
+    )
+    client.mark_checkout_session_complete(paid.id)
+    with pytest.raises(BadRequestException):
+        await client.expire_checkout_session(paid.id)
+    with pytest.raises(StripeResourceMissingError):
+        await client.retrieve_checkout_session_status("cs_unknown")
+
+
+async def test_unconfigured_stripe_client_rejects_checkout_session_expiry() -> None:
+    client = UnconfiguredStripeClient()
+    with pytest.raises(ServiceUnavailableException):
+        await client.expire_checkout_session("cs_x")
+    with pytest.raises(ServiceUnavailableException):
+        await client.retrieve_checkout_session_status("cs_x")

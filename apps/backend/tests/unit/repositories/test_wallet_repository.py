@@ -516,3 +516,81 @@ async def test_list_vietqr_transactions_pending_stripe_cancel(db_session: AsyncS
 
     rows = await repo.list_vietqr_transactions_pending_stripe_cancel("pendingStripeCancel")
     assert [row.transaction_id for row in rows] == ["TR700001"]
+
+
+@pytest.mark.asyncio
+async def test_wallet_repo_promo_type_filter_and_pending_ttl(db_session: AsyncSession) -> None:
+    from datetime import UTC, datetime, timedelta
+    from decimal import Decimal
+
+    from app.models.user import User
+    from app.models.wallet import PaymentTransaction, PromoCode
+    from app.repositories.wallet_repository import PENDING_PROMO_LOCK_TTL_SECONDS
+
+    repo = WalletRepository(session=db_session)
+    now = datetime.now(UTC)
+
+    host = User(id="host_repo_ttl", email="repo_ttl@example.com", role="HOST", status="ACTIVE")
+    stripe_promo = PromoCode(
+        code="STRIPE_ONLY_R",
+        promo_type="STRIPE_DISCOUNT",
+        credit_amount=Decimal("0.00"),
+        discount_type="PERCENT",
+        discount_value=Decimal("10.00"),
+        applies_to="BOTH",
+        duration="once",
+        stripe_coupon_id="cpn_r1",
+        stripe_promotion_code_id="promo_r1",
+        max_redemptions=5,
+        is_active=True,
+    )
+    db_session.add_all([host, stripe_promo])
+    await db_session.flush()
+
+    # claim_promo_code_atomic only claims CREDIT_GRANT rows
+    assert await repo.claim_promo_code_atomic("STRIPE_ONLY_R", now) is None
+
+    # Expired PENDING tx does not lock or count
+    expired_tx = PaymentTransaction(
+        host_id=host.id,
+        transaction_id="tx_ttl_old",
+        type="TOP_UP",
+        provider="STRIPE",
+        amount=Decimal("100.00"),
+        credits_granted=Decimal("100.00"),
+        bonus_credits=Decimal("0.00"),
+        bucket="TOPUP",
+        status="PENDING",
+        metadata_json={"promoCodeId": str(stripe_promo.id)},
+        created_at=now - timedelta(seconds=PENDING_PROMO_LOCK_TTL_SECONDS + 60),
+    )
+    fresh_tx = PaymentTransaction(
+        host_id=host.id,
+        transaction_id="tx_ttl_fresh",
+        type="TOP_UP",
+        provider="STRIPE",
+        amount=Decimal("100.00"),
+        credits_granted=Decimal("100.00"),
+        bonus_credits=Decimal("0.00"),
+        bucket="TOPUP",
+        status="PENDING",
+        metadata_json={"promoCodeId": str(stripe_promo.id)},
+        created_at=now - timedelta(seconds=30),
+    )
+    db_session.add(expired_tx)
+    await db_session.flush()
+    assert await repo.has_pending_stripe_promo_checkout(host.id, stripe_promo.id, now=now) is False
+    assert await repo.count_pending_stripe_promo_checkouts(stripe_promo.id, now=now) == 0
+
+    db_session.add(fresh_tx)
+    await db_session.flush()
+    assert await repo.has_pending_stripe_promo_checkout(host.id, stripe_promo.id, now=now) is True
+    assert await repo.count_pending_stripe_promo_checkouts(stripe_promo.id, now=now) == 1
+    listed = await repo.list_host_pending_stripe_promo_checkouts(host.id, stripe_promo.id, now=now)
+    assert [tx.transaction_id for tx in listed] == ["tx_ttl_fresh"]
+    assert (
+        await repo.list_host_pending_stripe_promo_checkouts(
+            "someone_else", stripe_promo.id, now=now
+        )
+        == []
+    )

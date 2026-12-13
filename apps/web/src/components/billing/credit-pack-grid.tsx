@@ -8,9 +8,17 @@ import { useDomainTranslator } from "@/lib/i18n/provider";
 import type { CreditPackListResponse, PaymentProvider } from "@/lib/plan-api";
 import { redirectToStripeCheckout } from "@/lib/stripe-checkout";
 import { formatCredits, parseDecimalNumber } from "@/lib/utils";
-import { createWalletTopupCheckout, type WalletCheckoutResponse } from "@/lib/wallet-api";
+import {
+  checkoutPromoCode,
+  createWalletTopupCheckout,
+  findPromoPreviewItem,
+  type StripePromoPreviewResponse,
+  type WalletCheckoutResponse,
+} from "@/lib/wallet-api";
 import type { BillingFeedback } from "./billing-feedback";
 import { PaymentMethodSelector } from "./payment-method-selector";
+import { PromoPriceTag } from "./promo-price-tag";
+import { StripeDiscountInput } from "./stripe-discount-input";
 import { VietQrPaymentModal } from "./vietqr-payment-modal";
 
 interface CreditPackGridProps {
@@ -27,9 +35,18 @@ export function CreditPackGrid({
 }: CreditPackGridProps) {
   const t = useDomainTranslator(billingMessages);
   const [provider, setProvider] = useState<PaymentProvider>("STRIPE");
+  const [appliedPromo, setAppliedPromo] = useState<StripePromoPreviewResponse | null>(null);
   const [checkoutTarget, setCheckoutTarget] = useState<string | null>(null);
   const [vietqrSession, setVietqrSession] = useState<WalletCheckoutResponse | null>(null);
   const [vietqrPack, setVietqrPack] = useState<{ code: string; name: string } | null>(null);
+
+  // Only packs the preview marked eligible carry the code; others check out at full price.
+  const checkoutWithOptionalPromo = (packCode: string) => {
+    const promoCode = checkoutPromoCode(appliedPromo, packCode);
+    return promoCode
+      ? createWalletTopupCheckout(packCode, { promoCode })
+      : createWalletTopupCheckout(packCode);
+  };
 
   const handlePackCheckout = async (
     packCode: string,
@@ -42,7 +59,7 @@ export function CreditPackGrid({
       const session =
         selectedProvider === "VIETQR"
           ? await createWalletTopupCheckout(packCode, { provider: "VIETQR" })
-          : await createWalletTopupCheckout(packCode);
+          : await checkoutWithOptionalPromo(packCode);
       if (selectedProvider === "VIETQR" || session.provider === "VIETQR") {
         setVietqrPack({ code: packCode, name: packName });
         setVietqrSession(session);
@@ -78,10 +95,25 @@ export function CreditPackGrid({
         </div>
         <PaymentMethodSelector
           value={provider}
-          onChange={setProvider}
+          onChange={(nextProvider) => {
+            setProvider(nextProvider);
+            if (nextProvider !== "STRIPE") {
+              setAppliedPromo(null);
+            }
+          }}
           disabled={checkoutTarget !== null}
         />
       </div>
+
+      {provider === "STRIPE" && (
+        <StripeDiscountInput
+          itemType="TOPUP"
+          appliedPromo={appliedPromo}
+          onApply={setAppliedPromo}
+          onClear={() => setAppliedPromo(null)}
+          disabled={checkoutTarget !== null}
+        />
+      )}
 
       <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
         {creditPacks.packs.map((pack) => {
@@ -109,6 +141,7 @@ export function CreditPackGrid({
                     </span>
                   )}
                 </p>
+                <PromoPriceTag item={findPromoPreviewItem(appliedPromo, pack.code)} />
               </div>
 
               <button

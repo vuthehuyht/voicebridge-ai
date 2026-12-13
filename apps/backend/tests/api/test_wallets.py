@@ -354,3 +354,61 @@ async def test_wallet_vietqr_topup_and_status_polling(async_client: AsyncClient)
         headers={"Authorization": f"Bearer {other_token}"},
     )
     assert other_poll.status_code == 404
+
+
+async def test_wallet_promo_preview_and_vietqr_rejects_stripe_promo(
+    async_client: AsyncClient,
+    db_session: AsyncSession,
+) -> None:
+    from app.models.wallet import PromoCode
+
+    token, _ = await _register_and_login(async_client, "wallet_stripe_promo@example.com")
+    headers = {"Authorization": f"Bearer {token}"}
+
+    promo = PromoCode(
+        code="API25",
+        promo_type="STRIPE_DISCOUNT",
+        credit_amount=Decimal("0.00"),
+        discount_type="PERCENT",
+        discount_value=Decimal("25.00"),
+        applies_to="BOTH",
+        duration="once",
+        stripe_coupon_id="cpn_api25",
+        stripe_promotion_code_id="promo_api25",
+        max_redemptions=10,
+        redemptions_count=0,
+        is_active=True,
+    )
+    db_session.add(promo)
+    await db_session.commit()
+
+    preview_resp = await async_client.post(
+        "/api/v1/wallets/promo-preview",
+        json={"code": "api25", "itemType": "TOPUP"},
+        headers=headers,
+    )
+    assert preview_resp.status_code == 200
+    preview_body = preview_resp.json()
+    assert preview_body["code"] == "API25"
+    assert preview_body["itemType"] == "TOPUP"
+    pack_s = next(item for item in preview_body["items"] if item["itemCode"] == "PACK_S")
+    assert pack_s["eligible"] is True
+    assert Decimal(pack_s["discountAmountUsd"]) > Decimal("0")
+
+    # Cannot redeem STRIPE_DISCOUNT code in wallet credit redeem endpoint
+    redeem_resp = await async_client.post(
+        "/api/v1/wallets/promo-redeem",
+        json={"code": "API25"},
+        headers=headers,
+    )
+    assert redeem_resp.status_code == 422
+    assert redeem_resp.json()["error"]["code"] == "PROMO_CODE_TYPE_MISMATCH"
+
+    # Cannot apply STRIPE_DISCOUNT code to VIETQR checkout
+    vietqr_resp = await async_client.post(
+        "/api/v1/wallets/topup",
+        json={"packCode": "PACK_S", "provider": "VIETQR", "promoCode": "API25"},
+        headers=headers,
+    )
+    assert vietqr_resp.status_code == 422
+    assert vietqr_resp.json()["error"]["code"] == "PROMO_CODE_NOT_APPLICABLE"

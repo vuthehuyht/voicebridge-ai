@@ -220,3 +220,30 @@ class VietQRWebhookResponse(BaseModel):
     tx_code: str | None = Field(default=None, alias="txCode")
 
     model_config = ConfigDict(populate_by_name=True)
+
+
+class PromoPreviewItem(BaseModel):
+    """Discounted price of one plan or credit pack, or why the code does not apply to it."""
+
+    item_code: str = Field(..., alias="itemCode")
+    original_amount_usd: Decimal = Field(..., alias="originalAmountUsd")
+    discount_amount_usd: Decimal = Field(..., alias="discountAmountUsd")
+    final_amount_usd: Decimal = Field(..., alias="finalAmountUsd")
+    eligible: bool
+    reason_code: str | None = Field(default=None, alias="reasonCode")
+
+    model_config = ConfigDict(populate_by_name=True)
+
+
+class PromoPreviewResponse(BaseModel):
+    """Promo terms plus a per-item price breakdown, so each card shows its own final price."""
+
+    code: str
+    item_type: str = Field(..., alias="itemType")
+    discount_type: str = Field(..., alias="discountType")
+    discount_value: Decimal = Field(..., alias="discountValue")
+    duration: str | None = None
+    duration_in_months: int | None = Field(default=None, alias="durationInMonths")
+    items: list[PromoPreviewItem]
+
+    model_config = ConfigDict(populate_by_name=True)
