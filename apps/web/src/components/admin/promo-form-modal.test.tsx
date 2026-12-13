@@ -8,7 +8,16 @@ import { PromoFormModal } from "./promo-form-modal";
 const mockPromo: AdminPromoItem = {
   id: "promo-1",
   code: "VIP_2026",
+  promoType: "CREDIT_GRANT",
   creditAmount: 100,
+  discountType: null,
+  discountValue: null,
+  appliesTo: null,
+  minAmountUsd: null,
+  duration: null,
+  durationInMonths: null,
+  stripeCouponId: null,
+  stripePromotionCodeId: null,
   maxRedemptions: 50,
   redemptionsCount: 10,
   expiresAt: "2026-12-31T23:59:00Z",
@@ -113,5 +122,89 @@ describe("PromoFormModal", () => {
         clearExpiresAt: true,
       })
     );
+  });
+
+  it("creates a STRIPE_DISCOUNT promo with its Stripe fields", () => {
+    const onCreate = vi.fn();
+    render(
+      <I18nProvider>
+        <PromoFormModal
+          isOpen={true}
+          promo={null}
+          onClose={vi.fn()}
+          onCreate={onCreate}
+          onUpdate={vi.fn()}
+        />
+      </I18nProvider>
+    );
+
+    fireEvent.change(screen.getByLabelText("Promo Code Type"), {
+      target: { value: "STRIPE_DISCOUNT" },
+    });
+    expect(screen.queryByLabelText("Credits per Redemption")).not.toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText("Promo Code (3-32 chars A-Z, 0-9, -, _)"), {
+      target: { value: "save20" },
+    });
+    fireEvent.change(screen.getByLabelText("Discount Value"), { target: { value: "20" } });
+    fireEvent.change(screen.getByLabelText("Applies To"), { target: { value: "SUBSCRIPTION" } });
+    fireEvent.change(screen.getByLabelText("Subscription Discount Duration"), {
+      target: { value: "repeating" },
+    });
+    fireEvent.change(screen.getByLabelText("Duration Months (1-12)"), { target: { value: "3" } });
+    fireEvent.change(screen.getByLabelText("Audit reason (required)"), {
+      target: { value: "Stripe launch campaign" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Create Promo" }));
+
+    expect(onCreate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        code: "SAVE20",
+        promoType: "STRIPE_DISCOUNT",
+        discountType: "PERCENT",
+        discountValue: 20,
+        appliesTo: "SUBSCRIPTION",
+        duration: "repeating",
+        durationInMonths: 3,
+        reason: "Stripe launch campaign",
+      })
+    );
+  });
+
+  it("only sends the active flag when editing a STRIPE_DISCOUNT promo", () => {
+    const onUpdate = vi.fn();
+    render(
+      <I18nProvider>
+        <PromoFormModal
+          isOpen={true}
+          promo={{
+            ...mockPromo,
+            promoType: "STRIPE_DISCOUNT",
+            creditAmount: 0,
+            discountType: "PERCENT",
+            discountValue: 20,
+            appliesTo: "BOTH",
+            duration: "once",
+            stripeCouponId: "cpn_1",
+            stripePromotionCodeId: "promo_1",
+          }}
+          onClose={vi.fn()}
+          onCreate={vi.fn()}
+          onUpdate={onUpdate}
+        />
+      </I18nProvider>
+    );
+
+    expect(screen.queryByLabelText("Discount Value")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("checkbox"));
+    fireEvent.change(screen.getByLabelText("Audit reason (required)"), {
+      target: { value: "Pause Stripe promo" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
+
+    expect(onUpdate).toHaveBeenCalledWith("promo-1", {
+      isActive: false,
+      reason: "Pause Stripe promo",
+    });
   });
 });

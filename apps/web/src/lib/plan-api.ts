@@ -228,7 +228,12 @@ export interface SubscriptionCheckoutResponse {
 /** Create a Stripe or VietQR Checkout Session to subscribe/upgrade to a fixed monthly plan. */
 export function createSubscriptionCheckout(
   planCode: string,
-  options?: { provider?: PaymentProvider; successUrl?: string; cancelUrl?: string }
+  options?: {
+    provider?: PaymentProvider;
+    promoCode?: string;
+    successUrl?: string;
+    cancelUrl?: string;
+  }
 ): Promise<SubscriptionCheckoutResponse> {
   return apiRequest<SubscriptionCheckoutResponse>("/api/v1/subscriptions/checkout", {
     method: "POST",
@@ -236,6 +241,7 @@ export function createSubscriptionCheckout(
     body: JSON.stringify({
       planCode,
       provider: options?.provider ?? "STRIPE",
+      ...(options?.promoCode?.trim() ? { promoCode: options.promoCode.trim().toUpperCase() } : {}),
       ...(options?.successUrl ? { successUrl: options.successUrl } : {}),
       ...(options?.cancelUrl ? { cancelUrl: options.cancelUrl } : {}),
     }),

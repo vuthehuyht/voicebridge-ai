@@ -85,3 +85,38 @@ async def test_admin_promos_endpoints_end_to_end(
 
     audits = (await db_session.execute(select(AdminAuditLog))).scalars().all()
     assert {"PROMO_CREATE", "PROMO_UPDATE"}.issubset({a.action for a in audits})
+
+
+async def test_admin_promos_create_stripe_discount_end_to_end(
+    async_client: AsyncClient,
+    db_session: AsyncSession,
+) -> None:
+    admin_token, admin_id = await _register_and_login(
+        async_client, "admin_stripe_promo@example.com"
+    )
+    admin_user = await db_session.get(User, admin_id)
+    assert admin_user is not None
+    admin_user.role = "ADMIN"
+    await db_session.commit()
+    headers = {"Authorization": f"Bearer {admin_token}"}
+
+    create_resp = await async_client.post(
+        "/api/v1/admin/promos",
+        headers=headers,
+        json={
+            "code": "STRIPE_ADM_30",
+            "promoType": "STRIPE_DISCOUNT",
+            "discountType": "PERCENT",
+            "discountValue": 30,
+            "appliesTo": "BOTH",
+            "maxRedemptions": 20,
+            "isActive": True,
+            "reason": "API E2E Stripe promo test",
+        },
+    )
+    assert create_resp.status_code == 201
+    created = create_resp.json()
+    assert created["code"] == "STRIPE_ADM_30"
+    assert created["promoType"] == "STRIPE_DISCOUNT"
+    assert created["discountValue"] == 30.0
+    assert created["stripePromotionCodeId"].startswith("promo_mock_")

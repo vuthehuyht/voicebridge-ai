@@ -281,7 +281,12 @@ export type AdminMessageKey =
   | "promos.filters.statusAria"
   | "promos.filters.searchButton"
   | "promos.table.code"
+  | "promos.table.type"
+  | "promos.table.typeCredit"
+  | "promos.table.typeStripe"
   | "promos.table.creditAmount"
+  | "promos.table.scope"
+  | "promos.table.stripeSynced"
   | "promos.table.redemptions"
   | "promos.table.granted"
   | "promos.table.breakdown"
@@ -301,6 +306,24 @@ export type AdminMessageKey =
   | "promos.formModal.editTitle"
   | "promos.formModal.codeLabel"
   | "promos.formModal.codePlaceholder"
+  | "promos.formModal.promoTypeLabel"
+  | "promos.formModal.typeCreditGrant"
+  | "promos.formModal.typeStripeDiscount"
+  | "promos.formModal.discountTypeLabel"
+  | "promos.formModal.discountPercent"
+  | "promos.formModal.discountUsd"
+  | "promos.formModal.discountValueLabel"
+  | "promos.formModal.appliesToLabel"
+  | "promos.formModal.appliesSubscription"
+  | "promos.formModal.appliesTopup"
+  | "promos.formModal.appliesBoth"
+  | "promos.formModal.minAmountLabel"
+  | "promos.formModal.durationLabel"
+  | "promos.formModal.durationOnce"
+  | "promos.formModal.durationRepeating"
+  | "promos.formModal.durationMonthsLabel"
+  | "promos.formModal.invalidStripeFields"
+  | "promos.formModal.stripeEditNotice"
   | "promos.formModal.creditAmountLabel"
   | "promos.formModal.maxRedemptionsLabel"
   | "promos.formModal.expiresAtLabel"
@@ -657,7 +680,12 @@ export const adminMessages: LocaleMessages<AdminMessageKey> = {
     "promos.filters.statusAria": "Lọc theo trạng thái kích hoạt",
     "promos.filters.searchButton": "Lọc",
     "promos.table.code": "Mã Promo",
-    "promos.table.creditAmount": "Giá trị (Cr)",
+    "promos.table.type": "Loại",
+    "promos.table.typeCredit": "Tặng Credit",
+    "promos.table.typeStripe": "Giảm giá Stripe",
+    "promos.table.creditAmount": "Giá trị",
+    "promos.table.scope": "Phạm vi",
+    "promos.table.stripeSynced": "Đã đồng bộ Stripe",
     "promos.table.redemptions": "Lượt đổi",
     "promos.table.granted": "Tổng đã tặng",
     "promos.table.breakdown": "Đã dùng / Còn lại / Hết hạn",
@@ -677,6 +705,24 @@ export const adminMessages: LocaleMessages<AdminMessageKey> = {
     "promos.formModal.editTitle": "Chỉnh sửa mã khuyến mãi",
     "promos.formModal.codeLabel": "Mã Promo (3-32 ký tự A-Z, 0-9, -, _)",
     "promos.formModal.codePlaceholder": "vd: WELCOME_2026",
+    "promos.formModal.promoTypeLabel": "Loại mã khuyến mãi",
+    "promos.formModal.typeCreditGrant": "Tặng Credit vào ví (nội bộ)",
+    "promos.formModal.typeStripeDiscount": "Giảm giá Stripe Checkout",
+    "promos.formModal.discountTypeLabel": "Kiểu giảm giá",
+    "promos.formModal.discountPercent": "Theo phần trăm (%)",
+    "promos.formModal.discountUsd": "Số tiền cố định (USD)",
+    "promos.formModal.discountValueLabel": "Mức giảm",
+    "promos.formModal.appliesToLabel": "Áp dụng cho",
+    "promos.formModal.appliesSubscription": "Chỉ gói Subscription",
+    "promos.formModal.appliesTopup": "Chỉ nạp Credit Top-up",
+    "promos.formModal.appliesBoth": "Cả Subscription & Top-up",
+    "promos.formModal.minAmountLabel": "Đơn tối thiểu USD (tùy chọn)",
+    "promos.formModal.durationLabel": "Chu kỳ giảm Subscription",
+    "promos.formModal.durationOnce": "Chỉ kỳ đầu (once)",
+    "promos.formModal.durationRepeating": "Lặp lại nhiều tháng (repeating)",
+    "promos.formModal.durationMonthsLabel": "Số tháng lặp (1-12)",
+    "promos.formModal.invalidStripeFields": "Mức giảm (% từ 1-100 hoặc USD > 0) và số tháng lặp (1-12) phải hợp lệ.",
+    "promos.formModal.stripeEditNotice": "Stripe không cho phép đổi giới hạn lượt hoặc ngày hết hạn sau khi tạo mã. Bạn có thể bật/tắt trạng thái kích hoạt bên dưới.",
     "promos.formModal.creditAmountLabel": "Số Credit tặng mỗi lượt",
     "promos.formModal.maxRedemptionsLabel": "Giới hạn lượt đổi tối đa",
     "promos.formModal.expiresAtLabel": "Thời điểm hết hạn (tùy chọn)",
@@ -1032,7 +1078,12 @@ export const adminMessages: LocaleMessages<AdminMessageKey> = {
     "promos.filters.statusAria": "Filter by active status",
     "promos.filters.searchButton": "Filter",
     "promos.table.code": "Code",
-    "promos.table.creditAmount": "Grant (Cr)",
+    "promos.table.type": "Type",
+    "promos.table.typeCredit": "Credit Grant",
+    "promos.table.typeStripe": "Stripe Discount",
+    "promos.table.creditAmount": "Value",
+    "promos.table.scope": "Scope",
+    "promos.table.stripeSynced": "Stripe Synced",
     "promos.table.redemptions": "Redemptions",
     "promos.table.granted": "Total Granted",
     "promos.table.breakdown": "Consumed / Active / Expired",
@@ -1052,6 +1103,24 @@ export const adminMessages: LocaleMessages<AdminMessageKey> = {
     "promos.formModal.editTitle": "Edit Promo Code",
     "promos.formModal.codeLabel": "Promo Code (3-32 chars A-Z, 0-9, -, _)",
     "promos.formModal.codePlaceholder": "e.g. WELCOME_2026",
+    "promos.formModal.promoTypeLabel": "Promo Code Type",
+    "promos.formModal.typeCreditGrant": "Wallet Credit Grant (Internal)",
+    "promos.formModal.typeStripeDiscount": "Stripe Checkout Discount",
+    "promos.formModal.discountTypeLabel": "Discount Type",
+    "promos.formModal.discountPercent": "Percentage (%)",
+    "promos.formModal.discountUsd": "Fixed Amount (USD)",
+    "promos.formModal.discountValueLabel": "Discount Value",
+    "promos.formModal.appliesToLabel": "Applies To",
+    "promos.formModal.appliesSubscription": "Subscription Only",
+    "promos.formModal.appliesTopup": "Top-up Packs Only",
+    "promos.formModal.appliesBoth": "Both Subscription & Top-up",
+    "promos.formModal.minAmountLabel": "Minimum Order USD (optional)",
+    "promos.formModal.durationLabel": "Subscription Discount Duration",
+    "promos.formModal.durationOnce": "First cycle only (once)",
+    "promos.formModal.durationRepeating": "Repeating months (repeating)",
+    "promos.formModal.durationMonthsLabel": "Duration Months (1-12)",
+    "promos.formModal.invalidStripeFields": "Discount value (% 1-100 or USD > 0) and repeating months (1-12) must be valid.",
+    "promos.formModal.stripeEditNotice": "Stripe locks max redemptions and expiry after creation. You can still toggle active status below.",
     "promos.formModal.creditAmountLabel": "Credits per Redemption",
     "promos.formModal.maxRedemptionsLabel": "Max Redemptions",
     "promos.formModal.expiresAtLabel": "Expires At (optional)",

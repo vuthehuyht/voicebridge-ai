@@ -27,6 +27,7 @@ from app.core.exceptions import (
     PaymentTransactionNotFoundException,
     PromoCodeAlreadyRedeemedException,
     PromoCodeRedemptionLimitReachedException,
+    PromoCodeTypeMismatchException,
     ReceiptNotAvailableException,
     RoomNotFoundException,
     WalletNotFoundException,
@@ -429,6 +430,11 @@ class WalletService:
                     existing = await self.wallet_repo.get_promo_code_by_code(
                         code, active_only=False
                     )
+                    if existing is not None and existing.promo_type != "CREDIT_GRANT":
+                        raise PromoCodeTypeMismatchException(
+                            "This promo code is a Stripe checkout discount and cannot be "
+                            "redeemed into wallet credits"
+                        )
                     if (
                         not existing
                         or not existing.is_active

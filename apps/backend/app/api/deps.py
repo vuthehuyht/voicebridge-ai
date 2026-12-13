@@ -434,10 +434,11 @@ def get_admin_promo_service(
     promo_repo: Annotated[AdminPromoRepository, Depends(get_admin_promo_repository)],
     audit_service: Annotated[AdminAuditService, Depends(get_admin_audit_service)],
 ) -> AdminPromoService:
-    """Provide AdminPromoService wired with AdminPromoRepository and AdminAuditService."""
+    """Provide AdminPromoService wired with repository, audit service, and Stripe client."""
     return AdminPromoService(
         promo_repo=promo_repo,
         audit_service=audit_service,
+        stripe_client=get_stripe_client(),
     )
 
 

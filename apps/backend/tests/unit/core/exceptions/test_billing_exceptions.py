@@ -279,3 +279,25 @@ def test_scheduled_downgrade_exceptions() -> None:
     price = PlanStripePriceNotConfiguredException("PRO")
     assert (price.status_code, price.error_code) == (503, "PLAN_STRIPE_PRICE_NOT_CONFIGURED")
     assert "PRO" in price.message
+
+
+def test_stripe_promo_domain_exceptions() -> None:
+    from app.core.exceptions.billing import (
+        PromoCodeBelowStripeMinimumException,
+        PromoCodeCheckoutPendingException,
+        PromoCodeMinAmountNotMetException,
+        PromoCodeNotApplicableException,
+        PromoCodeStripeSyncException,
+        PromoCodeTypeMismatchException,
+    )
+
+    cases = [
+        (PromoCodeTypeMismatchException(), 422, "PROMO_CODE_TYPE_MISMATCH"),
+        (PromoCodeNotApplicableException(), 422, "PROMO_CODE_NOT_APPLICABLE"),
+        (PromoCodeMinAmountNotMetException(), 422, "PROMO_CODE_MIN_AMOUNT_NOT_MET"),
+        (PromoCodeBelowStripeMinimumException(), 422, "PROMO_CODE_BELOW_STRIPE_MINIMUM"),
+        (PromoCodeCheckoutPendingException(), 409, "PROMO_CODE_CHECKOUT_PENDING"),
+        (PromoCodeStripeSyncException(), 503, "PROMO_CODE_STRIPE_SYNC_FAILED"),
+    ]
+    for exc, status_code, error_code in cases:
+        assert (exc.status_code, exc.error_code) == (status_code, error_code)

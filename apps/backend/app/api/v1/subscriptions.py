@@ -10,6 +10,7 @@ from app.api.deps import (
     get_plan_service,
     get_vietqr_payment_service,
 )
+from app.core.exceptions import PromoCodeNotApplicableException
 from app.models.user import User
 from app.schemas.requests.wallet import SubscriptionCheckoutRequest, SubscriptionDowngradeRequest
 from app.schemas.responses.plan import SubscriptionResponse
@@ -49,6 +50,10 @@ async def create_subscription_checkout(
 ) -> CheckoutSessionResponse:
     """Create a Stripe Checkout Session or dynamic VietQR code for PRO/BUSINESS/ENTERPRISE."""
     if payload.provider == "VIETQR":
+        if payload.promo_code:
+            raise PromoCodeNotApplicableException(
+                "Stripe discount promo codes only apply to Stripe checkout"
+            )
         return await vietqr_service.create_subscription_checkout(current_user, payload)
     return await payment_service.create_subscription_checkout(current_user, payload)
 

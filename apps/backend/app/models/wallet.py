@@ -195,9 +195,19 @@ class PaymentTransaction(Base):
 
 
 class PromoCode(Base):
-    """Promotional discount codes for wallet credits."""
+    """Promotional codes: internal CREDIT_GRANT vouchers or Stripe Checkout STRIPE_DISCOUNT."""
 
     __tablename__ = "promo_codes"
+    __table_args__ = (
+        CheckConstraint(
+            "(promo_type = 'CREDIT_GRANT' AND credit_amount > 0) "
+            "OR (promo_type = 'STRIPE_DISCOUNT' "
+            "AND discount_type IN ('PERCENT', 'AMOUNT_USD') "
+            "AND discount_value IS NOT NULL AND discount_value > 0 "
+            "AND applies_to IN ('SUBSCRIPTION', 'TOPUP', 'BOTH'))",
+            name="ck_promo_codes_type_fields",
+        ),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(
         PG_UUID(as_uuid=True),
@@ -205,7 +215,25 @@ class PromoCode(Base):
         default=uuid.uuid4,
     )
     code: Mapped[str] = mapped_column(String(32), unique=True, index=True, nullable=False)
-    credit_amount: Mapped[Decimal] = mapped_column(Numeric(12, 4), nullable=False)
+    promo_type: Mapped[str] = mapped_column(
+        String(24),
+        default="CREDIT_GRANT",
+        server_default="CREDIT_GRANT",
+        nullable=False,
+    )
+    credit_amount: Mapped[Decimal] = mapped_column(
+        Numeric(12, 4), default=Decimal("0.0000"), nullable=False
+    )
+    discount_type: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    discount_value: Mapped[Decimal | None] = mapped_column(Numeric(12, 2), nullable=True)
+    applies_to: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    min_amount_usd: Mapped[Decimal | None] = mapped_column(Numeric(12, 2), nullable=True)
+    duration: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    duration_in_months: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    stripe_coupon_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    stripe_promotion_code_id: Mapped[str | None] = mapped_column(
+        String(128), unique=True, index=True, nullable=True
+    )
     max_redemptions: Mapped[int] = mapped_column(Integer, nullable=False)
     redemptions_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

@@ -24,6 +24,7 @@ from app.core.exceptions import (
     AutoTopupPackCodeRequiredException,
     AutoTopupPaymentMethodRequiredException,
     AutoTopupThresholdRequiredException,
+    BadRequestException,
     CreditPackNotFoundException,
     DeletedHostSubscriptionCancelFailedException,
     FreePlanCheckoutNotAllowedException,
@@ -34,6 +35,9 @@ from app.core.exceptions import (
     PaymentMethodNotOwnedException,
     PlanDowngradeRequiresScheduleException,
     PlanNotFoundException,
+    PromoCodeBelowStripeMinimumException,
+    PromoCodeMinAmountNotMetException,
+    PromoCodeNotApplicableException,
     RedirectUrlOriginNotAllowedException,
     StripeCustomerProfileMissingException,
     UserProfileNotFoundException,
@@ -51,11 +55,12 @@ from app.integrations.stripe import (
 )
 from app.models.plan import CreditLedger, CreditPack, Plan, Subscription
 from app.models.user import User
-from app.models.wallet import PaymentTransaction, Wallet
+from app.models.wallet import PaymentTransaction, PromoCode, Wallet
 from app.repositories.plan_repository import PlanRepository
 from app.repositories.user_repository import UserRepository
 from app.repositories.wallet_repository import WalletRepository
 from app.schemas.requests.wallet import (
+    PromoPreviewRequest,
     SubscriptionCheckoutRequest,
     UpdateAutoTopupRequest,
     WalletTopupRequest,
@@ -64,12 +69,23 @@ from app.schemas.responses.wallet import (
     CheckoutSessionResponse,
     PaymentMethodItem,
     PaymentMethodListResponse,
+    PromoPreviewItem,
+    PromoPreviewResponse,
     SetupIntentResponse,
     StripeWebhookResponse,
     WalletDetailResponse,
 )
 from app.services.entitlement_guard import EntitlementGuard
 from app.services.notification_service import NotificationEvent, NotificationService
+from app.services.stripe_promo_service import (
+    StripeCheckoutItemType,
+    compute_stripe_discount,
+    load_valid_stripe_promo,
+    price_stripe_promo_item,
+    reconcile_stripe_checkout_amounts,
+    record_stripe_promo_redemption_idempotent,
+    validate_stripe_promo_for_checkout,
+)
 from app.services.topup_pricing import active_topup_bonus_pct, compute_topup_bonus
 from app.services.wallet_service import (
     WalletService,
@@ -90,6 +106,34 @@ logger = logging.getLogger(__name__)
 
 # Fallback cycle when Stripe does not report a billing period (e.g. the mock client).
 SUBSCRIPTION_CYCLE_DAYS = 30
+
+
+def _preview_promo_item(
+    promo: PromoCode,
+    item_type: StripeCheckoutItemType,
+    item_code: str,
+    price_usd: Decimal,
+) -> PromoPreviewItem:
+    """Price one card; an ineligible item keeps its full price and carries the reason code."""
+    original_usd = price_usd.quantize(TWO_DP, rounding=ROUND_HALF_UP)
+    try:
+        discount_usd, final_usd = price_stripe_promo_item(promo, item_type, original_usd)
+    except (PromoCodeBelowStripeMinimumException, PromoCodeMinAmountNotMetException) as exc:
+        return PromoPreviewItem(
+            item_code=item_code,
+            original_amount_usd=original_usd,
+            discount_amount_usd=ZERO_CREDITS,
+            final_amount_usd=original_usd,
+            eligible=False,
+            reason_code=exc.error_code,
+        )
+    return PromoPreviewItem(
+        item_code=item_code,
+        original_amount_usd=original_usd,
+        discount_amount_usd=discount_usd,
+        final_amount_usd=final_usd,
+        eligible=True,
+    )
 
 
 def _billing_period_or_default(
@@ -282,6 +326,14 @@ class PaymentService:
         customer_id = await self._ensure_stripe_customer(user.id)
         success_url, cancel_url = _checkout_redirect_urls(req.success_url, req.cancel_url, "plan")
 
+        promo_meta, stripe_promo_id, final_usd = await self._resolve_checkout_promo(
+            host_id=user.id,
+            promo_code=req.promo_code,
+            provider=req.provider,
+            item_type="SUBSCRIPTION",
+            price_usd=plan.price_usd,
+        )
+
         tx_ref = f"sub_chk_{uuid.uuid4().hex[:16]}"
         metadata = {
             "item_type": "plan",
@@ -289,19 +341,8 @@ class PaymentService:
             "plan_code": plan.code,
             "transaction_id": tx_ref,
         }
-
-        session = await self.stripe_client.create_checkout_session(
-            customer_id=customer_id,
-            mode="subscription",
-            price_id=plan.stripe_price_id,
-            unit_amount_cents=usd_to_cents(plan.price_usd),
-            product_name=f"VoiceBridge {plan.name} Monthly",
-            success_url=success_url,
-            cancel_url=cancel_url,
-            metadata=metadata,
-            client_reference_id=tx_ref,
-            idempotency_key=tx_ref,
-        )
+        if promo_meta.get("promoCode"):
+            metadata["promo_code"] = str(promo_meta["promoCode"])
 
         tx = PaymentTransaction(
             host_id=user.id,
@@ -315,23 +356,153 @@ class PaymentService:
             plan_id=plan.id,
             status="PENDING",
             metadata_json={
-                "amountUsd": f"{plan.price_usd:.2f}",
+                "amountUsd": f"{final_usd:.2f}",
                 "planCode": plan.code,
-                "stripeSessionId": session.id,
                 "stripeCustomerId": customer_id,
+                **promo_meta,
             },
         )
-        await self.wallet_repo.create_transaction(tx)
-        await self.wallet_repo.session.commit()
+        session = await self._open_stripe_checkout_with_tx(
+            tx=tx,
+            reserve_before_stripe=bool(stripe_promo_id),
+            customer_id=customer_id,
+            mode="subscription",
+            price_id=plan.stripe_price_id,
+            unit_amount_cents=usd_to_cents(plan.price_usd),
+            product_name=f"VoiceBridge {plan.name} Monthly",
+            success_url=success_url,
+            cancel_url=cancel_url,
+            metadata=metadata,
+            tx_ref=tx_ref,
+            promotion_code_id=stripe_promo_id,
+        )
 
         return CheckoutSessionResponse(
             session_id=session.id,
             checkout_url=session.url,
             transaction_id=tx_ref,
             provider="STRIPE",
-            amount_usd=plan.price_usd,
+            amount_usd=final_usd,
             credits_granted=plan.monthly_credits,
             bonus_credits=ZERO_CREDITS,
+        )
+
+    async def preview_stripe_promo(
+        self,
+        user: User,
+        req: PromoPreviewRequest,
+    ) -> PromoPreviewResponse:
+        """Validate a STRIPE_DISCOUNT code and price it against every paid plan or credit pack."""
+        promo = await load_valid_stripe_promo(
+            wallet_repo=self.wallet_repo,
+            host_id=user.id,
+            code=req.code,
+            item_type=req.item_type,
+            now=datetime.now(UTC),
+            allow_own_pending=True,
+        )
+        if req.item_type == "SUBSCRIPTION":
+            priced = [
+                (plan.code, Decimal(plan.price_usd))
+                for plan in await self.plan_repo.list_active_plans()
+                if plan.code != "FREE"
+            ]
+        else:
+            priced = [
+                (pack.code, Decimal(pack.price_usd))
+                for pack in await self.plan_repo.list_active_credit_packs()
+            ]
+        return PromoPreviewResponse(
+            code=promo.code,
+            item_type=req.item_type,
+            discount_type=str(promo.discount_type or "PERCENT"),
+            discount_value=Decimal(promo.discount_value or ZERO_CREDITS),
+            duration=promo.duration,
+            duration_in_months=promo.duration_in_months,
+            items=[
+                _preview_promo_item(promo, req.item_type, code, price) for code, price in priced
+            ],
+        )
+
+    async def _release_own_pending_promo_checkouts(self, host_id: str, promo_code: str) -> None:
+        """Expire the host's earlier open checkouts for this code so a retry is not blocked.
+
+        A session that already completed (paid in another tab) is left PENDING for its webhook,
+        so the locked validation that follows still rejects the duplicate with 409.
+        """
+        promo = await self.wallet_repo.get_promo_code_by_code(
+            promo_code.strip().upper(), active_only=False
+        )
+        if promo is None or promo.promo_type != "STRIPE_DISCOUNT":
+            return
+        pending = await self.wallet_repo.list_host_pending_stripe_promo_checkouts(
+            host_id, promo.id, now=datetime.now(UTC)
+        )
+        for stale in pending:
+            session_id = str((stale.metadata_json or {}).get("stripeSessionId") or "")
+            # No session id yet means a concurrent request is still opening it: leave it alone.
+            if not session_id or not await self._expire_stripe_checkout(session_id):
+                continue
+            tx = await self.wallet_repo.get_transaction_by_provider_id(
+                stale.transaction_id, for_update=True
+            )
+            if tx is None or tx.status != "PENDING":
+                continue
+            tx.status = "CANCELLED"
+            tx.completed_at = datetime.now(UTC)
+            tx.metadata_json = {**tx.metadata_json, "expiredReason": "superseded_by_new_checkout"}
+            await self.wallet_repo.session.commit()
+
+    async def _expire_stripe_checkout(self, session_id: str) -> bool:
+        """Expire a Checkout Session; True when it can no longer be paid."""
+        try:
+            await self.stripe_client.expire_checkout_session(session_id)
+            return True
+        except StripeResourceMissingError:
+            return True
+        except BadRequestException:
+            # Not `open` any more: either it expired on its own or the customer already paid.
+            status = await self.stripe_client.retrieve_checkout_session_status(session_id)
+            return status == "expired"
+
+    async def _resolve_checkout_promo(
+        self,
+        *,
+        host_id: str,
+        promo_code: str | None,
+        provider: str,
+        item_type: StripeCheckoutItemType,
+        price_usd: Decimal,
+    ) -> tuple[dict[str, str], str | None, Decimal]:
+        """Validate optional promoCode and return (meta, stripe_promo_id, final_usd)."""
+        normalized_price = Decimal(price_usd).quantize(TWO_DP, rounding=ROUND_HALF_UP)
+        if not promo_code:
+            return {}, None, normalized_price
+        if provider != "STRIPE":
+            raise PromoCodeNotApplicableException(
+                "Stripe discount promo codes only apply to Stripe checkout"
+            )
+        # Stripe HTTP calls happen here, before the promo row is locked below.
+        await self._release_own_pending_promo_checkouts(host_id, promo_code)
+        promo = await validate_stripe_promo_for_checkout(
+            wallet_repo=self.wallet_repo,
+            host_id=host_id,
+            code=promo_code,
+            item_type=item_type,
+            price_usd=normalized_price,
+            now=datetime.now(UTC),
+            lock_promo=True,
+        )
+        discount_usd, final_usd = compute_stripe_discount(normalized_price, promo)
+        return (
+            {
+                "promoCode": promo.code,
+                "promoCodeId": str(promo.id),
+                "originalAmountUsd": f"{normalized_price:.2f}",
+                "discountAmountUsd": f"{discount_usd:.2f}",
+            },
+            promo.stripe_promotion_code_id,
+            final_usd,
         )
 
     async def create_topup_checkout(
@@ -353,6 +524,14 @@ class PaymentService:
         customer_id = await self._ensure_stripe_customer(user.id)
         success_url, cancel_url = _checkout_redirect_urls(req.success_url, req.cancel_url, "pack")
 
+        promo_meta, stripe_promo_id, final_usd = await self._resolve_checkout_promo(
+            host_id=user.id,
+            promo_code=req.promo_code,
+            provider=req.provider,
+            item_type="TOPUP",
+            price_usd=pack.price_usd,
+        )
+
         tx_ref = f"topup_chk_{uuid.uuid4().hex[:16]}"
         metadata = {
             "item_type": "pack",
@@ -362,19 +541,8 @@ class PaymentService:
             "bonus_credits": f"{bonus_credits:.2f}",
             "total_credits": f"{total_credits:.2f}",
         }
-
-        session = await self.stripe_client.create_checkout_session(
-            customer_id=customer_id,
-            mode="payment",
-            price_id=pack.stripe_price_id,
-            unit_amount_cents=usd_to_cents(pack.price_usd),
-            product_name=f"VoiceBridge {pack.name} ({total_credits:.0f} Credits)",
-            success_url=success_url,
-            cancel_url=cancel_url,
-            metadata=metadata,
-            client_reference_id=tx_ref,
-            idempotency_key=tx_ref,
-        )
+        if promo_meta.get("promoCode"):
+            metadata["promo_code"] = str(promo_meta["promoCode"])
 
         tx = PaymentTransaction(
             host_id=user.id,
@@ -388,25 +556,82 @@ class PaymentService:
             credit_pack_id=pack.id,
             status="PENDING",
             metadata_json={
-                "amountUsd": f"{pack.price_usd:.2f}",
+                "amountUsd": f"{final_usd:.2f}",
                 "packCode": pack.code,
                 "bonusPct": bonus_pct,
-                "stripeSessionId": session.id,
                 "stripeCustomerId": customer_id,
+                **promo_meta,
             },
         )
-        await self.wallet_repo.create_transaction(tx)
-        await self.wallet_repo.session.commit()
+        session = await self._open_stripe_checkout_with_tx(
+            tx=tx,
+            reserve_before_stripe=bool(stripe_promo_id),
+            customer_id=customer_id,
+            mode="payment",
+            price_id=pack.stripe_price_id,
+            unit_amount_cents=usd_to_cents(pack.price_usd),
+            product_name=f"VoiceBridge {pack.name} ({total_credits:.0f} Credits)",
+            success_url=success_url,
+            cancel_url=cancel_url,
+            metadata=metadata,
+            tx_ref=tx_ref,
+            promotion_code_id=stripe_promo_id,
+        )
 
         return CheckoutSessionResponse(
             session_id=session.id,
             checkout_url=session.url,
             transaction_id=tx_ref,
             provider="STRIPE",
-            amount_usd=pack.price_usd,
+            amount_usd=final_usd,
             credits_granted=total_credits,
             bonus_credits=bonus_credits,
         )
+
+    async def _open_stripe_checkout_with_tx(
+        self,
+        *,
+        tx: PaymentTransaction,
+        reserve_before_stripe: bool,
+        customer_id: str,
+        mode: str,
+        price_id: str | None,
+        unit_amount_cents: int,
+        product_name: str,
+        success_url: str,
+        cancel_url: str,
+        metadata: dict[str, str],
+        tx_ref: str,
+        promotion_code_id: str | None,
+    ) -> Any:
+        """Persist PENDING promo reservation before Stripe HTTP call to close TOCTOU races."""
+        if reserve_before_stripe:
+            await self.wallet_repo.create_transaction(tx)
+            await self.wallet_repo.session.commit()
+        try:
+            session = await self.stripe_client.create_checkout_session(
+                customer_id=customer_id,
+                mode=mode,
+                price_id=price_id,
+                unit_amount_cents=unit_amount_cents,
+                product_name=product_name,
+                success_url=success_url,
+                cancel_url=cancel_url,
+                metadata=metadata,
+                client_reference_id=tx_ref,
+                idempotency_key=tx_ref,
+                promotion_code_id=promotion_code_id,
+            )
+        except Exception:
+            if reserve_before_stripe:
+                tx.status = "FAILED"
+                await self.wallet_repo.session.commit()
+            raise
+        tx.metadata_json = {**(tx.metadata_json or {}), "stripeSessionId": session.id}
+        if not reserve_before_stripe:
+            await self.wallet_repo.create_transaction(tx)
+        await self.wallet_repo.session.commit()
+        return session
 
     async def handle_stripe_webhook(
         self,
@@ -497,6 +722,8 @@ class PaymentService:
             await self._reject_checkout_for_deleted_host(tx, session_obj)
             return False
 
+        reconcile_stripe_checkout_amounts(tx, session_obj)
+
         item_type = str(metadata.get("item_type") or "")
         if item_type == "pack" or tx.type == "TOP_UP":
             await self._complete_topup_checkout(tx, metadata)
@@ -504,6 +731,20 @@ class PaymentService:
         if item_type == "plan" or tx.type == "SUBSCRIPTION":
             return await self._complete_plan_checkout(tx, metadata, session_obj, stripe_period)
         return False
+
+    async def _settle_checkout_promo_redemption(self, tx: PaymentTransaction) -> None:
+        raw_promo_id = (tx.metadata_json or {}).get("promoCodeId")
+        if not raw_promo_id:
+            return
+        try:
+            promo_uuid = uuid.UUID(str(raw_promo_id))
+        except ValueError:
+            return
+        await record_stripe_promo_redemption_idempotent(
+            wallet_repo=self.wallet_repo,
+            promo_id=promo_uuid,
+            host_id=tx.host_id,
+        )
 
     async def _subscription_period(
         self, external_sub_id: object
@@ -536,6 +777,7 @@ class PaymentService:
         )
         tx.status = "SUCCEEDED"
         tx.completed_at = datetime.now(UTC)
+        await self._settle_checkout_promo_redemption(tx)
         await self.wallet_repo.session.commit()
         await self.wallet_service.credit_redis_wallet_delta_if_active(wallet, "TOPUP", credits)
         pack_code = str(metadata.get("pack_code") or tx.metadata_json.get("packCode") or "")
@@ -590,6 +832,7 @@ class PaymentService:
         )
         tx.status = "SUCCEEDED"
         tx.completed_at = now
+        await self._settle_checkout_promo_redemption(tx)
         await self.wallet_repo.session.commit()
         replaced_sub_id = activation.replaced_sub_id
         if replaced_sub_id:

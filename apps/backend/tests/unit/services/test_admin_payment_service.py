@@ -384,3 +384,62 @@ def test_review_flags_open_until_resolved() -> None:
         "STRIPE_CANCEL_PENDING",
     ]
     assert _review_flags(tx("SUCCEEDED"), {}) == []
+
+
+async def test_refund_zero_dollar_stripe_promo_skips_stripe_api_and_claws_back_credits(
+    db_session: AsyncSession,
+) -> None:
+    from app.services.admin_audit_service import AdminAuditService
+    from app.services.admin_payment_service import AdminPaymentService
+    from app.services.entitlement_guard import EntitlementGuard
+    from app.services.wallet_service import WalletService
+
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    admin = User(id="adm-zrefund", email="adm-zrefund@example.com", role="ADMIN", status="ACTIVE")
+    host = User(id="host-zrefund", email="host-zrefund@example.com", role="HOST", status="ACTIVE")
+    wallet = Wallet(
+        host_id=host.id,
+        promo_credits=Decimal("0.00"),
+        plan_credits=Decimal("0.00"),
+        topup_credits=Decimal("500.00"),
+    )
+    tx = PaymentTransaction(
+        host_id=host.id,
+        transaction_id="topup_zero_1",
+        type="TOP_UP",
+        provider="STRIPE",
+        amount=Decimal("500.00"),
+        credits_granted=Decimal("500.00"),
+        bonus_credits=Decimal("0.00"),
+        bucket="TOPUP",
+        status="SUCCEEDED",
+        metadata_json={"amountUsd": "0.00", "originalAmountUsd": "5.00", "promoCode": "FREE100"},
+    )
+    db_session.add_all([admin, host, wallet, tx])
+    await db_session.commit()
+
+    stripe = MockStripeClient()
+    wallet_repo = WalletRepository(session=db_session)
+    plan_repo = PlanRepository(session=db_session)
+    svc = AdminPaymentService(
+        payment_repo=AdminPaymentRepository(session=db_session),
+        wallet_repo=wallet_repo,
+        plan_repo=plan_repo,
+        wallet_service=WalletService(wallet_repo=wallet_repo, redis_client=redis),
+        entitlement_guard=EntitlementGuard(plan_repo=plan_repo, redis_client=redis),
+        audit_service=AdminAuditService(admin_repo=AdminRepository(session=db_session)),
+        stripe_client=stripe,
+    )
+
+    resp = await svc.refund_transaction(
+        admin=admin,
+        tx_id=str(tx.id),
+        payload=AdminRefundTransactionRequest(reason="100% promo clawback", deductCredits=True),
+        ip_address="127.0.0.1",
+    )
+    assert resp.transaction.status == "REFUNDED"
+    assert resp.transaction.refund_id == f"stripe_zero_refund_{tx.id}"
+    assert resp.credits_delta == -500.0
+    assert resp.wallet_total_credits == 0.0
+    assert stripe.refunds == {}
+    await redis.aclose()

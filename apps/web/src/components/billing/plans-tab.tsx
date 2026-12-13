@@ -17,10 +17,16 @@ import { useDomainTranslator, useI18n } from "@/lib/i18n/provider";
 import { getStatusBadgeClass, planChangeErrorMessage } from "@/lib/plan-display";
 import { redirectToStripeCheckout } from "@/lib/stripe-checkout";
 import { cn, formatDate, parseDecimalNumber } from "@/lib/utils";
+import {
+  checkoutPromoCode,
+  findPromoPreviewItem,
+  type StripePromoPreviewResponse,
+} from "@/lib/wallet-api";
 import type { BillingFeedback } from "./billing-feedback";
 import { CancelSubscriptionModal } from "./cancel-subscription-modal";
 import { PaymentMethodSelector } from "./payment-method-selector";
 import { PlanCard, type PlanCardRelation, getPlanCardRelation } from "./plan-card";
+import { StripeDiscountInput } from "./stripe-discount-input";
 import { VietQrPaymentModal } from "./vietqr-payment-modal";
 
 interface PlansTabProps {
@@ -89,6 +95,7 @@ export function PlansTab({
   const { locale } = useI18n();
   const t = useDomainTranslator(billingMessages);
   const [provider, setProvider] = useState<PaymentProvider>("STRIPE");
+  const [appliedPromo, setAppliedPromo] = useState<StripePromoPreviewResponse | null>(null);
   const [checkoutTarget, setCheckoutTarget] = useState<string | null>(null);
   const [vietqrSession, setVietqrSession] = useState<SubscriptionCheckoutResponse | null>(null);
   const [vietqrPlan, setVietqrPlan] = useState<PlanItem | null>(null);
@@ -132,6 +139,14 @@ export function PlansTab({
     }
   };
 
+  // Only items the preview marked eligible carry the code; others check out at full price.
+  const checkoutWithOptionalPromo = (planCode: string) => {
+    const promoCode = checkoutPromoCode(appliedPromo, planCode);
+    return promoCode
+      ? createSubscriptionCheckout(planCode, { promoCode })
+      : createSubscriptionCheckout(planCode);
+  };
+
   const handlePlanCheckout = async (plan: PlanItem, selectedProvider: PaymentProvider = provider) => {
     setCheckoutTarget(plan.code);
     feedback.clear();
@@ -139,7 +154,7 @@ export function PlansTab({
       const session =
         selectedProvider === "VIETQR"
           ? await createSubscriptionCheckout(plan.code, { provider: "VIETQR" })
-          : await createSubscriptionCheckout(plan.code);
+          : await checkoutWithOptionalPromo(plan.code);
       if (selectedProvider === "VIETQR" || session.provider === "VIETQR") {
         setVietqrPlan(plan);
         setVietqrSession(session);
@@ -148,7 +163,7 @@ export function PlansTab({
       feedback.showStatus(
         t("plansTab.checkoutSuccess", {
           planName: plan.name,
-          price: parseDecimalNumber(plan.priceUsd),
+          price: parseDecimalNumber(session.amountUsd ?? plan.priceUsd),
         })
       );
       if (session.checkoutUrl) {
@@ -278,13 +293,37 @@ export function PlansTab({
           <div className="flex justify-end">
             <PaymentMethodSelector
               value={provider}
-              onChange={setProvider}
+              onChange={(nextProvider) => {
+                setProvider(nextProvider);
+                if (nextProvider !== "STRIPE") {
+                  setAppliedPromo(null);
+                }
+              }}
               disabled={checkoutTarget !== null}
             />
           </div>
+          {provider === "STRIPE" && (
+            <StripeDiscountInput
+              itemType="SUBSCRIPTION"
+              appliedPromo={appliedPromo}
+              onApply={setAppliedPromo}
+              onClear={() => setAppliedPromo(null)}
+              disabled={checkoutTarget !== null}
+            />
+          )}
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-4">
             {plans.map((plan) => {
               const relation = getPlanCardRelation(plan, currentPlanCode, currentPlanSortOrder);
+              const lockedLabel = lockedDowngradeLabel(
+                relation,
+                plan.code,
+                scheduledDowngradeCode,
+                route,
+                t
+              );
+              const opensCheckout =
+                lockedLabel === undefined &&
+                (relation === "upgrade" || (relation === "downgrade" && route === "checkout"));
               return (
                 <PlanCard
                   key={plan.code}
@@ -292,13 +331,10 @@ export function PlansTab({
                   relation={relation}
                   isBusy={checkoutTarget === plan.code}
                   isCheckoutLocked={checkoutTarget !== null}
-                  lockedLabel={lockedDowngradeLabel(
-                    relation,
-                    plan.code,
-                    scheduledDowngradeCode,
-                    route,
-                    t
-                  )}
+                  lockedLabel={lockedLabel}
+                  promoItem={
+                    opensCheckout ? findPromoPreviewItem(appliedPromo, plan.code) : undefined
+                  }
                   onCheckout={(target) =>
                     void (relation === "downgrade" && route === "schedule"
                       ? handlePlanDowngrade(target)

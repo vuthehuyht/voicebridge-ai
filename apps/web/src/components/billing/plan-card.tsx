@@ -7,6 +7,8 @@ import { useDomainTranslator, useI18n } from "@/lib/i18n/provider";
 import { PLAN_CODE, type PlanItem } from "@/lib/plan-api";
 import { summarizePlanFeatures } from "@/lib/plan-display";
 import { cn, formatCredits, parseDecimalNumber } from "@/lib/utils";
+import type { StripePromoPreviewItem } from "@/lib/wallet-api";
+import { PromoPriceTag } from "./promo-price-tag";
 
 /** How a plan card relates to the Host's current plan; drives the CTA label and style. */
 export type PlanCardRelation = "current" | "free" | "downgrade" | "upgrade";
@@ -19,6 +21,8 @@ interface PlanCardProps {
   onCheckout: (plan: PlanItem) => void;
   /** Replaces the relation's CTA label and disables the button (e.g. an already scheduled plan). */
   lockedLabel?: string;
+  /** Applied Stripe promo priced for this plan; only passed when the CTA opens a checkout. */
+  promoItem?: StripePromoPreviewItem;
 }
 
 const CTA_CLASS: Record<PlanCardRelation, string> = {
@@ -73,6 +77,7 @@ export function PlanCard({
   isCheckoutLocked,
   onCheckout,
   lockedLabel,
+  promoItem,
 }: PlanCardProps) {
   const { locale } = useI18n();
   const t = useDomainTranslator(billingMessages);
@@ -105,6 +110,7 @@ export function PlanCard({
             </span>
           )}
         </p>
+        <PromoPriceTag item={promoItem} />
         <p className="mt-1 text-xs font-semibold text-indigo-600">
           {monthlyCreditsNum > 0
             ? `${formatCredits(monthlyCreditsNum)} ${t("planCard.monthlyCreditsSuffix")}`

@@ -245,10 +245,67 @@ export function getWalletTransactionStatus(
   );
 }
 
+/** Price of one plan or credit pack under a STRIPE_DISCOUNT code; ineligible items keep full price. */
+export interface StripePromoPreviewItem {
+  itemCode: string;
+  originalAmountUsd: string;
+  discountAmountUsd: string;
+  finalAmountUsd: string;
+  eligible: boolean;
+  /** Backend error code explaining why the code does not apply (e.g. PROMO_CODE_MIN_AMOUNT_NOT_MET). */
+  reasonCode: string | null;
+}
+
+export interface StripePromoPreviewResponse {
+  code: string;
+  itemType: "SUBSCRIPTION" | "TOPUP";
+  discountType: "PERCENT" | "AMOUNT_USD" | string;
+  discountValue: string;
+  duration: string | null;
+  durationInMonths: number | null;
+  items: StripePromoPreviewItem[];
+}
+
+/** Validate a STRIPE_DISCOUNT promo code and price it against every paid plan or credit pack. */
+export function previewStripePromo(payload: {
+  code: string;
+  itemType: "SUBSCRIPTION" | "TOPUP";
+}): Promise<StripePromoPreviewResponse> {
+  return apiRequest<StripePromoPreviewResponse>("/api/v1/wallets/promo-preview", {
+    method: "POST",
+    auth: true,
+    body: JSON.stringify({
+      code: payload.code.trim().toUpperCase(),
+      itemType: payload.itemType,
+    }),
+  });
+}
+
+/** The preview row for one card, or undefined when no code is applied or the item is unknown. */
+export function findPromoPreviewItem(
+  preview: StripePromoPreviewResponse | null,
+  itemCode: string
+): StripePromoPreviewItem | undefined {
+  return preview?.items.find((item) => item.itemCode === itemCode);
+}
+
+/** The promo code to send with a checkout: only for items the preview marked eligible. */
+export function checkoutPromoCode(
+  preview: StripePromoPreviewResponse | null,
+  itemCode: string
+): string | undefined {
+  return findPromoPreviewItem(preview, itemCode)?.eligible ? preview?.code : undefined;
+}
+
 /** Create a Stripe or VietQR Checkout Session for a fixed top-up Credit Pack (PACK_S/M/L). */
 export function createWalletTopupCheckout(
   packCode: string,
-  options?: { provider?: PaymentProvider; successUrl?: string; cancelUrl?: string }
+  options?: {
+    provider?: PaymentProvider;
+    promoCode?: string;
+    successUrl?: string;
+    cancelUrl?: string;
+  }
 ): Promise<WalletCheckoutResponse> {
   return apiRequest<WalletCheckoutResponse>("/api/v1/wallets/topup", {
     method: "POST",
@@ -256,6 +313,7 @@ export function createWalletTopupCheckout(
     body: JSON.stringify({
       packCode,
       provider: options?.provider ?? "STRIPE",
+      ...(options?.promoCode?.trim() ? { promoCode: options.promoCode.trim().toUpperCase() } : {}),
       ...(options?.successUrl ? { successUrl: options.successUrl } : {}),
       ...(options?.cancelUrl ? { cancelUrl: options.cancelUrl } : {}),
     }),

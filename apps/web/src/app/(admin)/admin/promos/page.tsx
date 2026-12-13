@@ -258,6 +258,7 @@ export default function AdminPromosPage() {
               <thead className="border-b border-border text-muted-foreground">
                 <tr>
                   <th className="py-2 pr-4 font-semibold">{t("promos.table.code")}</th>
+                  <th className="py-2 pr-4 font-semibold">{t("promos.table.type")}</th>
                   <th className="py-2 pr-4 font-semibold">{t("promos.table.creditAmount")}</th>
                   <th className="py-2 pr-4 font-semibold">{t("promos.table.redemptions")}</th>
                   <th className="py-2 pr-4 font-semibold">{t("promos.table.granted")}</th>
@@ -269,24 +270,52 @@ export default function AdminPromosPage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-border">
-                {items.map((promo) => (
-                  <tr key={promo.id}>
-                    <td className="py-3 pr-4 font-mono font-bold text-indigo-700">{promo.code}</td>
-                    <td className="py-3 pr-4 font-semibold">{promo.creditAmount.toFixed(2)} Cr</td>
-                    <td className="py-3 pr-4">
-                      {promo.redemptionsCount} / {promo.maxRedemptions}
-                    </td>
-                    <td className="py-3 pr-4">{promo.stats.totalCreditsGranted.toFixed(2)} Cr</td>
-                    <td className="py-3 pr-4 text-[11px] text-slate-600">
-                      {t("promos.stats.breakdownDetail", {
-                        consumed: promo.stats.consumedCredits.toFixed(0),
-                        active: promo.stats.activeRemainingCredits.toFixed(0),
-                        expired: promo.stats.expiredCredits.toFixed(0),
-                      })}
-                    </td>
-                    <td className="py-3 pr-4 font-semibold">
-                      {promo.stats.utilizationRatePct.toFixed(1)}%
-                    </td>
+                {items.map((promo) => {
+                  const isStripe = promo.promoType === "STRIPE_DISCOUNT";
+                  const valueLabel = isStripe
+                    ? promo.discountType === "PERCENT"
+                      ? `-${promo.discountValue ?? 0}%`
+                      : `-$${(promo.discountValue ?? 0).toFixed(2)}`
+                    : `${promo.creditAmount.toFixed(2)} Cr`;
+                  return (
+                    <tr key={promo.id}>
+                      <td className="py-3 pr-4 font-mono font-bold text-indigo-700">{promo.code}</td>
+                      <td className="py-3 pr-4">
+                        <span
+                          className={`inline-block rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                            isStripe
+                              ? "bg-indigo-100 text-indigo-700"
+                              : "bg-amber-100 text-amber-800"
+                          }`}
+                        >
+                          {isStripe ? t("promos.table.typeStripe") : t("promos.table.typeCredit")}
+                        </span>
+                        {isStripe && promo.appliesTo && (
+                          <div className="mt-1 text-[10px] text-slate-500">
+                            {promo.appliesTo}
+                            {promo.stripePromotionCodeId ? ` · ${t("promos.table.stripeSynced")}` : ""}
+                          </div>
+                        )}
+                      </td>
+                      <td className="py-3 pr-4 font-semibold">{valueLabel}</td>
+                      <td className="py-3 pr-4">
+                        {promo.redemptionsCount} / {promo.maxRedemptions}
+                      </td>
+                      <td className="py-3 pr-4">
+                        {isStripe ? "—" : `${promo.stats.totalCreditsGranted.toFixed(2)} Cr`}
+                      </td>
+                      <td className="py-3 pr-4 text-[11px] text-slate-600">
+                        {isStripe
+                          ? "—"
+                          : t("promos.stats.breakdownDetail", {
+                              consumed: promo.stats.consumedCredits.toFixed(0),
+                              active: promo.stats.activeRemainingCredits.toFixed(0),
+                              expired: promo.stats.expiredCredits.toFixed(0),
+                            })}
+                      </td>
+                      <td className="py-3 pr-4 font-semibold">
+                        {isStripe ? "—" : `${promo.stats.utilizationRatePct.toFixed(1)}%`}
+                      </td>
                     <td className="py-3 pr-4 text-[11px] text-slate-600">
                       {promo.expiresAt
                         ? new Date(promo.expiresAt).toLocaleDateString()
@@ -331,7 +360,8 @@ export default function AdminPromosPage() {
                       </div>
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>

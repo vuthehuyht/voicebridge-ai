@@ -5,7 +5,7 @@ payment transaction persistence, promo code claiming, and expiry queries.
 """
 
 from collections.abc import Sequence
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Literal
 from uuid import UUID
@@ -38,6 +38,10 @@ _BUCKET_ATTR_MAP: dict[str, str] = {
     "PLAN": "plan_credits",
     "TOPUP": "topup_credits",
 }
+
+# Stripe Checkout Sessions expire after 32 min; keep a 5-min buffer before releasing
+# an abandoned PENDING promo lock if `checkout.session.expired` is delayed or lost.
+PENDING_PROMO_LOCK_TTL_SECONDS = 37 * 60
 
 
 class WalletRepository(BaseRepository[Wallet]):
@@ -572,22 +576,25 @@ class WalletRepository(BaseRepository[Wallet]):
         )
 
     async def get_promo_code_by_code(
-        self, code: str, *, active_only: bool = True
+        self, code: str, *, active_only: bool = True, for_update: bool = False
     ) -> PromoCode | None:
         """Look up a promo code by its normalized code identifier."""
         stmt = select(PromoCode).where(PromoCode.code == code.strip().upper())
         if active_only:
             stmt = stmt.where(PromoCode.is_active.is_(True))
+        if for_update:
+            stmt = stmt.with_for_update().execution_options(populate_existing=True)
         result = await self.session.execute(stmt)
         return result.scalar_one_or_none()
 
     async def claim_promo_code_atomic(self, code: str, now: datetime) -> PromoCode | None:
-        """Atomically increment promo redemptions_count only while quota and expiry allow."""
+        """Atomically increment promo redemptions_count only for active CREDIT_GRANT codes."""
         normalized_code = code.strip().upper()
         stmt = (
             update(PromoCode)
             .where(
                 PromoCode.code == normalized_code,
+                PromoCode.promo_type == "CREDIT_GRANT",
                 PromoCode.is_active.is_(True),
                 PromoCode.redemptions_count < PromoCode.max_redemptions,
                 or_(PromoCode.expires_at.is_(None), PromoCode.expires_at > now),
@@ -600,6 +607,87 @@ class WalletRepository(BaseRepository[Wallet]):
         if claimed is not None:
             await self.session.flush()
         return claimed
+
+    async def get_promo_code_by_id(self, promo_id: UUID) -> PromoCode | None:
+        """Fetch a PromoCode by primary key."""
+        stmt = select(PromoCode).where(PromoCode.id == promo_id)
+        return (await self.session.execute(stmt)).scalar_one_or_none()
+
+    async def has_user_redeemed_promo(
+        self, promo_code_id: UUID, user_id: str
+    ) -> bool:
+        """True when this user already has a recorded redemption for `promo_code_id`."""
+        stmt = select(PromoRedemption.id).where(
+            PromoRedemption.promo_code_id == promo_code_id,
+            PromoRedemption.user_id == user_id,
+        )
+        return (await self.session.execute(stmt)).scalar_one_or_none() is not None
+
+    async def list_host_pending_stripe_promo_checkouts(
+        self,
+        host_id: str,
+        promo_code_id: UUID,
+        *,
+        now: datetime | None = None,
+    ) -> list[PaymentTransaction]:
+        """Unexpired PENDING Stripe checkouts of `host_id` that reserve `promo_code_id`."""
+        cutoff = (now or datetime.now(UTC)) - timedelta(seconds=PENDING_PROMO_LOCK_TTL_SECONDS)
+        stmt = select(PaymentTransaction).where(
+            PaymentTransaction.host_id == host_id,
+            PaymentTransaction.provider == "STRIPE",
+            PaymentTransaction.status == "PENDING",
+            PaymentTransaction.created_at > cutoff,
+        )
+        target = str(promo_code_id)
+        return [
+            tx
+            for tx in (await self.session.execute(stmt)).scalars().all()
+            if isinstance(tx.metadata_json, dict)
+            and str(tx.metadata_json.get("promoCodeId") or "") == target
+        ]
+
+    async def has_pending_stripe_promo_checkout(
+        self,
+        host_id: str,
+        promo_code_id: UUID,
+        *,
+        now: datetime | None = None,
+    ) -> bool:
+        """True when the host has an unexpired PENDING Stripe checkout reserving `promo_code_id`."""
+        pending = await self.list_host_pending_stripe_promo_checkouts(
+            host_id, promo_code_id, now=now
+        )
+        return bool(pending)
+
+    async def count_pending_stripe_promo_checkouts(
+        self,
+        promo_code_id: UUID,
+        *,
+        now: datetime | None = None,
+    ) -> int:
+        """Count unexpired PENDING Stripe checkouts holding `promo_code_id` across all hosts."""
+        cutoff = (now or datetime.now(UTC)) - timedelta(seconds=PENDING_PROMO_LOCK_TTL_SECONDS)
+        stmt = select(PaymentTransaction.metadata_json).where(
+            PaymentTransaction.provider == "STRIPE",
+            PaymentTransaction.status == "PENDING",
+            PaymentTransaction.created_at > cutoff,
+        )
+        target = str(promo_code_id)
+        return sum(
+            1
+            for meta in (await self.session.execute(stmt)).scalars().all()
+            if isinstance(meta, dict) and str(meta.get("promoCodeId") or "") == target
+        )
+
+    async def increment_promo_redemption_count(self, promo_id: UUID) -> None:
+        """Atomically increment redemptions_count by 1 for a completed Stripe discount."""
+        stmt = (
+            update(PromoCode)
+            .where(PromoCode.id == promo_id)
+            .values(redemptions_count=PromoCode.redemptions_count + 1)
+        )
+        await self.session.execute(stmt)
+        await self.session.flush()
 
     async def record_promo_redemption(self, redemption: PromoRedemption) -> PromoRedemption:
         """Record promo code redemption."""

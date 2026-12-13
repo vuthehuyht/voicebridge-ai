@@ -1923,3 +1923,275 @@ async def test_concurrent_duplicate_payment_intent_idempotency(
     assert wallet.topup_credits == expected_credits
     assert for_update_calls == [True, True]
     await redis.aclose()
+
+
+async def test_stripe_promo_checkout_webhook_reconciles_amount_and_records_redemption(
+    db_session: AsyncSession,
+) -> None:
+    from app.models.user import UserProfile
+    from app.models.wallet import PromoCode, PromoRedemption
+    from app.schemas.requests.wallet import PromoPreviewRequest, WalletTopupRequest
+
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    stripe = MockStripeClient()
+    host = User(id="host_spromo_1", email="host_spromo_1@example.com", role="HOST", status="ACTIVE")
+    profile = UserProfile(user_id=host.id, full_name="Host Spromo")
+    wallet = Wallet(host_id=host.id)
+    pack = CreditPack(
+        code="PACK_S_SP",
+        name="Starter Pack",
+        base_credits=Decimal("1000.00"),
+        price_usd=Decimal("10.00"),
+        is_active=True,
+        sort_order=1,
+    )
+    promo = PromoCode(
+        code="PACK20",
+        promo_type="STRIPE_DISCOUNT",
+        credit_amount=Decimal("0.00"),
+        discount_type="PERCENT",
+        discount_value=Decimal("20.00"),
+        applies_to="TOPUP",
+        duration="once",
+        stripe_coupon_id="cpn_mock_p20",
+        stripe_promotion_code_id="promo_mock_p20",
+        max_redemptions=5,
+        redemptions_count=0,
+        is_active=True,
+    )
+    db_session.add_all([host, profile, wallet, pack, promo])
+    await db_session.commit()
+    promo_id = promo.id
+
+    svc = _make_service(db_session, stripe, redis)
+    preview = await svc.preview_stripe_promo(
+        host, PromoPreviewRequest(code="pack20", itemType="TOPUP")
+    )
+    item = next(i for i in preview.items if i.item_code == "PACK_S_SP")
+    assert item.eligible is True
+    assert item.original_amount_usd == Decimal("10.00")
+    assert item.discount_amount_usd == Decimal("2.00")
+    assert item.final_amount_usd == Decimal("8.00")
+
+    checkout = await svc.create_topup_checkout(
+        host, WalletTopupRequest(packCode="PACK_S_SP", provider="STRIPE", promoCode="PACK20")
+    )
+    assert checkout.amount_usd == Decimal("8.00")
+    assert stripe.checkout_sessions[-1]["promotion_code_id"] == "promo_mock_p20"
+
+    event_payload = json.dumps(
+        {
+            "type": "checkout.session.completed",
+            "data": {
+                "object": {
+                    "id": checkout.session_id,
+                    "payment_status": "paid",
+                    "amount_total": 800,
+                    "payment_intent": "pi_mock_disc_1",
+                    "metadata": {
+                        "item_type": "pack",
+                        "host_id": host.id,
+                        "pack_code": "PACK_S_SP",
+                        "transaction_id": checkout.transaction_id,
+                    },
+                }
+            },
+        }
+    ).encode("utf-8")
+    res = await svc.handle_stripe_webhook(event_payload, None)
+    assert res.processed is True
+
+    db_session.expire_all()
+    tx = (
+        await db_session.execute(
+            select(PaymentTransaction).where(
+                PaymentTransaction.transaction_id == checkout.transaction_id
+            )
+        )
+    ).scalar_one()
+    assert tx.status == "SUCCEEDED"
+    assert tx.metadata_json["amountUsd"] == "8.00"
+    assert tx.metadata_json["stripePaymentIntentId"] == "pi_mock_disc_1"
+
+    refreshed_promo = (
+        await db_session.execute(select(PromoCode).where(PromoCode.id == promo_id))
+    ).scalar_one()
+    assert refreshed_promo.redemptions_count == 1
+    redemptions = (
+        await db_session.execute(
+            select(PromoRedemption).where(PromoRedemption.promo_code_id == promo_id)
+        )
+    ).scalars().all()
+    assert len(redemptions) == 1
+    await redis.aclose()
+
+
+async def _seed_topup_promo_host(
+    db_session: AsyncSession, host_id: str, *, promo_code: str, max_redemptions: int = 5
+) -> User:
+    from app.models.user import UserProfile
+    from app.models.wallet import PromoCode
+
+    host = User(id=host_id, email=f"{host_id}@example.com", role="HOST", status="ACTIVE")
+    db_session.add_all(
+        [
+            host,
+            UserProfile(user_id=host.id, full_name="Promo Host"),
+            Wallet(host_id=host.id),
+            CreditPack(
+                code=f"PK_S_{promo_code}",
+                name="Small",
+                base_credits=Decimal("1000.00"),
+                price_usd=Decimal("10.00"),
+                is_active=True,
+                sort_order=1,
+            ),
+            CreditPack(
+                code=f"PK_L_{promo_code}",
+                name="Large",
+                base_credits=Decimal("6000.00"),
+                price_usd=Decimal("50.00"),
+                is_active=True,
+                sort_order=2,
+            ),
+            PromoCode(
+                code=promo_code,
+                promo_type="STRIPE_DISCOUNT",
+                credit_amount=Decimal("0.00"),
+                discount_type="PERCENT",
+                discount_value=Decimal("20.00"),
+                applies_to="TOPUP",
+                min_amount_usd=Decimal("20.00"),
+                duration="once",
+                stripe_coupon_id=f"cpn_{promo_code}",
+                stripe_promotion_code_id=f"promo_{promo_code}",
+                max_redemptions=max_redemptions,
+                is_active=True,
+            ),
+        ]
+    )
+    await db_session.commit()
+    return host
+
+
+async def _tx_status(db_session: AsyncSession, transaction_id: str) -> str:
+    db_session.expire_all()
+    tx = (
+        await db_session.execute(
+            select(PaymentTransaction).where(PaymentTransaction.transaction_id == transaction_id)
+        )
+    ).scalar_one()
+    return tx.status
+
+
+async def test_preview_stripe_promo_prices_every_pack_and_ignores_own_pending(
+    db_session: AsyncSession,
+) -> None:
+    from app.schemas.requests.wallet import PromoPreviewRequest, WalletTopupRequest
+
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    host = await _seed_topup_promo_host(db_session, "host_prev_all", promo_code="PREVALL")
+    svc = _make_service(db_session, MockStripeClient(), redis)
+    await svc.create_topup_checkout(
+        host, WalletTopupRequest(packCode="PK_L_PREVALL", provider="STRIPE", promoCode="PREVALL")
+    )
+
+    preview = await svc.preview_stripe_promo(
+        host, PromoPreviewRequest(code="prevall", itemType="TOPUP")
+    )
+    assert preview.item_type == "TOPUP"
+    items = {i.item_code: i for i in preview.items}
+    small, large = items["PK_S_PREVALL"], items["PK_L_PREVALL"]
+    assert (small.eligible, small.reason_code) == (False, "PROMO_CODE_MIN_AMOUNT_NOT_MET")
+    assert (small.discount_amount_usd, small.final_amount_usd) == (
+        Decimal("0.00"),
+        Decimal("10.00"),
+    )
+    assert (large.eligible, large.reason_code) == (True, None)
+    assert (large.discount_amount_usd, large.final_amount_usd) == (
+        Decimal("10.00"),
+        Decimal("40.00"),
+    )
+    await redis.aclose()
+
+
+async def test_promo_checkout_retry_expires_previous_open_session(
+    db_session: AsyncSession,
+) -> None:
+    from app.schemas.requests.wallet import WalletTopupRequest
+
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    stripe = MockStripeClient()
+    host = await _seed_topup_promo_host(
+        db_session, "host_retry_exp", promo_code="RETRY1", max_redemptions=1
+    )
+    svc = _make_service(db_session, stripe, redis)
+    req = WalletTopupRequest(packCode="PK_L_RETRY1", provider="STRIPE", promoCode="RETRY1")
+
+    first = await svc.create_topup_checkout(host, req)
+    # Host pressed Back on Stripe and checks out again with the same single-use code.
+    second = await svc.create_topup_checkout(host, req)
+
+    assert second.session_id != first.session_id
+    sessions = {item["id"]: item["status"] for item in stripe.checkout_sessions}
+    assert sessions == {first.session_id: "expired", second.session_id: "open"}
+    assert await _tx_status(db_session, first.transaction_id) == "CANCELLED"
+    assert await _tx_status(db_session, second.transaction_id) == "PENDING"
+    await redis.aclose()
+
+
+async def test_promo_checkout_retry_after_paid_session_stays_blocked(
+    db_session: AsyncSession,
+) -> None:
+    from app.core.exceptions import PromoCodeCheckoutPendingException
+    from app.schemas.requests.wallet import WalletTopupRequest
+
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    stripe = MockStripeClient()
+    host = await _seed_topup_promo_host(db_session, "host_retry_paid", promo_code="RETRY2")
+    svc = _make_service(db_session, stripe, redis)
+    req = WalletTopupRequest(packCode="PK_L_RETRY2", provider="STRIPE", promoCode="RETRY2")
+
+    first = await svc.create_topup_checkout(host, req)
+    # Paid in another tab; the completion webhook has not arrived yet.
+    stripe.mark_checkout_session_complete(first.session_id)
+
+    with pytest.raises(PromoCodeCheckoutPendingException):
+        await svc.create_topup_checkout(host, req)
+    assert await _tx_status(db_session, first.transaction_id) == "PENDING"
+    assert len(stripe.checkout_sessions) == 1
+    await redis.aclose()
+
+
+async def test_promo_checkout_marks_reservation_failed_when_stripe_rejects_session(
+    db_session: AsyncSession,
+) -> None:
+    from app.core.exceptions import ServiceUnavailableException
+    from app.schemas.requests.wallet import WalletTopupRequest
+
+    class FailingCheckoutStripe(MockStripeClient):
+        async def create_checkout_session(self, **kwargs: object) -> object:  # type: ignore[override]
+            raise ServiceUnavailableException("Stripe is down")
+
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    host = await _seed_topup_promo_host(
+        db_session, "host_resv_fail", promo_code="RESVFAIL", max_redemptions=1
+    )
+    svc = _make_service(db_session, FailingCheckoutStripe(), redis)
+
+    with pytest.raises(ServiceUnavailableException):
+        await svc.create_topup_checkout(
+            host,
+            WalletTopupRequest(packCode="PK_L_RESVFAIL", provider="STRIPE", promoCode="RESVFAIL"),
+        )
+
+    db_session.expire_all()
+    txs = (
+        await db_session.execute(
+            select(PaymentTransaction).where(PaymentTransaction.host_id == "host_resv_fail")
+        )
+    ).scalars().all()
+    # The reservation was committed before the Stripe call and is released as FAILED,
+    # so the single-use slot is free again instead of staying PENDING for 37 minutes.
+    assert [tx.status for tx in txs] == ["FAILED"]
+    await redis.aclose()

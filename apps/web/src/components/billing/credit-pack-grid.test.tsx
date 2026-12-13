@@ -4,10 +4,14 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { ApiError } from "@/lib/api-base";
 import type { CreditPackListResponse } from "@/lib/plan-api";
 import { redirectToStripeCheckout } from "@/lib/stripe-checkout";
-import { createWalletTopupCheckout } from "@/lib/wallet-api";
+import { createWalletTopupCheckout, previewStripePromo } from "@/lib/wallet-api";
 import { CreditPackGrid } from "./credit-pack-grid";
 
-vi.mock("@/lib/wallet-api", () => ({ createWalletTopupCheckout: vi.fn() }));
+vi.mock("@/lib/wallet-api", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/wallet-api")>()),
+  createWalletTopupCheckout: vi.fn(),
+  previewStripePromo: vi.fn(),
+}));
 vi.mock("@/lib/stripe-checkout", () => ({ redirectToStripeCheckout: vi.fn() }));
 
 const PACKS: CreditPackListResponse = {
@@ -104,5 +108,72 @@ describe("CreditPackGrid", () => {
     );
     expect(redirectToStripeCheckout).not.toHaveBeenCalled();
     expect(await screen.findByText("TR777888")).toBeInTheDocument();
+  });
+
+  it("shows each pack's own promo price and only sends the code for eligible packs", async () => {
+    const packs: CreditPackListResponse = {
+      ...PACKS,
+      packs: [
+        ...PACKS.packs,
+        {
+          code: "PACK_L",
+          name: "Large Pack",
+          priceUsd: "50.00",
+          baseCredits: "6000.00",
+          bonusPct: 5,
+          bonusCredits: "300.00",
+          totalCredits: "6300.00",
+          sortOrder: 2,
+        },
+      ],
+    };
+    vi.mocked(previewStripePromo).mockResolvedValueOnce({
+      code: "SAVE20",
+      itemType: "TOPUP",
+      discountType: "PERCENT",
+      discountValue: "20.00",
+      duration: "once",
+      durationInMonths: null,
+      items: [
+        {
+          itemCode: "PACK_S",
+          originalAmountUsd: "10.00",
+          discountAmountUsd: "0.00",
+          finalAmountUsd: "10.00",
+          eligible: false,
+          reasonCode: "PROMO_CODE_MIN_AMOUNT_NOT_MET",
+        },
+        {
+          itemCode: "PACK_L",
+          originalAmountUsd: "50.00",
+          discountAmountUsd: "10.00",
+          finalAmountUsd: "40.00",
+          eligible: true,
+          reasonCode: null,
+        },
+      ],
+    });
+    vi.mocked(createWalletTopupCheckout).mockResolvedValue({
+      checkoutUrl: "https://checkout.stripe.com/c/pay/cs_pack",
+      creditsGranted: "1050.00",
+    } as Awaited<ReturnType<typeof createWalletTopupCheckout>>);
+    render(<CreditPackGrid creditPacks={packs} feedback={makeFeedback()} />);
+
+    fireEvent.change(screen.getByPlaceholderText(/SAVE20/i), { target: { value: "save20" } });
+    fireEvent.click(screen.getByRole("button", { name: "Áp mã giảm" }));
+
+    expect(await screen.findByText("$40.00")).toBeInTheDocument();
+    expect(screen.getByText("Tiết kiệm $10.00")).toBeInTheDocument();
+    expect(
+      screen.getByText(/Mã không áp dụng cho gói này: Giá trị đơn hàng chưa đạt mức tối thiểu/)
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Mua Large Pack" }));
+    await waitFor(() =>
+      expect(createWalletTopupCheckout).toHaveBeenCalledWith("PACK_L", { promoCode: "SAVE20" })
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Mua Starter Pack" }));
+    await waitFor(() => expect(createWalletTopupCheckout).toHaveBeenLastCalledWith("PACK_S"));
   });
 });

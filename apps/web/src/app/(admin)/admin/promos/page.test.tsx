@@ -20,7 +20,16 @@ describe("AdminPromosPage", () => {
         {
           id: "promo-1",
           code: "WELCOME50",
+          promoType: "CREDIT_GRANT",
           creditAmount: 50,
+          discountType: null,
+          discountValue: null,
+          appliesTo: null,
+          minAmountUsd: null,
+          duration: null,
+          durationInMonths: null,
+          stripeCouponId: null,
+          stripePromotionCodeId: null,
           maxRedemptions: 100,
           redemptionsCount: 10,
           expiresAt: null,
@@ -50,7 +59,16 @@ describe("AdminPromosPage", () => {
     vi.mocked(createAdminPromo).mockResolvedValue({
       id: "promo-2",
       code: "VIP100",
+      promoType: "CREDIT_GRANT",
       creditAmount: 100,
+      discountType: null,
+      discountValue: null,
+      appliesTo: null,
+      minAmountUsd: null,
+      duration: null,
+      durationInMonths: null,
+      stripeCouponId: null,
+      stripePromotionCodeId: null,
       maxRedemptions: 20,
       redemptionsCount: 0,
       expiresAt: null,
@@ -67,7 +85,16 @@ describe("AdminPromosPage", () => {
     vi.mocked(updateAdminPromo).mockResolvedValue({
       id: "promo-1",
       code: "WELCOME50",
+      promoType: "CREDIT_GRANT",
       creditAmount: 50,
+      discountType: null,
+      discountValue: null,
+      appliesTo: null,
+      minAmountUsd: null,
+      duration: null,
+      durationInMonths: null,
+      stripeCouponId: null,
+      stripePromotionCodeId: null,
       maxRedemptions: 100,
       redemptionsCount: 10,
       expiresAt: null,
@@ -123,6 +150,38 @@ describe("AdminPromosPage", () => {
         isActive: false,
         reason: "Pause promo",
       });
+    });
+
+    // Create STRIPE_DISCOUNT promo
+    fireEvent.click(screen.getByRole("button", { name: "Create Promo" }));
+    fireEvent.change(screen.getByLabelText("Promo Code Type"), {
+      target: { value: "STRIPE_DISCOUNT" },
+    });
+    fireEvent.change(screen.getByLabelText("Promo Code (3-32 chars A-Z, 0-9, -, _)"), {
+      target: { value: "STRIPE25" },
+    });
+    fireEvent.change(screen.getByLabelText("Discount Value"), {
+      target: { value: "25" },
+    });
+    fireEvent.change(screen.getByLabelText("Applies To"), {
+      target: { value: "SUBSCRIPTION" },
+    });
+    fireEvent.change(screen.getByLabelText("Audit reason (required)"), {
+      target: { value: "Stripe 25% promo" },
+    });
+    const submitStripeBtns = screen.getAllByRole("button", { name: "Create Promo" });
+    fireEvent.click(submitStripeBtns[submitStripeBtns.length - 1]);
+
+    await waitFor(() => {
+      expect(createAdminPromo).toHaveBeenCalledWith(
+        expect.objectContaining({
+          code: "STRIPE25",
+          promoType: "STRIPE_DISCOUNT",
+          discountType: "PERCENT",
+          discountValue: 25,
+          appliesTo: "SUBSCRIPTION",
+        })
+      );
     });
   });
 });

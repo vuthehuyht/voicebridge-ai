@@ -26,7 +26,16 @@ class AdminPromoItem(BaseModel):
 
     id: str
     code: str
+    promo_type: str = Field(default="CREDIT_GRANT", alias="promoType")
     credit_amount: float = Field(alias="creditAmount")
+    discount_type: str | None = Field(default=None, alias="discountType")
+    discount_value: float | None = Field(default=None, alias="discountValue")
+    applies_to: str | None = Field(default=None, alias="appliesTo")
+    min_amount_usd: float | None = Field(default=None, alias="minAmountUsd")
+    duration: str | None = None
+    duration_in_months: int | None = Field(default=None, alias="durationInMonths")
+    stripe_coupon_id: str | None = Field(default=None, alias="stripeCouponId")
+    stripe_promotion_code_id: str | None = Field(default=None, alias="stripePromotionCodeId")
     max_redemptions: int = Field(alias="maxRedemptions")
     redemptions_count: int = Field(alias="redemptionsCount")
     expires_at: datetime | None = Field(default=None, alias="expiresAt")

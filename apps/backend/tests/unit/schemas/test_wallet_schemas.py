@@ -100,3 +100,52 @@ def test_vietqr_request_and_response_schemas() -> None:
     wh = VietQRWebhookResponse(status="processed", txCode="TR123456")
     assert wh.received is True
     assert wh.tx_code == "TR123456"
+
+
+def test_wallet_promo_preview_and_checkout_promo_schemas() -> None:
+    from app.schemas.requests.wallet import (
+        PromoPreviewRequest,
+        SubscriptionCheckoutRequest,
+        WalletTopupRequest,
+    )
+    from app.schemas.responses.wallet import PromoPreviewItem, PromoPreviewResponse
+
+    sub_req = SubscriptionCheckoutRequest(planCode=" pro ", promoCode="  save20  ")
+    assert sub_req.plan_code == "PRO"
+    assert sub_req.promo_code == "SAVE20"
+
+    topup_req = WalletTopupRequest(packCode=" pack_s ", promoCode="   ")
+    assert topup_req.pack_code == "PACK_S"
+    assert topup_req.promo_code is None
+
+    prev_req = PromoPreviewRequest(code=" save20 ", itemType="TOPUP")
+    assert prev_req.code == "SAVE20"
+    assert prev_req.item_type == "TOPUP"
+
+    prev_res = PromoPreviewResponse(
+        code="SAVE20",
+        itemType="TOPUP",
+        discountType="PERCENT",
+        discountValue=Decimal("20.00"),
+        items=[
+            PromoPreviewItem(
+                itemCode="PACK_M",
+                originalAmountUsd=Decimal("10.00"),
+                discountAmountUsd=Decimal("2.00"),
+                finalAmountUsd=Decimal("8.00"),
+                eligible=True,
+            ),
+            PromoPreviewItem(
+                itemCode="PACK_S",
+                originalAmountUsd=Decimal("5.00"),
+                discountAmountUsd=Decimal("0.00"),
+                finalAmountUsd=Decimal("5.00"),
+                eligible=False,
+                reasonCode="PROMO_CODE_MIN_AMOUNT_NOT_MET",
+            ),
+        ],
+    )
+    dumped = prev_res.model_dump(by_alias=True)
+    assert dumped["items"][0]["finalAmountUsd"] == Decimal("8.00")
+    assert dumped["items"][0]["reasonCode"] is None
+    assert dumped["items"][1]["reasonCode"] == "PROMO_CODE_MIN_AMOUNT_NOT_MET"

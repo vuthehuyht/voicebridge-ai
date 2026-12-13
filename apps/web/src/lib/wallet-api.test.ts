@@ -160,4 +160,53 @@ describe("wallet-api", () => {
     expect(status.status).toBe("SUCCEEDED");
     expect(String(fetchSpy.mock.calls[1][0])).toContain("/api/v1/wallets/transactions/TR445566");
   });
+
+  it("previews a Stripe promo for every item and only sends codes for eligible items", async () => {
+    const { checkoutPromoCode, findPromoPreviewItem, previewStripePromo } = await import(
+      "./wallet-api"
+    );
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          code: "SAVE20",
+          itemType: "TOPUP",
+          discountType: "PERCENT",
+          discountValue: "20.00",
+          duration: "once",
+          durationInMonths: null,
+          items: [
+            {
+              itemCode: "PACK_S",
+              originalAmountUsd: "10.00",
+              discountAmountUsd: "0.00",
+              finalAmountUsd: "10.00",
+              eligible: false,
+              reasonCode: "PROMO_CODE_MIN_AMOUNT_NOT_MET",
+            },
+            {
+              itemCode: "PACK_L",
+              originalAmountUsd: "50.00",
+              discountAmountUsd: "10.00",
+              finalAmountUsd: "40.00",
+              eligible: true,
+              reasonCode: null,
+            },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      )
+    );
+
+    const preview = await previewStripePromo({ code: " save20 ", itemType: "TOPUP" });
+    const [url, init] = fetchSpy.mock.calls[0];
+    expect(String(url)).toContain("/api/v1/wallets/promo-preview");
+    expect(JSON.parse(String(init?.body))).toEqual({ code: "SAVE20", itemType: "TOPUP" });
+
+    expect(findPromoPreviewItem(preview, "PACK_L")?.finalAmountUsd).toBe("40.00");
+    expect(findPromoPreviewItem(null, "PACK_L")).toBeUndefined();
+    expect(checkoutPromoCode(preview, "PACK_L")).toBe("SAVE20");
+    expect(checkoutPromoCode(preview, "PACK_S")).toBeUndefined();
+    expect(checkoutPromoCode(preview, "PACK_UNKNOWN")).toBeUndefined();
+    expect(checkoutPromoCode(null, "PACK_L")).toBeUndefined();
+  });
 });

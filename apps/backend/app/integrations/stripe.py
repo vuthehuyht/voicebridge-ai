@@ -17,12 +17,14 @@ import uuid
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from decimal import Decimal
 from typing import Any
 
 import httpx
 
 from app.core.config import get_settings
 from app.core.exceptions import BadRequestException, ServiceUnavailableException
+from app.utils.time import ensure_utc
 
 logger = logging.getLogger(__name__)
 
@@ -90,6 +92,23 @@ class StripeRefundResult:
     charge_id: str | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class StripeCouponResult:
+    """Normalized Stripe Coupon result."""
+
+    id: str
+
+
+@dataclass(frozen=True, slots=True)
+class StripePromotionCodeResult:
+    """Normalized Stripe PromotionCode result."""
+
+    id: str
+    coupon_id: str
+    code: str
+    active: bool
+
+
 class StripeResourceMissingError(BadRequestException):
     """Stripe returned 404 resource_missing (e.g. a stored customer ID that no longer exists)."""
 
@@ -125,6 +144,7 @@ class BaseStripeClient(ABC):
         metadata: dict[str, str],
         client_reference_id: str,
         idempotency_key: str | None = None,
+        promotion_code_id: str | None = None,
     ) -> StripeCheckoutSession: ...
 
     @abstractmethod
@@ -189,6 +209,47 @@ class BaseStripeClient(ABC):
         reason: str | None = None,
         idempotency_key: str,
     ) -> StripeRefundResult: ...
+
+    @abstractmethod
+    async def create_coupon(
+        self,
+        *,
+        percent_off: Decimal | None = None,
+        amount_off_cents: int | None = None,
+        currency: str = "usd",
+        duration: str = "once",
+        duration_in_months: int | None = None,
+        name: str | None = None,
+        idempotency_key: str,
+    ) -> StripeCouponResult: ...
+
+    @abstractmethod
+    async def create_promotion_code(
+        self,
+        *,
+        coupon_id: str,
+        code: str,
+        max_redemptions: int,
+        expires_at: datetime | None = None,
+        active: bool = True,
+        idempotency_key: str,
+    ) -> StripePromotionCodeResult: ...
+
+    @abstractmethod
+    async def set_promotion_code_active(
+        self,
+        promotion_code_id: str,
+        *,
+        active: bool,
+    ) -> None: ...
+
+    @abstractmethod
+    async def expire_checkout_session(self, session_id: str) -> None:
+        """Expire an `open` Checkout Session; raises BadRequestException for any other status."""
+
+    @abstractmethod
+    async def retrieve_checkout_session_status(self, session_id: str) -> str:
+        """Return the Checkout Session `status`: `open`, `complete` or `expired`."""
 
 
 def _invoice_cycle_line(invoice: dict[str, Any]) -> dict[str, Any] | None:
@@ -390,6 +451,7 @@ class StripeClient(BaseStripeClient):
         metadata: dict[str, str],
         client_reference_id: str,
         idempotency_key: str | None = None,
+        promotion_code_id: str | None = None,
     ) -> StripeCheckoutSession:
         form: dict[str, str] = {
             "mode": mode,
@@ -415,6 +477,11 @@ class StripeClient(BaseStripeClient):
             form[f"metadata[{key}]"] = value
             if mode == "subscription":
                 form[f"subscription_data[metadata][{key}]"] = value
+
+        if promotion_code_id:
+            # Lock the session to the pre-validated Stripe PromotionCode instead of enabling
+            # open `allow_promotion_codes`, preventing users from bypassing local limits.
+            form["discounts[0][promotion_code]"] = promotion_code_id
 
         data = await self._request(
             "POST",
@@ -610,6 +677,91 @@ class StripeClient(BaseStripeClient):
             charge_id=str(data["charge"]) if data.get("charge") else None,
         )
 
+    async def create_coupon(
+        self,
+        *,
+        percent_off: Decimal | None = None,
+        amount_off_cents: int | None = None,
+        currency: str = "usd",
+        duration: str = "once",
+        duration_in_months: int | None = None,
+        name: str | None = None,
+        idempotency_key: str,
+    ) -> StripeCouponResult:
+        if duration not in ("once", "repeating"):
+            raise BadRequestException("Stripe coupon duration must be 'once' or 'repeating'")
+        form: dict[str, str] = {"duration": duration}
+        if duration == "repeating":
+            if duration_in_months is None or duration_in_months < 1:
+                raise BadRequestException("duration_in_months is required for repeating coupons")
+            form["duration_in_months"] = str(duration_in_months)
+        if percent_off is not None:
+            form["percent_off"] = f"{percent_off:.2f}".rstrip("0").rstrip(".")
+        elif amount_off_cents is not None and amount_off_cents > 0:
+            form["amount_off"] = str(amount_off_cents)
+            form["currency"] = currency.lower()
+        else:
+            raise BadRequestException("Either percent_off or positive amount_off_cents is required")
+        if name:
+            form["name"] = name[:40]
+        data = await self._request(
+            "POST",
+            "/v1/coupons",
+            data=form,
+            idempotency_key=idempotency_key,
+        )
+        return StripeCouponResult(id=str(data["id"]))
+
+    async def create_promotion_code(
+        self,
+        *,
+        coupon_id: str,
+        code: str,
+        max_redemptions: int,
+        expires_at: datetime | None = None,
+        active: bool = True,
+        idempotency_key: str,
+    ) -> StripePromotionCodeResult:
+        form: dict[str, str] = {
+            "coupon": coupon_id,
+            "code": code.strip().upper(),
+            "max_redemptions": str(max_redemptions),
+            "active": "true" if active else "false",
+        }
+        if expires_at is not None:
+            form["expires_at"] = str(int(ensure_utc(expires_at).timestamp()))
+        data = await self._request(
+            "POST",
+            "/v1/promotion_codes",
+            data=form,
+            idempotency_key=idempotency_key,
+        )
+        return StripePromotionCodeResult(
+            id=str(data["id"]),
+            coupon_id=coupon_id,
+            code=str(data.get("code") or code.strip().upper()),
+            active=bool(data.get("active", active)),
+        )
+
+    async def set_promotion_code_active(
+        self,
+        promotion_code_id: str,
+        *,
+        active: bool,
+    ) -> None:
+        await self._request(
+            "POST",
+            f"/v1/promotion_codes/{promotion_code_id}",
+            data={"active": "true" if active else "false"},
+        )
+
+    async def expire_checkout_session(self, session_id: str) -> None:
+        await self._request("POST", f"/v1/checkout/sessions/{session_id}/expire")
+
+    async def retrieve_checkout_session_status(self, session_id: str) -> str:
+        body = await self._request("GET", f"/v1/checkout/sessions/{session_id}")
+        return str(body.get("status") or "")
+
 
 class MockStripeClient(BaseStripeClient):
     """In-memory Stripe mock for 100% offline local development and pytest execution."""
@@ -628,6 +780,9 @@ class MockStripeClient(BaseStripeClient):
         # Off-session charges keyed by idempotency key, replayed like Stripe does.
         self.off_session_intents: dict[str, StripePaymentIntent] = {}
         self.refunds: dict[str, StripeRefundResult] = {}
+        self.coupons: dict[str, StripeCouponResult] = {}
+        self.promotion_codes: dict[str, StripePromotionCodeResult] = {}
+        self.checkout_sessions: list[dict[str, Any]] = []
         self._declined_off_session_keys: dict[str, str] = {}
         self._next_off_session_status: str | None = None
         self._timeout_after_next_off_session_charge: bool = False
@@ -645,6 +800,9 @@ class MockStripeClient(BaseStripeClient):
         self._deleted_customers.clear()
         self.off_session_intents.clear()
         self.refunds.clear()
+        self.coupons.clear()
+        self.promotion_codes.clear()
+        self.checkout_sessions.clear()
         self._declined_off_session_keys.clear()
         self._next_off_session_status = None
         self._timeout_after_next_off_session_charge = False
@@ -721,9 +879,21 @@ class MockStripeClient(BaseStripeClient):
         metadata: dict[str, str],
         client_reference_id: str,
         idempotency_key: str | None = None,
+        promotion_code_id: str | None = None,
     ) -> StripeCheckoutSession:
-        del price_id, unit_amount_cents, product_name, cancel_url, metadata, idempotency_key
+        del price_id, unit_amount_cents, product_name, cancel_url, idempotency_key
         session_id = f"cs_test_mock_{uuid.uuid4().hex[:14]}"
+        self.checkout_sessions.append(
+            {
+                "id": session_id,
+                "customer_id": customer_id,
+                "mode": mode,
+                "client_reference_id": client_reference_id,
+                "promotion_code_id": promotion_code_id,
+                "metadata": dict(metadata),
+                "status": "open",
+            }
+        )
         separator = "&" if "?" in success_url else "?"
         checkout_url = (
             f"{success_url}{separator}mock_stripe=1&session_id={session_id}"
@@ -864,6 +1034,90 @@ class MockStripeClient(BaseStripeClient):
         self.refunds[idempotency_key] = result
         return result
 
+    async def create_coupon(
+        self,
+        *,
+        percent_off: Decimal | None = None,
+        amount_off_cents: int | None = None,
+        currency: str = "usd",
+        duration: str = "once",
+        duration_in_months: int | None = None,
+        name: str | None = None,
+        idempotency_key: str,
+    ) -> StripeCouponResult:
+        del currency, name
+        if duration not in ("once", "repeating"):
+            raise BadRequestException("Stripe coupon duration must be 'once' or 'repeating'")
+        if duration == "repeating" and (duration_in_months is None or duration_in_months < 1):
+            raise BadRequestException("duration_in_months is required for repeating coupons")
+        if percent_off is None and (amount_off_cents is None or amount_off_cents <= 0):
+            raise BadRequestException("Either percent_off or positive amount_off_cents is required")
+        if idempotency_key in self.coupons:
+            return self.coupons[idempotency_key]
+        result = StripeCouponResult(id=f"cpn_mock_{uuid.uuid4().hex[:14]}")
+        self.coupons[idempotency_key] = result
+        return result
+
+    async def create_promotion_code(
+        self,
+        *,
+        coupon_id: str,
+        code: str,
+        max_redemptions: int,
+        expires_at: datetime | None = None,
+        active: bool = True,
+        idempotency_key: str,
+    ) -> StripePromotionCodeResult:
+        del max_redemptions, expires_at
+        if idempotency_key in self.promotion_codes:
+            return self.promotion_codes[idempotency_key]
+        result = StripePromotionCodeResult(
+            id=f"promo_mock_{uuid.uuid4().hex[:14]}",
+            coupon_id=coupon_id,
+            code=code.strip().upper(),
+            active=active,
+        )
+        self.promotion_codes[idempotency_key] = result
+        return result
+
+    async def set_promotion_code_active(
+        self,
+        promotion_code_id: str,
+        *,
+        active: bool,
+    ) -> None:
+        for key, item in self.promotion_codes.items():
+            if item.id == promotion_code_id:
+                self.promotion_codes[key] = StripePromotionCodeResult(
+                    id=item.id,
+                    coupon_id=item.coupon_id,
+                    code=item.code,
+                    active=active,
+                )
+                return
+
+    def _find_checkout_session(self, session_id: str) -> dict[str, Any]:
+        for session in self.checkout_sessions:
+            if session["id"] == session_id:
+                return session
+        raise StripeResourceMissingError(f"No such checkout.session: '{session_id}'")
+
+    def mark_checkout_session_complete(self, session_id: str) -> None:
+        """Simulate the customer paying an open session (tests only)."""
+        self._find_checkout_session(session_id)["status"] = "complete"
+
+    async def expire_checkout_session(self, session_id: str) -> None:
+        session = self._find_checkout_session(session_id)
+        if session["status"] != "open":
+            raise BadRequestException(
+                f"Only Checkout Sessions with a status in ['open'] can be expired; "
+                f"this one is '{session['status']}'"
+            )
+        session["status"] = "expired"
+
+    async def retrieve_checkout_session_status(self, session_id: str) -> str:
+        return str(self._find_checkout_session(session_id)["status"])
+
 
 STRIPE_NOT_CONFIGURED_MESSAGE = "Payment provider is not configured"
 
@@ -897,6 +1151,7 @@ class UnconfiguredStripeClient(BaseStripeClient):
         metadata: dict[str, str],
         client_reference_id: str,
         idempotency_key: str | None = None,
+        promotion_code_id: str | None = None,
     ) -> StripeCheckoutSession:
         raise self._unavailable()
 
@@ -953,6 +1208,45 @@ class UnconfiguredStripeClient(BaseStripeClient):
         reason: str | None = None,
         idempotency_key: str,
     ) -> StripeRefundResult:
+        raise self._unavailable()
+
+    async def create_coupon(
+        self,
+        *,
+        percent_off: Decimal | None = None,
+        amount_off_cents: int | None = None,
+        currency: str = "usd",
+        duration: str = "once",
+        duration_in_months: int | None = None,
+        name: str | None = None,
+        idempotency_key: str,
+    ) -> StripeCouponResult:
+        raise self._unavailable()
+
+    async def create_promotion_code(
+        self,
+        *,
+        coupon_id: str,
+        code: str,
+        max_redemptions: int,
+        expires_at: datetime | None = None,
+        active: bool = True,
+        idempotency_key: str,
+    ) -> StripePromotionCodeResult:
+        raise self._unavailable()
+
+    async def set_promotion_code_active(
+        self,
+        promotion_code_id: str,
+        *,
+        active: bool,
+    ) -> None:
+        raise self._unavailable()
+
+    async def expire_checkout_session(self, session_id: str) -> None:
+        raise self._unavailable()
+
+    async def retrieve_checkout_session_status(self, session_id: str) -> str:
         raise self._unavailable()
 
 

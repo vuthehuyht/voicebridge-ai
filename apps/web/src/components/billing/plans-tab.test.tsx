@@ -12,7 +12,13 @@ import {
   scheduleSubscriptionDowngrade,
 } from "@/lib/plan-api";
 import { redirectToStripeCheckout } from "@/lib/stripe-checkout";
+import { previewStripePromo } from "@/lib/wallet-api";
 import { PlansTab } from "./plans-tab";
+
+vi.mock("@/lib/wallet-api", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/wallet-api")>()),
+  previewStripePromo: vi.fn(),
+}));
 
 vi.mock("@/lib/plan-api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/plan-api")>()),
@@ -310,5 +316,70 @@ describe("PlansTab", () => {
       expect(createSubscriptionCheckout).toHaveBeenCalledWith("PRO", { provider: "VIETQR" })
     );
     expect(await screen.findByText("TR999000")).toBeInTheDocument();
+  });
+
+  it("applies a Stripe discount code before checkout and hides it for VietQR", async () => {
+    vi.mocked(previewStripePromo).mockResolvedValueOnce({
+      code: "SAVE20",
+      itemType: "SUBSCRIPTION",
+      discountType: "PERCENT",
+      discountValue: "20.00",
+      duration: "once",
+      durationInMonths: null,
+      items: [
+        {
+          itemCode: "PRO",
+          originalAmountUsd: "19.00",
+          discountAmountUsd: "3.80",
+          finalAmountUsd: "15.20",
+          eligible: true,
+          reasonCode: null,
+        },
+        {
+          itemCode: "BUSINESS",
+          originalAmountUsd: "59.00",
+          discountAmountUsd: "0.00",
+          finalAmountUsd: "59.00",
+          eligible: false,
+          reasonCode: "PROMO_CODE_MIN_AMOUNT_NOT_MET",
+        },
+      ],
+    });
+    vi.mocked(createSubscriptionCheckout).mockResolvedValueOnce({
+      sessionId: "cs_disc_1",
+      checkoutUrl: "https://checkout.stripe.com/c/pay/cs_disc_1",
+      transactionId: "sub_disc_1",
+      provider: "STRIPE",
+      amountUsd: "15.20",
+      creditsGranted: "1800.00",
+      bonusCredits: "0.00",
+    });
+
+    render(
+      <PlansTab
+        plans={PLANS}
+        subscription={{ ...PRO_SUBSCRIPTION, planCode: "FREE", planName: "Free", paymentProvider: "FREE" }}
+        onSubscriptionChange={vi.fn()}
+        feedback={makeFeedback()}
+      />
+    );
+
+    const promoInput = screen.getByPlaceholderText(/SAVE20/i);
+    fireEvent.change(promoInput, { target: { value: "save20" } });
+    fireEvent.click(screen.getByRole("button", { name: "Áp mã giảm" }));
+
+    expect(await screen.findByText(/SAVE20/)).toBeInTheDocument();
+    // Each card shows its own server-priced result.
+    expect(screen.getByText("$15.20")).toBeInTheDocument();
+    expect(screen.getByText(/Mã không áp dụng cho gói này/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /Nâng lên Pro/i }));
+    await waitFor(() =>
+      expect(createSubscriptionCheckout).toHaveBeenCalledWith("PRO", { promoCode: "SAVE20" })
+    );
+
+    // Switching to VietQR hides the Stripe discount section
+    fireEvent.click(screen.getByRole("button", { name: /Chuyển khoản VietQR/i }));
+    expect(screen.queryByPlaceholderText(/SAVE20/i)).not.toBeInTheDocument();
   });
 });
