@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { RefreshCw } from "lucide-react";
+import { adminApiError, adminText } from "@/components/admin/admin-feedback";
 import { isValidAuditReason, parseRequiredNumber } from "@/components/admin/admin-modal-shell";
 import { CreditPackEditModal } from "@/components/admin/credit-pack-edit-modal";
 import { PlanEditModal } from "@/components/admin/plan-edit-modal";
@@ -19,10 +20,10 @@ import {
   type AdminUpdateCreditPackPayload,
   type AdminUpdatePlanPayload,
 } from "@/lib/admin-api";
-import { apiErrorMessage } from "@/lib/api-base";
 import { adminMessages } from "@/lib/i18n/messages/admin";
 import { commonMessages } from "@/lib/i18n/messages/common";
 import { useDomainTranslator } from "@/lib/i18n/provider";
+import { useLocalizedMessage } from "@/lib/i18n/use-localized-message";
 
 type PricingTab = "plans" | "packs" | "pricing";
 
@@ -65,8 +66,6 @@ function toDraft(active: AdminPricingConfigItem | null): PricingDraft {
 export default function AdminPlansPricingPage() {
   const t = useDomainTranslator(adminMessages);
   const tc = useDomainTranslator(commonMessages);
-  const tRef = useRef(t);
-  tRef.current = t;
   const requestIdRef = useRef(0);
 
   const [tab, setTab] = useState<PricingTab>("plans");
@@ -76,13 +75,13 @@ export default function AdminPlansPricingPage() {
   const [draft, setDraft] = useState<PricingDraft>(() => toDraft(null));
 
   const [isLoading, setIsLoading] = useState(true);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [feedbackMsg, setFeedbackMsg] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useLocalizedMessage();
+  const [feedbackMsg, setFeedbackMsg] = useLocalizedMessage();
 
   const [editingPlan, setEditingPlan] = useState<AdminPlanItem | null>(null);
   const [editingPack, setEditingPack] = useState<AdminCreditPackItem | null>(null);
-  const [modalError, setModalError] = useState<string | null>(null);
-  const [pricingFormError, setPricingFormError] = useState<string | null>(null);
+  const [modalError, setModalError] = useLocalizedMessage();
+  const [pricingFormError, setPricingFormError] = useLocalizedMessage();
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   const loadAll = useCallback(async () => {
@@ -102,13 +101,13 @@ export default function AdminPlansPricingPage() {
       setDraft(toDraft(pricingRes.active));
     } catch (error) {
       if (requestId !== requestIdRef.current) return;
-      setErrorMsg(apiErrorMessage(error, tRef.current("plansPricing.loadError")));
+      setErrorMsg(adminApiError(error, "plansPricing.loadError"));
     } finally {
       if (requestId === requestIdRef.current) {
         setIsLoading(false);
       }
     }
-  }, []);
+  }, [setErrorMsg]);
 
   useEffect(() => {
     void loadAll();
@@ -123,9 +122,9 @@ export default function AdminPlansPricingPage() {
       const updated = await updateAdminPlan(code, payload);
       setPlans((prev) => prev.map((p) => (p.code === code ? updated : p)));
       setEditingPlan(null);
-      setFeedbackMsg(t("plansPricing.saveSuccess"));
+      setFeedbackMsg(adminText("plansPricing.saveSuccess"));
     } catch (error) {
-      setModalError(apiErrorMessage(error, t("plansPricing.loadError")));
+      setModalError(adminApiError(error, "plansPricing.loadError"));
     } finally {
       setIsSubmitting(false);
     }
@@ -140,9 +139,9 @@ export default function AdminPlansPricingPage() {
       const updated = await updateAdminCreditPack(code, payload);
       setPacks((prev) => prev.map((p) => (p.code === code ? updated : p)));
       setEditingPack(null);
-      setFeedbackMsg(t("plansPricing.saveSuccess"));
+      setFeedbackMsg(adminText("plansPricing.saveSuccess"));
     } catch (error) {
-      setModalError(apiErrorMessage(error, t("plansPricing.loadError")));
+      setModalError(adminApiError(error, "plansPricing.loadError"));
     } finally {
       setIsSubmitting(false);
     }
@@ -182,13 +181,13 @@ export default function AdminPlansPricingPage() {
     const vndOk = Number.isInteger(vndRate) && vndRate >= 1000 && vndRate <= 1_000_000;
 
     if (!positiveOk || !nonNegOk || !vndOk) {
-      setPricingFormError(t("plansPricing.pricingForm.invalidNumbers"));
+      setPricingFormError(adminText("plansPricing.pricingForm.invalidNumbers"));
       return;
     }
 
     const cleanedReason = draft.reason.trim();
     if (!isValidAuditReason(cleanedReason)) {
-      setPricingFormError(t("confirmModal.reasonErrorLength"));
+      setPricingFormError(adminText("confirmModal.reasonErrorLength"));
       return;
     }
 
@@ -214,9 +213,9 @@ export default function AdminPlansPricingPage() {
       });
       setPricing(res);
       setDraft(toDraft(res.active));
-      setFeedbackMsg(t("plansPricing.saveSuccess"));
+      setFeedbackMsg(adminText("plansPricing.saveSuccess"));
     } catch (error) {
-      setPricingFormError(apiErrorMessage(error, t("plansPricing.loadError")));
+      setPricingFormError(adminApiError(error, "plansPricing.loadError"));
     } finally {
       setIsSubmitting(false);
     }

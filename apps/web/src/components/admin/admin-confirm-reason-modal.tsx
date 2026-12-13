@@ -1,9 +1,11 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
+import { adminText } from "@/components/admin/admin-feedback";
 import { AdminModalShell, isValidAuditReason } from "@/components/admin/admin-modal-shell";
 import { adminMessages } from "@/lib/i18n/messages/admin";
 import { useDomainTranslator } from "@/lib/i18n/provider";
+import { useLocalizedMessage } from "@/lib/i18n/use-localized-message";
 
 interface AdminConfirmReasonModalProps {
   isOpen: boolean;
@@ -26,14 +28,14 @@ export function AdminConfirmReasonModal({
 }: AdminConfirmReasonModalProps) {
   const t = useDomainTranslator(adminMessages);
   const [reason, setReason] = useState("");
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useLocalizedMessage();
 
   useEffect(() => {
     if (!isOpen) {
       setReason("");
       setError(null);
     }
-  }, [isOpen]);
+  }, [isOpen, setError]);
 
   const handleSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -41,7 +43,7 @@ export function AdminConfirmReasonModal({
 
     const cleaned = reason.trim();
     if (!isValidAuditReason(cleaned)) {
-      setError(t("confirmModal.reasonErrorLength"));
+      setError(adminText("confirmModal.reasonErrorLength"));
       return;
     }
     setError(null);

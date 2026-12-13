@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
+import { adminApiError, adminText } from "@/components/admin/admin-feedback";
 import { isValidAuditReason } from "@/components/admin/admin-modal-shell";
 import {
   updateAdminKillswitch,
@@ -9,9 +10,9 @@ import {
   type AdminWorkerHealthResponse,
   type SystemBannerResponse,
 } from "@/lib/admin-api";
-import { apiErrorMessage } from "@/lib/api-base";
 import { adminMessages } from "@/lib/i18n/messages/admin";
 import { useDomainTranslator } from "@/lib/i18n/provider";
+import { type LocalizedText, useLocalizedMessage } from "@/lib/i18n/use-localized-message";
 
 const KILLSWITCH_PROVIDERS = ["aws_polly", "azure_speech"] as const;
 const KILLSWITCH_LANGS = ["vi-VN", "th-TH", "id-ID", "en-US", "ja-JP"] as const;
@@ -28,7 +29,7 @@ interface AdminSystemOpsTabProps {
   workers: AdminWorkerHealthResponse | null;
   initialKillswitch: AdminKillswitchStateResponse | null;
   initialBanner: SystemBannerResponse | null;
-  onSuccessFeedback: (msg: string) => void;
+  onSuccessFeedback: (msg: LocalizedText) => void;
 }
 
 export function AdminSystemOpsTab({
@@ -47,7 +48,7 @@ export function AdminSystemOpsTab({
   const [disabledProviders, setDisabledProviders] = useState<string[]>([]);
   const [disabledLanguages, setDisabledLanguages] = useState<string[]>([]);
   const [ksReason, setKsReason] = useState("");
-  const [ksError, setKsError] = useState<string | null>(null);
+  const [ksError, setKsError] = useLocalizedMessage();
 
   const [bannerEnabled, setBannerEnabled] = useState(false);
   const [bannerSeverity, setBannerSeverity] = useState<"info" | "warning" | "critical">("info");
@@ -55,7 +56,7 @@ export function AdminSystemOpsTab({
   const [bannerEn, setBannerEn] = useState("");
   const [bannerExpires, setBannerExpires] = useState("");
   const [bannerReason, setBannerReason] = useState("");
-  const [bannerError, setBannerError] = useState<string | null>(null);
+  const [bannerError, setBannerError] = useLocalizedMessage();
 
   useEffect(() => {
     if (initialKillswitch) {
@@ -89,7 +90,7 @@ export function AdminSystemOpsTab({
     if (isSubmitting) return;
     const cleanedReason = ksReason.trim();
     if (!isValidAuditReason(cleanedReason)) {
-      setKsError(t("confirmModal.reasonErrorLength"));
+      setKsError(adminText("confirmModal.reasonErrorLength"));
       return;
     }
     setIsSubmitting(true);
@@ -103,9 +104,9 @@ export function AdminSystemOpsTab({
       });
       setKillswitch(updated);
       setKsReason("");
-      onSuccessFeedback(t("operations.saveSuccess"));
+      onSuccessFeedback(adminText("operations.saveSuccess"));
     } catch (error) {
-      setKsError(apiErrorMessage(error, t("operations.loadError")));
+      setKsError(adminApiError(error, "operations.loadError"));
     } finally {
       setIsSubmitting(false);
     }
@@ -116,14 +117,14 @@ export function AdminSystemOpsTab({
     if (isSubmitting) return;
     const cleanedReason = bannerReason.trim();
     if (!isValidAuditReason(cleanedReason)) {
-      setBannerError(t("confirmModal.reasonErrorLength"));
+      setBannerError(adminText("confirmModal.reasonErrorLength"));
       return;
     }
     let isoExpires: string | null = null;
     if (bannerExpires.trim()) {
       const parsed = new Date(bannerExpires);
       if (Number.isNaN(parsed.getTime())) {
-        setBannerError(t("promos.formModal.invalidExpiry"));
+        setBannerError(adminText("promos.formModal.invalidExpiry"));
         return;
       }
       isoExpires = parsed.toISOString();
@@ -142,9 +143,9 @@ export function AdminSystemOpsTab({
       });
       setBannerExpires(toLocalDatetimeInput(saved.expiresAt));
       setBannerReason("");
-      onSuccessFeedback(t("operations.saveSuccess"));
+      onSuccessFeedback(adminText("operations.saveSuccess"));
     } catch (error) {
-      setBannerError(apiErrorMessage(error, t("operations.loadError")));
+      setBannerError(adminApiError(error, "operations.loadError"));
     } finally {
       setIsSubmitting(false);
     }

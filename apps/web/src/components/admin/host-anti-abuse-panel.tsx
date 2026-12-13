@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { ShieldAlert, Trash2 } from "lucide-react";
 import { AdminConfirmReasonModal } from "@/components/admin/admin-confirm-reason-modal";
+import { adminApiError, adminText } from "@/components/admin/admin-feedback";
 import {
   clearAdminDeletedCooldown,
   clearAdminRateLimit,
@@ -14,10 +15,10 @@ import {
   type AdminDeletedCooldownItem,
   type AdminRateLimitIpItem,
 } from "@/lib/admin-api";
-import { apiErrorMessage } from "@/lib/api-base";
 import { adminMessages } from "@/lib/i18n/messages/admin";
 import { commonMessages } from "@/lib/i18n/messages/common";
 import { useDomainTranslator } from "@/lib/i18n/provider";
+import { useLocalizedMessage } from "@/lib/i18n/use-localized-message";
 
 type PendingAction =
   | { kind: "addDomain"; domain: string }
@@ -28,8 +29,6 @@ type PendingAction =
 export function HostAntiAbusePanel() {
   const t = useDomainTranslator(adminMessages);
   const tc = useDomainTranslator(commonMessages);
-  const tRef = useRef(t);
-  tRef.current = t;
   const requestIdRef = useRef(0);
   const cooldownRequestIdRef = useRef(0);
 
@@ -40,9 +39,9 @@ export function HostAntiAbusePanel() {
   const [cooldownEmail, setCooldownEmail] = useState("");
   const [isLoading, setIsLoading] = useState(true);
   const [isCooldownLoading, setIsCooldownLoading] = useState(false);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [modalError, setModalError] = useState<string | null>(null);
-  const [feedbackMsg, setFeedbackMsg] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useLocalizedMessage();
+  const [modalError, setModalError] = useLocalizedMessage();
+  const [feedbackMsg, setFeedbackMsg] = useLocalizedMessage();
   const [pendingAction, setPendingAction] = useState<PendingAction | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
@@ -62,22 +61,22 @@ export function HostAntiAbusePanel() {
       setCooldowns(cdRes.items);
     } catch (error) {
       if (requestId !== requestIdRef.current) return;
-      setErrorMsg(apiErrorMessage(error, tRef.current("antiAbuse.loadError")));
+      setErrorMsg(adminApiError(error, "antiAbuse.loadError"));
     } finally {
       if (requestId === requestIdRef.current) {
         setIsLoading(false);
       }
     }
-  }, []);
+  }, [setErrorMsg]);
 
   const loadRateLimits = useCallback(async () => {
     try {
       const rlRes = await listAdminRateLimits();
       setRateLimits(rlRes.items);
     } catch (error) {
-      setErrorMsg(apiErrorMessage(error, tRef.current("antiAbuse.loadError")));
+      setErrorMsg(adminApiError(error, "antiAbuse.loadError"));
     }
-  }, []);
+  }, [setErrorMsg]);
 
   const loadCooldowns = useCallback(async (emailFilter?: string) => {
     const requestId = ++cooldownRequestIdRef.current;
@@ -89,13 +88,13 @@ export function HostAntiAbusePanel() {
       setCooldowns(cdRes.items);
     } catch (error) {
       if (requestId !== cooldownRequestIdRef.current) return;
-      setErrorMsg(apiErrorMessage(error, tRef.current("antiAbuse.loadError")));
+      setErrorMsg(adminApiError(error, "antiAbuse.loadError"));
     } finally {
       if (requestId === cooldownRequestIdRef.current) {
         setIsCooldownLoading(false);
       }
     }
-  }, []);
+  }, [setErrorMsg]);
 
   useEffect(() => {
     void loadAll();
@@ -127,14 +126,14 @@ export function HostAntiAbusePanel() {
         await clearAdminDeletedCooldown(action.recordId, reason);
       }
       setPendingAction(null);
-      setFeedbackMsg(t("antiAbuse.actionSuccess"));
+      setFeedbackMsg(adminText("antiAbuse.actionSuccess"));
       if (action.kind === "unblockIp") {
         await loadRateLimits();
       } else if (action.kind === "clearCooldown") {
         await loadCooldowns(cooldownEmail);
       }
     } catch (error) {
-      setModalError(apiErrorMessage(error, t("antiAbuse.loadError")));
+      setModalError(adminApiError(error, "antiAbuse.loadError"));
     } finally {
       setIsSubmitting(false);
     }

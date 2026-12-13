@@ -1,9 +1,11 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
+import { adminText } from "@/components/admin/admin-feedback";
 import { AdminModalShell, isValidAuditReason } from "@/components/admin/admin-modal-shell";
 import { adminMessages } from "@/lib/i18n/messages/admin";
 import { useDomainTranslator } from "@/lib/i18n/provider";
+import { useLocalizedMessage } from "@/lib/i18n/use-localized-message";
 
 interface HostSubscriptionModalProps {
   isOpen: boolean;
@@ -34,7 +36,7 @@ export function HostSubscriptionModal({
   const [durationDays, setDurationDays] = useState("30");
   const [grantMonthlyCredits, setGrantMonthlyCredits] = useState(true);
   const [reason, setReason] = useState("");
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useLocalizedMessage();
 
   useEffect(() => {
     if (!isOpen) {
@@ -44,7 +46,7 @@ export function HostSubscriptionModal({
       setReason("");
       setError(null);
     }
-  }, [isOpen, currentPlanCode]);
+  }, [isOpen, currentPlanCode, setError]);
 
   const handleSubmit = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -52,13 +54,13 @@ export function HostSubscriptionModal({
 
     const days = Number(durationDays);
     if (!Number.isInteger(days) || days < 1 || days > 3650) {
-      setError(t("hostDetail.subModal.invalidDuration"));
+      setError(adminText("hostDetail.subModal.invalidDuration"));
       return;
     }
 
     const cleanedReason = reason.trim();
     if (!isValidAuditReason(cleanedReason)) {
-      setError(t("confirmModal.reasonErrorLength"));
+      setError(adminText("confirmModal.reasonErrorLength"));
       return;
     }
 

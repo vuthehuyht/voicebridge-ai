@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AdminPromoItem } from "@/lib/admin-api";
 import { resetLocaleStoreForTests, setCurrentLocale } from "@/lib/i18n/locale-store";
@@ -206,5 +206,35 @@ describe("PromoFormModal", () => {
       isActive: false,
       reason: "Pause Stripe promo",
     });
+  });
+
+  it("re-translates a validation error when the admin switches language", () => {
+    render(
+      <I18nProvider>
+        <PromoFormModal
+          isOpen={true}
+          promo={null}
+          onClose={vi.fn()}
+          onCreate={vi.fn()}
+          onUpdate={vi.fn()}
+        />
+      </I18nProvider>
+    );
+
+    fireEvent.change(screen.getByLabelText("Promo Code (3-32 chars A-Z, 0-9, -, _)"), {
+      target: { value: "bad code!" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Create Promo" }));
+    expect(
+      screen.getByText("Promo code must be 3-32 characters (letters, digits, - or _).")
+    ).toBeInTheDocument();
+
+    act(() => setCurrentLocale("vi"));
+
+    expect(
+      screen.getByText(
+        "Mã Promo phải dài 3-32 ký tự, chỉ gồm chữ, số, dấu gạch ngang hoặc gạch dưới."
+      )
+    ).toBeInTheDocument();
   });
 });

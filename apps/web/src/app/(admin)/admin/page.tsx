@@ -9,6 +9,7 @@ import {
   RefreshCw,
   TrendingUp,
 } from "lucide-react";
+import { adminApiError, adminText } from "@/components/admin/admin-feedback";
 import {
   OverviewBreakdownCards,
   formatUsd,
@@ -19,10 +20,10 @@ import {
   type AdminPeriod,
   getAdminOverview,
 } from "@/lib/admin-api";
-import { apiErrorMessage } from "@/lib/api-base";
 import { adminMessages } from "@/lib/i18n/messages/admin";
 import { commonMessages } from "@/lib/i18n/messages/common";
 import { useDomainTranslator } from "@/lib/i18n/provider";
+import { useLocalizedMessage } from "@/lib/i18n/use-localized-message";
 import { cn } from "@/lib/utils";
 
 const PRESET_PERIODS: Exclude<AdminPeriod, "custom">[] = ["day", "week", "month"];
@@ -53,17 +54,15 @@ function parseCustomDateRange(
 export default function AdminOverviewPage() {
   const t = useDomainTranslator(adminMessages);
   const tc = useDomainTranslator(commonMessages);
-  const tRef = useRef(t);
-  tRef.current = t;
   const requestIdRef = useRef(0);
 
   const [period, setPeriod] = useState<AdminPeriod>("month");
   const [startDateInput, setStartDateInput] = useState("");
   const [endDateInput, setEndDateInput] = useState("");
-  const [rangeError, setRangeError] = useState<string | null>(null);
+  const [rangeError, setRangeError] = useLocalizedMessage();
   const [overview, setOverview] = useState<AdminOverviewResponse | null>(null);
   const [isLoading, setIsLoading] = useState(true);
-  const [loadError, setLoadError] = useState<string | null>(null);
+  const [loadError, setLoadError] = useLocalizedMessage();
 
   useEffect(() => {
     return () => {
@@ -82,14 +81,14 @@ export default function AdminOverviewPage() {
       }
     } catch (err) {
       if (reqId === requestIdRef.current) {
-        setLoadError(apiErrorMessage(err, tRef.current("overview.loadingError")));
+        setLoadError(adminApiError(err, "overview.loadingError"));
       }
     } finally {
       if (reqId === requestIdRef.current) {
         setIsLoading(false);
       }
     }
-  }, []);
+  }, [setLoadError]);
 
   useEffect(() => {
     if (period === "custom") {
@@ -106,7 +105,7 @@ export default function AdminOverviewPage() {
   const runCustomOverview = () => {
     const parsed = parseCustomDateRange(startDateInput, endDateInput);
     if (!parsed) {
-      setRangeError(t("period.invalidRange"));
+      setRangeError(adminText("period.invalidRange"));
       return;
     }
     setRangeError(null);

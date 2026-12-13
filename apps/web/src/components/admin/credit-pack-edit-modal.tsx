@@ -1,10 +1,12 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
+import { adminText } from "@/components/admin/admin-feedback";
 import { AdminModalShell, isValidAuditReason } from "@/components/admin/admin-modal-shell";
 import type { AdminCreditPackItem, AdminUpdateCreditPackPayload } from "@/lib/admin-api";
 import { adminMessages } from "@/lib/i18n/messages/admin";
 import { useDomainTranslator } from "@/lib/i18n/provider";
+import { useLocalizedMessage } from "@/lib/i18n/use-localized-message";
 
 interface CreditPackEditModalProps {
   pack: AdminCreditPackItem | null;
@@ -27,7 +29,7 @@ export function CreditPackEditModal({
   const [baseCredits, setBaseCredits] = useState("");
   const [isActive, setIsActive] = useState(true);
   const [reason, setReason] = useState("");
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useLocalizedMessage();
 
   useEffect(() => {
     if (pack) {
@@ -38,7 +40,7 @@ export function CreditPackEditModal({
       setReason("");
       setError(null);
     }
-  }, [pack]);
+  }, [pack, setError]);
 
   const handleSubmit = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -53,13 +55,13 @@ export function CreditPackEditModal({
       !Number.isFinite(parsedCredits) ||
       parsedCredits <= 0
     ) {
-      setError(t("plansPricing.packModal.invalidNumber"));
+      setError(adminText("plansPricing.packModal.invalidNumber"));
       return;
     }
 
     const cleanedReason = reason.trim();
     if (!isValidAuditReason(cleanedReason)) {
-      setError(t("confirmModal.reasonErrorLength"));
+      setError(adminText("confirmModal.reasonErrorLength"));
       return;
     }
 

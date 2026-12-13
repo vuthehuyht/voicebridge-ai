@@ -7,6 +7,7 @@ import {
   type AuditFilters,
 } from "@/components/admin/admin-audit-logs-tab";
 import { AdminConfirmReasonModal } from "@/components/admin/admin-confirm-reason-modal";
+import { adminApiError, adminText } from "@/components/admin/admin-feedback";
 import { AdminLiveRoomsTab } from "@/components/admin/admin-live-rooms-tab";
 import { AdminSystemOpsTab } from "@/components/admin/admin-system-ops-tab";
 import { AuditLogDiffModal } from "@/components/admin/audit-log-diff-modal";
@@ -24,10 +25,10 @@ import {
   type AdminWorkerHealthResponse,
   type SystemBannerResponse,
 } from "@/lib/admin-api";
-import { apiErrorMessage } from "@/lib/api-base";
 import { adminMessages } from "@/lib/i18n/messages/admin";
 import { commonMessages } from "@/lib/i18n/messages/common";
 import { useDomainTranslator } from "@/lib/i18n/provider";
+import { useLocalizedMessage } from "@/lib/i18n/use-localized-message";
 
 type OpsTab = "liveRooms" | "systemOps" | "auditLogs";
 
@@ -41,14 +42,12 @@ const EMPTY_AUDIT_FILTERS: AuditFilters = {
 export default function AdminOperationsPage() {
   const t = useDomainTranslator(adminMessages);
   const tc = useDomainTranslator(commonMessages);
-  const tRef = useRef(t);
-  tRef.current = t;
   const requestIdRef = useRef(0);
 
   const [tab, setTab] = useState<OpsTab>("liveRooms");
   const [isLoading, setIsLoading] = useState(true);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [feedbackMsg, setFeedbackMsg] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useLocalizedMessage();
+  const [feedbackMsg, setFeedbackMsg] = useLocalizedMessage();
 
   const [appliedRoomQ, setAppliedRoomQ] = useState("");
   const [liveRooms, setLiveRooms] = useState<AdminLiveRoomItem[]>([]);
@@ -66,7 +65,7 @@ export default function AdminOperationsPage() {
   const [inspectingLog, setInspectingLog] = useState<AdminAuditLogItem | null>(null);
   const [isExporting, setIsExporting] = useState(false);
 
-  const [modalError, setModalError] = useState<string | null>(null);
+  const [modalError, setModalError] = useLocalizedMessage();
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   const loadCurrentTab = useCallback(async () => {
@@ -104,13 +103,13 @@ export default function AdminOperationsPage() {
       }
     } catch (error) {
       if (requestId !== requestIdRef.current) return;
-      setErrorMsg(apiErrorMessage(error, tRef.current("operations.loadError")));
+      setErrorMsg(adminApiError(error, "operations.loadError"));
     } finally {
       if (requestId === requestIdRef.current) {
         setIsLoading(false);
       }
     }
-  }, [tab, appliedRoomQ, appliedAudit, auditPage]);
+  }, [tab, appliedRoomQ, appliedAudit, auditPage, setErrorMsg]);
 
   useEffect(() => {
     void loadCurrentTab();
@@ -125,9 +124,9 @@ export default function AdminOperationsPage() {
       await forceEndAdminRoom(forceEndingRoom.id, reason);
       setLiveRooms((prev) => prev.filter((r) => r.id !== forceEndingRoom.id));
       setForceEndingRoom(null);
-      setFeedbackMsg(t("operations.live.forceEndSuccess"));
+      setFeedbackMsg(adminText("operations.live.forceEndSuccess"));
     } catch (error) {
-      setModalError(apiErrorMessage(error, t("operations.loadError")));
+      setModalError(adminApiError(error, "operations.loadError"));
     } finally {
       setIsSubmitting(false);
     }
@@ -153,7 +152,7 @@ export default function AdminOperationsPage() {
       anchor.remove();
       URL.revokeObjectURL(url);
     } catch (error) {
-      setErrorMsg(apiErrorMessage(error, t("operations.audit.exportError")));
+      setErrorMsg(adminApiError(error, "operations.audit.exportError"));
     } finally {
       setIsExporting(false);
     }

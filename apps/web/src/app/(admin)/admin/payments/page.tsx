@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Download, RefreshCw } from "lucide-react";
+import { adminApiError, adminText } from "@/components/admin/admin-feedback";
 import { ReconcileVietqrModal } from "@/components/admin/reconcile-vietqr-modal";
 import { RefundTransactionModal } from "@/components/admin/refund-transaction-modal";
 import {
@@ -12,10 +13,10 @@ import {
   type AdminTransactionItem,
   type AdminTransactionsQuery,
 } from "@/lib/admin-api";
-import { apiErrorMessage } from "@/lib/api-base";
 import { adminMessages } from "@/lib/i18n/messages/admin";
 import { commonMessages } from "@/lib/i18n/messages/common";
 import { useDomainTranslator } from "@/lib/i18n/provider";
+import { useLocalizedMessage } from "@/lib/i18n/use-localized-message";
 
 const STATUS_BADGE_MAP: Record<string, string> = {
   SUCCEEDED: "bg-emerald-100 text-emerald-700",
@@ -44,8 +45,6 @@ const EMPTY_FILTERS: AppliedFilters = {
 export default function AdminPaymentsPage() {
   const t = useDomainTranslator(adminMessages);
   const tc = useDomainTranslator(commonMessages);
-  const tRef = useRef(t);
-  tRef.current = t;
   const requestIdRef = useRef(0);
 
   const [q, setQ] = useState("");
@@ -61,12 +60,12 @@ export default function AdminPaymentsPage() {
   const [totalPages, setTotalPages] = useState(1);
   const [isLoading, setIsLoading] = useState(true);
   const [isExporting, setIsExporting] = useState(false);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [feedbackMsg, setFeedbackMsg] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useLocalizedMessage();
+  const [feedbackMsg, setFeedbackMsg] = useLocalizedMessage();
 
   const [reconcilingTx, setReconcilingTx] = useState<AdminTransactionItem | null>(null);
   const [refundingTx, setRefundingTx] = useState<AdminTransactionItem | null>(null);
-  const [modalError, setModalError] = useState<string | null>(null);
+  const [modalError, setModalError] = useLocalizedMessage();
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   const buildFilterQuery = useCallback(
@@ -98,14 +97,14 @@ export default function AdminPaymentsPage() {
         setTotalPages(res.totalPages);
       } catch (error) {
         if (requestId !== requestIdRef.current) return;
-        setErrorMsg(apiErrorMessage(error, tRef.current("payments.loadError")));
+        setErrorMsg(adminApiError(error, "payments.loadError"));
       } finally {
         if (requestId === requestIdRef.current) {
           setIsLoading(false);
         }
       }
     },
-    [buildFilterQuery]
+    [buildFilterQuery, setErrorMsg]
   );
 
   useEffect(() => {
@@ -132,7 +131,7 @@ export default function AdminPaymentsPage() {
       anchor.remove();
       URL.revokeObjectURL(url);
     } catch (error) {
-      setErrorMsg(apiErrorMessage(error, t("payments.exportError")));
+      setErrorMsg(adminApiError(error, "payments.exportError"));
     } finally {
       setIsExporting(false);
     }
@@ -150,9 +149,9 @@ export default function AdminPaymentsPage() {
       const res = await reconcileAdminTransaction(txId, payload);
       setItems((prev) => prev.map((item) => (item.id === txId ? res.transaction : item)));
       setReconcilingTx(null);
-      setFeedbackMsg(t("payments.reconcileSuccess"));
+      setFeedbackMsg(adminText("payments.reconcileSuccess"));
     } catch (error) {
-      setModalError(apiErrorMessage(error, t("payments.reconcileError")));
+      setModalError(adminApiError(error, "payments.reconcileError"));
     } finally {
       setIsSubmitting(false);
     }
@@ -170,9 +169,9 @@ export default function AdminPaymentsPage() {
       const res = await refundAdminTransaction(txId, payload);
       setItems((prev) => prev.map((item) => (item.id === txId ? res.transaction : item)));
       setRefundingTx(null);
-      setFeedbackMsg(t("payments.refundSuccess"));
+      setFeedbackMsg(adminText("payments.refundSuccess"));
     } catch (error) {
-      setModalError(apiErrorMessage(error, t("payments.refundError")));
+      setModalError(adminApiError(error, "payments.refundError"));
     } finally {
       setIsSubmitting(false);
     }

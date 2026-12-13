@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Plus, RefreshCw } from "lucide-react";
 import { AdminConfirmReasonModal } from "@/components/admin/admin-confirm-reason-modal";
+import { adminApiError, adminText } from "@/components/admin/admin-feedback";
 import { PromoFormModal } from "@/components/admin/promo-form-modal";
 import {
   createAdminPromo,
@@ -12,10 +13,10 @@ import {
   type AdminPromoItem,
   type AdminUpdatePromoPayload,
 } from "@/lib/admin-api";
-import { apiErrorMessage } from "@/lib/api-base";
 import { adminMessages } from "@/lib/i18n/messages/admin";
 import { commonMessages } from "@/lib/i18n/messages/common";
 import { useDomainTranslator } from "@/lib/i18n/provider";
+import { useLocalizedMessage } from "@/lib/i18n/use-localized-message";
 
 interface AppliedPromoFilters {
   q: string;
@@ -30,8 +31,6 @@ const EMPTY_FILTERS: AppliedPromoFilters = {
 export default function AdminPromosPage() {
   const t = useDomainTranslator(adminMessages);
   const tc = useDomainTranslator(commonMessages);
-  const tRef = useRef(t);
-  tRef.current = t;
   const requestIdRef = useRef(0);
 
   const [q, setQ] = useState("");
@@ -43,13 +42,13 @@ export default function AdminPromosPage() {
   const [total, setTotal] = useState(0);
   const [totalPages, setTotalPages] = useState(1);
   const [isLoading, setIsLoading] = useState(true);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [feedbackMsg, setFeedbackMsg] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useLocalizedMessage();
+  const [feedbackMsg, setFeedbackMsg] = useLocalizedMessage();
 
   const [formOpen, setFormOpen] = useState(false);
   const [editingPromo, setEditingPromo] = useState<AdminPromoItem | null>(null);
   const [togglingPromo, setTogglingPromo] = useState<AdminPromoItem | null>(null);
-  const [modalError, setModalError] = useState<string | null>(null);
+  const [modalError, setModalError] = useLocalizedMessage();
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   const loadPromos = useCallback(async (targetPage: number, filters: AppliedPromoFilters) => {
@@ -76,13 +75,13 @@ export default function AdminPromosPage() {
       setTotalPages(res.totalPages);
     } catch (error) {
       if (requestId !== requestIdRef.current) return;
-      setErrorMsg(apiErrorMessage(error, tRef.current("promos.loadError")));
+      setErrorMsg(adminApiError(error, "promos.loadError"));
     } finally {
       if (requestId === requestIdRef.current) {
         setIsLoading(false);
       }
     }
-  }, []);
+  }, [setErrorMsg]);
 
   useEffect(() => {
     void loadPromos(1, appliedFilters);
@@ -102,10 +101,10 @@ export default function AdminPromosPage() {
       await createAdminPromo(payload);
       setFormOpen(false);
       setEditingPromo(null);
-      setFeedbackMsg(t("promos.saveSuccess"));
+      setFeedbackMsg(adminText("promos.saveSuccess"));
       await loadPromos(1, appliedFilters);
     } catch (error) {
-      setModalError(apiErrorMessage(error, t("promos.saveError")));
+      setModalError(adminApiError(error, "promos.saveError"));
     } finally {
       setIsSubmitting(false);
     }
@@ -120,14 +119,14 @@ export default function AdminPromosPage() {
       const updated = await updateAdminPromo(promoId, payload);
       setFormOpen(false);
       setEditingPromo(null);
-      setFeedbackMsg(t("promos.saveSuccess"));
+      setFeedbackMsg(adminText("promos.saveSuccess"));
       if (appliedFilters.statusFilter !== "") {
         await loadPromos(page, appliedFilters);
       } else {
         setItems((prev) => prev.map((item) => (item.id === promoId ? updated : item)));
       }
     } catch (error) {
-      setModalError(apiErrorMessage(error, t("promos.saveError")));
+      setModalError(adminApiError(error, "promos.saveError"));
     } finally {
       setIsSubmitting(false);
     }
@@ -144,14 +143,14 @@ export default function AdminPromosPage() {
         reason,
       });
       setTogglingPromo(null);
-      setFeedbackMsg(t("promos.saveSuccess"));
+      setFeedbackMsg(adminText("promos.saveSuccess"));
       if (appliedFilters.statusFilter !== "") {
         await loadPromos(page, appliedFilters);
       } else {
         setItems((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
       }
     } catch (error) {
-      setModalError(apiErrorMessage(error, t("promos.saveError")));
+      setModalError(adminApiError(error, "promos.saveError"));
     } finally {
       setIsSubmitting(false);
     }

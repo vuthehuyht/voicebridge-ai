@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
+import { adminText } from "@/components/admin/admin-feedback";
 import { AdminModalShell } from "@/components/admin/admin-modal-shell";
 import { validateAndBuildPromoPayload } from "@/components/admin/promo-form-validation";
 import { PromoStripeFields } from "@/components/admin/promo-stripe-fields";
@@ -15,6 +16,7 @@ import type {
 } from "@/lib/admin-api";
 import { adminMessages } from "@/lib/i18n/messages/admin";
 import { useDomainTranslator } from "@/lib/i18n/provider";
+import { useLocalizedMessage } from "@/lib/i18n/use-localized-message";
 
 function toLocalDatetimeInput(iso: string | null): string {
   if (!iso) return "";
@@ -61,7 +63,7 @@ export function PromoFormModal({
   const [clearExpiresAt, setClearExpiresAt] = useState(false);
   const [isActive, setIsActive] = useState(true);
   const [reason, setReason] = useState("");
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useLocalizedMessage();
 
   useEffect(() => {
     if (!isOpen) return;
@@ -90,7 +92,7 @@ export function PromoFormModal({
     }
     setReason("");
     setError(null);
-  }, [isOpen, promo]);
+  }, [isOpen, promo, setError]);
 
   const handleSubmit = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -113,11 +115,10 @@ export function PromoFormModal({
         isActive,
         reason,
       },
-      promo,
-      t
+      promo
     );
     if (!result.ok) {
-      setError(result.error);
+      setError(adminText(result.errorKey, result.errorParams));
       return;
     }
     setError(null);

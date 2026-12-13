@@ -3,12 +3,13 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { RefreshCw, Search } from "lucide-react";
+import { adminApiError } from "@/components/admin/admin-feedback";
 import { HostAntiAbusePanel } from "@/components/admin/host-anti-abuse-panel";
 import { listAdminHosts, type AdminHostListItem } from "@/lib/admin-api";
-import { apiErrorMessage } from "@/lib/api-base";
 import { adminMessages } from "@/lib/i18n/messages/admin";
 import { commonMessages } from "@/lib/i18n/messages/common";
 import { useDomainTranslator } from "@/lib/i18n/provider";
+import { useLocalizedMessage } from "@/lib/i18n/use-localized-message";
 
 type HostsTab = "directory" | "antiAbuse";
 
@@ -17,8 +18,6 @@ const PAGE_SIZE = 20;
 export default function AdminHostsPage() {
   const t = useDomainTranslator(adminMessages);
   const tc = useDomainTranslator(commonMessages);
-  const tRef = useRef(t);
-  tRef.current = t;
   const requestIdRef = useRef(0);
 
   const [tab, setTab] = useState<HostsTab>("directory");
@@ -31,7 +30,7 @@ export default function AdminHostsPage() {
   const [items, setItems] = useState<AdminHostListItem[]>([]);
   const [total, setTotal] = useState(0);
   const [isLoading, setIsLoading] = useState(true);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useLocalizedMessage();
 
   const loadHosts = useCallback(
     async (opts: { search: string; planCode: string; status: string; page: number }) => {
@@ -51,14 +50,14 @@ export default function AdminHostsPage() {
         setTotal(res.total);
       } catch (error) {
         if (requestId !== requestIdRef.current) return;
-        setErrorMsg(apiErrorMessage(error, tRef.current("hosts.loadError")));
+        setErrorMsg(adminApiError(error, "hosts.loadError"));
       } finally {
         if (requestId === requestIdRef.current) {
           setIsLoading(false);
         }
       }
     },
-    []
+    [setErrorMsg]
   );
 
   useEffect(() => {

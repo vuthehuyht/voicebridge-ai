@@ -1,10 +1,12 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
+import { adminText } from "@/components/admin/admin-feedback";
 import { AdminModalShell, isValidAuditReason } from "@/components/admin/admin-modal-shell";
 import type { AdminTransactionItem } from "@/lib/admin-api";
 import { adminMessages } from "@/lib/i18n/messages/admin";
 import { useDomainTranslator } from "@/lib/i18n/provider";
+import { useLocalizedMessage } from "@/lib/i18n/use-localized-message";
 
 interface ReconcileVietqrModalProps {
   transaction: AdminTransactionItem | null;
@@ -24,7 +26,7 @@ export function ReconcileVietqrModal({
   const t = useDomainTranslator(adminMessages);
   const [bankRefCode, setBankRefCode] = useState("");
   const [reason, setReason] = useState("");
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useLocalizedMessage();
 
   useEffect(() => {
     if (transaction) {
@@ -32,7 +34,7 @@ export function ReconcileVietqrModal({
       setReason("");
       setError(null);
     }
-  }, [transaction]);
+  }, [transaction, setError]);
 
   const handleSubmit = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -40,12 +42,12 @@ export function ReconcileVietqrModal({
 
     const cleanedBankRef = bankRefCode.trim();
     if (cleanedBankRef.length < 2) {
-      setError(t("payments.reconcileModal.invalidBankRef"));
+      setError(adminText("payments.reconcileModal.invalidBankRef"));
       return;
     }
     const cleanedReason = reason.trim();
     if (!isValidAuditReason(cleanedReason)) {
-      setError(t("confirmModal.reasonErrorLength"));
+      setError(adminText("confirmModal.reasonErrorLength"));
       return;
     }
 
