@@ -17,7 +17,6 @@ from app.api.deps import (
     get_vietqr_payment_service,
     get_wallet_service,
 )
-from app.core.exceptions import PromoCodeNotApplicableException
 from app.models.user import User
 from app.repositories.user_repository import UserRepository
 from app.schemas.requests.wallet import (
@@ -238,10 +237,6 @@ async def create_wallet_topup_checkout(
 ) -> CheckoutSessionResponse:
     """Create a one-time Stripe Checkout or dynamic VietQR session for PACK_S/M/L."""
     if payload.provider == "VIETQR":
-        if payload.promo_code:
-            raise PromoCodeNotApplicableException(
-                "Stripe discount promo codes only apply to Stripe checkout"
-            )
         return await vietqr_service.create_topup_checkout(current_user, payload)
     return await payment_service.create_topup_checkout(current_user, payload)
 

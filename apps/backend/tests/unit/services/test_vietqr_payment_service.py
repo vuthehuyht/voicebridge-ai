@@ -679,3 +679,22 @@ async def test_vietqr_tx_code_retries_after_unique_violation(
     monkeypatch.setattr(service.wallet_repo, "get_transaction_by_provider_id", real_lookup)
     assert await service.wallet_repo.get_transaction_by_provider_id("TR654321") is not None
     await redis.aclose()
+
+
+async def test_vietqr_checkouts_reject_stripe_promo_codes(db_session: AsyncSession) -> None:
+    from app.core.exceptions import PromoCodeNotApplicableException
+
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    svc = _build_service(db_session, redis)
+    host = User(id="host_vqr_promo", email="vqr_promo@example.com", role="HOST", status="ACTIVE")
+
+    # Rejected before any catalog lookup or transaction is created.
+    with pytest.raises(PromoCodeNotApplicableException):
+        await svc.create_subscription_checkout(
+            host, SubscriptionCheckoutRequest(planCode="PRO", provider="VIETQR", promoCode="SAVE20")
+        )
+    with pytest.raises(PromoCodeNotApplicableException):
+        await svc.create_topup_checkout(
+            host, WalletTopupRequest(packCode="PACK_S", provider="VIETQR", promoCode="SAVE20")
+        )
+    await redis.aclose()

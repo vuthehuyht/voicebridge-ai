@@ -21,6 +21,7 @@ from app.core.exceptions import (
     PaymentTransactionNotFoundException,
     PlanDowngradeRequiresScheduleException,
     PlanNotFoundException,
+    PromoCodeNotApplicableException,
     ServiceUnavailableException,
 )
 from app.integrations.stripe import BaseStripeClient, get_stripe_client
@@ -94,6 +95,14 @@ def _is_settling_transfer(meta: dict[str, Any], event: SepayWebhookEvent) -> boo
         return str(settled_by) == transfer_id
     # Rows settled before sepayId was stored only kept the bank reference.
     return meta.get("bankRefCode") in (event.reference_code, event.sepay_id)
+
+
+def _reject_stripe_promo_code(promo_code: str | None) -> None:
+    """STRIPE_DISCOUNT codes are bound to a Stripe Checkout session; VietQR has no discount."""
+    if promo_code:
+        raise PromoCodeNotApplicableException(
+            "Stripe discount promo codes only apply to Stripe checkout"
+        )
 
 
 def _compute_vnd_amount(amount_usd: Decimal, exchange_rate: int) -> int:
@@ -273,6 +282,7 @@ class VietQRPaymentService:
         self, user: User, payload: SubscriptionCheckoutRequest
     ) -> CheckoutSessionResponse:
         """Create a 15-minute dynamic VietQR checkout for a paid subscription plan."""
+        _reject_stripe_promo_code(payload.promo_code)
         if payload.plan_code == "FREE":
             raise FreePlanCheckoutNotAllowedException()
 
@@ -306,6 +316,7 @@ class VietQRPaymentService:
         self, user: User, payload: WalletTopupRequest
     ) -> CheckoutSessionResponse:
         """Create a 15-minute dynamic VietQR checkout for a fixed Credit Pack."""
+        _reject_stripe_promo_code(payload.promo_code)
         pack = await self.plan_repo.get_credit_pack_by_code(payload.pack_code)
         if pack is None or not pack.is_active:
             raise CreditPackNotFoundException(f"Credit pack '{payload.pack_code}' not found")

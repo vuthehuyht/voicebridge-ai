@@ -369,6 +369,7 @@ def test_review_flags_open_until_resolved() -> None:
         "refundRequired": "HOST_DELETED",
         "duplicatePayments": [{"transferId": "2"}],
         "pendingStripeCancel": "sub_x",
+        "promoRedemptionDuplicate": True,
     }
     assert _review_flags(tx("EXPIRED"), meta) == [
         "LATE_TRANSFER",
@@ -377,6 +378,7 @@ def test_review_flags_open_until_resolved() -> None:
         "HOST_DELETED",
         "DUPLICATE_TRANSFER",
         "STRIPE_CANCEL_PENDING",
+        "PROMO_REUSED",
     ]
     # Reconciled (SUCCEEDED) and refunded: only the duplicate and the Stripe cancel remain.
     assert _review_flags(tx("REFUNDED"), {**meta, "refundId": "r1"}) == [

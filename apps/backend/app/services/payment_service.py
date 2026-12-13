@@ -15,6 +15,7 @@ from typing import Any, NamedTuple
 from urllib.parse import urlparse
 
 import redis.asyncio as aioredis
+from redis.exceptions import RedisError
 from sqlalchemy.exc import IntegrityError
 
 from app.core.config import get_settings
@@ -37,7 +38,7 @@ from app.core.exceptions import (
     PlanNotFoundException,
     PromoCodeBelowStripeMinimumException,
     PromoCodeMinAmountNotMetException,
-    PromoCodeNotApplicableException,
+    PromoPreviewRateLimitedException,
     RedirectUrlOriginNotAllowedException,
     StripeCustomerProfileMissingException,
     UserProfileNotFoundException,
@@ -103,6 +104,10 @@ from app.utils.credits import (
 from app.utils.time import ensure_utc
 
 logger = logging.getLogger(__name__)
+
+# Every code check (preview or checkout) reveals whether a code exists, so both share one
+# per-host budget that caps how fast a host can probe for codes.
+PROMO_CODE_CHECK_LIMIT_PER_MINUTE = 20
 
 # Fallback cycle when Stripe does not report a billing period (e.g. the mock client).
 SUBSCRIPTION_CYCLE_DAYS = 30
@@ -329,7 +334,6 @@ class PaymentService:
         promo_meta, stripe_promo_id, final_usd = await self._resolve_checkout_promo(
             host_id=user.id,
             promo_code=req.promo_code,
-            provider=req.provider,
             item_type="SUBSCRIPTION",
             price_usd=plan.price_usd,
         )
@@ -393,6 +397,7 @@ class PaymentService:
         req: PromoPreviewRequest,
     ) -> PromoPreviewResponse:
         """Validate a STRIPE_DISCOUNT code and price it against every paid plan or credit pack."""
+        await self._check_promo_code_rate_limit(user.id)
         promo = await load_valid_stripe_promo(
             wallet_repo=self.wallet_repo,
             host_id=user.id,
@@ -423,6 +428,25 @@ class PaymentService:
                 _preview_promo_item(promo, req.item_type, code, price) for code, price in priced
             ],
         )
+
+    async def _check_promo_code_rate_limit(
+        self, host_id: str, *, now: datetime | None = None
+    ) -> None:
+        """Fixed one-minute window per host; fails open so a Redis outage never blocks checkout."""
+        if self.redis is None:
+            return
+        epoch_sec = int((now or datetime.now(UTC)).timestamp())
+        key = f"promo_check:rl:{host_id}:{epoch_sec // 60}"
+        try:
+            async with self.redis.pipeline(transaction=True) as pipe:
+                pipe.incr(key)
+                pipe.expire(key, 60, nx=True)
+                count, _ = await pipe.execute()
+        except RedisError as exc:
+            logger.warning("Promo code rate-limit Redis error (fail-open): %s", exc)
+            return
+        if int(count) > PROMO_CODE_CHECK_LIMIT_PER_MINUTE:
+            raise PromoPreviewRateLimitedException(retry_after=max(1, 60 - epoch_sec % 60))
 
     async def _release_own_pending_promo_checkouts(self, host_id: str, promo_code: str) -> None:
         """Expire the host's earlier open checkouts for this code so a retry is not blocked.
@@ -470,18 +494,20 @@ class PaymentService:
         *,
         host_id: str,
         promo_code: str | None,
-        provider: str,
         item_type: StripeCheckoutItemType,
         price_usd: Decimal,
     ) -> tuple[dict[str, str], str | None, Decimal]:
-        """Validate optional promoCode and return (meta, stripe_promo_id, final_usd)."""
+        """Validate optional promoCode and return (meta, stripe_promo_id, final_usd).
+
+        PaymentService only opens Stripe checkouts; the routers send VIETQR requests to
+        VietQRPaymentService, which rejects any promoCode itself.
+        """
         normalized_price = Decimal(price_usd).quantize(TWO_DP, rounding=ROUND_HALF_UP)
         if not promo_code:
             return {}, None, normalized_price
-        if provider != "STRIPE":
-            raise PromoCodeNotApplicableException(
-                "Stripe discount promo codes only apply to Stripe checkout"
-            )
+        # Checkout validates the code too, so it must spend the same budget as previews or it
+        # would be an unlimited way to probe for codes.
+        await self._check_promo_code_rate_limit(host_id)
         # Stripe HTTP calls happen here, before the promo row is locked below.
         await self._release_own_pending_promo_checkouts(host_id, promo_code)
         promo = await validate_stripe_promo_for_checkout(
@@ -527,7 +553,6 @@ class PaymentService:
         promo_meta, stripe_promo_id, final_usd = await self._resolve_checkout_promo(
             host_id=user.id,
             promo_code=req.promo_code,
-            provider=req.provider,
             item_type="TOPUP",
             price_usd=pack.price_usd,
         )
@@ -740,11 +765,32 @@ class PaymentService:
             promo_uuid = uuid.UUID(str(raw_promo_id))
         except ValueError:
             return
-        await record_stripe_promo_redemption_idempotent(
+        recorded = await record_stripe_promo_redemption_idempotent(
             wallet_repo=self.wallet_repo,
             promo_id=promo_uuid,
             host_id=tx.host_id,
         )
+        if recorded:
+            return
+        # Any IntegrityError lands here; only an existing (promo, host) redemption means reuse.
+        if not await self.wallet_repo.has_user_redeemed_promo(promo_uuid, tx.host_id):
+            logger.error(
+                "Stripe promo %s redemption for host %s on tx %s could not be recorded",
+                raw_promo_id,
+                tx.host_id,
+                tx.transaction_id,
+            )
+            return
+        # Redeliveries of this tx never get here (it is already SUCCEEDED), so a second
+        # paid checkout used the code again, e.g. an async payment that outlived the
+        # pending-lock window. The charge stands; flag it so admins can review it.
+        logger.warning(
+            "Stripe promo %s used again by host %s on tx %s; redemption not recorded",
+            raw_promo_id,
+            tx.host_id,
+            tx.transaction_id,
+        )
+        tx.metadata_json = {**(tx.metadata_json or {}), "promoRedemptionDuplicate": True}
 
     async def _subscription_period(
         self, external_sub_id: object

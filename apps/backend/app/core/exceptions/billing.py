@@ -11,6 +11,7 @@ from app.core.exceptions.base import (
     ForbiddenException,
     NotFoundException,
     ServiceUnavailableException,
+    TooManyRequestsException,
     ValidationException,
 )
 
@@ -368,6 +369,17 @@ class PromoCodeCheckoutPendingException(ConflictException):
         message: str = "You already have a pending checkout using this promo code",
     ) -> None:
         super().__init__(message=message, error_code="PROMO_CODE_CHECKOUT_PENDING")
+
+
+class PromoPreviewRateLimitedException(TooManyRequestsException):
+    """A host checked too many discount codes in one minute (HTTP 429)."""
+
+    def __init__(self, *, retry_after: int = 60) -> None:
+        super().__init__(
+            message="Too many promo code checks. Please retry later.",
+            details={"retryAfter": retry_after},
+            error_code="PROMO_PREVIEW_RATE_LIMITED",
+        )
 
 
 class PromoCodeStripeSyncException(ServiceUnavailableException):

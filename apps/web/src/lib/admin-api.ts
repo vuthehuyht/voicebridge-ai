@@ -618,6 +618,7 @@ export const ADMIN_TRANSACTION_REVIEW_FLAGS = [
   "DUPLICATE_TRANSFER",
   "HOST_DELETED",
   "STRIPE_CANCEL_PENDING",
+  "PROMO_REUSED",
 ] as const;
 
 export type AdminTransactionReviewFlag = (typeof ADMIN_TRANSACTION_REVIEW_FLAGS)[number];

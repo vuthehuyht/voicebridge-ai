@@ -54,6 +54,13 @@ describe("error-messages registry", () => {
     ).toContain("30 giây");
 
     expect(
+      translateErrorCode(ERROR_CODES.PROMO_PREVIEW_RATE_LIMITED, { retryAfter: 45 }, "Fallback")
+    ).toContain("45 giây");
+    expect(
+      translateErrorCode(ERROR_CODES.PROMO_PREVIEW_RATE_LIMITED, undefined, "Fallback")
+    ).toContain("ít phút");
+
+    expect(
       translateErrorCode(ERROR_CODES.UPGRADE_REQUIRED, { requiredPlan: "PRO" }, "Fallback")
     ).toContain("PRO");
 
