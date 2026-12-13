@@ -5,6 +5,22 @@
 # Manually deployed Amplify apps only serve static files, which is why the frontend uses `output: "export"`.
 
 locals {
+  # Static index routes whose prefix also hosts a dynamic `[id]` child route.
+  # Must appear BEFORE `dynamic_route_rules` so Amplify does not match `index.html` or `index.txt`
+  # against `<id>` and rewrite the list page to the `[id]` detail placeholder.
+  static_index_routes = [
+    "/admin/hosts",
+  ]
+
+  static_index_route_rules = flatten([
+    for prefix in local.static_index_routes : [
+      { source = "${prefix}/index.txt", target = "${prefix}/index.txt" },
+      { source = "${prefix}/index.html", target = "${prefix}/index.html" },
+      { source = "${prefix}/", target = "${prefix}/index.html" },
+      { source = prefix, target = "${prefix}/index.html" },
+    ]
+  ])
+
   # Dynamic routes ship one placeholder page ("_", see apps/web/src/lib/route-segment.ts); every real
   # id is rewritten to it. `index.txt` is the RSC payload fetched on client-side navigation.
   # `<id>` matches a single path segment, so a nested page under a dynamic segment (the SCR-05
@@ -105,7 +121,7 @@ resource "aws_amplify_app" "web" {
 
   # Order matters: Amplify applies the first matching rule.
   dynamic "custom_rule" {
-    for_each = local.dynamic_route_rules
+    for_each = concat(local.static_index_route_rules, local.dynamic_route_rules)
     content {
       source = custom_rule.value.source
       target = custom_rule.value.target
