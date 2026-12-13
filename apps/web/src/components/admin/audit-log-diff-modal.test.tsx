@@ -28,6 +28,22 @@ describe("AuditLogDiffModal", () => {
     resetLocaleStoreForTests();
   });
 
+  it("portals the overlay to document.body so a space-y parent cannot offset it", () => {
+    render(
+      <I18nProvider>
+        <div className="space-y-6" data-testid="page">
+          <section>Page content</section>
+          <AuditLogDiffModal log={mockLog} onClose={vi.fn()} />
+        </div>
+      </I18nProvider>
+    );
+
+    const overlay = screen.getByRole("dialog");
+    expect(overlay.parentElement).toBe(document.body);
+    expect(screen.getByTestId("page")).not.toContainElement(overlay);
+    expect(overlay).toHaveClass("backdrop-blur-sm");
+  });
+
   it("renders beforeJson and afterJson diff and closes on button click", () => {
     const onClose = vi.fn();
     render(

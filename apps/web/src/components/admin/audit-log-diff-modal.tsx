@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useEffect } from "react";
+import { createPortal } from "react-dom";
 import { X } from "lucide-react";
 import type { AdminAuditLogItem } from "@/lib/admin-api";
 import { adminMessages } from "@/lib/i18n/messages/admin";
@@ -27,12 +28,14 @@ export function AuditLogDiffModal({ log, onClose }: AuditLogDiffModalProps) {
 
   if (!log) return null;
 
-  return (
+  // Portal to body: a fixed overlay inside a `space-y-*` page wrapper picks up its child
+  // margin-top and leaves a strip of the page uncovered.
+  return createPortal(
     <div
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-sm"
       role="dialog"
       aria-modal="true"
       aria-labelledby="audit-diff-modal-title"
@@ -85,6 +88,8 @@ export function AuditLogDiffModal({ log, onClose }: AuditLogDiffModalProps) {
           </div>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
+
   );
 }
