@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useEffect, useRef, useState } from "react";
-import { AlertTriangle, Crown, Lock, Plus, X } from "lucide-react";
+import { AlertTriangle, Crown, Loader2, Lock, Plus, QrCode, X } from "lucide-react";
 import { dashboardMessages } from "@/lib/i18n/messages/dashboard";
 import { useDomainTranslator, useI18n } from "@/lib/i18n/provider";
 import { CREDIT_PACK_CODE, PLAN_CODE, type CreditPackItem } from "@/lib/plan-api";
@@ -27,7 +27,7 @@ interface WalletCardProps {
   allowAutoTopup?: boolean;
   autoTopUp: boolean;
   onToggleAutoTopUp: (nextValue: boolean) => void;
-  onTopUpConfirm: (credits: number, method: "stripe" | "vietqr", packCode?: string) => void;
+  onTopUpConfirm: (credits: number, method: "stripe" | "vietqr", packCode: string) => void | Promise<void>;
   onViewBilling?: () => void;
 }
 
@@ -63,6 +63,7 @@ export function WalletCard({
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [paymentTab, setPaymentTab] = useState<"stripe" | "vietqr">("stripe");
   const [selectedIndex, setSelectedIndex] = useState<number>(0);
+  const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const closeButtonRef = useRef<HTMLButtonElement | null>(null);
   const triggerButtonRef = useRef<HTMLButtonElement | null>(null);
 
@@ -118,9 +119,17 @@ export function WalletCard({
   const promoExpiryLabel = formatDate(buckets?.promoExpiresAt, locale);
   const planExpiryLabel = formatDate(buckets?.planCreditsExpiresAt, locale);
 
-  const handleConfirm = () => {
-    onTopUpConfirm(selectedPack.totalCredits, paymentTab, selectedPack.code);
-    closeModal();
+  const handleConfirm = async () => {
+    if (isSubmitting) {
+      return;
+    }
+    setIsSubmitting(true);
+    try {
+      await onTopUpConfirm(selectedPack.totalCredits, paymentTab, selectedPack.code);
+      closeModal();
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   return (
@@ -424,9 +433,10 @@ export function WalletCard({
                 </div>
               ) : (
                 <div className="space-y-2 rounded-xl border border-border bg-muted/50 p-4 text-center">
-                  <div className="mx-auto flex h-28 w-28 items-center justify-center rounded-lg border border-dashed border-indigo-300 bg-card font-mono text-[11px] text-indigo-600">
-                    [ VietQR Preview ]
+                  <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-xl bg-indigo-50 text-indigo-600">
+                    <QrCode className="h-6 w-6" />
                   </div>
+                  <p className="text-xs text-muted-foreground">{t("wallet.vietqrReadyDesc")}</p>
                   <p className="text-xs font-semibold text-foreground">
                     {t("wallet.vietqrRatePrefix")}{" "}
                     <span className="text-primary">
@@ -442,10 +452,12 @@ export function WalletCard({
 
               <button
                 type="button"
-                onClick={handleConfirm}
-                className="h-11 w-full rounded-lg bg-gradient-to-r from-indigo-600 to-indigo-700 text-sm font-semibold text-white shadow-md shadow-indigo-600/20 transition-all hover:opacity-95"
+                disabled={isSubmitting}
+                onClick={() => void handleConfirm()}
+                className="inline-flex h-11 w-full items-center justify-center gap-2 rounded-lg bg-gradient-to-r from-indigo-600 to-indigo-700 text-sm font-semibold text-white shadow-md shadow-indigo-600/20 transition-all hover:opacity-95 disabled:opacity-60"
               >
-                {t("wallet.confirmTopupBtn", { amount: formatCredits(selectedPack.totalCredits) })}
+                {isSubmitting && <Loader2 className="h-4 w-4 animate-spin" />}
+                <span>{t("wallet.confirmTopupBtn", { amount: formatCredits(selectedPack.totalCredits) })}</span>
               </button>
             </div>
           </div>

@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import { RefreshCw } from "lucide-react";
 import type { CreateRoomFormPayload } from "@/components/dashboard/create-room-card";
 import type { WalletBuckets } from "@/components/dashboard/wallet-card";
+import { VietQrPaymentModal } from "@/components/billing/vietqr-payment-modal";
 import { useDashboardSession } from "@/components/dashboard/dashboard-session-context";
 import {
   CreateRoomCardSkeleton,
@@ -28,8 +29,10 @@ import {
 } from "@/lib/plan-api";
 import { sortCreditPacksByOrder } from "@/lib/plan-display";
 import { type RoomItem, createRoom, listRooms } from "@/lib/room-api";
+import { redirectToStripeCheckout } from "@/lib/stripe-checkout";
 import { getMe } from "@/lib/user-api";
 import { formatCredits, parseDecimalNumber } from "@/lib/utils";
+import { createWalletTopupCheckout, type WalletCheckoutResponse } from "@/lib/wallet-api";
 
 const WalletCard = dynamic(
   () => import("@/components/dashboard/wallet-card").then((mod) => mod.WalletCard),
@@ -136,6 +139,9 @@ export default function DashboardPage() {
   const [reloadNonce, setReloadNonce] = useState<number>(0);
   const [rooms, setRooms] = useState<RecentRoomItem[]>(INITIAL_PREVIEW_ROOMS);
   const [notice, setNotice] = useState<string | null>(null);
+  const [vietqrSession, setVietqrSession] = useState<WalletCheckoutResponse | null>(null);
+  const [vietqrPackCode, setVietqrPackCode] = useState<string | null>(null);
+  const [isRegeneratingVietqr, setIsRegeneratingVietqr] = useState<boolean>(false);
 
   const handleRetryAccount = useCallback(() => {
     setReloadNonce((prev) => prev + 1);
@@ -210,22 +216,46 @@ export default function DashboardPage() {
     };
   }, [session?.tokens.accessToken, reloadNonce]);
 
-  const handleTopUpConfirm = (
+  const handleTopUpConfirm = async (
     credits: number,
-    method: "stripe" | "vietqr"
+    method: "stripe" | "vietqr",
+    packCode: string
   ) => {
-    setBalance((prev) => prev + credits);
-    setBuckets((prev) => ({
-      ...prev,
-      topupCredits: prev.topupCredits + credits,
-    }));
-    const providerLabel = method === "stripe" ? "Stripe" : "VietQR";
-    setNotice(
-      t("page.topupQueuedNotice", {
-        amount: formatCredits(credits),
-        provider: providerLabel,
-      })
-    );
+    setNotice(null);
+    const provider = method === "vietqr" ? "VIETQR" : "STRIPE";
+    try {
+      const checkout = await createWalletTopupCheckout(packCode, { provider });
+      if (provider === "VIETQR" || checkout.provider === "VIETQR") {
+        setVietqrPackCode(packCode);
+        setVietqrSession(checkout);
+        return;
+      }
+      setNotice(
+        t("page.topupQueuedNotice", {
+          amount: formatCredits(credits),
+        })
+      );
+      if (checkout.checkoutUrl) {
+        redirectToStripeCheckout(checkout.checkoutUrl);
+      }
+    } catch (error) {
+      setNotice(apiErrorMessage(error, t("page.topupCheckoutError")));
+    }
+  };
+
+  const handleRegenerateVietqr = async () => {
+    if (!vietqrPackCode || isRegeneratingVietqr) {
+      return;
+    }
+    setIsRegeneratingVietqr(true);
+    try {
+      const checkout = await createWalletTopupCheckout(vietqrPackCode, { provider: "VIETQR" });
+      setVietqrSession(checkout);
+    } catch (error) {
+      setNotice(apiErrorMessage(error, t("page.topupCheckoutError")));
+    } finally {
+      setIsRegeneratingVietqr(false);
+    }
   };
 
   const handleToggleAutoTopUp = (nextValue: boolean) => {
@@ -348,6 +378,19 @@ export default function DashboardPage() {
       </div>
 
       <RecentRoomsList rooms={rooms} onRoomAction={handleRoomAction} />
+
+      <VietQrPaymentModal
+        session={vietqrSession}
+        onClose={() => {
+          setVietqrSession(null);
+          setVietqrPackCode(null);
+        }}
+        onPaid={() => {
+          setReloadNonce((prev) => prev + 1);
+        }}
+        onRegenerate={vietqrPackCode ? () => void handleRegenerateVietqr() : undefined}
+        isRegenerating={isRegeneratingVietqr}
+      />
     </div>
   );
 }

@@ -1,6 +1,6 @@
 import React from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { resetLocaleStoreForTests, setCurrentLocale } from "@/lib/i18n/locale-store";
 import { I18nProvider } from "@/lib/i18n/provider";
 import { WalletCard } from "./wallet-card";
@@ -62,9 +62,9 @@ describe("WalletCard", () => {
     expect(onToggle).not.toHaveBeenCalled();
   });
 
-  it("renders all 3 non-zero buckets with expiry dates, supports Auto Top-up toggle and bonus pack modal", () => {
+  it("renders all 3 non-zero buckets with expiry dates, supports Auto Top-up toggle and bonus pack modal", async () => {
     const onToggle = vi.fn();
-    const onTopUpConfirm = vi.fn();
+    const onTopUpConfirm = vi.fn().mockResolvedValue(undefined);
 
     render(
       <WalletCard
@@ -107,11 +107,15 @@ describe("WalletCard", () => {
     expect(screen.getByText("+150 Cr bonus")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: /chuyển khoản vietqr/i }));
+    expect(screen.getByText(/tạo mã vietqr động/i)).toBeInTheDocument();
     expect(screen.getByText(/255\.000 VND/i)).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: /3\.150 Cr/i }));
     fireEvent.click(screen.getByRole("button", { name: /xác nhận nạp 3\.150 Cr/i }));
-    expect(onTopUpConfirm).toHaveBeenCalledWith(3150, "vietqr", "PACK_M");
+    await waitFor(() => {
+      expect(onTopUpConfirm).toHaveBeenCalledWith(3150, "vietqr", "PACK_M");
+    });
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 
   it("shows low balance alert at 0 Cr and closes modal on Escape", () => {
