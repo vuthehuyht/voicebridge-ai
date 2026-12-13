@@ -94,6 +94,27 @@ describe("AdminShell", () => {
     expect(screen.getByText("Overview Body")).toBeInTheDocument();
   });
 
+  it("renders the menu in a sidebar landmark and marks only the active item", () => {
+    setCurrentLocale("en");
+    render(
+      <I18nProvider>
+        <AdminShell adminUser={mockAdmin}>
+          <div>Overview Body</div>
+        </AdminShell>
+      </I18nProvider>
+    );
+
+    const nav = screen.getByRole("navigation");
+    expect(nav.closest("aside")).not.toBeNull();
+    expect(screen.getByRole("link", { name: "Executive Overview" })).toHaveAttribute(
+      "aria-current",
+      "page"
+    );
+    expect(screen.getByRole("link", { name: "Promo Codes" })).not.toHaveAttribute(
+      "aria-current"
+    );
+  });
+
   it("signs out admin user and redirects to /admin/login", async () => {
     setCurrentLocale("en");
     render(
